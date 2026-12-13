@@ -29,6 +29,9 @@ type Options struct {
 	ProjectInfo  *checker.ProjectInfo
 	SuppressMain bool
 	IncludeTests bool
+	// NoSourceMap omits //line directives from generated Go so diagnostics
+	// report generated Go positions instead of Ard source positions.
+	NoSourceMap bool
 }
 
 type TestCase struct {
@@ -68,13 +71,13 @@ const (
 )
 
 func GenerateSources(program *air.Program, options Options) (map[string][]byte, error) {
-	generated, err := lowerProgram(program, options)
+	generated, err := lowerProgramWithLines(program, options)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string][]byte, len(generated)+1)
-	for name, file := range generated {
-		source, err := renderFile(file)
+	for name, unit := range generated {
+		source, err := renderFileWithLines(unit.file, unit.lines)
 		if err != nil {
 			return nil, err
 		}
@@ -158,6 +161,8 @@ func RunProgram(program *air.Program, args []string, projectInfo ...*checker.Pro
 type RunOptions struct {
 	// Race builds the program with Go's race detector.
 	Race bool
+	// NoSourceMap omits //line directives from generated Go.
+	NoSourceMap bool
 }
 
 // RunProgramWithOptions is RunProgram honouring options. args has the shape
@@ -169,14 +174,14 @@ func RunProgramWithOptions(program *air.Program, args []string, options RunOptio
 	if err != nil {
 		return err
 	}
-	if err := writeProgram(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info}); err != nil {
+	if err := writeProgram(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info, NoSourceMap: options.NoSourceMap}); err != nil {
 		return err
 	}
 	binaryPath := runBinaryPath(workspaceDir, info)
 	if err := os.MkdirAll(filepath.Dir(binaryPath), 0o755); err != nil {
 		return err
 	}
-	if err := buildGeneratedProgram(workspaceDir, binaryPath, goBuildOptionsFor(info, BuildOptions{Race: options.Race})); err != nil {
+	if err := buildGeneratedProgram(workspaceDir, binaryPath, goBuildOptionsFor(info, BuildOptions{Race: options.Race, NoSourceMap: options.NoSourceMap})); err != nil {
 		return err
 	}
 	cmd := exec.Command(binaryPath, programArgs(args)...)
@@ -223,6 +228,8 @@ type BuildOptions struct {
 	// Race builds with Go's race detector. It is independent of Release: race
 	// reports symbolise frames from pclntab, so stripped builds keep file:line.
 	Race bool
+	// NoSourceMap omits //line directives from generated Go.
+	NoSourceMap bool
 }
 
 // BuildProgramWithOptions is BuildProgram honouring options and reporting each
@@ -244,7 +251,7 @@ func BuildProgramWithOptions(program *air.Program, outputPath string, options Bu
 	if err != nil {
 		return "", err
 	}
-	if err := writeProgramWithStageObserver(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info}, observer); err != nil {
+	if err := writeProgramWithStageObserver(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info, NoSourceMap: options.NoSourceMap}, observer); err != nil {
 		return "", err
 	}
 	if err := observeStage(observer, "go.compile_link", func() error {
@@ -269,6 +276,8 @@ type TestOptions struct {
 	FailFast bool
 	// Race builds the test binary with Go's race detector.
 	Race bool
+	// NoSourceMap omits //line directives from generated Go.
+	NoSourceMap bool
 	// Observer, when non-nil, receives each backend stage's duration.
 	Observer StageObserver
 }
@@ -291,7 +300,7 @@ func RunTestsWithOptions(program *air.Program, args []string, tests []TestCase, 
 	}); err != nil {
 		return nil, err
 	}
-	if err := writeProgramWithStageObserver(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info, SuppressMain: true, IncludeTests: true}, observer); err != nil {
+	if err := writeProgramWithStageObserver(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info, SuppressMain: true, IncludeTests: true, NoSourceMap: options.NoSourceMap}, observer); err != nil {
 		return nil, err
 	}
 	if err := observeStage(observer, "go.render_write_test_runner", func() error {
@@ -301,7 +310,7 @@ func RunTestsWithOptions(program *air.Program, args []string, tests []TestCase, 
 	}
 	binaryPath := filepath.Join(workspaceDir, "ard-tests")
 	if err := observeStage(observer, "go.compile_link", func() error {
-		return buildGeneratedProgram(workspaceDir, binaryPath, goBuildOptionsFor(info, BuildOptions{Race: options.Race}))
+		return buildGeneratedProgram(workspaceDir, binaryPath, goBuildOptionsFor(info, BuildOptions{Race: options.Race, NoSourceMap: options.NoSourceMap}))
 	}); err != nil {
 		return nil, err
 	}
@@ -1511,6 +1520,11 @@ type goBuildOptions struct {
 	// platform is the explicit target platform (ADR 0082). When unset, the
 	// go tool builds for its default platform.
 	platform platform.Platform
+	// trimpath is a semicolon-separated list of Go compiler `-trimpath` rules
+	// (`dir=>replacement`) applied to generated packages (`./...`) so `//line`
+	// directives report project-relative (and dependency-relative) Ard paths
+	// without exposing build-machine directories.
+	trimpath string
 }
 
 // goToolEnv is the environment for go tool commands that build for opts.
@@ -1533,6 +1547,16 @@ func goBuildArgs(outputPath string, opts goBuildOptions) []string {
 	if len(opts.tags) > 0 {
 		args = append(args, "-tags="+strings.Join(opts.tags, ","))
 	}
+	if opts.trimpath != "" {
+		trimArg, ok := quoteGoToolArg("-trimpath=" + opts.trimpath)
+		if ok {
+			gcflags := trimArg
+			if inherited := goflagsAllGeneratedGCFlags(opts.goflags); inherited != "" {
+				gcflags = inherited + " " + trimArg
+			}
+			args = append(args, "-gcflags=./...="+gcflags)
+		}
+	}
 	if !opts.release {
 		ldflags := stripDebugLinkFlags
 		if inherited := goflagsLinkerFlags(opts.goflags); inherited != "" {
@@ -1541,6 +1565,43 @@ func goBuildArgs(outputPath string, opts goBuildOptions) []string {
 		args = append(args, "-ldflags="+ldflags)
 	}
 	return append(args, ".")
+}
+
+// goflagsAllGeneratedGCFlags returns the value of the last `-gcflags=./...=...`
+// entry in a GOFLAGS string, or "" when there is none.
+func goflagsAllGeneratedGCFlags(goflags string) string {
+	fields := splitGoflags(goflags)
+	value := ""
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
+		var raw string
+		switch {
+		case strings.HasPrefix(field, "-gcflags="):
+			raw = strings.TrimPrefix(field, "-gcflags=")
+		case field == "-gcflags" && i+1 < len(fields):
+			i++
+			raw = fields[i]
+		default:
+			continue
+		}
+		if rest, ok := strings.CutPrefix(raw, "./...="); ok {
+			value = rest
+		}
+	}
+	return value
+}
+
+func quoteGoToolArg(arg string) (string, bool) {
+	if !strings.ContainsAny(arg, " \t\n\r'\"") {
+		return arg, true
+	}
+	if !strings.ContainsRune(arg, '\'') {
+		return "'" + arg + "'", true
+	}
+	if !strings.ContainsRune(arg, '"') {
+		return "\"" + arg + "\"", true
+	}
+	return "", false
 }
 
 // goflagsLinkerFlags returns the value of the last -ldflags entry in a GOFLAGS
@@ -1596,7 +1657,7 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 			return err
 		}
 	}
-	if !opts.release {
+	if !opts.release || opts.trimpath != "" {
 		goflags, err := effectiveGoflags(dir, goToolEnv(opts))
 		if err != nil {
 			return err
@@ -1670,8 +1731,74 @@ func goBuildOptionsFor(projectInfo *checker.ProjectInfo, options BuildOptions) g
 	}
 	if projectInfo != nil {
 		opts.platform = projectInfo.Platform
+		if !options.NoSourceMap {
+			opts.trimpath = sourceMapTrimpath(projectInfo)
+		}
 	}
 	return opts
+}
+
+type trimpathRule struct {
+	from string
+	to   string
+}
+
+func sourceMapTrimpath(projectInfo *checker.ProjectInfo) string {
+	if projectInfo == nil {
+		return ""
+	}
+	byFrom := map[string]string{}
+	addRule := func(rootPath, replacement string) {
+		if rootPath == "" {
+			return
+		}
+		clean := filepath.Clean(rootPath)
+		if strings.ContainsAny(clean, ";\r\n") || strings.ContainsAny(replacement, ";\r\n") {
+			return
+		}
+		if _, exists := byFrom[clean]; !exists {
+			byFrom[clean] = replacement
+		}
+	}
+	for id, pkg := range projectInfo.Packages {
+		if id == projectInfo.RootPackageID || pkg.RootPath == "" {
+			continue
+		}
+		addRule(pkg.RootPath, pkg.Name)
+	}
+	for alias, dep := range projectInfo.Dependencies {
+		if dep.RootPath == "" {
+			continue
+		}
+		name := dep.Name
+		if name == "" {
+			name = alias
+		}
+		addRule(dep.RootPath, name)
+	}
+	if projectInfo.RootPath != "" {
+		addRule(projectInfo.RootPath, "")
+	}
+	if len(byFrom) == 0 {
+		return ""
+	}
+	rules := make([]trimpathRule, 0, len(byFrom))
+	for from, to := range byFrom {
+		rules = append(rules, trimpathRule{from: from, to: to})
+	}
+	// Apply longer prefixes first so dependencies nested inside the project
+	// root rewrite to their package name rather than a project-relative path.
+	sort.Slice(rules, func(i, j int) bool {
+		if len(rules[i].from) != len(rules[j].from) {
+			return len(rules[i].from) > len(rules[j].from)
+		}
+		return rules[i].from < rules[j].from
+	})
+	parts := make([]string, len(rules))
+	for i, rule := range rules {
+		parts[i] = rule.from + "=>" + rule.to
+	}
+	return strings.Join(parts, ";")
 }
 
 func programArgs(args []string) []string {

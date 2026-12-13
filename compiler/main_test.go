@@ -514,6 +514,7 @@ func TestParseRunArgs(t *testing.T) {
 		args        []string
 		path        string
 		race        bool
+		noSourceMap bool
 		programArgs []string
 		expectErr   bool
 		errMessage  string
@@ -529,6 +530,20 @@ func TestParseRunArgs(t *testing.T) {
 			path:        "samples/main.ard",
 			race:        true,
 			programArgs: []string{"extra"},
+		},
+		{
+			name:        "no-source-map and race flags before input",
+			args:        []string{"--no-source-map", "--race", "samples/main.ard", "extra"},
+			path:        "samples/main.ard",
+			race:        true,
+			noSourceMap: true,
+			programArgs: []string{"extra"},
+		},
+		{
+			name:        "no-source-map after input is forwarded to the program",
+			args:        []string{"samples/main.ard", "--no-source-map"},
+			path:        "samples/main.ard",
+			programArgs: []string{"--no-source-map"},
 		},
 		{
 			// Like every argument after the input, --race there belongs to the
@@ -593,6 +608,9 @@ func TestParseRunArgs(t *testing.T) {
 			}
 			if got.Race != tt.race {
 				t.Fatalf("expected race %t, got %t", tt.race, got.Race)
+			}
+			if got.NoSourceMap != tt.noSourceMap {
+				t.Fatalf("expected noSourceMap %t, got %t", tt.noSourceMap, got.NoSourceMap)
 			}
 			if fmt.Sprint(got.ProgramArgs) != fmt.Sprint(tt.programArgs) {
 				t.Fatalf("expected program args %q, got %q", tt.programArgs, got.ProgramArgs)
@@ -1005,7 +1023,7 @@ fn main() {
 			{Name: "build_number", Value: "42"},
 			{Name: "experimental", Value: "true"},
 		},
-	}, false)
+	}, false, false)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -1020,14 +1038,15 @@ fn main() {
 
 func TestParseTestArgs(t *testing.T) {
 	tests := []struct {
-		name       string
-		args       []string
-		path       string
-		filter     string
-		failFast   bool
-		race       bool
-		expectErr  bool
-		errMessage string
+		name        string
+		args        []string
+		path        string
+		filter      string
+		failFast    bool
+		race        bool
+		noSourceMap bool
+		expectErr   bool
+		errMessage  string
 	}{
 		{
 			name:     "defaults to current directory",
@@ -1049,6 +1068,13 @@ func TestParseTestArgs(t *testing.T) {
 			path:   "samples",
 			filter: "math",
 			race:   true,
+		},
+		{
+			name:        "no-source-map flag in any position",
+			args:        []string{"samples", "--no-source-map", "--race"},
+			path:        "samples",
+			race:        true,
+			noSourceMap: true,
 		},
 		{
 			name:       "missing filter value",
@@ -1098,21 +1124,25 @@ func TestParseTestArgs(t *testing.T) {
 			if got.Race != tt.race {
 				t.Fatalf("expected race %t, got %t", tt.race, got.Race)
 			}
+			if got.NoSourceMap != tt.noSourceMap {
+				t.Fatalf("expected noSourceMap %t, got %t", tt.noSourceMap, got.NoSourceMap)
+			}
 		})
 	}
 }
 func TestParseBuildArgs(t *testing.T) {
 	tests := []struct {
-		name       string
-		args       []string
-		path       string
-		out        string
-		release    bool
-		race       bool
-		overrides  []checker.BuildOverride
-		platform   platform.Platform
-		expectErr  bool
-		errMessage string
+		name        string
+		args        []string
+		path        string
+		out         string
+		release     bool
+		race        bool
+		noSourceMap bool
+		overrides   []checker.BuildOverride
+		platform    platform.Platform
+		expectErr   bool
+		errMessage  string
 	}{
 		{name: "input only", args: []string{"demo.ard"}, path: "demo.ard", out: "demo"},
 		{name: "platform", args: []string{"demo.ard", "--platform", "linux/arm64"}, path: "demo.ard", out: "demo", platform: platform.Platform{OS: "linux", Arch: "arm64"}},
@@ -1134,6 +1164,9 @@ func TestParseBuildArgs(t *testing.T) {
 		{name: "race", args: []string{"--race", "samples/main.ard"}, path: "samples/main.ard", out: "main", race: true},
 		{name: "race with release", args: []string{"samples/main.ard", "--release", "--race"}, path: "samples/main.ard", out: "main", release: true, race: true},
 		{name: "duplicate race", args: []string{"samples/main.ard", "--race", "--race"}, expectErr: true, errMessage: "--race may be provided only once"},
+		{name: "no-source-map", args: []string{"samples/main.ard", "--no-source-map"}, path: "samples/main.ard", out: "main", noSourceMap: true},
+		{name: "no-source-map with release and race", args: []string{"--no-source-map", "samples/main.ard", "--release", "--race"}, path: "samples/main.ard", out: "main", release: true, race: true, noSourceMap: true},
+		{name: "duplicate no-source-map", args: []string{"samples/main.ard", "--no-source-map", "--no-source-map"}, expectErr: true, errMessage: "--no-source-map may be provided only once"},
 		{name: "missing output before flag", args: []string{"samples/main.ard", "--out", "--release"}, expectErr: true, errMessage: "--out requires a path"},
 		{name: "removed target flag", args: []string{"samples/main.ard", "--target", "go"}, expectErr: true, errMessage: "unknown flag: --target"},
 		{name: "unknown flag", args: []string{"samples/main.ard", "--wat"}, expectErr: true, errMessage: "unknown flag: --wat"},
@@ -1157,8 +1190,8 @@ func TestParseBuildArgs(t *testing.T) {
 			if got.Input != tt.path || got.Output != tt.out {
 				t.Fatalf("paths = input %q output %q, want input %q output %q", got.Input, got.Output, tt.path, tt.out)
 			}
-			if got.Release != tt.release || got.Race != tt.race || fmt.Sprint(got.Overrides) != fmt.Sprint(tt.overrides) {
-				t.Fatalf("build options = %#v, want release=%t race=%t overrides=%#v", got, tt.release, tt.race, tt.overrides)
+			if got.Release != tt.release || got.Race != tt.race || got.NoSourceMap != tt.noSourceMap || fmt.Sprint(got.Overrides) != fmt.Sprint(tt.overrides) {
+				t.Fatalf("build options = %#v, want release=%t race=%t noSourceMap=%t overrides=%#v", got, tt.release, tt.race, tt.noSourceMap, tt.overrides)
 			}
 			if got.Platform != tt.platform {
 				t.Fatalf("platform = %v, want %v", got.Platform, tt.platform)

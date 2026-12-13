@@ -1,8 +1,9 @@
 package air
 
 type Block struct {
-	Stmts  []Stmt
-	Result *Expr
+	Stmts     []Stmt
+	Result    *Expr
+	ResultPos SourcePos
 }
 
 type StmtKind uint8
@@ -52,6 +53,7 @@ type Stmt struct {
 
 	Condition *Expr
 	Body      Block
+	Pos       SourcePos
 }
 
 // ExprKind values are iota-assigned and NOT stable across compiler

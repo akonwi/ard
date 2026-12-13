@@ -10,9 +10,10 @@ import (
 
 /* can either produce a value or not */
 type Statement struct {
-	Break bool
-	Expr  Expression
-	Stmt  NonProducing
+	Break    bool
+	Expr     Expression
+	Stmt     NonProducing
+	Location parse.Location
 }
 
 type NonProducing interface {
@@ -1293,6 +1294,7 @@ type FunctionDef struct {
 	// Unlike ordinary Ard methods, this method may not fall back to a standalone
 	// helper because it must participate in a Go method set.
 	RequiredGoMethodName string
+	Location             parse.Location
 }
 
 // String renders the function's *type* in Ard syntax (`fn(Str) Int`), never
