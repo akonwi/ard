@@ -19,6 +19,7 @@ import (
 )
 
 type Program struct {
+	FilePath              string
 	Imports               map[string]Module
 	GoImports             map[string]*GoPackage
 	Statements            []Statement
@@ -265,6 +266,7 @@ func derefTypeSeen(t Type, seen map[Type]struct{}) Type {
 			IsTest:                  typ.IsTest,
 			Private:                 typ.Private,
 			GenericBindings:         cloneTypeMap(typ.GenericBindings),
+			Location:                typ.Location,
 		}
 	default:
 		return t
@@ -986,6 +988,7 @@ func New(filePath string, input *parse.Program, moduleResolver *ModuleResolver, 
 		moduleResolver: moduleResolver,
 		options:        checkOptions,
 		program: &Program{
+			FilePath:              filePath,
 			Imports:               map[string]Module{},
 			GoImports:             map[string]*GoPackage{},
 			Statements:            []Statement{},
@@ -3690,6 +3693,14 @@ func (c *Checker) bindFailedVariable(decl *parse.VariableDeclaration, bindingTyp
 }
 
 func (c *Checker) checkStmt(stmt *parse.Statement) *Statement {
+	checked := c.checkStmtInner(stmt)
+	if checked != nil && checked.Location.Start.Row == 0 && stmt != nil && *stmt != nil {
+		checked.Location = (*stmt).GetLocation()
+	}
+	return checked
+}
+
+func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 	if c.isConflictingTopLevelDeclaration(*stmt) {
 		return nil
 	}
@@ -5375,7 +5386,7 @@ func (c *Checker) checkBlockWithExpected(stmts []parse.Statement, setup func(), 
 					finalizeErasedResultExpression(expr)
 					bindUnresolvedCallTypeVars(expr.Type(), Void)
 				}
-				block.Stmts[i] = Statement{Expr: expr}
+				block.Stmts[i] = Statement{Expr: expr, Location: stmts[i].GetLocation()}
 			}
 		} else if stmt := c.checkStmt(&stmts[i]); stmt != nil {
 			block.Stmts[i] = *stmt
@@ -6281,7 +6292,7 @@ func (c *Checker) checkBlockWithInferredFinalValue(stmts []parse.Statement, setu
 				expr = c.checkValueExpr(stmts[i].(parse.Expression))
 			}
 			if expr != nil {
-				block.Stmts[i] = Statement{Expr: expr}
+				block.Stmts[i] = Statement{Expr: expr, Location: stmts[i].GetLocation()}
 			}
 		} else if stmt := c.checkStmt(&stmts[i]); stmt != nil {
 			block.Stmts[i] = *stmt
@@ -10560,6 +10571,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				ReturnType:              returnType,
 				InferReturnTypeFromBody: s.ReturnType == nil,
 				Body:                    nil,
+				Location:                s.GetLocation(),
 			}
 
 			// Check body
@@ -12149,6 +12161,7 @@ func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, exp
 				ReturnType:              returnType,
 				InferReturnTypeFromBody: false,
 				Body:                    nil,
+				Location:                s.GetLocation(),
 			}
 
 			// Check body
@@ -12611,6 +12624,7 @@ func (c *Checker) checkFunctionWithSignature(def *parse.FunctionDeclaration, ini
 	}
 
 	fn.LocalNamed = localNamed
+	fn.Location = def.GetLocation()
 
 	if paramABI, foreignABI := c.foreignABIParameters[def]; foreignABI {
 		for i := range fn.Parameters {
@@ -12782,6 +12796,7 @@ func substituteType(t Type, typeMap map[string]Type) Type {
 			IsTest:                  typ.IsTest,
 			Private:                 typ.Private,
 			GenericBindings:         cloneTypeMap(typ.GenericBindings),
+			Location:                typ.Location,
 		}
 	// Handle other compound types
 	default:

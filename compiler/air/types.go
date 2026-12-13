@@ -50,13 +50,21 @@ type Program struct {
 	Entry         FunctionID
 }
 
+// SourcePos identifies a 1-based line (and optional column) in its owning
+// module's SourceFile. A zero Line means no source position is recorded.
+type SourcePos struct {
+	Line int32
+	Col  int32
+}
+
 type Module struct {
-	ID        ModuleID
-	Path      string
-	Imports   []ModuleID
-	Types     []TypeID
-	Globals   []GlobalID
-	Functions []FunctionID
+	ID         ModuleID
+	Path       string
+	SourceFile string
+	Imports    []ModuleID
+	Types      []TypeID
+	Globals    []GlobalID
+	Functions  []FunctionID
 }
 
 type GlobalInitializer struct {
@@ -71,6 +79,7 @@ type Global struct {
 	Type        TypeID
 	Mutable     bool
 	Private     bool
+	Pos         SourcePos
 	Initializer GlobalInitializer
 }
 
@@ -118,6 +127,7 @@ type Function struct {
 	Locals    []Local
 	Captures  []Capture
 	Body      Block
+	Pos       SourcePos
 	IsTest    bool
 	Private   bool
 

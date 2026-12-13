@@ -105,7 +105,7 @@ func main() {
 				os.Exit(1)
 			}
 			runCommand := append([]string{os.Args[0], os.Args[1], inputPath}, args.ProgramArgs...)
-			if err := gotarget.RunProgramWithOptions(program, runCommand, gotarget.RunOptions{Race: args.Race}, loaded.ProjectInfo); err != nil {
+			if err := gotarget.RunProgramWithOptions(program, runCommand, gotarget.RunOptions{Race: args.Race, NoSourceMap: args.NoSourceMap}, loaded.ProjectInfo); err != nil {
 				// The program ran and failed: exit with its status and add nothing
 				// to the output it already wrote.
 				var exitErr *gotarget.ProgramExitError
@@ -123,7 +123,7 @@ func main() {
 				reportCLIError(os.Stderr, err)
 				os.Exit(1)
 			}
-			if _, err := buildGoBinaryWithOptions(args.Input, args.Output, checker.BuildOptions{Release: args.Release, Overrides: args.Overrides, Platform: args.Platform}, args.Race); err != nil {
+			if _, err := buildGoBinaryWithOptions(args.Input, args.Output, checker.BuildOptions{Release: args.Release, Overrides: args.Overrides, Platform: args.Platform}, args.Race, args.NoSourceMap); err != nil {
 				reportCLIError(os.Stderr, err)
 				os.Exit(1)
 			}
@@ -297,10 +297,12 @@ func printUsage(w io.Writer) {
 Commands:
   check [--platform <os>/<arch> | --all-platforms] <file.ard>
                                       Type-check a program for one or every platform
-  run [--race] <file.ard> [args...]  Run a program
-  build <file.ard> [--out <path>] [--release] [--race] [--define <name=value>]
-        [--platform <os>/<arch>]      Build a program (--release keeps Go debug sections)
-  test [path] [--filter <pattern>] [--fail-fast] [--race]
+  run [--race] [--no-source-map] <file.ard> [args...]
+                                      Run a program
+  build <file.ard> [--out <path>] [--release] [--race] [--no-source-map]
+        [--define <name=value>] [--platform <os>/<arch>]
+                                      Build a program (--release keeps Go debug sections)
+  test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]
                                       Run Ard tests
   add <git-source@ref> [as alias]    Add or update a Git dependency and lock it
   update [alias...]                  Update Git dependencies to their latest commit
@@ -313,6 +315,7 @@ Commands:
 
 Flags:
   --race                             Build with Go's race detector (run, build, test)
+  --no-source-map                    Report generated Go positions instead of Ard source (run, build, test)
 `)
 }
 
@@ -1038,17 +1041,28 @@ func loadModule(inputPath string) (checker.Module, error) {
 type runArgs struct {
 	Input       string
 	Race        bool
+	NoSourceMap bool
 	ProgramArgs []string
 }
 
 func parseRunArgs(args []string) (runArgs, error) {
-	// `ard run [--race] <file.ard> [program args...]` forwards everything after
-	// the input file to the program verbatim, so run flags must precede it.
+	// `ard run [--race] [--no-source-map] <file.ard> [program args...]` forwards
+	// everything after the input file to the program verbatim, so run flags must
+	// precede it.
 	result := runArgs{}
-	for len(args) > 0 && args[0] == "--race" {
-		result.Race = true
-		args = args[1:]
+	for len(args) > 0 {
+		switch args[0] {
+		case "--race":
+			result.Race = true
+			args = args[1:]
+		case "--no-source-map":
+			result.NoSourceMap = true
+			args = args[1:]
+		default:
+			goto doneFlags
+		}
 	}
+doneFlags:
 	if len(args) == 0 {
 		return runArgs{}, fmt.Errorf("expected filepath argument")
 	}
@@ -1065,12 +1079,13 @@ func parseRunArgs(args []string) (runArgs, error) {
 }
 
 type buildArgs struct {
-	Input     string
-	Output    string
-	Release   bool
-	Race      bool
-	Overrides []checker.BuildOverride
-	Platform  platform.Platform
+	Input       string
+	Output      string
+	Release     bool
+	Race        bool
+	NoSourceMap bool
+	Overrides   []checker.BuildOverride
+	Platform    platform.Platform
 }
 
 func parseBuildArgs(args []string) (buildArgs, error) {
@@ -1078,6 +1093,7 @@ func parseBuildArgs(args []string) (buildArgs, error) {
 	seenOutput := false
 	seenRelease := false
 	seenRace := false
+	seenNoSourceMap := false
 	seenPlatform := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -1112,6 +1128,12 @@ func parseBuildArgs(args []string) (buildArgs, error) {
 			}
 			seenRace = true
 			result.Race = true
+		case "--no-source-map":
+			if seenNoSourceMap {
+				return buildArgs{}, fmt.Errorf("--no-source-map may be provided only once")
+			}
+			seenNoSourceMap = true
+			result.NoSourceMap = true
 		case "--define":
 			if i+1 >= len(args) {
 				return buildArgs{}, fmt.Errorf("--define requires name=value")
@@ -1174,10 +1196,11 @@ func parseFormatArgs(args []string) (string, bool, error) {
 }
 
 type testArgs struct {
-	Input    string
-	Filter   string
-	FailFast bool
-	Race     bool
+	Input       string
+	Filter      string
+	FailFast    bool
+	Race        bool
+	NoSourceMap bool
 }
 
 func parseTestArgs(args []string) (testArgs, error) {
@@ -1191,6 +1214,8 @@ func parseTestArgs(args []string) (testArgs, error) {
 			result.FailFast = true
 		case "--race":
 			result.Race = true
+		case "--no-source-map":
+			result.NoSourceMap = true
 		case "--filter":
 			if i+1 >= len(args) {
 				return testArgs{}, fmt.Errorf("--filter requires a value")
@@ -1394,7 +1419,7 @@ func runGoTests(args testArgs) bool {
 	if profile != nil {
 		stageObserver = profile.Observe
 	}
-	goOutcomes, err := gotarget.RunTestsWithOptions(program, []string{"ard", "test", inputPath}, goTests, gotarget.TestOptions{FailFast: failFast, Race: args.Race, Observer: stageObserver}, projectInfo)
+	goOutcomes, err := gotarget.RunTestsWithOptions(program, []string{"ard", "test", inputPath}, goTests, gotarget.TestOptions{FailFast: failFast, Race: args.Race, NoSourceMap: args.NoSourceMap, Observer: stageObserver}, projectInfo)
 	// A detected race fails the run as a whole; report the outcomes first so the
 	// race does not hide which tests passed or failed.
 	raceDetected := errors.Is(err, gotarget.ErrDataRaceDetected)
@@ -1769,10 +1794,10 @@ func reportTestSummary(outcomes []testOutcome) {
 }
 
 func buildGoBinary(inputPath string, outputPath string) (string, error) {
-	return buildGoBinaryWithOptions(inputPath, outputPath, checker.BuildOptions{}, false)
+	return buildGoBinaryWithOptions(inputPath, outputPath, checker.BuildOptions{}, false, false)
 }
 
-func buildGoBinaryWithOptions(inputPath string, outputPath string, buildOptions checker.BuildOptions, race bool) (string, error) {
+func buildGoBinaryWithOptions(inputPath string, outputPath string, buildOptions checker.BuildOptions, race bool, noSourceMap bool) (string, error) {
 	profile := newPipelineProfile("build go")
 	defer profile.Print()
 	var loaded *frontend.LoadResult
@@ -1812,7 +1837,7 @@ func buildGoBinaryWithOptions(inputPath string, outputPath string, buildOptions 
 	}
 	if err := profile.Time("go.build", func() error {
 		var buildErr error
-		builtPath, buildErr = gotarget.BuildProgramWithOptions(program, outputPath, gotarget.BuildOptions{Release: buildOptions.Release, Race: race}, stageObserver, loaded.ProjectInfo)
+		builtPath, buildErr = gotarget.BuildProgramWithOptions(program, outputPath, gotarget.BuildOptions{Release: buildOptions.Release, Race: race, NoSourceMap: noSourceMap}, stageObserver, loaded.ProjectInfo)
 		return buildErr
 	}); err != nil {
 		return "", err

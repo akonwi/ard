@@ -5,13 +5,42 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"strconv"
+	"strings"
 )
+
+type lineTarget struct {
+	file string
+	line int
+}
+
+type lineTable struct {
+	stmtLines map[ast.Stmt]lineTarget
+	declLines map[ast.Decl]lineTarget
+	goFile    string
+}
+
+func newLineTable(goFile string) *lineTable {
+	return &lineTable{
+		stmtLines: map[ast.Stmt]lineTarget{},
+		declLines: map[ast.Decl]lineTarget{},
+		goFile:    goFile,
+	}
+}
 
 // renderFile renders the positionless AST produced by the Go target. Unlike
 // go/printer, it does not need to preserve source positions, comments, or
 // arbitrary user-authored layout.
 func renderFile(file *ast.File) ([]byte, error) {
-	p := sourceRenderer{}
+	return renderFileWithLines(file, nil)
+}
+
+func renderFileWithLines(file *ast.File, lines *lineTable) ([]byte, error) {
+	p := sourceRenderer{
+		lines:    lines,
+		physLine: 1,
+		virtLine: 1,
+	}
 	p.writeFile(file)
 	if p.err != nil {
 		return nil, p.err
@@ -21,8 +50,12 @@ func renderFile(file *ast.File) ([]byte, error) {
 
 type sourceRenderer struct {
 	bytes.Buffer
-	indent int
-	err    error
+	indent   int
+	err      error
+	lines    *lineTable
+	physLine int
+	virtFile string
+	virtLine int
 }
 
 func (p *sourceRenderer) fail(node any) {
@@ -34,12 +67,75 @@ func (p *sourceRenderer) fail(node any) {
 func (p *sourceRenderer) writeByte(char byte) {
 	if p.err == nil {
 		_ = p.Buffer.WriteByte(char)
+		if char == '\n' {
+			p.physLine++
+			p.virtLine++
+		}
 	}
 }
 
 func (p *sourceRenderer) writeString(value string) {
 	if p.err == nil {
 		_, _ = p.Buffer.WriteString(value)
+		if n := strings.Count(value, "\n"); n > 0 {
+			p.physLine += n
+			p.virtLine += n
+		}
+	}
+}
+
+func (p *sourceRenderer) emitLineDirective(file string, line int) {
+	if file == "" || line <= 0 || strings.ContainsAny(file, "\r\n") {
+		return
+	}
+	if p.virtFile == file && p.virtLine == line {
+		return
+	}
+	// Go requires //line directives to begin at column 0. The directive takes
+	// effect on the following line, so virtLine is set after the trailing '\n'.
+	p.writeString("//line ")
+	p.writeString(file)
+	p.writeByte(':')
+	p.writeString(strconv.Itoa(line))
+	p.writeByte('\n')
+	p.virtFile = file
+	p.virtLine = line
+}
+
+func (p *sourceRenderer) resetLineToGoFile() {
+	if p.lines == nil || p.virtFile == "" || p.lines.goFile == "" {
+		return
+	}
+	if strings.ContainsAny(p.lines.goFile, "\r\n") {
+		return
+	}
+	nextPhys := p.physLine + 1
+	p.writeString("//line ")
+	p.writeString(p.lines.goFile)
+	p.writeByte(':')
+	p.writeString(strconv.Itoa(nextPhys))
+	p.writeByte('\n')
+	p.virtFile = ""
+	p.virtLine = p.physLine
+}
+
+func (p *sourceRenderer) emitDeclLine(decl ast.Decl) {
+	if p.lines == nil {
+		return
+	}
+	if target, ok := p.lines.declLines[decl]; ok {
+		p.emitLineDirective(target.file, target.line)
+		return
+	}
+	p.resetLineToGoFile()
+}
+
+func (p *sourceRenderer) emitStmtLine(stmt ast.Stmt) {
+	if p.lines == nil || stmt == nil {
+		return
+	}
+	if target, ok := p.lines.stmtLines[stmt]; ok {
+		p.emitLineDirective(target.file, target.line)
 	}
 }
 
@@ -58,6 +154,7 @@ func (p *sourceRenderer) writeFile(file *ast.File) {
 	p.writeString(file.Name.Name)
 	p.writeString("\n\n")
 	for i, decl := range file.Decls {
+		p.emitDeclLine(decl)
 		p.writeDecl(decl)
 		p.writeByte('\n')
 		if i+1 < len(file.Decls) {
@@ -296,6 +393,7 @@ func (p *sourceRenderer) writeStmt(stmt ast.Stmt) {
 	case *ast.LabeledStmt:
 		p.writeString(stmt.Label.Name)
 		p.writeString(":\n")
+		p.emitStmtLine(stmt.Stmt)
 		p.writeIndent()
 		p.writeStmt(stmt.Stmt)
 	case *ast.SwitchStmt:
@@ -356,6 +454,7 @@ func (p *sourceRenderer) writeBlock(block *ast.BlockStmt) {
 	p.writeString("{\n")
 	p.indent++
 	for _, stmt := range block.List {
+		p.emitStmtLine(stmt)
 		p.writeIndent()
 		p.writeStmt(stmt)
 		p.writeByte('\n')
@@ -376,6 +475,7 @@ func (p *sourceRenderer) writeCaseClause(clause *ast.CaseClause) {
 	p.indent++
 	for _, stmt := range clause.Body {
 		p.writeByte('\n')
+		p.emitStmtLine(stmt)
 		p.writeIndent()
 		p.writeStmt(stmt)
 	}
@@ -393,6 +493,7 @@ func (p *sourceRenderer) writeCommClause(clause *ast.CommClause) {
 	p.indent++
 	for _, stmt := range clause.Body {
 		p.writeByte('\n')
+		p.emitStmtLine(stmt)
 		p.writeIndent()
 		p.writeStmt(stmt)
 	}

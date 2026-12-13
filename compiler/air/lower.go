@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/parse"
 )
 
 type LowerOptions struct {
@@ -378,6 +379,9 @@ func (l *lowerer) lowerModule(module checker.Module) error {
 		l.loweredModules[path] = true
 		return nil
 	}
+	if prog.FilePath != "" && l.program.Modules[modID].SourceFile == "" {
+		l.program.Modules[modID].SourceFile = prog.FilePath
+	}
 
 	for _, imported := range l.sortedImports(prog) {
 		l.moduleByName[imported.Path()] = imported
@@ -426,8 +430,12 @@ func (l *lowerer) lowerModule(module checker.Module) error {
 
 		switch node := stmt.Stmt.(type) {
 		case *checker.VariableDef:
-			if _, err := l.declareGlobal(modID, node); err != nil {
+			globalID, err := l.declareGlobal(modID, node)
+			if err != nil {
 				return err
+			}
+			if pos := sourcePosFromLocation(stmt.Location); pos.Line > 0 && l.program.Globals[globalID].Pos.Line == 0 {
+				l.program.Globals[globalID].Pos = pos
 			}
 		}
 
@@ -524,15 +532,51 @@ func (l *lowerer) recordDeclaredTypesInModules() {
 
 func (l *lowerer) internModule(path string) ModuleID {
 	if id, ok := l.moduleByPath[path]; ok {
+		if l.program.Modules[id].SourceFile == "" {
+			if mod, ok := l.moduleByName[path]; ok && mod != nil && mod.Program() != nil {
+				l.program.Modules[id].SourceFile = mod.Program().FilePath
+			}
+		}
 		return id
 	}
 	id := ModuleID(len(l.program.Modules))
 	l.moduleByPath[path] = id
+	sourceFile := ""
+	if mod, ok := l.moduleByName[path]; ok && mod != nil && mod.Program() != nil {
+		sourceFile = mod.Program().FilePath
+	}
 	l.program.Modules = append(l.program.Modules, Module{
-		ID:   id,
-		Path: path,
+		ID:         id,
+		Path:       path,
+		SourceFile: sourceFile,
 	})
 	return id
+}
+
+func sourcePosFromLocation(loc parse.Location) SourcePos {
+	if loc.Start.Row <= 0 {
+		return SourcePos{}
+	}
+	return SourcePos{
+		Line: int32(loc.Start.Row),
+		Col:  int32(loc.Start.Col),
+	}
+}
+
+func stampStmtPos(stmt *Stmt, pos SourcePos) {
+	if stmt == nil || pos.Line <= 0 {
+		return
+	}
+	if stmt.Pos.Line == 0 {
+		stmt.Pos = pos
+	}
+	if stmt.Kind == StmtWhile || stmt.Kind == StmtForMap || stmt.Kind == StmtDefer {
+		for i := range stmt.Body.Stmts {
+			if stmt.Body.Stmts[i].Pos.Line == 0 {
+				stmt.Body.Stmts[i].Pos = pos
+			}
+		}
+	}
 }
 
 func (l *lowerer) declareGlobal(module ModuleID, def *checker.VariableDef) (GlobalID, error) {
@@ -844,6 +888,7 @@ func (l *lowerer) declareClosureFunction(module ModuleID, keyName string, def *c
 		Name:      def.Name,
 		Kind:      kind,
 		Signature: signature,
+		Pos:       sourcePosFromLocation(def.Location),
 		Private:   def.LocalNamed || def.Private,
 	})
 	l.program.Modules[module].Functions = appendUniqueFunction(l.program.Modules[module].Functions, id)
@@ -906,6 +951,9 @@ func (l *lowerer) lowerFunctionByID(id FunctionID, def *checker.FunctionDef) err
 	l.loweringFuncs[id] = true
 	defer delete(l.loweringFuncs, id)
 	fn := l.program.Functions[id]
+	if fn.Pos.Line == 0 {
+		fn.Pos = sourcePosFromLocation(def.Location)
+	}
 	fl := l.newFunctionLowerer(&fn, def, nil)
 	for _, param := range fn.Signature.Params {
 		fl.defineLocal(param.Name, param.Type, false)
@@ -1989,6 +2037,9 @@ func (l *lowerer) lowerMethodFunction(id FunctionID, def *checker.FunctionDef) e
 		return fmt.Errorf("method function has invalid id %d", id)
 	}
 	fn := l.program.Functions[id]
+	if fn.Pos.Line == 0 {
+		fn.Pos = sourcePosFromLocation(def.Location)
+	}
 	fl := l.newFunctionLowerer(&fn, def, nil)
 	for _, param := range fn.Signature.Params {
 		fl.defineLocal(param.Name, param.Type, false)
@@ -2959,6 +3010,7 @@ func (fl *functionLowerer) lowerBlockWithDefault(stmts []checker.Statement, defa
 		if stmt.Expr == nil && stmt.Stmt == nil && !stmt.Break {
 			continue
 		}
+		stmtPos := sourcePosFromLocation(stmt.Location)
 		if i == last && stmt.Expr != nil {
 			expected := defaultType
 			if fl.isVoidType(defaultType) && !checker.IsNever(stmt.Expr.Type()) {
@@ -2975,12 +3027,14 @@ func (fl *functionLowerer) lowerBlockWithDefault(stmts []checker.Statement, defa
 				if err != nil {
 					return block, err
 				}
+				stampStmtPos(binding, stmtPos)
 				block.Stmts = append(block.Stmts, *binding)
 				expr, _, err := fl.lowerContextualExpr(stmt.Expr, expected)
 				if err != nil {
 					return block, err
 				}
 				block.Result = expr
+				block.ResultPos = stmtPos
 				continue
 			}
 			expr, _, err := fl.lowerContextualExpr(stmt.Expr, expected)
@@ -2988,11 +3042,15 @@ func (fl *functionLowerer) lowerBlockWithDefault(stmts []checker.Statement, defa
 				return block, err
 			}
 			block.Result = expr
+			block.ResultPos = stmtPos
 			continue
 		}
 		lowered, err := fl.lowerStmts(stmt)
 		if err != nil {
 			return block, err
+		}
+		for j := range lowered {
+			stampStmtPos(&lowered[j], stmtPos)
 		}
 		block.Stmts = append(block.Stmts, lowered...)
 	}
@@ -6226,8 +6284,12 @@ func (l *lowerer) ensureModuleGlobalsDeclared(modulePath string) error {
 		if !ok {
 			continue
 		}
-		if _, err := l.declareGlobal(modID, def); err != nil {
+		globalID, err := l.declareGlobal(modID, def)
+		if err != nil {
 			return err
+		}
+		if pos := sourcePosFromLocation(stmt.Location); pos.Line > 0 && l.program.Globals[globalID].Pos.Line == 0 {
+			l.program.Globals[globalID].Pos = pos
 		}
 	}
 	return nil

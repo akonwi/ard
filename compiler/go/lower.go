@@ -72,6 +72,8 @@ type lowerer struct {
 	emitTypeHasOwner        []bool
 	suppressMain            bool
 	includeTests            bool
+	emitLines               bool
+	currentLines            *lineTable
 	useModulePackages       bool
 	forceValueResultReturns bool
 	namePlan                *namePlan
@@ -97,14 +99,70 @@ func (l *lowerer) ident(name string) *ast.Ident {
 	return ident
 }
 
+type loweredFile struct {
+	file  *ast.File
+	lines *lineTable
+}
+
+func (l *lowerer) moduleSourceFile(moduleID air.ModuleID) string {
+	if int(moduleID) < 0 || int(moduleID) >= len(l.program.Modules) {
+		return ""
+	}
+	sourceFile := l.program.Modules[moduleID].SourceFile
+	if sourceFile == "" {
+		return ""
+	}
+	if filepath.IsAbs(sourceFile) {
+		return filepath.Clean(sourceFile)
+	}
+	if l.projectInfo != nil && l.projectInfo.RootPath != "" && !strings.HasPrefix(sourceFile, "ard/") {
+		return filepath.Clean(filepath.Join(l.projectInfo.RootPath, sourceFile))
+	}
+	return sourceFile
+}
+
+func (l *lowerer) recordStmtLines(stmts []ast.Stmt, file string, pos air.SourcePos) {
+	if l.currentLines == nil || file == "" || pos.Line <= 0 {
+		return
+	}
+	target := lineTarget{file: file, line: int(pos.Line)}
+	for _, stmt := range stmts {
+		if stmt == nil {
+			continue
+		}
+		if _, exists := l.currentLines.stmtLines[stmt]; !exists {
+			l.currentLines.stmtLines[stmt] = target
+		}
+	}
+}
+
+func (l *lowerer) recordDeclLine(decl ast.Decl, file string, pos air.SourcePos) {
+	if l.currentLines == nil || decl == nil || file == "" || pos.Line <= 0 {
+		return
+	}
+	l.currentLines.declLines[decl] = lineTarget{file: file, line: int(pos.Line)}
+}
+
 func lowerProgram(program *air.Program, options Options) (map[string]*ast.File, error) {
+	units, err := lowerProgramWithLines(program, options)
+	if err != nil {
+		return nil, err
+	}
+	files := make(map[string]*ast.File, len(units))
+	for name, unit := range units {
+		files[name] = unit.file
+	}
+	return files, nil
+}
+
+func lowerProgramWithLines(program *air.Program, options Options) (map[string]loweredFile, error) {
 	if program == nil {
 		return nil, fmt.Errorf("AIR program is nil")
 	}
 	if err := air.Validate(program); err != nil {
 		return nil, err
 	}
-	l := &lowerer{program: program, packageName: defaultPackageName(options.PackageName), runtimeHelpers: map[string]bool{}, projectInfo: options.ProjectInfo, generatedModulePath: generatedModulePath(options.ProjectInfo), suppressMain: options.SuppressMain, includeTests: options.IncludeTests, useModulePackages: true, currentGlobalInitializer: air.NoGlobal}
+	l := &lowerer{program: program, packageName: defaultPackageName(options.PackageName), runtimeHelpers: map[string]bool{}, projectInfo: options.ProjectInfo, generatedModulePath: generatedModulePath(options.ProjectInfo), suppressMain: options.SuppressMain, includeTests: options.IncludeTests, emitLines: !options.NoSourceMap, useModulePackages: true, currentGlobalInitializer: air.NoGlobal}
 	l.indexModuleOwnership()
 	l.inlineClosures = l.collectInlineClosureFunctions()
 	l.functionComparable = l.collectFunctionComparableTypeParams()
@@ -114,7 +172,7 @@ func lowerProgram(program *air.Program, options Options) (map[string]*ast.File, 
 	l.namePlan = newNamePlan(l)
 	l.topLevelReserved = l.namePlan.localReserved
 	l.reservedGoIdentifiers = l.buildReservedGoIdentifiers()
-	files := map[string]*ast.File{}
+	files := map[string]loweredFile{}
 	rootID, hasRoot := findRootFunction(program)
 	mainModuleID := l.mainModuleID(rootID, hasRoot)
 	// A `main.ard` entry that nothing imports becomes the root `package main`
@@ -148,11 +206,12 @@ func lowerProgram(program *air.Program, options Options) (map[string]*ast.File, 
 		modules = append(modules, program.Modules...)
 	}
 	for _, module := range modules {
-		file, err := l.lowerModule(module)
+		outName := l.moduleOutputFileName(module, mainModuleID)
+		unit, err := l.lowerModule(module, filepath.Base(outName))
 		if err != nil {
 			return nil, err
 		}
-		files[l.moduleOutputFileName(module, mainModuleID)] = file
+		files[outName] = unit
 	}
 	if !l.suppressMain && !l.entryAsMainPackage {
 		if hasRoot {
@@ -160,13 +219,13 @@ func lowerProgram(program *air.Program, options Options) (map[string]*ast.File, 
 			if err != nil {
 				return nil, err
 			}
-			files["main.go"] = mainFile
+			files["main.go"] = loweredFile{file: mainFile}
 		} else {
 			// A program with no entry root still emits an empty main so the
 			// workspace builds.
-			files["main.go"] = &ast.File{Name: ast.NewIdent("main"), Decls: []ast.Decl{
+			files["main.go"] = loweredFile{file: &ast.File{Name: ast.NewIdent("main"), Decls: []ast.Decl{
 				&ast.FuncDecl{Name: ast.NewIdent("main"), Type: &ast.FuncType{Params: &ast.FieldList{}}, Body: &ast.BlockStmt{}},
-			}}
+			}}}
 		}
 	}
 	return files, nil
@@ -197,10 +256,19 @@ func (l *lowerer) synthesizeEntryMain(rootID air.FunctionID, entryModuleID air.M
 	return &ast.File{Name: l.ident("main"), Decls: []ast.Decl{importDecl, mainDecl}}, nil
 }
 
-func (l *lowerer) lowerModule(module air.Module) (*ast.File, error) {
+func (l *lowerer) lowerModule(module air.Module, goFile string) (loweredFile, error) {
 	previousModule := l.currentModule
+	previousLines := l.currentLines
 	l.currentModule = module.ID
-	defer func() { l.currentModule = previousModule }()
+	if l.emitLines {
+		l.currentLines = newLineTable(goFile)
+	} else {
+		l.currentLines = nil
+	}
+	defer func() {
+		l.currentModule = previousModule
+		l.currentLines = previousLines
+	}()
 	l.currentImports = map[string]string{}
 	l.resolvedImportAliases = map[importAliasKey]string{}
 	// Import aliases are scoped to one generated Go package. Do not let aliases
@@ -215,7 +283,7 @@ func (l *lowerer) lowerModule(module air.Module) (*ast.File, error) {
 	for _, typ := range l.typesForModule(module.ID, mainModuleID) {
 		typeDecls, err := l.lowerTypeDecls(*typ)
 		if err != nil {
-			return nil, fmt.Errorf("module %s type %s: %w", module.Path, typ.Name, err)
+			return loweredFile{}, fmt.Errorf("module %s type %s: %w", module.Path, typ.Name, err)
 		}
 		decls = append(decls, typeDecls...)
 	}
@@ -225,7 +293,7 @@ func (l *lowerer) lowerModule(module air.Module) (*ast.File, error) {
 		global := l.program.Globals[globalID]
 		decl, err := l.lowerGlobal(global)
 		if err != nil {
-			return nil, fmt.Errorf("module %s global %s: %w", module.Path, global.Name, err)
+			return loweredFile{}, fmt.Errorf("module %s global %s: %w", module.Path, global.Name, err)
 		}
 		decls = append(decls, decl)
 	}
@@ -241,18 +309,18 @@ func (l *lowerer) lowerModule(module air.Module) (*ast.File, error) {
 		}
 		decl, err := l.lowerFunction(fn)
 		if err != nil {
-			return nil, fmt.Errorf("module %s function %s: %w", module.Path, fn.Name, err)
+			return loweredFile{}, fmt.Errorf("module %s function %s: %w", module.Path, fn.Name, err)
 		}
 		decls = append(decls, decl)
 	}
 	mutableDecls, err := l.markedMutableTraitRefDecls()
 	if err != nil {
-		return nil, err
+		return loweredFile{}, err
 	}
 	decls = append(mutableDecls, decls...)
 	decls = append(l.runtimePreludeDecls(), decls...)
 	if l.importErr != nil {
-		return nil, l.importErr
+		return loweredFile{}, l.importErr
 	}
 	if len(l.currentImports) > 0 {
 		usedImports := l.usedImports(decls)
@@ -272,7 +340,10 @@ func (l *lowerer) lowerModule(module air.Module) (*ast.File, error) {
 			decls = append([]ast.Decl{importDecl}, decls...)
 		}
 	}
-	return &ast.File{Name: l.ident(l.modulePackageName(module.ID, mainModuleID)), Decls: decls}, nil
+	return loweredFile{
+		file:  &ast.File{Name: l.ident(l.modulePackageName(module.ID, mainModuleID)), Decls: decls},
+		lines: l.currentLines,
+	}, nil
 }
 
 func (l *lowerer) collectFunctionEmitModules() map[air.FunctionID]air.ModuleID {
@@ -1256,11 +1327,13 @@ func (l *lowerer) lowerGlobal(global air.Global) (ast.Decl, error) {
 		return nil, err
 	}
 	valueExpr := value.expr
+	sourceFile := l.moduleSourceFile(global.Module)
 	if l.isVoidType(global.Type) || isVoidExpr(valueExpr) {
 		if len(value.stmts) != 0 || !isVoidExpr(valueExpr) {
 			body := append([]ast.Stmt{}, value.stmts...)
 			body = l.appendVoidValueEval(body, valueExpr)
 			body = append(body, &ast.ReturnStmt{Results: []ast.Expr{l.voidValueExpr()}})
+			l.recordStmtLines(body, sourceFile, global.Pos)
 			valueExpr = &ast.CallExpr{Fun: &ast.FuncLit{
 				Type: &ast.FuncType{Results: &ast.FieldList{List: []*ast.Field{{Type: globalType}}}},
 				Body: &ast.BlockStmt{List: body},
@@ -1274,16 +1347,19 @@ func (l *lowerer) lowerGlobal(global air.Global) (ast.Decl, error) {
 		// variable initializers.
 		body := append([]ast.Stmt{}, value.stmts...)
 		body = append(body, &ast.ReturnStmt{Results: []ast.Expr{valueExpr}})
+		l.recordStmtLines(body, sourceFile, global.Pos)
 		valueExpr = &ast.CallExpr{Fun: &ast.FuncLit{
 			Type: &ast.FuncType{Results: &ast.FieldList{List: []*ast.Field{{Type: globalType}}}},
 			Body: &ast.BlockStmt{List: body},
 		}}
 	}
-	return &ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{&ast.ValueSpec{
+	decl := &ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{&ast.ValueSpec{
 		Names:  []*ast.Ident{l.ident(l.globalName(global))},
 		Type:   globalType,
 		Values: []ast.Expr{valueExpr},
-	}}}, nil
+	}}}
+	l.recordDeclLine(decl, sourceFile, global.Pos)
+	return decl, nil
 }
 
 func (l *lowerer) lowerFunction(fn air.Function) (ast.Decl, error) {
@@ -1362,12 +1438,14 @@ func (l *lowerer) lowerFunction(fn air.Function) (ast.Decl, error) {
 	if directMethod {
 		name = methodName
 	}
-	return &ast.FuncDecl{
+	decl := &ast.FuncDecl{
 		Recv: receiver,
 		Name: l.ident(name),
 		Type: funcType,
 		Body: body,
-	}, nil
+	}
+	l.recordDeclLine(decl, l.moduleSourceFile(fn.Module), fn.Pos)
+	return decl, nil
 }
 
 // goFuncTypeParamList renders `[T any, ...]` for a generic function definition,
@@ -1865,15 +1943,18 @@ func goMethodName(raw string) (string, bool) {
 }
 
 func (l *lowerer) lowerBlock(fn air.Function, block air.Block, returnType air.TypeID) (*ast.BlockStmt, error) {
+	sourceFile := l.moduleSourceFile(fn.Module)
 	stmts := []ast.Stmt{}
 	for _, stmt := range block.Stmts {
 		lowered, err := l.lowerStmt(fn, stmt)
 		if err != nil {
 			return nil, err
 		}
+		l.recordStmtLines(lowered, sourceFile, stmt.Pos)
 		stmts = append(stmts, lowered...)
 	}
 	if block.Result != nil {
+		resultStart := len(stmts)
 		if l.usesABIResultReturn(returnType) {
 			returnStmts, err := l.lowerABIReturn(fn, *block.Result, returnType)
 			if err != nil {
@@ -1896,6 +1977,7 @@ func (l *lowerer) lowerBlock(fn air.Function, block air.Block, returnType air.Ty
 				stmts = append(stmts, &ast.ReturnStmt{Results: []ast.Expr{result.expr}})
 			}
 		}
+		l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
 	}
 	return &ast.BlockStmt{List: stmts}, nil
 }
@@ -2300,15 +2382,18 @@ func (l *lowerer) lowerRawCall(fn air.Function, expr air.Expr) (loweredExpr, err
 }
 
 func (l *lowerer) lowerBlockValueReturn(fn air.Function, block air.Block, returnType air.TypeID) (*ast.BlockStmt, error) {
+	sourceFile := l.moduleSourceFile(fn.Module)
 	stmts := []ast.Stmt{}
 	for _, stmt := range block.Stmts {
 		lowered, err := l.lowerStmt(fn, stmt)
 		if err != nil {
 			return nil, err
 		}
+		l.recordStmtLines(lowered, sourceFile, stmt.Pos)
 		stmts = append(stmts, lowered...)
 	}
 	if block.Result != nil {
+		resultStart := len(stmts)
 		result, err := l.lowerExprWithExpectedType(fn, *block.Result, returnType)
 		if err != nil {
 			return nil, err
@@ -2323,6 +2408,7 @@ func (l *lowerer) lowerBlockValueReturn(fn air.Function, block air.Block, return
 		} else {
 			stmts = append(stmts, &ast.ReturnStmt{Results: []ast.Expr{result.expr}})
 		}
+		l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
 	}
 	return &ast.BlockStmt{List: stmts}, nil
 }
@@ -3779,15 +3865,18 @@ func (l *lowerer) lowerIfExpr(fn air.Function, expr air.Expr) (loweredExpr, erro
 }
 
 func (l *lowerer) lowerValueBlock(fn air.Function, block air.Block, resultType air.TypeID, target ast.Expr) ([]ast.Stmt, error) {
+	sourceFile := l.moduleSourceFile(fn.Module)
 	stmts := []ast.Stmt{}
 	for _, stmt := range block.Stmts {
 		lowered, err := l.lowerStmt(fn, stmt)
 		if err != nil {
 			return nil, err
 		}
+		l.recordStmtLines(lowered, sourceFile, stmt.Pos)
 		stmts = append(stmts, lowered...)
 	}
 	if block.Result != nil {
+		resultStart := len(stmts)
 		result, err := l.lowerExprWithExpectedType(fn, *block.Result, resultType)
 		if err != nil {
 			return nil, err
@@ -3801,13 +3890,16 @@ func (l *lowerer) lowerValueBlock(fn air.Function, block air.Block, resultType a
 			}
 		} else {
 			if l.isVoidType(block.Result.Type) || isVoidExpr(result.expr) {
-				return l.appendVoidValueEval(stmts, result.expr), nil
+				stmts = l.appendVoidValueEval(stmts, result.expr)
+				l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
+				return stmts, nil
 			}
 			if target == nil {
 				return nil, fmt.Errorf("non-void block result missing target")
 			}
 			stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{target}, Tok: token.ASSIGN, Rhs: []ast.Expr{result.expr}})
 		}
+		l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
 	}
 	return stmts, nil
 }
