@@ -1,6 +1,10 @@
 package parse
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+)
 
 // this needs to be done better
 func testLexAngleBrackets(t *testing.T) {
@@ -289,6 +293,61 @@ func TestTryMatchSubjectSyntax(t *testing.T) {
 	}
 }
 
+func TestTryForInSyntax(t *testing.T) {
+	// Issue #642 reproduction: `for name in try names() {` must parse identically
+	// to `for name in (try names()) {`.
+	plain := parseOK(t, `fn names() [Str]!Str {
+  Result::ok(["a", "b"])
+}
+
+fn count() Int!Str {
+  mut n = 0
+  for name in try names() {
+    n = n + 1
+  }
+  Result::ok(n)
+}`)
+	parenthesized := parseOK(t, `fn names() [Str]!Str {
+  Result::ok(["a", "b"])
+}
+
+fn count() Int!Str {
+  mut n = 0
+  for name in (try names()) {
+    n = n + 1
+  }
+  Result::ok(n)
+}`)
+	if diff := cmp.Diff(parenthesized, plain, compareOptions...); diff != "" {
+		t.Fatalf("AST mismatch between `for name in try names()` and `for name in (try names())`:\n%s", diff)
+	}
+
+	// Other prefix and block-containing expressions in `for ... in` position.
+	for _, input := range []string{
+		"for i, name in try names() {\n  n = n + 1\n}",
+		"for i in 0..try count() {\n  n = n + 1\n}",
+		"for i in try start()..try end() {\n  n = n + 1\n}",
+		"for name in try get_names(fn() {\n  1\n}) {\n  n = n + 1\n}",
+		"for name in try unsafe {\n  names()\n} {\n  n = n + 1\n}",
+		"for x in not flag {\n  n = n + 1\n}",
+		"for x in &xs {\n  n = n + 1\n}",
+	} {
+		parseOK(t, input)
+	}
+
+	const want = "Try catch handlers are not allowed in for-in iterables; handle the error before the loop"
+	for _, input := range []string{
+		"for name in try names() -> fallback {\n  n = n + 1\n}",
+		"for name in try names() -> pkg::fallback {\n  n = n + 1\n}",
+		"for name in try names() -> err {\n  []\n} {\n  n = n + 1\n}",
+	} {
+		result := Parse([]byte(input), "test.ard")
+		if len(result.Errors) == 0 || result.Errors[0].Message != want {
+			t.Fatalf("input %q: errors = %v, want first error %q", input, result.Errors, want)
+		}
+	}
+}
+
 func TestTryKeyword(t *testing.T) {
 	runTests(t, []test{
 		{
@@ -302,6 +361,77 @@ func TestTryKeyword(t *testing.T) {
 							Name:     "get_result",
 							Args:     []Argument{},
 							Comments: []Comment{},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "try as for-in iterable",
+			input: `for name in try names() {
+  n = n + 1
+}`,
+			output: Program{
+				Imports: []Import{},
+				Statements: []Statement{
+					&ForInLoop{
+						Cursor: Identifier{Name: "name"},
+						Iterable: &Try{
+							Expression: &FunctionCall{
+								Name:     "names",
+								Args:     []Argument{},
+								Comments: []Comment{},
+							},
+						},
+						Body: []Statement{
+							&VariableAssignment{
+								Target:   &Identifier{Name: "n"},
+								Operator: Assign,
+								Value: &BinaryExpression{
+									Left:     &Identifier{Name: "n"},
+									Operator: Plus,
+									Right:    &NumLiteral{Value: "1"},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "try in for-in range bounds",
+			input: `for i in try start()..try end() {
+  n = n + 1
+}`,
+			output: Program{
+				Imports: []Import{},
+				Statements: []Statement{
+					&RangeLoop{
+						Cursor: Identifier{Name: "i"},
+						Start: &Try{
+							Expression: &FunctionCall{
+								Name:     "start",
+								Args:     []Argument{},
+								Comments: []Comment{},
+							},
+						},
+						End: &Try{
+							Expression: &FunctionCall{
+								Name:     "end",
+								Args:     []Argument{},
+								Comments: []Comment{},
+							},
+						},
+						Body: []Statement{
+							&VariableAssignment{
+								Target:   &Identifier{Name: "n"},
+								Operator: Assign,
+								Value: &BinaryExpression{
+									Left:     &Identifier{Name: "n"},
+									Operator: Plus,
+									Right:    &NumLiteral{Value: "1"},
+								},
+							},
 						},
 					},
 				},

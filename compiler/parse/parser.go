@@ -951,7 +951,7 @@ func (p *parser) forLoop() (Statement, error) {
 				return nil, nil
 			}
 			p.advance() // consume 'in'
-			seq, err := p.iterRange()
+			seq, err := p.forInIterable()
 			if err != nil {
 				return nil, err
 			}
@@ -2849,7 +2849,7 @@ func (p *parser) matchExpr() (Expression, error) {
 		// the match itself is a value expression. (#285)
 		prevAllowed := p.structOperandAllowed
 		p.structOperandAllowed = false
-		expr, err := p.try(false)
+		expr, err := p.try(false, "Try catch handlers are not allowed in match subjects; handle the error before matching")
 		p.structOperandAllowed = prevAllowed
 		if err != nil {
 			return nil, err
@@ -2932,7 +2932,7 @@ func (p *parser) matchExpr() (Expression, error) {
 		return matchExpr, nil
 	}
 
-	return p.try(true)
+	return p.try(true, "")
 }
 
 func (p *parser) parseConditionalMatch(keyword token) (Expression, error) {
@@ -3026,7 +3026,7 @@ func (p *parser) parseConditionalMatch(keyword token) (Expression, error) {
 	return conditionalMatch, nil
 }
 
-func (p *parser) try(allowCatch bool) (Expression, error) {
+func (p *parser) try(allowCatch bool, noCatchError string) (Expression, error) {
 	// Handle the explicit `try` keyword first
 	if p.check(identifier) && p.peek().text == "try" {
 		idToken := p.advance()
@@ -3046,7 +3046,7 @@ func (p *parser) try(allowCatch bool) (Expression, error) {
 		}
 
 		if !allowCatch && p.check(thin_arrow) {
-			p.addError(p.peek(), "Try catch handlers are not allowed in match subjects; handle the error before matching")
+			p.addError(p.peek(), noCatchError)
 			p.advance()
 			if p.check(identifier) {
 				p.advance()
@@ -3664,6 +3664,32 @@ func (p *parser) parseStructFields(name *Identifier) (*StructInstance, error) {
 	instance.Location.End = Point{Row: p.previous().line, Col: p.previous().column}
 
 	return instance, nil
+}
+
+func (p *parser) forInIterable() (Expression, error) {
+	const noCatchError = "Try catch handlers are not allowed in for-in iterables; handle the error before the loop"
+	start, err := p.try(false, noCatchError)
+	if err != nil {
+		return nil, err
+	}
+
+	if p.match(dot_dot) {
+		end, err := p.try(false, noCatchError)
+		if err != nil {
+			return nil, err
+		}
+
+		return &RangeExpression{
+			Location: Location{
+				Start: start.GetLocation().Start,
+				End:   end.GetLocation().End,
+			},
+			Start: start,
+			End:   end,
+		}, nil
+	}
+
+	return start, nil
 }
 
 func (p *parser) iterRange() (Expression, error) {
