@@ -47,6 +47,7 @@ type lowerer struct {
 	readScope           operandReadScope
 	runtimeImport       string
 	runtimeHelpers      map[string]bool
+	literalHelpers      inferredLiteralHelpers
 	projectInfo         *checker.ProjectInfo
 	generatedModulePath string
 	inlineClosures      map[air.FunctionID]bool
@@ -228,6 +229,9 @@ func lowerProgramWithLines(program *air.Program, options Options) (map[string]lo
 				&ast.FuncDecl{Name: ast.NewIdent("main"), Type: &ast.FuncType{Params: &ast.FieldList{}}, Body: &ast.BlockStmt{}},
 			}}}
 		}
+	}
+	if file := l.literalHelpers.file(); file != nil {
+		files["internal/ard/inferred_literals.go"] = loweredFile{file: file}
 	}
 	return files, nil
 }
@@ -7248,9 +7252,14 @@ func (l *lowerer) lowerMakeListSized(fn air.Function, expr air.Expr) (loweredExp
 }
 
 func (l *lowerer) lowerMakeList(fn air.Function, expr air.Expr) (loweredExpr, error) {
-	typ, err := l.goType(expr.Type)
-	if err != nil {
-		return loweredExpr{}, err
+	infer := l.typeUsesUnexportedGoName(expr.Type)
+	var typ ast.Expr
+	var err error
+	if !infer {
+		typ, err = l.goType(expr.Type)
+		if err != nil {
+			return loweredExpr{}, err
+		}
 	}
 	var buf operandBuffer
 	ops := buf.operands(len(expr.Args))
@@ -7260,7 +7269,13 @@ func (l *lowerer) lowerMakeList(fn air.Function, expr air.Expr) (loweredExpr, er
 			elemType = info.Elem
 		}
 	}
+	if infer && (expr.Kind != air.ExprMakeList || l.program.Types[expr.Type-1].Kind != air.TypeList || len(expr.Args) == 0) {
+		return loweredExpr{}, fmt.Errorf("cannot infer a Go type for this list or array literal")
+	}
 	for i, arg := range expr.Args {
+		if infer && arg.Type != elemType {
+			return loweredExpr{}, fmt.Errorf("cannot infer the exact Go element type of this list literal")
+		}
 		var loweredArg loweredExpr
 		argType := arg.Type
 		if elemType != air.NoType {
@@ -7280,6 +7295,10 @@ func (l *lowerer) lowerMakeList(fn air.Function, expr air.Expr) (loweredExpr, er
 	stmts, err := l.sequenceOperands(ops)
 	if err != nil {
 		return loweredExpr{}, err
+	}
+	if infer {
+		l.literalHelpers.list = true
+		return loweredExpr{stmts: stmts, expr: &ast.CallExpr{Fun: l.runtimeQualified("ListLiteral"), Args: operandExprs(ops)}}, nil
 	}
 	return loweredExpr{stmts: stmts, expr: &ast.CompositeLit{Type: typ, Elts: operandExprs(ops)}}, nil
 }
@@ -7336,6 +7355,27 @@ func (l *lowerer) lowerMakeTuple(fn air.Function, expr air.Expr) (loweredExpr, e
 	stmts, values, err := l.lowerTupleElements(fn, expr)
 	if err != nil {
 		return loweredExpr{}, err
+	}
+	if l.typeUsesUnexportedGoName(expr.Type) {
+		elems, _ := l.tupleElems(expr.Type) // lowerTupleElements checked the shape.
+		for i, elem := range elems {
+			if l.typeUsesUnexportedGoName(elem) {
+				if expr.Args[i].Type != elem {
+					return loweredExpr{}, fmt.Errorf("cannot infer the exact Go type of tuple element %d", i+1)
+				}
+				continue
+			}
+			// A typed identity call gives the argument the same assignment
+			// context as a field in the original literal (e.g. interfaces and
+			// untyped constants), without spelling any of the opaque fields.
+			typ, err := l.goType(elem)
+			if err != nil {
+				return loweredExpr{}, err
+			}
+			values[i] = &ast.CallExpr{Fun: &ast.IndexExpr{X: l.runtimeQualified("Read"), Index: typ}, Args: []ast.Expr{values[i]}}
+		}
+		name := l.literalHelpers.useTuple(len(elems))
+		return loweredExpr{stmts: stmts, expr: &ast.CallExpr{Fun: l.runtimeQualified(name), Args: values}}, nil
 	}
 	value, err := l.tupleValueExpr(expr.Type, values)
 	if err != nil {

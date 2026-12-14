@@ -5104,6 +5104,10 @@ func (c *Checker) checkTuple(expected *Tuple, expr *parse.TupleLiteral) *TupleLi
 			// A resolved expectation is the element's representation: the
 			// value converts to it (for example a struct to a trait object).
 			elementType = derefType(expected.elements[i])
+			if !strictEqualTypes(elementType, element.Type()) &&
+				!c.requireNameableGoType(elementType, "in this tuple literal", item.GetLocation()) {
+				hasError = true
+			}
 		}
 		if IsNever(elementType) {
 			// A non-returning element never produces a value; give its
@@ -5264,6 +5268,10 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 			return nil
 		}
 
+		if !c.checkGoListLiteralInference(literalType, expectedElementType, elements, expr.GetLocation()) {
+			return nil
+		}
+
 		return &ListLiteral{
 			Elements: elements,
 			_type:    literalType,
@@ -5324,11 +5332,32 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 	}
 
 	listType := MakeList(elementType)
+	if !c.checkGoListLiteralInference(listType, elementType, elements, expr.GetLocation()) {
+		return nil
+	}
 	return &ListLiteral{
 		Elements: elements,
 		_type:    listType,
 		ListType: listType,
 	}
+}
+
+// An unnamed, nonempty slice can be built with Go type inference when each
+// element already has the destination type. If not, the composite literal
+// needs a type expression; mere assignability does not fix inference to T.
+func (c *Checker) checkGoListLiteralInference(literalType, elemType Type, elems []Expression, location parse.Location) bool {
+	if _, list := literalType.(*List); list && len(elems) > 0 {
+		if unexportedGoTypeName(elemType) == nil {
+			return true
+		}
+		for _, elem := range elems {
+			if !strictEqualTypes(elemType, elem.Type()) {
+				return c.requireNameableGoType(elemType, "in this list literal", location)
+			}
+		}
+		return true
+	}
+	return c.requireNameableGoType(literalType, "in this list literal", location)
 }
 
 func (c *Checker) checkBlock(stmts []parse.Statement, setup func()) *Block {

@@ -20,6 +20,8 @@ import "errors"
 type hidden struct{ N int }
 var Value = hidden{3}
 func ResultMake() (hidden, error) { return Value, nil }
+func Advance() (hidden, error) { Value.N++; return Value, nil }
+func Count(values []hidden) int { return len(values) }
 func MaybeMake() (hidden, bool) { return Value, true }
 func ResultFail() (hidden, error) { return Value, errors.New("failure") }
 func MaybeFail() (hidden, bool) { return Value, false }
