@@ -99,6 +99,14 @@ func newCheckerGoPkg(path, name string) *checker.GoPackage {
 
 func (r *HostPackageResolver) buildFmtPackage() *HostPackage {
 	pkg := newCheckerGoPkg("fmt", "fmt")
+	// Recognize the standard interface for diagnostics without exposing a Go
+	// method-set bridge to interpreted structs.
+	pkg.Types["Stringer"] = &checker.ForeignType{
+		Target: "go", Namespace: "fmt", Qualifier: "fmt", Name: "Stringer", Interface: true,
+		MethodsLoaded: true, UnsupportedMethods: map[string]string{
+			"String": "Ard structs implementing compiled Go interfaces are not supported in interpreted mode",
+		},
+	}
 	intErr := checker.MakeResult(checker.Int, checker.BuiltinError)
 
 	pkg.Functions["Sprintf"] = &checker.FunctionDef{

@@ -50,3 +50,21 @@ call cancels and joins outstanding tasks; scripts should synchronize work that
 must finish. A host callback must return before its task can stop. Cancellation
 or a depleted instruction budget stops script cleanup too. This differs from
 ordinary Go-style panic unwinding, where `defer` runs in LIFO order.
+
+## Validation and remaining limits
+
+The Go target's differential test runs eight existing samples with both
+backends and compares stdout. Separate interpreter tests cover named generic
+function references, generic zeros, defers on failure, channel selection and
+cancellation, aggregate evaluation order, and mutations through field aliases.
+This is a tested subset, not a claim of full AIR parity. Named Go types,
+variadic spread across host calls, and other unsupported AIR operations still
+need either implementation or explicit rejection before a stable release.
+
+Final verification (same host, single Go scheduler thread, three samples per
+batch): the mixed script compiled and ran in **2.60–3.41 ms** across batch
+medians. In the full benchmark batch it ran in **0.071 ms** after compilation.
+The final VM sum loop was **3.74 ms** vs **0.093 ms** Go (about **40×**), and
+`fib(25)` was **15.72 ms** vs **0.390 ms** Go (about **40×**); all four loop
+benchmarks remained allocation-free. Loop benchmarks time the low-level VM,
+not an embedding call with an active execution limit.

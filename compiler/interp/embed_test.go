@@ -104,3 +104,23 @@ fn spin() {
 		t.Fatalf("cancel: %v", err)
 	}
 }
+
+func TestUnsupportedEmbeddingFeatures(t *testing.T) {
+	for _, tc := range []struct{ name, source, want string }{
+		{"unregistered", "use go:github.com/example/ext\nfn main() {}", "not registered"},
+		{"unsafe", "fn main() { unsafe { () } }", "unsafe is not supported"},
+		{"Go interface implementation", `use go:fmt
+struct Label { name: Str }
+impl fmt::Stringer for Label {
+  fn string() Str { self.name }
+}
+fn main() {}`, "Ard structs implementing compiled Go interfaces are not supported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := interp.NewEngine(interp.WithStdlib("fmt")).Compile("limits.ard", tc.source)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v; want %q", err, tc.want)
+			}
+		})
+	}
+}
