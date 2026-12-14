@@ -6381,6 +6381,272 @@ fn main() {
 	}
 }
 
+func TestRunProgramWrapsNamedGoFuncInMaybeAndResult(t *testing.T) {
+	cases := []struct {
+		name string
+		code string
+	}{
+		{
+			name: "maybe_binding_from_context_cancel_func",
+			code: `use go:context
+
+fn main() {
+  let ctx, cancel = context::WithCancel(context::Background())
+  let callback: fn()? = Maybe::new(cancel)
+  match callback {
+    f => f(),
+    _ => panic("expected some"),
+  }
+  match ctx.Err() {
+    ok(_) => panic("expected context to be canceled"),
+    err(_) => {},
+  }
+}
+`,
+		},
+		{
+			name: "maybe_struct_field_and_reassignment_from_context_cancel_func",
+			code: `use go:context
+
+struct Holder {
+  callback: fn()?
+}
+
+fn main() {
+  let ctx1, cancel1 = context::WithCancel(context::Background())
+  mut h = Holder{callback: Maybe::new(cancel1)}
+  match h.callback {
+    f => f(),
+    _ => panic("expected some"),
+  }
+  match ctx1.Err() {
+    ok(_) => panic("expected ctx1 to be canceled"),
+    err(_) => {},
+  }
+  let ctx2, cancel2 = context::WithCancel(context::Background())
+  h.callback = Maybe::new(cancel2)
+  match h.callback {
+    f => f(),
+    _ => panic("expected reassigned some"),
+  }
+  match ctx2.Err() {
+    ok(_) => panic("expected ctx2 to be canceled"),
+    err(_) => {},
+  }
+}
+`,
+		},
+		{
+			name: "plain_struct_field_and_param_from_context_cancel_func",
+			code: `use go:context
+
+struct Holder {
+  callback: fn()
+}
+
+fn run_fn(cb: fn()) {
+  cb()
+}
+
+fn run_opt(cb: fn()?) {
+  match cb {
+    f => f(),
+    _ => panic("expected some"),
+  }
+}
+
+fn main() {
+  let ctx1, cancel1 = context::WithCancel(context::Background())
+  let h = Holder{callback: cancel1}
+  (h.callback)()
+  match ctx1.Err() {
+    ok(_) => panic("expected ctx1 to be canceled"),
+    err(_) => {},
+  }
+
+  let ctx2, cancel2 = context::WithCancel(context::Background())
+  run_fn(cancel2)
+  match ctx2.Err() {
+    ok(_) => panic("expected ctx2 to be canceled"),
+    err(_) => {},
+  }
+
+  let ctx3, cancel3 = context::WithCancel(context::Background())
+  run_opt(Maybe::new(cancel3))
+  match ctx3.Err() {
+    ok(_) => panic("expected ctx3 to be canceled"),
+    err(_) => {},
+  }
+}
+`,
+		},
+		{
+			name: "maybe_return_from_context_cancel_func",
+			code: `use go:context
+
+fn make_cancel(cancel: context::CancelFunc) fn()? {
+  Maybe::new(cancel)
+}
+
+fn main() {
+  let ctx, cancel = context::WithCancel(context::Background())
+  match make_cancel(cancel) {
+    f => f(),
+    _ => panic("expected some"),
+  }
+  match ctx.Err() {
+    ok(_) => panic("expected context to be canceled"),
+    err(_) => {},
+  }
+}
+`,
+		},
+		{
+			name: "result_ok_from_context_cancel_func",
+			code: `use go:context
+
+type Callback = fn()
+
+fn make_ok(cancel: context::CancelFunc) Callback!Str {
+  Result::ok(cancel)
+}
+
+fn main() {
+  let ctx1, cancel1 = context::WithCancel(context::Background())
+  let res: Callback!Str = Result::ok(cancel1)
+  match res {
+    ok(f) => f(),
+    err(e) => panic(e),
+  }
+  match ctx1.Err() {
+    ok(_) => panic("expected ctx1 to be canceled"),
+    err(_) => {},
+  }
+
+  let ctx2, cancel2 = context::WithCancel(context::Background())
+  match make_ok(cancel2) {
+    ok(f) => f(),
+    err(e) => panic(e),
+  }
+  match ctx2.Err() {
+    ok(_) => panic("expected ctx2 to be canceled"),
+    err(_) => {},
+  }
+}
+`,
+		},
+		{
+			name: "result_err_from_context_cancel_func",
+			code: `use go:context
+
+fn make_err(cancel: context::CancelFunc) Int!fn() {
+  Result::err(cancel)
+}
+
+fn main() {
+  let ctx1, cancel1 = context::WithCancel(context::Background())
+  let res: Int!fn() = Result::err(cancel1)
+  match res {
+    ok(_) => panic("expected err"),
+    err(f) => f(),
+  }
+  match ctx1.Err() {
+    ok(_) => panic("expected ctx1 to be canceled"),
+    err(_) => {},
+  }
+
+  let ctx2, cancel2 = context::WithCancel(context::Background())
+  match make_err(cancel2) {
+    ok(_) => panic("expected err"),
+    err(f) => f(),
+  }
+  match ctx2.Err() {
+    ok(_) => panic("expected ctx2 to be canceled"),
+    err(_) => {},
+  }
+}
+`,
+		},
+		{
+			name: "maybe_named_go_func_from_ard_closure",
+			code: `use go:context
+
+fn main() {
+  mut called = 0
+  let f: fn() = fn() { called = called + 1 }
+  let cb1: context::CancelFunc? = Maybe::new(f)
+  match cb1 {
+    cb => cb(),
+    _ => panic("expected some"),
+  }
+  let cb2: context::CancelFunc? = Maybe::new(fn() { called = called + 1 })
+  match cb2 {
+    cb => cb(),
+    _ => panic("expected some"),
+  }
+  if not called == 2 { panic("expected both closures to be called") }
+}
+`,
+		},
+		{
+			name: "tuple_from_context_cancel_func",
+			code: `use go:context
+
+fn main() {
+  let ctx, cancel = context::WithCancel(context::Background())
+  let pair: (fn(), Int) = (cancel, 1)
+  let f, _ = pair
+  f()
+  match ctx.Err() {
+    ok(_) => panic("expected context to be canceled"),
+    err(_) => {},
+  }
+}
+`,
+		},
+		{
+			name: "global_from_context_cancel_func",
+			code: `use go:context
+
+fn make_cancel() context::CancelFunc {
+  let _, cancel = context::WithCancel(context::Background())
+  cancel
+}
+
+let global_cb: fn() = make_cancel()
+
+fn main() {
+  global_cb()
+}
+`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			projectDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(projectDir, "ard.toml"), []byte("name = \"namedfuncwrap\"\nard = \">= 0.1.0\"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			mainPath := filepath.Join(projectDir, "main.ard")
+			if err := os.WriteFile(mainPath, []byte(tc.code), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := frontend.LoadModule(mainPath)
+			if err != nil {
+				t.Fatalf("load module: %v", err)
+			}
+			program, err := air.Lower(loaded.Module)
+			if err != nil {
+				t.Fatalf("lower: %v", err)
+			}
+			if err := RunProgram(program, []string{"ard", "run", mainPath}, loaded.ProjectInfo); err != nil {
+				t.Fatalf("RunProgram error = %v", err)
+			}
+		})
+	}
+}
+
 // A `mut pkg::T` parameter in a function-type annotation takes the foreign
 // pointer form, so annotations unify with imported Go signatures — in both
 // directions — and calls through the annotated and named values execute.
