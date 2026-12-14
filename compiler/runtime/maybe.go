@@ -19,6 +19,14 @@ func None[T any]() Maybe[T] {
 	return Maybe[T]{}
 }
 
+// MaybeFromGo adapts a Go (value, bool) return without naming T at the call site.
+func MaybeFromGo[T any](value T, ok bool) Maybe[T] {
+	if !ok {
+		return None[T]()
+	}
+	return Some(value)
+}
+
 func FromPtr[T any](value *T) Maybe[T] {
 	if value == nil {
 		return None[T]()

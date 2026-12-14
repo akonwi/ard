@@ -4020,6 +4020,21 @@ func (l *lowerer) declareTemp(typeID air.TypeID, name string) ([]ast.Stmt, error
 	return l.declareReferenceAwareTemp(typeID, name, false)
 }
 
+// initializeTemp preserves assignment context unless the type cannot be
+// written in Go. In that case value must already have the exact Go type.
+func (l *lowerer) initializeTemp(stmts []ast.Stmt, typeID air.TypeID, name string, value ast.Expr) ([]ast.Stmt, error) {
+	tok := token.DEFINE
+	if !l.typeUsesUnexportedGoName(typeID) {
+		decls, err := l.declareTemp(typeID, name)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, decls...)
+		tok = token.ASSIGN
+	}
+	return append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{l.ident(name)}, Tok: tok, Rhs: []ast.Expr{value}}), nil
+}
+
 func (l *lowerer) declareReferenceAwareTemp(typeID air.TypeID, name string, reference bool) ([]ast.Stmt, error) {
 	typ, err := l.goType(typeID)
 	if reference && l.mutableParamUsesPointer(typeID) {
@@ -4388,6 +4403,11 @@ func (l *lowerer) lowerForeignCall(fn air.Function, expr air.Expr) (loweredExpr,
 }
 
 func (l *lowerer) lowerGoValueBoolMaybeCall(expr air.Expr, stmts []ast.Stmt, call *ast.CallExpr) (loweredExpr, error) {
+	if l.typeUsesUnexportedGoName(expr.Type) {
+		return loweredExpr{stmts: stmts, expr: &ast.CallExpr{
+			Fun: l.runtimeQualified("MaybeFromGo"), Args: []ast.Expr{call},
+		}}, nil
+	}
 	maybeTemp := l.nextTemp()
 	valueTemp := l.nextTemp()
 	okTemp := l.nextTemp()
@@ -4932,6 +4952,15 @@ func (l *lowerer) lowerEmbeddedFSStat(expr air.Expr, stmts []ast.Stmt, root ast.
 }
 
 func (l *lowerer) lowerGoValueErrorResultCall(expr air.Expr, stmts []ast.Stmt, call *ast.CallExpr, result air.TypeInfo) (loweredExpr, error) {
+	if l.typeUsesUnexportedGoName(expr.Type) {
+		helper := "ResultFromGo"
+		if info, ok := l.typeInfo(expr.Type); ok && !l.isBuiltinErrorType(info.Error) {
+			helper = "StringResultFromGo"
+		}
+		return loweredExpr{stmts: stmts, expr: &ast.CallExpr{
+			Fun: l.runtimeQualified(helper), Args: []ast.Expr{call},
+		}}, nil
+	}
 	resultTemp := l.nextTemp()
 	valueTemp := l.nextTemp()
 	errTemp := l.nextTemp()
@@ -6936,6 +6965,31 @@ func (l *lowerer) lowerResultExpect(fn air.Function, expr air.Expr) (loweredExpr
 	return loweredExpr{stmts: stmts, expr: l.ident(temp)}, nil
 }
 
+// An opaque try payload can be read from its wrapper before checking the
+// discriminant. The read is total (Maybe.Value returns zero for None), and
+// the failure branch still returns from the enclosing Ard function.
+func (l *lowerer) lowerTryValue(typeID air.TypeID, stmts []ast.Stmt, value ast.Expr, hasCatch bool) (ast.Expr, []ast.Stmt, []ast.Stmt, error) {
+	if l.isVoidType(typeID) {
+		return l.ident("nil"), stmts, []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{value}}}, nil
+	}
+	temp := l.nextTemp()
+	ident := l.ident(temp)
+	if l.typeUsesUnexportedGoName(typeID) {
+		stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{ident}, Tok: token.DEFINE, Rhs: []ast.Expr{value}})
+		return ident, stmts, nil, nil
+	}
+	decls, err := l.declareTemp(typeID, temp)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	stmts = append(stmts, decls...)
+	body := []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{ident}, Tok: token.ASSIGN, Rhs: []ast.Expr{value}}}
+	if hasCatch {
+		body = append(body, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{ident}})
+	}
+	return ident, stmts, body, nil
+}
+
 func (l *lowerer) lowerTryResult(fn air.Function, expr air.Expr) (loweredExpr, error) {
 	catchPayload := expr.TryPayload()
 	if expr.Target == nil {
@@ -6946,33 +7000,15 @@ func (l *lowerer) lowerTryResult(fn air.Function, expr air.Expr) (loweredExpr, e
 		return loweredExpr{}, err
 	}
 	targetTemp := l.nextTemp()
-	targetDecls, err := l.declareTemp(expr.Target.Type, targetTemp)
+	targetExpr := l.ident(targetTemp)
+	stmts, err := l.initializeTemp(target.stmts, expr.Target.Type, targetTemp, target.expr)
 	if err != nil {
 		return loweredExpr{}, err
 	}
-	targetExpr := l.ident(targetTemp)
-	stmts := append(target.stmts, targetDecls...)
-	stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{targetExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{target.expr}})
-	var resultExpr ast.Expr = l.ident("nil")
-	var assignTarget ast.Expr
-	if !l.isVoidType(expr.Type) {
-		temp := l.nextTemp()
-		decls, err := l.declareTemp(expr.Type, temp)
-		if err != nil {
-			return loweredExpr{}, err
-		}
-		stmts = append(stmts, decls...)
-		resultExpr = l.ident(temp)
-		assignTarget = resultExpr
-	}
-	okBody := []ast.Stmt{}
-	if assignTarget != nil {
-		okBody = append(okBody, &ast.AssignStmt{Lhs: []ast.Expr{assignTarget}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.SelectorExpr{X: targetExpr, Sel: l.ident("Value")}}})
-		if catchPayload != nil {
-			okBody = append(okBody, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{assignTarget}})
-		}
-	} else {
-		okBody = append(okBody, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.SelectorExpr{X: targetExpr, Sel: l.ident("Value")}}})
+	value := selectorExpr(targetExpr, "Value")
+	resultExpr, stmts, okBody, err := l.lowerTryValue(expr.Type, stmts, value, catchPayload != nil)
+	if err != nil {
+		return loweredExpr{}, err
 	}
 	var elseBody []ast.Stmt
 	if catchPayload != nil {
@@ -7036,7 +7072,11 @@ func (l *lowerer) lowerTryResult(fn air.Function, expr air.Expr) (loweredExpr, e
 			elseBody = []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{returnExpr}}}
 		}
 	}
-	stmts = append(stmts, &ast.IfStmt{Cond: &ast.SelectorExpr{X: targetExpr, Sel: l.ident("Ok")}, Body: &ast.BlockStmt{List: okBody}, Else: &ast.BlockStmt{List: elseBody}})
+	if l.typeUsesUnexportedGoName(expr.Type) {
+		stmts = append(stmts, &ast.IfStmt{Cond: &ast.UnaryExpr{Op: token.NOT, X: selectorExpr(targetExpr, "Ok")}, Body: &ast.BlockStmt{List: elseBody}})
+	} else {
+		stmts = append(stmts, &ast.IfStmt{Cond: selectorExpr(targetExpr, "Ok"), Body: &ast.BlockStmt{List: okBody}, Else: &ast.BlockStmt{List: elseBody}})
+	}
 	return loweredExpr{stmts: stmts, expr: resultExpr}, nil
 }
 
@@ -7051,34 +7091,15 @@ func (l *lowerer) lowerTryMaybe(fn air.Function, expr air.Expr) (loweredExpr, er
 	}
 	targetTypeID := expr.Target.Type
 	targetTemp := l.nextTemp()
-	targetDecls, err := l.declareTemp(targetTypeID, targetTemp)
+	targetExpr := l.ident(targetTemp)
+	stmts, err := l.initializeTemp(target.stmts, targetTypeID, targetTemp, target.expr)
 	if err != nil {
 		return loweredExpr{}, err
 	}
-	targetExpr := l.ident(targetTemp)
-	stmts := append(target.stmts, targetDecls...)
-	stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{targetExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{target.expr}})
-	resultTypeID := expr.Type
-	var resultExpr ast.Expr = l.ident("nil")
-	var assignTarget ast.Expr
-	if !l.isVoidType(resultTypeID) {
-		temp := l.nextTemp()
-		decls, err := l.declareTemp(resultTypeID, temp)
-		if err != nil {
-			return loweredExpr{}, err
-		}
-		stmts = append(stmts, decls...)
-		resultExpr = l.ident(temp)
-		assignTarget = resultExpr
-	}
-	someBody := []ast.Stmt{}
-	if assignTarget != nil {
-		someBody = append(someBody, &ast.AssignStmt{Lhs: []ast.Expr{assignTarget}, Tok: token.ASSIGN, Rhs: []ast.Expr{l.maybeValueExpr(targetExpr)}})
-		if catchPayload != nil {
-			someBody = append(someBody, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{assignTarget}})
-		}
-	} else {
-		someBody = append(someBody, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{l.maybeValueExpr(targetExpr)}})
+	value := l.maybeValueExpr(targetExpr)
+	resultExpr, stmts, someBody, err := l.lowerTryValue(expr.Type, stmts, value, catchPayload != nil)
+	if err != nil {
+		return loweredExpr{}, err
 	}
 	var noneBody []ast.Stmt
 	if catchPayload != nil {
@@ -7140,7 +7161,11 @@ func (l *lowerer) lowerTryMaybe(fn air.Function, expr air.Expr) (loweredExpr, er
 			noneBody = []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{returnExpr}}}
 		}
 	}
-	stmts = append(stmts, &ast.IfStmt{Cond: l.maybeIsSomeExpr(targetExpr), Body: &ast.BlockStmt{List: someBody}, Else: &ast.BlockStmt{List: noneBody}})
+	if l.typeUsesUnexportedGoName(expr.Type) {
+		stmts = append(stmts, &ast.IfStmt{Cond: &ast.UnaryExpr{Op: token.NOT, X: l.maybeIsSomeExpr(targetExpr)}, Body: &ast.BlockStmt{List: noneBody}})
+	} else {
+		stmts = append(stmts, &ast.IfStmt{Cond: l.maybeIsSomeExpr(targetExpr), Body: &ast.BlockStmt{List: someBody}, Else: &ast.BlockStmt{List: noneBody}})
+	}
 	return loweredExpr{stmts: stmts, expr: resultExpr}, nil
 }
 
