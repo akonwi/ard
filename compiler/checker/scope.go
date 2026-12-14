@@ -1328,6 +1328,20 @@ func foreignTypeWithArgs(typ *ForeignType, args []Type) *ForeignType {
 		return &copy
 	}
 	refreshed.TypeArgs = append([]Type(nil), args...)
+	if !pointer {
+		if instSignature, ok := instNamed.Underlying().(*gotypes.Signature); ok {
+			if originSignature, ok := named.Origin().Underlying().(*gotypes.Signature); ok {
+				originParams := named.Origin().TypeParams()
+				originBindings := make(goTypeParamBindings, len(args))
+				for i := 0; originParams != nil && i < originParams.Len() && i < len(args); i++ {
+					originBindings[originParams.At(i)] = args[i]
+				}
+				if fn, reason := boundFunctionDefFromGoCallbackSignature(instNamed.Obj().Name(), originSignature, instSignature, originParams, originBindings); reason == "" {
+					refreshed.Underlying = fn
+				}
+			}
+		}
+	}
 	refreshed.Fields, refreshed.UnsupportedFields = goFieldsForInstantiatedGenericNamedType(instNamed, named.Origin(), args)
 	refreshed.FieldsLoaded = true
 	refreshed.Methods = substituteInstantiatedGoMethodArgs(refreshed.Methods, goArgs, args)
@@ -1360,8 +1374,18 @@ func substituteInstantiatedGoTypeArgs(t Type, goArgs []gotypes.Type, ardArgs []T
 func substituteInstantiatedGoTypeArgsSeen(t Type, goArgs []gotypes.Type, ardArgs []Type, seen map[*ForeignType]*ForeignType) Type {
 	if foreign, ok := t.(*ForeignType); ok && foreign.GoType != nil {
 		for i, goArg := range goArgs {
-			if i < len(ardArgs) && gotypes.Identical(foreign.GoType, goArg) {
+			if i >= len(ardArgs) {
+				continue
+			}
+			if gotypes.Identical(foreign.GoType, goArg) {
 				return ardArgs[i]
+			}
+			if foreign.Pointer {
+				if ptr, ok := foreign.GoType.(*gotypes.Pointer); ok && gotypes.Identical(ptr.Elem(), goArg) {
+					if mutable, reason := mutableBoundType(ardArgs[i]); reason == "" {
+						return mutable
+					}
+				}
 			}
 		}
 	}

@@ -443,16 +443,30 @@ func boundTypeFromGo(t types.Type, tparams *types.TypeParamList, bindings goType
 			args[i] = arg
 		}
 		if signature, ok := typ.Underlying().(*types.Signature); ok {
+			origin := typ.Origin()
+			originParams := origin.TypeParams()
 			goArgs := make([]types.Type, len(args))
 			context := newCheckerGoTypeContext()
 			for i, arg := range args {
 				converted, ok := checkerTypeToGoTypeWithContext(arg, context)
+				if hasGenericsInType(arg) {
+					ok = false
+				}
 				if !ok {
-					return nil, fmt.Sprintf("generic argument %d %s cannot be represented as a Go type", i+1, arg)
+					if !hasGenericsInType(arg) && originParams != nil && i < originParams.Len() {
+						if constraint, ok := originParams.At(i).Constraint().Underlying().(*types.Interface); ok && !constraint.Empty() {
+							return nil, fmt.Sprintf("generic argument %d %s cannot be validated against Go constraint %s", i+1, arg, originParams.At(i).Constraint())
+						}
+					}
+					converted = types.NewNamed(
+						types.NewTypeName(0, nil, fmt.Sprintf("ArdTypeArgument%d", i), nil),
+						types.NewStruct(nil, nil),
+						nil,
+					)
 				}
 				goArgs[i] = converted
 			}
-			instantiated, err := types.Instantiate(nil, typ.Origin(), goArgs, true)
+			instantiated, err := types.Instantiate(types.NewContext(), origin, goArgs, true)
 			if err != nil {
 				return nil, fmt.Sprintf("generic named function %s cannot be instantiated: %s", typ.String(), err)
 			}
@@ -474,6 +488,8 @@ func boundTypeFromGo(t types.Type, tparams *types.TypeParamList, bindings goType
 			}
 			foreign.Underlying = fn
 			foreign.TypeArgs = append([]Type(nil), args...)
+			foreign.Methods = substituteInstantiatedGoMethodArgs(foreign.Methods, goArgs, args)
+			foreign.PointerMethods = substituteInstantiatedGoMethodArgs(foreign.PointerMethods, goArgs, args)
 			return foreign, ""
 		}
 		foreign, ok := foreignNamedTypeFromGo(typ.Origin(), false, true).(*ForeignType)
@@ -747,6 +763,9 @@ func inferGoFuncTypeArgs(pattern types.Type, actual Type, tparams *types.TypePar
 	}
 	switch pattern := pattern.(type) {
 	case *types.TypeParam:
+		if actual == nil || IsInvalid(actual) || containsInferenceWildcardTypeVar(actual) {
+			return true, nil, nil, nil, SourceSpan{}
+		}
 		for i := 0; i < tparams.Len(); i++ {
 			if tparams.At(i) != pattern {
 				continue
@@ -780,6 +799,178 @@ func inferGoFuncTypeArgs(pattern types.Type, actual Type, tparams *types.TypePar
 				return inferGoFuncTypeArgs(pattern.Elem(), value, tparams, inferred, inferredSpans, currentSpan)
 			}
 		}
+	case *types.Named:
+		if sig, ok := pattern.Underlying().(*types.Signature); ok {
+			return inferGoFuncTypeArgsFromSignature(sig, actual, tparams, inferred, inferredSpans, currentSpan)
+		}
+	case *types.Signature:
+		return inferGoFuncTypeArgsFromSignature(pattern, actual, tparams, inferred, inferredSpans, currentSpan)
 	}
 	return true, nil, nil, nil, SourceSpan{}
+}
+
+func inferGoFuncTypeArgsFromSignature(sig *types.Signature, actual Type, tparams *types.TypeParamList, inferred []Type, inferredSpans []SourceSpan, currentSpan SourceSpan) (bool, *types.TypeParam, Type, Type, SourceSpan) {
+	var actualFn *FunctionDef
+	switch fn := derefType(actual).(type) {
+	case *FunctionDef:
+		actualFn = fn
+	case *ForeignType:
+		if underlying, ok := fn.Underlying.(*FunctionDef); ok {
+			actualFn = underlying
+		}
+	}
+	if actualFn == nil {
+		return true, nil, nil, nil, SourceSpan{}
+	}
+	if sig.Params().Len() == len(actualFn.Parameters) {
+		for i := 0; i < sig.Params().Len(); i++ {
+			paramPattern := sig.Params().At(i).Type()
+			if sig.Variadic() && i == sig.Params().Len()-1 {
+				if slice, ok := paramPattern.(*types.Slice); ok && actualFn.Parameters[i].Variadic {
+					paramPattern = slice.Elem()
+				}
+			}
+			if ok, tp, prev, current, span := inferGoFuncTypeArgs(paramPattern, actualFn.Parameters[i].Type, tparams, inferred, inferredSpans, currentSpan); !ok {
+				return false, tp, prev, current, span
+			}
+		}
+	}
+	return inferGoFuncTypeArgsFromResults(sig.Results(), actualFn.ReturnType, tparams, inferred, inferredSpans, currentSpan)
+}
+
+func inferGoFuncTypeArgsFromResults(results *types.Tuple, actualRet Type, tparams *types.TypeParamList, inferred []Type, inferredSpans []SourceSpan, currentSpan SourceSpan) (bool, *types.TypeParam, Type, Type, SourceSpan) {
+	if actualRet == nil || IsInvalid(actualRet) {
+		return true, nil, nil, nil, SourceSpan{}
+	}
+	isCompatibleGoResultErr := func(errType Type) bool {
+		if IsBuiltinError(errType) {
+			return true
+		}
+		if tv, ok := derefType(errType).(*TypeVar); ok && tv.actual == nil {
+			return true
+		}
+		return false
+	}
+	switch results.Len() {
+	case 0:
+		return true, nil, nil, nil, SourceSpan{}
+	case 1:
+		if isGoError(results.At(0).Type()) {
+			return true, nil, nil, nil, SourceSpan{}
+		}
+		return inferGoFuncTypeArgs(results.At(0).Type(), actualRet, tparams, inferred, inferredSpans, currentSpan)
+	case 2:
+		if isGoError(results.At(1).Type()) {
+			if res, ok := derefType(actualRet).(*Result); ok && isCompatibleGoResultErr(res.Err()) {
+				return inferGoFuncTypeArgs(results.At(0).Type(), res.Val(), tparams, inferred, inferredSpans, currentSpan)
+			}
+			return true, nil, nil, nil, SourceSpan{}
+		}
+		if isGoBool(results.At(1).Type()) {
+			if maybe, ok := derefType(actualRet).(*Maybe); ok {
+				return inferGoFuncTypeArgs(results.At(0).Type(), maybe.Of(), tparams, inferred, inferredSpans, currentSpan)
+			}
+			return true, nil, nil, nil, SourceSpan{}
+		}
+		if tup, ok := derefType(actualRet).(*Tuple); ok && len(tup.Elements()) == 2 {
+			for i := 0; i < 2; i++ {
+				if ok, tp, prev, current, span := inferGoFuncTypeArgs(results.At(i).Type(), tup.Elements()[i], tparams, inferred, inferredSpans, currentSpan); !ok {
+					return false, tp, prev, current, span
+				}
+			}
+		}
+		return true, nil, nil, nil, SourceSpan{}
+	default:
+		if isGoError(results.At(results.Len() - 1).Type()) {
+			if res, ok := derefType(actualRet).(*Result); ok && isCompatibleGoResultErr(res.Err()) {
+				if tup, ok := derefType(res.Val()).(*Tuple); ok && len(tup.Elements()) == results.Len()-1 {
+					for i := 0; i < len(tup.Elements()); i++ {
+						if ok, tp, prev, current, span := inferGoFuncTypeArgs(results.At(i).Type(), tup.Elements()[i], tparams, inferred, inferredSpans, currentSpan); !ok {
+							return false, tp, prev, current, span
+						}
+					}
+				}
+			}
+			return true, nil, nil, nil, SourceSpan{}
+		}
+		if tup, ok := derefType(actualRet).(*Tuple); ok && len(tup.Elements()) == results.Len() {
+			for i := 0; i < len(tup.Elements()); i++ {
+				if ok, tp, prev, current, span := inferGoFuncTypeArgs(results.At(i).Type(), tup.Elements()[i], tparams, inferred, inferredSpans, currentSpan); !ok {
+					return false, tp, prev, current, span
+				}
+			}
+		}
+		return true, nil, nil, nil, SourceSpan{}
+	}
+}
+
+func containsInferenceWildcardTypeVar(t Type) bool {
+	return containsInferenceWildcardTypeVarSeen(t, map[Type]struct{}{})
+}
+
+func containsInferenceWildcardTypeVarSeen(t Type, seen map[Type]struct{}) bool {
+	if t == nil {
+		return false
+	}
+	t = derefType(t)
+	if _, ok := seen[t]; ok {
+		return false
+	}
+	seen[t] = struct{}{}
+	switch typ := t.(type) {
+	case *TypeVar:
+		return inferenceWildcardTypeVar(typ)
+	case *MutableRef:
+		return containsInferenceWildcardTypeVarSeen(typ.Of(), seen)
+	case *List:
+		return containsInferenceWildcardTypeVarSeen(typ.Of(), seen)
+	case *Slice:
+		return containsInferenceWildcardTypeVarSeen(typ.Of(), seen)
+	case *FixedArray:
+		return containsInferenceWildcardTypeVarSeen(typ.Of(), seen)
+	case *Map:
+		return containsInferenceWildcardTypeVarSeen(typ.Key(), seen) || containsInferenceWildcardTypeVarSeen(typ.Value(), seen)
+	case *Maybe:
+		return containsInferenceWildcardTypeVarSeen(typ.Of(), seen)
+	case *Result:
+		return containsInferenceWildcardTypeVarSeen(typ.Val(), seen) || containsInferenceWildcardTypeVarSeen(typ.Err(), seen)
+	case *Tuple:
+		for _, elem := range typ.Elements() {
+			if containsInferenceWildcardTypeVarSeen(elem, seen) {
+				return true
+			}
+		}
+	case *Chan:
+		return containsInferenceWildcardTypeVarSeen(typ.Of(), seen)
+	case *Receiver:
+		return containsInferenceWildcardTypeVarSeen(typ.Of(), seen)
+	case *Sender:
+		return containsInferenceWildcardTypeVarSeen(typ.Of(), seen)
+	case *StructDef:
+		for _, arg := range typ.TypeArgs {
+			if containsInferenceWildcardTypeVarSeen(arg, seen) {
+				return true
+			}
+		}
+	case *ForeignType:
+		for _, arg := range typ.TypeArgs {
+			if containsInferenceWildcardTypeVarSeen(arg, seen) {
+				return true
+			}
+		}
+	case *FunctionDef:
+		for _, param := range typ.Parameters {
+			if containsInferenceWildcardTypeVarSeen(param.Type, seen) {
+				return true
+			}
+		}
+		return containsInferenceWildcardTypeVarSeen(typ.ReturnType, seen)
+	case *Union:
+		for _, member := range typ.Types {
+			if containsInferenceWildcardTypeVarSeen(member, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }

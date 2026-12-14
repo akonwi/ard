@@ -282,6 +282,109 @@ fn bump(c: &mut ffi::StateCtx, other: &mut ffi::StateCtx) {
 let first = ffi::First<[Int]>([[1], [2]])`,
 			diagnostics: []checker.Diagnostic{{Kind: checker.Error, Message: "Type argument [Int] does not satisfy Go constraint comparable"}},
 		},
+		{
+			name: "Ard struct instantiates named generic func parameter",
+			input: `use go:example.com/app/ffi
+
+struct Input {
+  message: Str,
+}
+
+fn main() {
+  ffi::RegisterPlain<Input>(fn(input: Input) Void!Error { Result::ok(()) })
+  ffi::Register<Input>(fn(input: Input) Void!Error { Result::ok(()) })
+}`,
+		},
+		{
+			name: "infer type args from closure for named and unnamed generic func parameters",
+			input: `use go:example.com/app/ffi
+
+struct PingInput {
+  message: Str,
+}
+
+struct PingOutput {
+  reply: Str,
+}
+
+fn main() {
+  ffi::RegisterPlain(fn(input: PingInput) Void!Error { Result::ok(()) })
+  ffi::Register(fn(input: PingInput) Void!Error { Result::ok(()) })
+  ffi::Register(fn(input: PingInput) { Result::ok(()) })
+  ffi::AddTool(fn(input: PingInput) (Str, PingOutput)!Error {
+    Result::ok(("ok", PingOutput{reply: input.message}))
+  })
+  ffi::AddTool(fn(input: PingInput) {
+    Result::ok(("ok", PingOutput{reply: input.message}))
+  })
+}`,
+		},
+		{
+			name: "conflicting closure type inference reports conflict",
+			input: `use go:example.com/app/ffi
+
+fn main() {
+  ffi::ApplyHandler(1, fn(s: Str) Void!Error { Result::ok(()) })
+}`,
+			diagnostics: []checker.Diagnostic{{Kind: checker.Error, Message: "Conflicting inferred type arguments for In: Int and fn(Str) Void!Error"}},
+		},
+		{
+			name: "named generic func parameter enforces Go constraints",
+			input: `use go:example.com/app/ffi
+
+struct Input {
+  message: Str,
+}
+
+fn main() {
+  ffi::RegisterComparable<Input>(fn(input: Input) Void!Error { Result::ok(()) })
+}`,
+			diagnostics: []checker.Diagnostic{{Kind: checker.Error, Message: "Type argument Input cannot be validated against Go constraint comparable"}},
+		},
+		{
+			name: "generic Ard struct instantiates named generic func parameter",
+			input: `use go:example.com/app/ffi
+
+struct Box {
+  value: $T,
+}
+
+fn main() {
+  ffi::Register<Box<Str>>(fn(input: Box<Str>) Void!Error { Result::ok(()) })
+  ffi::Register(fn(input: Box<Int>) Void!Error { Result::ok(()) })
+}`,
+		},
+		{
+			name: "named generic func methods substitute Ard structs and pointer placeholders",
+			input: `use go:example.com/app/ffi
+
+struct Input {
+  message: Str,
+}
+
+fn main() {
+  mut input = Input{message: "hi"}
+  let wrapped = ffi::Wrap<Input>(fn(v: Input) Void!Error { Result::ok(()) })
+  let _ = wrapped.Invoke(input)
+  let _ = wrapped.InvokePtr(&mut input)
+
+  let ptr_wrapped = ffi::WrapPtr<Input>(fn(v: &mut Input) Void!Error { Result::ok(()) })
+  let _ = ptr_wrapped.Invoke(&mut input)
+}`,
+		},
+		{
+			name: "unsolved nested inference variable in closure does not bind Go type arg",
+			input: `use go:example.com/app/ffi
+
+struct Input {
+  message: Str,
+}
+
+fn main() {
+  ffi::AddTool(fn(input: Input) { Result::ok(("ok", Result::ok(1))) })
+}`,
+			diagnostics: []checker.Diagnostic{{Kind: checker.Error, Message: "Could not infer type argument Out for Go function ffi::AddTool"}},
+		},
 	}
 
 	for _, tt := range tests {
@@ -388,6 +491,29 @@ func JoinSlices(values ...[]string) {}
 func SlicePointers(values ...*[]string) {}
 
 func Touch(c *StateCtx) {}
+
+type HandlerFor[In any] func(input In) error
+
+func (h HandlerFor[In]) Invoke(input In) error { return h(input) }
+func (h HandlerFor[In]) InvokePtr(input *In) error { return h(*input) }
+
+func Register[In any](h HandlerFor[In]) {}
+
+func RegisterPlain[In any](h func(input In) error) {}
+
+func ApplyHandler[In any](input In, h HandlerFor[In]) {}
+
+func Wrap[In any](h HandlerFor[In]) HandlerFor[In] { return h }
+
+func WrapPtr[In any](h HandlerFor[*In]) HandlerFor[*In] { return h }
+
+type ComparableHandlerFor[In comparable] func(input In) error
+
+func RegisterComparable[In comparable](h ComparableHandlerFor[In]) {}
+
+type ToolHandlerFor[In, Out any] func(input In) (string, Out, error)
+
+func AddTool[In, Out any](h ToolHandlerFor[In, Out]) {}
 `
 	if err := os.WriteFile(filepath.Join(ffiDir, "generic.go"), []byte(contents), 0o644); err != nil {
 		t.Fatal(err)
