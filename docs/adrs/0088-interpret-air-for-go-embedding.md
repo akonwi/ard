@@ -2,7 +2,7 @@
 
 ## Status
 
-Draft — pending approval. Only the proving experiment is implemented.
+Draft — pending approval. The proving experiment and initial embedding API are implemented.
 
 ## Context
 
@@ -28,3 +28,20 @@ Median of three runs, Go on linux/amd64, AMD EPYC 9554P, `GOMAXPROCS=1`:
 - Isolated median times: parse **0.95 ms**, check **1.76 ms**, AIR lower **1.59 ms**, bytecode emit **0.064 ms**. The isolated benchmarks reuse the previous phase's output and are not an exact additive decomposition of end-to-end time.
 
 This meets the VM throughput goal but not the startup goal. Improving dispatch is unlikely to close the startup gap: the shared frontend dominates. Continue only if the startup goal is revised or frontend work is explicitly scoped.
+
+The revised mixed-script startup target is sub-5 ms. The Stage 1 median meets
+it; one sample was 5.03 ms, so there is little headroom.
+
+## Initial Go API
+
+`NewEngine` takes `WithStdlib` and `WithStepLimit` options. `RegisterPackage`
+registers checked Go function signatures and runtime adapters together.
+`Compile` returns a reusable `*Program`; callers use generic methods
+`Call0`, `Call1`, and `Call2` on it. Each call starts with fresh VM globals,
+uses its caller's `context.Context`, and shares the registered Go functions.
+
+Initially, host functions accept built-in scalar parameters and can return
+scalars, `error`, `(T, error)` or `(T, bool)`; the latter two map to Ard
+`Result` and `Maybe`. Typed program calls expose scalar arguments and scalar
+or `Void` results. Named host types and direct Go marshalling of Ard
+`Result`/`Maybe` values are not part of the initial API implementation.

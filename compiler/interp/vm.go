@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strconv"
@@ -25,7 +26,29 @@ type vmPanicError struct {
 	msg string
 }
 
-func (e vmPanicError) Error() string { return "panic: " + e.msg }
+func (e *vmPanicError) Error() string { return "panic: " + e.msg }
+
+type executionControl struct {
+	ctx        context.Context
+	remaining  uint64
+	limited    bool
+	untilCheck uint8
+}
+
+func (c *executionControl) step() {
+	if c.limited && c.remaining == 0 {
+		panic(ErrStepLimit)
+	}
+	if c.limited {
+		c.remaining--
+	}
+	if c.untilCheck == 0 {
+		if err := c.ctx.Err(); err != nil {
+			panic(err)
+		}
+	}
+	c.untilCheck++
+}
 
 // VM executes a compiled BytecodeProgram.
 type VM struct {
@@ -34,6 +57,7 @@ type VM struct {
 	frames  []callFrame
 	globals []Value
 	inited  bool
+	control *executionControl
 }
 
 // NewVM creates a VM instance for prog.
@@ -87,11 +111,12 @@ func (vm *VM) CallByName(name string, args ...Value) (Value, error) {
 func (vm *VM) run(entry *BytecodeFunc, args []Value, captures []Value) (retVal Value, retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
-			if pe, ok := r.(vmPanicError); ok {
-				retErr = pe
-				return
+			switch e := r.(type) {
+			case error:
+				retErr = fmt.Errorf("Ard execution: %w", e)
+			default:
+				retErr = fmt.Errorf("Ard execution panic: %v", r)
 			}
-			panic(r)
 		}
 	}()
 
@@ -156,7 +181,15 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 	code := fn.Code
 	pc := 0
 
+	control := vm.control
 	for {
+		if control != nil {
+			control.step()
+		}
+		if sp+2 > len(stack) {
+			vm.ensureStack(sp + 2)
+			stack = vm.stack
+		}
 		inst := code[pc]
 		pc++
 		switch inst.Op {
@@ -238,13 +271,13 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 		case OpIntDiv:
 			sp--
 			if stack[sp].Num == 0 {
-				panic(vmPanicError{msg: "integer divide by zero"})
+				panic(&vmPanicError{msg: "integer divide by zero"})
 			}
 			stack[sp-1].Num /= stack[sp].Num
 		case OpIntMod:
 			sp--
 			if stack[sp].Num == 0 {
-				panic(vmPanicError{msg: "integer divide by zero"})
+				panic(&vmPanicError{msg: "integer divide by zero"})
 			}
 			stack[sp-1].Num %= stack[sp].Num
 		case OpIntNeg:
@@ -374,7 +407,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			}
 		case OpPanic:
 			sp--
-			panic(vmPanicError{msg: ValueToString(stack[sp])})
+			panic(&vmPanicError{msg: ValueToString(stack[sp])})
 
 		case OpCall:
 			argc := int(inst.B)
@@ -742,10 +775,11 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			subVM := NewVM(vm.prog)
 			subVM.globals = vm.globals
 			subVM.inited = true
+			subVM.control = vm.control
 			sort.SliceStable(l.Elems, func(i, j int) bool {
 				res, err := subVM.run(&funcs[cmp.FnID], []Value{l.Elems[i], l.Elems[j]}, cmp.Captures)
 				if err != nil {
-					panic(vmPanicError{msg: err.Error()})
+					panic(err)
 				}
 				return res.Bool()
 			})
@@ -887,7 +921,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			sp--
 			m := stack[sp-1].Deref()
 			if m.Num == 0 {
-				panic(vmPanicError{msg: stack[sp].Str})
+				panic(&vmPanicError{msg: stack[sp].Str})
 			}
 			stack[sp-1] = *m.Obj.(*Value)
 		case OpMaybeOr:
@@ -923,7 +957,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			sp--
 			r := stack[sp-1].Deref()
 			if r.Num == 0 {
-				panic(vmPanicError{msg: stack[sp].Str})
+				panic(&vmPanicError{msg: stack[sp].Str})
 			}
 			stack[sp-1] = *r.Obj.(*Value)
 		case OpResultOr:
