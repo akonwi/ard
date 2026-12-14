@@ -5257,6 +5257,13 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 				hasError = true
 				continue
 			}
+			// A Never coercion has the expected type, but its Go lowering
+			// needs to spell that type for the unreachable placeholder value.
+			if _, never := element.(*NeverCoercion); never &&
+				!c.requireNameableGoType(expectedElementType, "for a non-returning list element", item.GetLocation()) {
+				hasError = true
+				continue
+			}
 			if !c.areCompatible(expectedElementType, element.Type()) {
 				c.addTypeMismatch(expectedElementType, element.Type(), item.GetLocation())
 				hasError = true

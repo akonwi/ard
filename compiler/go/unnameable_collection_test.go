@@ -41,3 +41,8 @@ func TestUnnameableGoEmptyListLiteral(t *testing.T) {
 	checkUnnameableGoProgram(t, `fn main() { let _ = ffi::Count([]) }`,
 		"Go cannot name the unexported type `ffi::hidden` in this list literal")
 }
+
+func TestUnnameableGoContextualListPanic(t *testing.T) {
+	checkUnnameableGoProgram(t, `fn main() { let _ = ffi::Count([ffi::Value, panic("x")]) }`,
+		"Go cannot name the unexported type `ffi::hidden` for a non-returning list element")
+}
