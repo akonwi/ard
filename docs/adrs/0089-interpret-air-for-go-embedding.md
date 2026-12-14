@@ -61,6 +61,13 @@ This is a tested subset, not a claim of full AIR parity. Named Go types,
 variadic spread across host calls, and other unsupported AIR operations still
 need either implementation or explicit rejection before a stable release.
 
+The initial interpreter accepts only `Int`, `Bool`, `Byte`, `Rune`, `Str`,
+and enum map keys. Other key types (including structs, references, and
+`Float`) are rejected at interpreter compile time rather than using an
+incorrect equality rule. A map key that is a type parameter is also rejected,
+even when all calls instantiate it with supported types; generic map values
+remain supported. This restriction does not change the Go target.
+
 Final verification (same host, single Go scheduler thread, three samples per
 batch): the mixed script compiled and ran in **2.60–3.41 ms** across batch
 medians. In the full benchmark batch it ran in **0.071 ms** after compilation.

@@ -46,6 +46,22 @@ func checkOptions(resolver *HostPackageResolver) checker.CheckOptions {
 
 // CompileAIR compiles an AIR Program into an immutable BytecodeProgram.
 func CompileAIR(prog *air.Program, resolver *HostPackageResolver) (*BytecodeProgram, error) {
+	// MapKey stores only the tag and scalar payload. Check the full type
+	// table so signatures, nested maps, and generic definitions are covered.
+	for _, typ := range prog.Types {
+		if typ.Kind != air.TypeMap {
+			continue
+		}
+		if typ.Key <= air.NoType || int(typ.Key) > len(prog.Types) {
+			return nil, fmt.Errorf("interpreter: invalid map key type ID %d in %s", typ.Key, typ.Name)
+		}
+		key := prog.Types[typ.Key-1]
+		switch key.Kind {
+		case air.TypeInt, air.TypeBool, air.TypeByte, air.TypeRune, air.TypeStr, air.TypeEnum:
+		default:
+			return nil, fmt.Errorf("interpreter: unsupported map key type %s in %s (supported: Int, Bool, Byte, Rune, Str, and enums)", key.Name, typ.Name)
+		}
+	}
 	bp := &BytecodeProgram{
 		AIR:        prog,
 		Funcs:      make([]BytecodeFunc, len(prog.Functions)),
