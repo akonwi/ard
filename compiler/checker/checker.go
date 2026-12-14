@@ -10853,6 +10853,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 			c.addNonExhaustiveMatch("Conditional match must include a catch-all (_) case", s.GetLocation(), "add a catch-all `_` case")
 		}
 
+		if !c.requireNameableGoType(conditionalResultType, "in the result of a match", s.GetLocation()) {
+			return nil
+		}
+
 		return &ConditionalMatch{
 			Cases:      cases,
 			CatchAll:   catchAll,
