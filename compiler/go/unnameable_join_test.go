@@ -44,3 +44,26 @@ func TestUnnameableGoConditionalMatchJoin(t *testing.T) {
   }
 }`, "Go cannot name the unexported type `ffi::hidden` in the result of a match")
 }
+
+func TestUnnameableGoMatchWithNestedNever(t *testing.T) {
+	checkUnnameableGoProgram(t, `fn main() {
+  let value = match true {
+    true => ffi::Value
+    false => match false {
+      true => panic("nested true")
+      false => panic("nested false")
+    }
+  }
+  if value.N != 3 { panic("wrong arm result") }
+}`, "")
+}
+
+func TestUnnameableGoMatchWithGenericTypeWitness(t *testing.T) {
+	checkUnnameableGoProgram(t, `fn main() {
+  let value = match true {
+    true => ffi::GenericVal()
+    false => ffi::G1
+  }
+  if value.Inner.N != 3 { panic("wrong generic payload") }
+}`, "")
+}

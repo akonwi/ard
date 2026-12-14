@@ -26,6 +26,10 @@ func MaybeMake() (hidden, bool) { return Value, true }
 func ResultFail() (hidden, error) { return Value, errors.New("failure") }
 func MaybeFail() (hidden, bool) { return Value, false }
 
+type Generic[T any] struct { Inner T }
+var G1 = Generic[hidden]{Value}
+func GenericVal() Generic[hidden] { return G1 }
+
 type Box struct{ Inner hidden }
 func Use(f func(hidden) hidden) int { return f(Value).N }
 `

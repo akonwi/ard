@@ -160,7 +160,7 @@ func hasMatchGoTypeWitness(arms []PatternArm, resultType Type) bool {
 			if value == nil {
 				continue
 			}
-			if v, ok := value.(*ForeignValue); ok && v.Target == "go" && v.Assignable && deref(v.Type()) == deref(resultType) {
+			if v, ok := value.(*ForeignValue); ok && v.Target == "go" && v.Assignable && strictEqualTypes(v.Type(), resultType) {
 				return true
 			}
 			break

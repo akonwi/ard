@@ -291,13 +291,6 @@ func (m *matchLowering) arm(index int) ([]ast.Stmt, error) {
 		}
 		stmts = append(stmts, &ast.AssignStmt{Lhs: discards, Tok: token.ASSIGN, Rhs: uses})
 	}
-	if result := arm.Body.Result; result != nil && result.Kind == air.ExprPanic && m.l.typeUsesUnexportedGoName(result.Type) {
-		// This arm cannot assign the join slot. Do not synthesize a typed
-		// zero just to assign it after an unconditional panic.
-		panicExpr := *result
-		panicExpr.Type = air.NoType
-		arm.Body.Result = &panicExpr
-	}
 	body, err := m.l.lowerValueBlock(m.fn, arm.Body, m.resultType, m.assignTarget)
 	if err != nil {
 		return nil, err

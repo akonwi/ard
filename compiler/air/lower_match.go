@@ -141,7 +141,13 @@ func (fl *functionLowerer) lowerPatternMatch(typeID TypeID, match *checker.Patte
 			}
 			bindings = append(bindings, MatchBinding{Local: local, Var: varID})
 		}
-		body, err := fl.lowerBlockWithDefault(arm.Body.Stmts, typeID)
+		armType := typeID
+		if checker.IsNever(arm.Body.Type()) {
+			// A diverging arm never writes the result slot. Keep its result
+			// void instead of synthesizing an unreachable value of typeID.
+			armType = fl.l.mustIntern(checker.Void)
+		}
+		body, err := fl.lowerBlockWithDefault(arm.Body.Stmts, armType)
 		restore()
 		if err != nil {
 			return nil, err
