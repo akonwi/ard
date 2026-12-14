@@ -126,6 +126,14 @@ func (c *Checker) checkPatternMatch(s *parse.MatchExpression, subject Expression
 		return nil
 	}
 
+	// A value-producing match needs a variable outside its arms. The Go
+	// target can infer its type from the address of a Go package variable
+	// without reading the variable or running any part of an arm early.
+	if unexportedGoTypeName(resultType) != nil && !hasMatchGoTypeWitness(arms, resultType) {
+		c.requireNameableGoType(resultType, "in the result of a match", s.GetLocation())
+		return nil
+	}
+
 	c.finalizeMatchSubject(subject)
 	return &PatternMatch{
 		Subject:    subject,
@@ -134,6 +142,31 @@ func (c *Checker) checkPatternMatch(s *parse.MatchExpression, subject Expression
 		Tree:       tree,
 		ResultType: resultType,
 	}
+}
+
+// Keep this in step with matchGoTypeWitness in the Go target. The witness
+// must have the result type itself, not a type merely assignable to it.
+func hasMatchGoTypeWitness(arms []PatternArm, resultType Type) bool {
+	for _, arm := range arms {
+		if arm.Body == nil || arm.Body.DiscardFinalValue {
+			continue
+		}
+		for i := len(arm.Body.Stmts) - 1; i >= 0; i-- {
+			stmt := arm.Body.Stmts[i]
+			if stmt.Stmt != nil || stmt.Break {
+				break
+			}
+			value := stmt.Expr
+			if value == nil {
+				continue
+			}
+			if v, ok := value.(*ForeignValue); ok && v.Target == "go" && v.Assignable && strictEqualTypes(v.Type(), resultType) {
+				return true
+			}
+			break
+		}
+	}
+	return false
 }
 
 // finalizeMatchSubject resolves type variables a constructor subject leaves

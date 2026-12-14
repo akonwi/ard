@@ -5104,6 +5104,14 @@ func (c *Checker) checkTuple(expected *Tuple, expr *parse.TupleLiteral) *TupleLi
 			// A resolved expectation is the element's representation: the
 			// value converts to it (for example a struct to a trait object).
 			elementType = derefType(expected.elements[i])
+			if !c.requireNameableNeverElement(element, elementType, "tuple", item.GetLocation()) {
+				hasError = true
+				continue
+			}
+			if !strictEqualTypes(elementType, element.Type()) &&
+				!c.requireNameableGoType(elementType, "in this tuple literal", item.GetLocation()) {
+				hasError = true
+			}
 		}
 		if IsNever(elementType) {
 			// A non-returning element never produces a value; give its
@@ -5253,6 +5261,10 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 				hasError = true
 				continue
 			}
+			if !c.requireNameableNeverElement(element, expectedElementType, "list", item.GetLocation()) {
+				hasError = true
+				continue
+			}
 			if !c.areCompatible(expectedElementType, element.Type()) {
 				c.addTypeMismatch(expectedElementType, element.Type(), item.GetLocation())
 				hasError = true
@@ -5261,6 +5273,10 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 			elements[i] = element
 		}
 		if hasError {
+			return nil
+		}
+
+		if !c.checkGoListLiteralInference(literalType, expectedElementType, elements, expr.GetLocation()) {
 			return nil
 		}
 
@@ -5324,11 +5340,41 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 	}
 
 	listType := MakeList(elementType)
+	if !c.checkGoListLiteralInference(listType, elementType, elements, expr.GetLocation()) {
+		return nil
+	}
 	return &ListLiteral{
 		Elements: elements,
 		_type:    listType,
 		ListType: listType,
 	}
+}
+
+// A contextual Never element carries an expected type but no value to infer
+// from. Go lowering needs to spell its type for the unreachable placeholder.
+func (c *Checker) requireNameableNeverElement(element Expression, expected Type, collection string, location parse.Location) bool {
+	if _, coerced := element.(*NeverCoercion); coerced || IsNever(element.Type()) {
+		return c.requireNameableGoType(expected, "for a non-returning "+collection+" element", location)
+	}
+	return true
+}
+
+// An unnamed, nonempty slice can be built with Go type inference when each
+// element already has the destination type. If not, the composite literal
+// needs a type expression; mere assignability does not fix inference to T.
+func (c *Checker) checkGoListLiteralInference(literalType, elemType Type, elems []Expression, location parse.Location) bool {
+	if _, list := literalType.(*List); list && len(elems) > 0 {
+		if unexportedGoTypeName(elemType) == nil {
+			return true
+		}
+		for _, elem := range elems {
+			if !strictEqualTypes(elemType, elem.Type()) {
+				return c.requireNameableGoType(elemType, "in this list literal", location)
+			}
+		}
+		return true
+	}
+	return c.requireNameableGoType(literalType, "in this list literal", location)
 }
 
 func (c *Checker) checkBlock(stmts []parse.Statement, setup func()) *Block {
@@ -10620,6 +10666,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				return nil
 			}
 
+			if !c.requireNameableGoType(fn, "in an Ard function signature", s.GetLocation()) {
+				return nil
+			}
+
 			fn.Body = body
 			return fn
 		}
@@ -10847,6 +10897,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 		// Require catch-all case for conditional match to guarantee a return value
 		if catchAll == nil {
 			c.addNonExhaustiveMatch("Conditional match must include a catch-all (_) case", s.GetLocation(), "add a catch-all `_` case")
+		}
+
+		if !c.requireNameableGoType(conditionalResultType, "in the result of a match", s.GetLocation()) {
+			return nil
 		}
 
 		return &ConditionalMatch{
@@ -12209,11 +12263,20 @@ func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, exp
 				return nil
 			}
 
+			if !c.requireNameableGoType(fn, "in an Ard function signature", s.GetLocation()) {
+				return nil
+			}
+
 			fn.Body = body
 			return fn
 		}
 	case *parse.InstanceMethod:
 		checked := c.checkExprWithExpectedCall(s, expectedType)
+		// Keep divergence visible to collection checking. The usual expect
+		// rewrite below gives the method a value type and would hide Never.
+		if checked != nil && IsNever(checked.Type()) && unexportedGoTypeName(expectedType) != nil {
+			return &NeverCoercion{Value: checked, TargetType: expectedType}
+		}
 		if method, ok := checked.(*ResultMethod); ok && method.Kind == ResultExpect && IsNever(method.ReturnType) && expectedType != nil && !IsNever(expectedType) {
 			setResultConstructorValueType(method.Subject, expectedType)
 			method.ReturnType = expectedType

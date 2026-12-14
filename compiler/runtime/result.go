@@ -20,6 +20,22 @@ func Err[T any, E any](err E) Result[T, E] {
 	return Result[T, E]{Err: err}
 }
 
+// ResultFromGo adapts a Go (value, error) return without naming T at the call site.
+func ResultFromGo[T any](value T, err error) Result[T, error] {
+	if err != nil {
+		return Err[T](err)
+	}
+	return Ok[T, error](value)
+}
+
+// StringResultFromGo is the same adaptation for an Ard string error payload.
+func StringResultFromGo[T any](value T, err error) Result[T, string] {
+	if err != nil {
+		return Err[T](err.Error())
+	}
+	return Ok[T, string](value)
+}
+
 // MarshalJSON encodes a Result as its unwrapped value: ok(x) marshals to x and
 // err(e) marshals to e (ADR 0031). The ok/err distinction is not preserved on
 // the wire; the value's own type carries that meaning.

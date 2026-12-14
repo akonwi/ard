@@ -66,23 +66,32 @@ func (l *lowerer) lowerMatch(fn air.Function, expr air.Expr) (loweredExpr, error
 			continue
 		}
 		temp := l.nextTemp()
-		decls, err := l.declareTemp(arg.Type, temp)
+		stmts, err = l.initializeTemp(stmts, arg.Type, temp, subject.expr)
 		if err != nil {
 			return loweredExpr{}, err
 		}
-		stmts = append(stmts, decls...)
-		stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{subject.expr}})
 		m.subjects[i] = temp
 	}
 
 	resultExpr := l.ident("nil")
 	if !l.isVoidType(expr.Type) {
 		temp := l.nextTemp()
-		decls, err := l.declareTemp(expr.Type, temp)
-		if err != nil {
-			return loweredExpr{}, err
+		if l.typeUsesUnexportedGoName(expr.Type) {
+			witness := matchGoTypeWitness(payload, expr.Type)
+			if witness == nil {
+				return loweredExpr{}, fmt.Errorf("match with unnameable Go result lacks a type witness")
+			}
+			p := witness.ForeignPayload()
+			variable := l.qualified(p.Qualifier, p.Namespace, p.Symbol)
+			zero := &ast.CallExpr{Fun: l.runtimeQualified("ZeroFromPtr"), Args: []ast.Expr{&ast.UnaryExpr{Op: token.AND, X: variable}}}
+			stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.DEFINE, Rhs: []ast.Expr{zero}})
+		} else {
+			decls, err := l.declareTemp(expr.Type, temp)
+			if err != nil {
+				return loweredExpr{}, err
+			}
+			stmts = append(stmts, decls...)
 		}
-		stmts = append(stmts, decls...)
 		m.assignTarget = l.ident(temp)
 		resultExpr = l.ident(temp)
 	}
@@ -134,6 +143,20 @@ func (l *lowerer) lowerMatch(fn air.Function, expr air.Expr) (loweredExpr, error
 		stmts = append(stmts, chain...)
 	}
 	return loweredExpr{stmts: stmts, expr: resultExpr}, nil
+}
+
+// Keep this in step with checker.hasMatchGoTypeWitness. A package variable
+// is always in scope and taking its address does not read its value.
+func matchGoTypeWitness(payload *air.MatchExprPayload, typeID air.TypeID) *air.Expr {
+	for _, arm := range payload.Arms {
+		value := arm.Body.Result
+		if value != nil && value.Type == typeID && value.Kind == air.ExprForeignValue {
+			if p := value.ForeignPayload(); p != nil && p.Target == "go" && p.Variable {
+				return value
+			}
+		}
+	}
+	return nil
 }
 
 func isPureIdent(expr ast.Expr) bool {
