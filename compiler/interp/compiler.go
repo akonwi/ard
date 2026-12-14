@@ -203,13 +203,34 @@ func (pc *progCompiler) compileFunction(fn *air.Function) (BytecodeFunc, error) 
 }
 
 type funcCompiler struct {
-	hasDefer   bool
-	pc         *progCompiler
-	fn         *air.Function
-	numLocals  int
-	boxed      []bool
-	code       []Inst
-	breakPatch [][]int
+	hasDefer  bool
+	pc        *progCompiler
+	fn        *air.Function
+	numLocals int
+	boxed     []bool
+	code      []Inst
+	loops     []loopScope
+}
+
+// A loop may run inside an expression that already has operands on the stack.
+// Keep that prefix intact when break abandons a partially evaluated expression.
+type loopScope struct {
+	stackSlot int32
+	breaks    []int
+}
+
+func (c *funcCompiler) beginLoop() {
+	slot := c.allocTemp()
+	c.emit(OpSaveStack, slot, 0, 0)
+	c.loops = append(c.loops, loopScope{stackSlot: slot})
+}
+
+func (c *funcCompiler) endLoop(end int32) {
+	last := len(c.loops) - 1
+	for _, jump := range c.loops[last].breaks {
+		c.code[jump].A = end
+	}
+	c.loops = c.loops[:last]
 }
 
 func (c *funcCompiler) typeArgs(ids []air.TypeID) int32 {
@@ -273,6 +294,15 @@ func (c *funcCompiler) emitStoreLocal(id air.LocalID) {
 	} else {
 		c.emit(OpStoreLocal, int32(id), 0, 0)
 	}
+}
+
+// emitBindLocal initializes a new lexical binding, rather than assigning
+// through a box that a closure from an earlier execution might still hold.
+func (c *funcCompiler) emitBindLocal(id air.LocalID) {
+	if c.isBoxed(id) {
+		c.emit(OpAllocBox, int32(id), 0, 0)
+	}
+	c.emitStoreLocal(id)
 }
 
 func (c *funcCompiler) scanBoxedBlock(b *air.Block) {
@@ -417,8 +447,8 @@ func (c *funcCompiler) compileStmt(st *air.Stmt) error {
 		register := c.emit(OpDefer, 0, 0, 0)
 		skip := c.emit(OpJump, 0, 0, 0)
 		c.code[register].A = int32(len(c.code))
-		surroundingLoops := c.breakPatch
-		c.breakPatch = nil
+		surroundingLoops := c.loops
+		c.loops = nil
 		if st.Expr != nil {
 			if err := c.compileExpr(st.Expr); err != nil {
 				return err
@@ -427,7 +457,7 @@ func (c *funcCompiler) compileStmt(st *air.Stmt) error {
 		} else if err := c.compileBlock(&st.Body, false); err != nil {
 			return err
 		}
-		c.breakPatch = surroundingLoops
+		c.loops = surroundingLoops
 		c.emit(OpConstVoid, 0, 0, 0)
 		c.emit(OpReturn, 0, 0, 0)
 		c.code[skip].A = int32(len(c.code))
@@ -499,6 +529,7 @@ func (c *funcCompiler) compileStmt(st *air.Stmt) error {
 		}
 		c.emit(OpPop, 0, 0, 0)
 	case air.StmtWhile:
+		c.beginLoop()
 		loopStart := len(c.code)
 		var exitJump int
 		// Fused `while a < b` for unboxed Int locals.
@@ -519,7 +550,6 @@ func (c *funcCompiler) compileStmt(st *air.Stmt) error {
 		}
 		exitJump = c.emit(OpJumpIfFalse, 0, 0, 0)
 	whileBody:
-		c.breakPatch = append(c.breakPatch, nil)
 		if err := c.compileBlock(&st.Body, false); err != nil {
 			return err
 		}
@@ -530,10 +560,7 @@ func (c *funcCompiler) compileStmt(st *air.Stmt) error {
 		} else {
 			c.code[exitJump].A = end
 		}
-		for _, bp := range c.breakPatch[len(c.breakPatch)-1] {
-			c.code[bp].A = end
-		}
-		c.breakPatch = c.breakPatch[:len(c.breakPatch)-1]
+		c.endLoop(end)
 	case air.StmtForMap:
 		iterSlot := c.allocTemp()
 		if err := c.compileExpr(st.Target); err != nil {
@@ -542,37 +569,34 @@ func (c *funcCompiler) compileStmt(st *air.Stmt) error {
 		c.emit(OpMapIterInit, 0, 0, 0)
 		c.emit(OpStoreLocalRaw, iterSlot, 0, 0)
 
+		c.beginLoop()
 		loopStart := len(c.code)
 		exitJump := c.emit(OpMapIterNext, iterSlot, 0, 0)
 		// OpMapIterNext pushes key then val.
 		if st.ValueLocal >= 0 {
-			c.emitStoreLocal(st.ValueLocal)
+			c.emitBindLocal(st.ValueLocal)
 		} else {
 			c.emit(OpPop, 0, 0, 0)
 		}
 		if st.Local >= 0 {
-			c.emitStoreLocal(st.Local)
+			c.emitBindLocal(st.Local)
 		} else {
 			c.emit(OpPop, 0, 0, 0)
 		}
-		c.breakPatch = append(c.breakPatch, nil)
 		if err := c.compileBlock(&st.Body, false); err != nil {
 			return err
 		}
 		c.emit(OpJump, int32(loopStart), 0, 0)
 		end := int32(len(c.code))
 		c.code[exitJump].B = end
-		for _, bp := range c.breakPatch[len(c.breakPatch)-1] {
-			c.code[bp].A = end
-		}
-		c.breakPatch = c.breakPatch[:len(c.breakPatch)-1]
+		c.endLoop(end)
 	case air.StmtBreak:
-		if len(c.breakPatch) == 0 {
+		if len(c.loops) == 0 {
 			return fmt.Errorf("break cannot leave a deferred block")
 		}
-		j := c.emit(OpJump, 0, 0, 0)
-		top := len(c.breakPatch) - 1
-		c.breakPatch[top] = append(c.breakPatch[top], j)
+		loop := &c.loops[len(c.loops)-1]
+		jump := c.emit(OpBreak, 0, loop.stackSlot, 0)
+		loop.breaks = append(loop.breaks, jump)
 	default:
 		return fmt.Errorf("unsupported AIR stmt kind %d", st.Kind)
 	}
@@ -864,7 +888,7 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 		jNone := c.emit(OpJumpIfFalse, 0, 0, 0)
 		c.emit(OpMaybeUnwrap, 0, 0, 0)
 		if p.SomeLocal >= 0 {
-			c.emitStoreLocal(p.SomeLocal)
+			c.emitBindLocal(p.SomeLocal)
 		} else {
 			c.emit(OpPop, 0, 0, 0)
 		}
@@ -1466,6 +1490,11 @@ func (c *funcCompiler) compileOrderedArgs(args []air.Expr, order []int) error {
 			if err := c.compileExpr(&args[i]); err != nil {
 				return err
 			}
+			if i+1 < len(args) {
+				// A later operand can mutate this value through an alias.
+				// CloneValue snapshots aggregates but preserves explicit references.
+				c.emit(OpCopyValue, 0, 0, 0)
+			}
 		}
 		return nil
 	}
@@ -1477,7 +1506,7 @@ func (c *funcCompiler) compileOrderedArgs(args []air.Expr, order []int) error {
 		}
 		t := c.allocTemp()
 		temps[idx] = t
-		c.emit(OpStoreLocalRaw, t, 0, 0)
+		c.emit(OpStoreLocal, t, 0, 0)
 	}
 	for i := range args {
 		c.emit(OpLoadLocal, temps[i], 0, 0)
@@ -1620,7 +1649,7 @@ func (c *funcCompiler) compileMatch(e *air.Expr) error {
 				if err := emitVar(b.Var); err != nil {
 					return err
 				}
-				c.emitStoreLocal(b.Local)
+				c.emitBindLocal(b.Local)
 			}
 			if err := c.compileBlock(&arm.Body, true); err != nil {
 				return err
@@ -1649,7 +1678,9 @@ func (c *funcCompiler) compileMatch(e *air.Expr) error {
 					}
 					missJump = c.emit(OpTestNumEq, want, 0, 0)
 				case air.MatchTestIntRange:
-					missJump = c.emit(OpTestIntRange, int32(cs.Test.Start), int32(cs.Test.End), 0)
+					start := c.pc.addConst(IntVal(int64(cs.Test.Start)))
+					end := c.pc.addConst(IntVal(int64(cs.Test.End)))
+					missJump = c.emit(OpTestIntRange, start, end, 0)
 				case air.MatchTestStr:
 					idx := c.pc.addConst(StrVal(cs.Test.Str))
 					missJump = c.emit(OpTestStr, idx, 0, 0)

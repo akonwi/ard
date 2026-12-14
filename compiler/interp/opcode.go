@@ -173,7 +173,7 @@ const (
 	OpResultOr     // fallback = pop(); r = pop(); if ok push val else push fallback
 
 	// Match test helpers (peek top of stack without popping, push bool)
-	OpTestIntRange // peek top.Num >= ConstInt(A) && <= ConstInt(B) -> jump C if false
+	OpTestIntRange // test top.Num in [ConstPool[A].Num, ConstPool[B].Num]; jump C if false
 	OpTestStr      // peek top.Str == ConstPool[A].Str -> jump B if false
 	OpTestNumEq    // peek top.Num == int64(A) -> jump B if false (for bool, enum, union tag, maybe isSome, result isOk)
 )
@@ -183,11 +183,13 @@ const (
 	OpAsyncStart Op = OpTestNumEq + 1 + iota
 	OpMakeChannel
 	OpChannelRead // snapshot channel handle through a reference, if any
-	OpChannelCopy // snapshot a select send operand
+	OpCopyValue   // snapshot a value operand without breaking explicit references
 	OpChannelSend
 	OpChannelRecv
 	OpChannelClose
-	OpSelect // pop all spec operands, dispatch to selected arm, push Maybe if bound
+	OpSelect    // pop all spec operands, dispatch to selected arm, push Maybe if bound
+	OpSaveStack // save current stack height relative to the frame in local A
+	OpBreak     // restore stack height saved in local B, then jump to A
 )
 
 // Inst is a compact 16-byte bytecode instruction.

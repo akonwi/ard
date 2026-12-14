@@ -55,6 +55,8 @@ func (vm *VM) zeroValue(id air.TypeID, args []air.TypeID) Value {
 		return EnumVal(0)
 	case air.TypeMaybe:
 		return NoneVal()
+	case air.TypeChannel, air.TypeReceiver, air.TypeSender:
+		return ForeignVal((chan Value)(nil))
 	case air.TypeList, air.TypeSlice:
 		return NewListVal(nil)
 	case air.TypeTuple:

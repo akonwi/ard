@@ -466,6 +466,13 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 		// Control flow
 		case OpJump:
 			pc = int(inst.A)
+		case OpSaveStack:
+			stack[base+int(inst.A)] = IntVal(int64(sp - base))
+		case OpBreak:
+			restored := base + int(stack[base+int(inst.B)].Num)
+			clear(stack[restored:sp])
+			sp = restored
+			pc = int(inst.A)
 		case OpJumpIfFalse:
 			sp--
 			if stack[sp].Num == 0 {
@@ -603,7 +610,7 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			stack[sp-1] = makeChannel(stack[sp-1])
 		case OpChannelRead:
 			stack[sp-1] = stack[sp-1].Deref()
-		case OpChannelCopy:
+		case OpCopyValue:
 			stack[sp-1] = CloneValue(stack[sp-1])
 		case OpChannelSend:
 			sp--
@@ -1080,7 +1087,7 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 		// Match tests (peek top of stack without popping)
 		case OpTestIntRange:
 			v := stack[sp-1].Num
-			if v < int64(inst.A) || v > int64(inst.B) {
+			if v < consts[inst.A].Num || v > consts[inst.B].Num {
 				pc = int(inst.C)
 			}
 		case OpTestStr:

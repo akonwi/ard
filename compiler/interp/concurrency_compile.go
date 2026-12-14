@@ -47,7 +47,7 @@ func (c *funcCompiler) compileSelect(p *air.SelectExprPayload) error {
 			if err := c.compileExpr(arm.Value); err != nil {
 				return err
 			}
-			c.emit(OpChannelCopy, 0, 0, 0)
+			c.emit(OpCopyValue, 0, 0, 0)
 			spec.operands++
 		}
 	}
