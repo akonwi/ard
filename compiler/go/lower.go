@@ -59,6 +59,7 @@ type lowerer struct {
 	// recompute every member's identifier per method.
 	memberGoNamesByType     map[air.TypeID]map[string]bool
 	functionComparable      map[air.FunctionID]map[string]bool
+	comparableWalkSeen      map[air.TypeID]uint8
 	functionModules         map[air.FunctionID]air.ModuleID
 	moduleByPath            map[string]air.ModuleID
 	typeModulePaths         []string
@@ -1504,7 +1505,13 @@ func (l *lowerer) typeParamFieldList(typeParams []string, comparable map[string]
 // `comparable` constraint.
 func (l *lowerer) comparableTypeParams(signature air.Signature, locals []air.Local, body *air.Block, comparableRoots []air.TypeID) map[string]bool {
 	result := map[string]bool{}
-	seen := map[air.TypeID]uint8{}
+	// Queries run serially and recurse only through walk. Reuse the scratch
+	// set, but never share the result maps retained by callers.
+	if l.comparableWalkSeen == nil {
+		l.comparableWalkSeen = make(map[air.TypeID]uint8)
+	}
+	seen := l.comparableWalkSeen
+	defer clear(seen)
 	var walk func(id air.TypeID, requireComparable bool)
 	walk = func(id air.TypeID, requireComparable bool) {
 		if id == air.NoType {

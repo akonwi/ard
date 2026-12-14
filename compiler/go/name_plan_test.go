@@ -88,3 +88,16 @@ func TestNamePlanMatchesExistingNamesAndImportCollisions(t *testing.T) {
 		}
 	}
 }
+
+func TestComparableTypeParamsDoesNotShareVisitStateAcrossQueries(t *testing.T) {
+	l := &lowerer{program: &air.Program{Types: []air.TypeInfo{
+		{ID: 1, Kind: air.TypeParam, Name: "T"},
+		{ID: 2, Kind: air.TypeMap, Key: 1, Value: 1},
+	}}}
+	first := l.comparableTypeParams(air.Signature{Return: 2}, nil, nil, nil)
+	second := l.comparableTypeParams(air.Signature{}, nil, nil, []air.TypeID{1})
+	third := l.comparableTypeParams(air.Signature{Return: 1}, nil, nil, nil)
+	if !first["T"] || !second["T"] || third["T"] {
+		t.Fatalf("constraints leaked across queries: %v, %v, %v", first, second, third)
+	}
+}

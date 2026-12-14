@@ -736,9 +736,28 @@ func (c *Checker) traitMethodDeclaration(typ Type, trait *Trait, name string) *F
 	return methods[name]
 }
 
+type traitAmbiguityQuery struct {
+	owner MethodOwner
+	name  string
+}
+
 func (c *Checker) hasAmbiguousTraitMethod(typ Type, name string) bool {
 	owner, ok := MethodOwnerForType(typ)
-	return ok && (c.program.HasAmbiguousTraitMethod(owner, name) || AmbiguousTraitMethodInModules(c.program.Imports, owner, name))
+	if !ok {
+		return false
+	}
+	if c.program.HasAmbiguousTraitMethod(owner, name) {
+		return true
+	}
+	query := traitAmbiguityQuery{owner, name}
+	if result, cached := c.importedTraitAmbiguity[query]; cached {
+		return result
+	}
+	result := AmbiguousTraitMethodInModules(c.program.Imports, owner, name)
+	if c.importedTraitAmbiguity != nil {
+		c.importedTraitAmbiguity[query] = result
+	}
+	return result
 }
 
 func (c *Checker) structMethod(def *StructDef, name string) (*FunctionDef, bool) {
