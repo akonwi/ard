@@ -10620,6 +10620,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				return nil
 			}
 
+			if !c.requireNameableGoType(fn, "in an Ard function signature", s.GetLocation()) {
+				return nil
+			}
+
 			fn.Body = body
 			return fn
 		}
@@ -12206,6 +12210,10 @@ func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, exp
 			// Validate return type
 			if returnType != Void && !c.areCompatible(returnType, body.Type()) {
 				c.addBodyReturnMismatch(s.Body, returnType, body.Type(), s.GetLocation(), s.ReturnType)
+				return nil
+			}
+
+			if !c.requireNameableGoType(fn, "in an Ard function signature", s.GetLocation()) {
 				return nil
 			}
 
