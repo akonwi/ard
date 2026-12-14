@@ -181,7 +181,7 @@ func RunProgramWithOptions(program *air.Program, args []string, options RunOptio
 	if err := os.MkdirAll(filepath.Dir(binaryPath), 0o755); err != nil {
 		return err
 	}
-	if err := buildGeneratedProgram(workspaceDir, binaryPath, goBuildOptionsFor(info, BuildOptions{Race: options.Race, NoSourceMap: options.NoSourceMap})); err != nil {
+	if err := buildOrRestoreRunBinary(workspaceDir, binaryPath, goBuildOptionsFor(info, BuildOptions{Race: options.Race, NoSourceMap: options.NoSourceMap})); err != nil {
 		return err
 	}
 	cmd := exec.Command(binaryPath, programArgs(args)...)
@@ -1516,7 +1516,8 @@ type goBuildOptions struct {
 	// goflags is the effective GOFLAGS value the go tool would apply. An explicit
 	// -ldflags on the command line replaces, rather than extends, one from
 	// GOFLAGS, so any linker flags found here are carried into ours.
-	goflags string
+	goflags      string
+	goflagsKnown bool
 	// platform is the explicit target platform (ADR 0082). When unset, the
 	// go tool builds for its default platform.
 	platform platform.Platform
@@ -1657,7 +1658,7 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 			return err
 		}
 	}
-	if !opts.release || opts.trimpath != "" {
+	if (!opts.release || opts.trimpath != "") && !opts.goflagsKnown {
 		goflags, err := effectiveGoflags(dir, goToolEnv(opts))
 		if err != nil {
 			return err

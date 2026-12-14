@@ -172,6 +172,14 @@ func main() {
 			}
 			os.Exit(0)
 		}
+	case "cache":
+		{
+			if err := runCacheCommand(os.Args[2:]); err != nil {
+				reportCLIError(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
 	case "lsp":
 		{
 			ctx := context.Background()
@@ -309,6 +317,7 @@ Commands:
   remove <alias>                     Remove a direct dependency
   deps fetch                         Restore locked Git dependencies into the cache
   deps verify                        Verify cached dependencies against ard.lock
+  cache clean [--all]                Clear cached run binaries (--all clears entire cache)
   format [--check] <path>            Format Ard source
   lsp                                Start the language server
   version                            Print compiler version
@@ -628,6 +637,40 @@ func runDepsCommand(args []string) error {
 		return nil
 	default:
 		return fmt.Errorf("usage: ard deps <fetch|verify>")
+	}
+}
+
+func runCacheCommand(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: ard cache clean [--all]")
+	}
+	switch args[0] {
+	case "clean":
+		cleanAll := false
+		for _, arg := range args[1:] {
+			switch arg {
+			case "--all":
+				cleanAll = true
+			default:
+				return fmt.Errorf("usage: ard cache clean [--all]")
+			}
+		}
+		if cleanAll {
+			cacheDir := checker.ArdCacheDir()
+			if err := os.RemoveAll(cacheDir); err != nil {
+				return err
+			}
+			fmt.Printf("Cleared cache (%s)\n", cacheDir)
+			return nil
+		}
+		runDir := gotarget.RunCacheDir()
+		if err := gotarget.CleanRunCache(); err != nil {
+			return err
+		}
+		fmt.Printf("Cleared run cache (%s)\n", runDir)
+		return nil
+	default:
+		return fmt.Errorf("usage: ard cache clean [--all]")
 	}
 }
 

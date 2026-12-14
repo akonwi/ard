@@ -2216,3 +2216,78 @@ test fn embeds_in_tests() Void!Str {
 		t.Fatalf("embedded test workflow failed:\n%s", output)
 	}
 }
+
+func TestRunCacheCommand(t *testing.T) {
+	t.Run("clean clears run cache and preserves git cache", func(t *testing.T) {
+		cacheRoot := t.TempDir()
+		t.Setenv("ARD_CACHE_DIR", cacheRoot)
+
+		runDir := gotarget.RunCacheDir()
+		gitFile := filepath.Join(cacheRoot, "git", "repo", "commit", "ard.toml")
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(gitFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(runDir, "cached-bin"), []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(gitFile, []byte("name = \"dep\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		out := captureStdout(t, func() {
+			if err := runCacheCommand([]string{"clean"}); err != nil {
+				t.Fatalf("runCacheCommand(clean): %v", err)
+			}
+		})
+		if !strings.Contains(out, runDir) {
+			t.Fatalf("expected output to mention %s, got %q", runDir, out)
+		}
+		if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+			t.Fatalf("expected run cache dir removed, err=%v", err)
+		}
+		if _, err := os.Stat(gitFile); err != nil {
+			t.Fatalf("expected git cache preserved, err=%v", err)
+		}
+	})
+
+	t.Run("clean --all clears entire cache dir", func(t *testing.T) {
+		cacheRoot := t.TempDir()
+		t.Setenv("ARD_CACHE_DIR", cacheRoot)
+
+		runDir := gotarget.RunCacheDir()
+		gitFile := filepath.Join(cacheRoot, "git", "repo", "commit", "ard.toml")
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(gitFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(runDir, "cached-bin"), []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(gitFile, []byte("name = \"dep\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := runCacheCommand([]string{"clean", "--all"}); err != nil {
+			t.Fatalf("runCacheCommand(clean --all): %v", err)
+		}
+		if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+			t.Fatalf("expected run cache removed, err=%v", err)
+		}
+		if _, err := os.Stat(gitFile); !os.IsNotExist(err) {
+			t.Fatalf("expected git cache removed, err=%v", err)
+		}
+	})
+
+	t.Run("usage errors", func(t *testing.T) {
+		for _, args := range [][]string{nil, {"unknown"}, {"clean", "--bogus"}} {
+			if err := runCacheCommand(args); err == nil {
+				t.Fatalf("runCacheCommand(%v) = nil, want error", args)
+			}
+		}
+	})
+}
