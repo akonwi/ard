@@ -924,6 +924,7 @@ type Checker struct {
 	filePath                          string
 	modulePath                        string
 	program                           *Program
+	importedTraitAmbiguity            map[traitAmbiguityQuery]bool
 	moduleResolver                    *ModuleResolver
 	options                           CheckOptions
 	expectedExpr                      Type
@@ -1232,6 +1233,7 @@ func (c *Checker) resolveTraitImplementationContract(name parse.Expression) *Tra
 }
 
 func (c *Checker) Check() {
+	c.importedTraitAmbiguity = nil
 	c.addPlatformIssues(c.platformIssues)
 	c.primeGoResolver()
 	seenImportAliases := map[string]parse.Location{}
@@ -1394,6 +1396,8 @@ func (c *Checker) Check() {
 		}
 	}
 
+	// Imported programs have finished checking; their ambiguity tables are stable.
+	c.importedTraitAmbiguity = make(map[traitAmbiguityQuery]bool)
 	c.hoistTopLevelTypeDeclarations()
 	c.predeclareTopLevelTypeAliases()
 	c.populateTopLevelTypeDefinitions()
