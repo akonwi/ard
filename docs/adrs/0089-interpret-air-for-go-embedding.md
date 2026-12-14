@@ -2,13 +2,13 @@
 
 ## Status
 
-Draft — pending approval. The proving experiment and initial embedding API are implemented.
+Accepted. The initial Go embedding implementation landed in PR #651.
 
 ## Context
 
 Go hosts need to compile and run Ard in-process without shipping a Go toolchain. A cache for `ard run` solves a different problem. ADR 0002 establishes AIR as the backend boundary.
 
-## Proposed decision
+## Decision
 
 Lower checked AIR to an in-memory bytecode program. Keep the VM independent of the Go code generator and leave the existing compilation path unchanged. Bytecode is not a persistent format or an ABI. The supported surface is Go embedding, not CLI interpretation or a REPL.
 
@@ -27,7 +27,7 @@ Median of three runs, Go on linux/amd64, AMD EPYC 9554P, `GOMAXPROCS=1`:
 - `fib(25)`: **11.04 ms** versus **0.497 ms** in Go, about **22×**. Both loop benchmarks report zero allocations for either implementation.
 - Isolated median times: parse **0.95 ms**, check **1.76 ms**, AIR lower **1.59 ms**, bytecode emit **0.064 ms**. The isolated benchmarks reuse the previous phase's output and are not an exact additive decomposition of end-to-end time.
 
-This meets the VM throughput goal but not the startup goal. Improving dispatch is unlikely to close the startup gap: the shared frontend dominates. Continue only if the startup goal is revised or frontend work is explicitly scoped.
+The proving experiment met the VM throughput goal but missed the original startup goal. The shared frontend dominated startup time, so improving dispatch alone would not have closed the gap.
 
 The revised mixed-script startup target is sub-5 ms. The Stage 1 median meets
 it; one sample was 5.03 ms, so there is little headroom.
