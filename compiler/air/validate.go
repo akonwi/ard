@@ -685,7 +685,7 @@ func validateGlobal(program *Program, global Global) error {
 	if initializer.Value.Type == NoType {
 		return fmt.Errorf("global %s has no initializer", global.Name)
 	}
-	if initializer.Value.Type != global.Type {
+	if !typesAssignable(program, global.Type, initializer.Value.Type) {
 		return fmt.Errorf("global %s initializer type %d does not match global type %d", global.Name, initializer.Value.Type, global.Type)
 	}
 	for i, local := range initializer.Locals {
@@ -1412,7 +1412,7 @@ func validateExpr(program *Program, fn Function, expr Expr) error {
 			return fmt.Errorf("tuple constructor has %d elements, want %d", len(expr.Args), len(tupleType.Elems))
 		}
 		for index, arg := range expr.Args {
-			if arg.Type != tupleType.Elems[index] {
+			if !typesAssignable(program, tupleType.Elems[index], arg.Type) {
 				return fmt.Errorf("tuple constructor element %d has type %d, want %d", index, arg.Type, tupleType.Elems[index])
 			}
 		}
@@ -1478,7 +1478,7 @@ func validateExpr(program *Program, fn Function, expr Expr) error {
 			if expr.Target == nil {
 				return fmt.Errorf("Maybe constructor missing value")
 			}
-			if expr.Target.Type != maybeType.Elem {
+			if !typesAssignable(program, maybeType.Elem, expr.Target.Type) {
 				return fmt.Errorf("Maybe constructor value type %d does not match element type %d", expr.Target.Type, maybeType.Elem)
 			}
 		}
@@ -1498,7 +1498,7 @@ func validateExpr(program *Program, fn Function, expr Expr) error {
 		if expr.Kind == ExprMakeResultErr {
 			expected = resultType.Error
 		}
-		if expr.Target.Type != expected {
+		if !typesAssignable(program, expected, expr.Target.Type) {
 			return fmt.Errorf("Result constructor value type %d does not match variant type %d", expr.Target.Type, expected)
 		}
 	}
