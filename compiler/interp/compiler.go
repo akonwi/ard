@@ -1125,10 +1125,8 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 		}
 		c.emit(OpGetField, int32(e.Payload.(*air.FieldExprPayload).Field), 0, 0)
 	case air.ExprMakeTuple:
-		for i := range e.Args {
-			if err := c.compileExpr(&e.Args[i]); err != nil {
-				return err
-			}
+		if err := c.compileOperandSnapshots(e.Args); err != nil {
+			return err
 		}
 		c.emit(OpMakeTuple, int32(len(e.Args)), 0, 0)
 	case air.ExprTupleElem:
@@ -1146,10 +1144,8 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 
 	// Lists
 	case air.ExprMakeList, air.ExprMakeFixedArray:
-		for i := range e.Args {
-			if err := c.compileExpr(&e.Args[i]); err != nil {
-				return err
-			}
+		if err := c.compileOperandSnapshots(e.Args); err != nil {
+			return err
 		}
 		c.emit(OpMakeList, int32(len(e.Args)), 0, 0)
 	case air.ExprMakeListSized:
@@ -1256,6 +1252,9 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 				}
 				if err := c.compileExpr(&p.Entries[i].Value); err != nil {
 					return err
+				}
+				if i+1 < len(p.Entries) {
+					c.emit(OpCopyValue, 0, 0, 0)
 				}
 			}
 		}
@@ -1484,19 +1483,23 @@ func (c *funcCompiler) compileBin(bp *air.BinaryExprPayload, op Op) error {
 	return nil
 }
 
+func (c *funcCompiler) compileOperandSnapshots(operands []air.Expr) error {
+	for i := range operands {
+		if err := c.compileExpr(&operands[i]); err != nil {
+			return err
+		}
+		if i+1 < len(operands) {
+			// A later operand can mutate this value through an alias.
+			// CloneValue snapshots aggregates but preserves explicit references.
+			c.emit(OpCopyValue, 0, 0, 0)
+		}
+	}
+	return nil
+}
+
 func (c *funcCompiler) compileOrderedArgs(args []air.Expr, order []int) error {
 	if len(order) == 0 {
-		for i := range args {
-			if err := c.compileExpr(&args[i]); err != nil {
-				return err
-			}
-			if i+1 < len(args) {
-				// A later operand can mutate this value through an alias.
-				// CloneValue snapshots aggregates but preserves explicit references.
-				c.emit(OpCopyValue, 0, 0, 0)
-			}
-		}
-		return nil
+		return c.compileOperandSnapshots(args)
 	}
 	// Evaluate in source order into temp slots, then push in parameter order.
 	temps := make([]int32, len(args))
