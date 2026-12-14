@@ -42,6 +42,11 @@ uses its caller's `context.Context`, and shares the registered Go functions.
 
 Initially, host functions accept built-in scalar parameters and can return
 scalars, `error`, `(T, error)` or `(T, bool)`; the latter two map to Ard
-`Result` and `Maybe`. Typed program calls expose scalar arguments and scalar
-or `Void` results. Named host types and direct Go marshalling of Ard
-`Result`/`Maybe` values are not part of the initial API implementation.
+`Result` and `Maybe`. Named host types are not part of the initial implementation.
+Typed calls also accept the interpreter's `Maybe[T]` and `Result[T, E]`
+containers, including nested containers with supported payload types.
+Interpreted async tasks share the call's budget and context. Returning from a
+call cancels and joins outstanding tasks; scripts should synchronize work that
+must finish. A host callback must return before its task can stop. Cancellation
+or a depleted instruction budget stops script cleanup too. This differs from
+ordinary Go-style panic unwinding, where `defer` runs in LIFO order.

@@ -94,12 +94,12 @@ func hostBinding(name string, fn reflect.Value) (*checker.FunctionDef, HostFunc,
 		switch def.ForeignResultShape {
 		case checker.ForeignResultErrorOnly:
 			if !out[0].IsNil() {
-				return ErrVal(ErrorVal(out[0].Interface().(error).Error()))
+				return ErrVal(hostError(out[0].Interface().(error)))
 			}
 			return OkVal(VoidVal())
 		case checker.ForeignResultValueError:
 			if !out[1].IsNil() {
-				return ErrVal(ErrorVal(out[1].Interface().(error).Error()))
+				return ErrVal(hostError(out[1].Interface().(error)))
 			}
 			return OkVal(fromHost(out[0]))
 		case checker.ForeignResultValueBool:

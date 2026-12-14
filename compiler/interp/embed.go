@@ -101,14 +101,14 @@ func callTyped[R any](ctx context.Context, p *Program, name string, args []refle
 		if err := p.checkBoundaryType(sig.Params[i].Type, arg.Type()); err != nil {
 			return out, fmt.Errorf("%s argument %d: %w", name, i+1, err)
 		}
-		values[i] = fromHost(arg)
+		values[i] = fromBoundary(arg)
 	}
 	result := reflect.TypeFor[R]()
 	if err := p.checkBoundaryType(sig.Return, result); err != nil {
 		return out, fmt.Errorf("%s result: %w", name, err)
 	}
 	vm := NewVM(p.code)
-	vm.control = &executionControl{ctx: ctx, remaining: p.limit, limited: p.limit != 0}
+	vm.control = newExecutionControl(ctx, p.limit)
 	v, err := vm.CallByName(name, values...)
 	if err != nil {
 		return out, err
@@ -116,7 +116,7 @@ func callTyped[R any](ctx context.Context, p *Program, name string, args []refle
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	rv, err := marshalHost(v, result)
+	rv, err := toBoundary(v, result)
 	if err != nil {
 		return out, err
 	}
@@ -128,6 +128,13 @@ func (p *Program) checkBoundaryType(id air.TypeID, typ reflect.Type) error {
 	info := p.code.AIR.Types[id-1]
 	var expected reflect.Type
 	switch info.Kind {
+	case air.TypeMaybe, air.TypeResult:
+		return p.checkAggregate(info, typ)
+	case air.TypeTraitObject:
+		if p.code.AIR.Traits[info.Trait].BuiltinError && typ == goErrorType {
+			return nil
+		}
+		return fmt.Errorf("Ard type %s is not supported by typed calls", info.Name)
 	case air.TypeVoid:
 		expected = reflect.TypeFor[struct{}]()
 	case air.TypeInt:

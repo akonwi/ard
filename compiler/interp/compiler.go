@@ -154,6 +154,11 @@ func (pc *progCompiler) compileFunction(fn *air.Function) (BytecodeFunc, error) 
 		}
 	}
 	fc.scanBoxedBlock(&fn.Body)
+	if fc.hasDefer {
+		for i := range fc.boxed {
+			fc.boxed[i] = true
+		}
+	}
 
 	if err := fc.compileBlock(&fn.Body, true); err != nil {
 		return BytecodeFunc{}, err
@@ -164,8 +169,10 @@ func (pc *progCompiler) compileFunction(fn *air.Function) (BytecodeFunc, error) 
 	fc.emit(OpReturn, 0, 0, 0)
 
 	capSlots := make([]air.LocalID, len(fn.Captures))
+	modes := make([]air.CaptureMode, len(fn.Captures))
 	for i, cap := range fn.Captures {
 		capSlots[i] = cap.Local
+		modes[i] = cap.Mode
 	}
 
 	var boxedLocals []bool
@@ -182,18 +189,28 @@ func (pc *progCompiler) compileFunction(fn *air.Function) (BytecodeFunc, error) 
 		NumParams:    len(fn.Signature.Params),
 		NumLocals:    fc.numLocals,
 		CaptureSlots: capSlots,
+		captureModes: modes,
 		BoxedLocals:  boxedLocals,
 		Code:         fc.code,
 	}, nil
 }
 
 type funcCompiler struct {
+	hasDefer   bool
 	pc         *progCompiler
 	fn         *air.Function
 	numLocals  int
 	boxed      []bool
 	code       []Inst
 	breakPatch [][]int
+}
+
+func (c *funcCompiler) typeArgs(ids []air.TypeID) int32 {
+	if len(ids) == 0 {
+		return 0
+	}
+	c.pc.bp.typeArguments = append(c.pc.bp.typeArguments, append([]air.TypeID(nil), ids...))
+	return int32(len(c.pc.bp.typeArguments))
 }
 
 func (c *funcCompiler) allocTemp() int32 {
@@ -254,6 +271,10 @@ func (c *funcCompiler) emitStoreLocal(id air.LocalID) {
 func (c *funcCompiler) scanBoxedBlock(b *air.Block) {
 	for i := range b.Stmts {
 		st := &b.Stmts[i]
+		if st.Kind == air.StmtDefer {
+			c.hasDefer = true
+			c.pc.bp.hasDefers = true
+		}
 		if st.Value != nil {
 			c.scanBoxedExpr(st.Value)
 		}
@@ -385,10 +406,34 @@ func (c *funcCompiler) compileBlock(b *air.Block, keepResult bool) error {
 
 func (c *funcCompiler) compileStmt(st *air.Stmt) error {
 	switch st.Kind {
+	case air.StmtDefer:
+		register := c.emit(OpDefer, 0, 0, 0)
+		skip := c.emit(OpJump, 0, 0, 0)
+		c.code[register].A = int32(len(c.code))
+		surroundingLoops := c.breakPatch
+		c.breakPatch = nil
+		if st.Expr != nil {
+			if err := c.compileExpr(st.Expr); err != nil {
+				return err
+			}
+			c.emit(OpPop, 0, 0, 0)
+		} else if err := c.compileBlock(&st.Body, false); err != nil {
+			return err
+		}
+		c.breakPatch = surroundingLoops
+		c.emit(OpConstVoid, 0, 0, 0)
+		c.emit(OpReturn, 0, 0, 0)
+		c.code[skip].A = int32(len(c.code))
 	case air.StmtLet:
+		if c.isBoxed(st.Local) && (st.Predeclare || st.Value == nil) {
+			c.emit(OpAllocBox, int32(st.Local), 0, 0)
+		}
 		if st.Value != nil {
 			if err := c.compileExpr(st.Value); err != nil {
 				return err
+			}
+			if c.isBoxed(st.Local) && !st.Predeclare {
+				c.emit(OpAllocBox, int32(st.Local), 0, 0)
 			}
 			c.emitStoreLocal(st.Local)
 		}
@@ -515,6 +560,9 @@ func (c *funcCompiler) compileStmt(st *air.Stmt) error {
 		}
 		c.breakPatch = c.breakPatch[:len(c.breakPatch)-1]
 	case air.StmtBreak:
+		if len(c.breakPatch) == 0 {
+			return fmt.Errorf("break cannot leave a deferred block")
+		}
 		j := c.emit(OpJump, 0, 0, 0)
 		top := len(c.breakPatch) - 1
 		c.breakPatch[top] = append(c.breakPatch[top], j)
@@ -565,7 +613,7 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 		c.emit(OpLoadGlobal, int32(e.Payload.(*air.GlobalExprPayload).Global), 0, 0)
 	case air.ExprFunctionRef:
 		p := e.Payload.(*air.CallExprPayload)
-		c.emit(OpFunctionRef, int32(p.Function), 0, 0)
+		c.emit(OpFunctionRef, int32(p.Function), 0, c.typeArgs(p.TypeArgs))
 	case air.ExprPanic:
 		if err := c.compileExpr(e.Target); err != nil {
 			return err
@@ -836,7 +884,7 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 		if err := c.compileOrderedArgs(e.Args, p.ArgOrder); err != nil {
 			return err
 		}
-		c.emit(OpCall, int32(p.Function), int32(len(e.Args)), 0)
+		c.emit(OpCall, int32(p.Function), int32(len(e.Args)), c.typeArgs(p.TypeArgs))
 	case air.ExprMakeClosure:
 		p := e.Payload.(*air.CallExprPayload)
 		childFn := &c.pc.air.Functions[p.Function]
@@ -886,6 +934,8 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			return err
 		}
 		c.emit(OpCallTrait, int32(len(e.Args)), int32(p.Method), 0)
+	case air.ExprAsyncStart, air.ExprMakeChannel, air.ExprChannelSend, air.ExprChannelRecv, air.ExprChannelClose, air.ExprChannelNarrow, air.ExprSelect:
+		return c.compileConcurrency(e)
 	case air.ExprForeignCall:
 		p := e.Payload.(*air.ForeignExprPayload)
 		idx, err := c.pc.addForeignCall(p)
@@ -1018,16 +1068,21 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			ti, _ = c.typeInfo(structTypeID)
 		}
 		numFields := len(ti.Fields)
-		provided := make([]*air.Expr, numFields)
-		for i := range p.Fields {
-			f := &p.Fields[i]
-			provided[f.Index] = &f.Value
+		provided := make([]int32, numFields)
+		for i := range provided {
+			provided[i] = -1
 		}
-		for i := 0; i < numFields; i++ {
-			if provided[i] != nil {
-				if err := c.compileExpr(provided[i]); err != nil {
-					return err
-				}
+		for _, f := range p.Fields {
+			if err := c.compileExpr(&f.Value); err != nil {
+				return err
+			}
+			t := c.allocTemp()
+			provided[f.Index] = t
+			c.emit(OpStoreLocal, t, 0, 0)
+		}
+		for i, t := range provided {
+			if t >= 0 {
+				c.emit(OpLoadLocal, t, 0, 0)
 			} else {
 				c.emitZeroValue(ti.Fields[i].Type)
 			}
@@ -1237,59 +1292,10 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			return err
 		}
 		c.emit(OpMaybeIsNone, 0, 0, 0)
-	case air.ExprMaybeExpect:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpMaybeExpect, 0, 0, 0)
-	case air.ExprMaybeOr:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpMaybeOr, 0, 0, 0)
-	case air.ExprMaybeMap:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		c.emit(OpDup, 0, 0, 0)
-		c.emit(OpMaybeIsSome, 0, 0, 0)
-		jNone := c.emit(OpJumpIfFalse, 0, 0, 0)
-		c.emit(OpMaybeUnwrap, 0, 0, 0)
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpSwap, 0, 0, 0)
-		c.emit(OpCallClosure, 1, 0, 0)
-		c.emit(OpMakeMaybeSome, 0, 0, 0)
-		jEnd := c.emit(OpJump, 0, 0, 0)
-		c.code[jNone].A = int32(len(c.code))
-		c.emit(OpPop, 0, 0, 0)
-		c.emit(OpMakeMaybeNone, 0, 0, 0)
-		c.code[jEnd].A = int32(len(c.code))
-	case air.ExprMaybeAndThen:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		c.emit(OpDup, 0, 0, 0)
-		c.emit(OpMaybeIsSome, 0, 0, 0)
-		jNone := c.emit(OpJumpIfFalse, 0, 0, 0)
-		c.emit(OpMaybeUnwrap, 0, 0, 0)
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpSwap, 0, 0, 0)
-		c.emit(OpCallClosure, 1, 0, 0)
-		jEnd := c.emit(OpJump, 0, 0, 0)
-		c.code[jNone].A = int32(len(c.code))
-		c.emit(OpPop, 0, 0, 0)
-		c.emit(OpMakeMaybeNone, 0, 0, 0)
-		c.code[jEnd].A = int32(len(c.code))
+	case air.ExprMaybeExpect, air.ExprMaybeOr:
+		return c.compileLazyFallback(e, OpMaybeIsSome, OpMaybeUnwrap, e.Kind == air.ExprMaybeExpect)
+	case air.ExprMaybeMap, air.ExprMaybeAndThen:
+		return c.compileAdapter(e, OpMaybeIsSome, OpMaybeUnwrap, OpMakeMaybeSome, e.Kind == air.ExprMaybeMap)
 	case air.ExprMaybeSet:
 		if err := c.compileExpr(e.Target); err != nil {
 			return err
@@ -1330,66 +1336,12 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			return err
 		}
 		c.emit(OpResultIsErr, 0, 0, 0)
-	case air.ExprResultExpect:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpResultExpect, 0, 0, 0)
-	case air.ExprResultOr:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpResultOr, 0, 0, 0)
-	case air.ExprResultMap:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		c.emit(OpDup, 0, 0, 0)
-		c.emit(OpResultIsOk, 0, 0, 0)
-		jErr := c.emit(OpJumpIfFalse, 0, 0, 0)
-		c.emit(OpResultUnwrap, 0, 0, 0)
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpSwap, 0, 0, 0)
-		c.emit(OpCallClosure, 1, 0, 0)
-		c.emit(OpMakeResultOk, 0, 0, 0)
-		c.code[jErr].A = int32(len(c.code))
+	case air.ExprResultExpect, air.ExprResultOr:
+		return c.compileLazyFallback(e, OpResultIsOk, OpResultUnwrap, e.Kind == air.ExprResultExpect)
+	case air.ExprResultMap, air.ExprResultAndThen:
+		return c.compileAdapter(e, OpResultIsOk, OpResultUnwrap, OpMakeResultOk, e.Kind == air.ExprResultMap)
 	case air.ExprResultMapErr:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		c.emit(OpDup, 0, 0, 0)
-		c.emit(OpResultIsErr, 0, 0, 0)
-		jOk := c.emit(OpJumpIfFalse, 0, 0, 0)
-		c.emit(OpResultUnwrap, 0, 0, 0)
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpSwap, 0, 0, 0)
-		c.emit(OpCallClosure, 1, 0, 0)
-		c.emit(OpMakeResultErr, 0, 0, 0)
-		c.code[jOk].A = int32(len(c.code))
-	case air.ExprResultAndThen:
-		if err := c.compileExpr(e.Target); err != nil {
-			return err
-		}
-		c.emit(OpDup, 0, 0, 0)
-		c.emit(OpResultIsOk, 0, 0, 0)
-		jErr := c.emit(OpJumpIfFalse, 0, 0, 0)
-		c.emit(OpResultUnwrap, 0, 0, 0)
-		if err := c.compileExpr(&e.Args[0]); err != nil {
-			return err
-		}
-		c.emit(OpSwap, 0, 0, 0)
-		c.emit(OpCallClosure, 1, 0, 0)
-		c.code[jErr].A = int32(len(c.code))
+		return c.compileAdapter(e, OpResultIsErr, OpResultUnwrap, OpMakeResultErr, true)
 	case air.ExprTryResult:
 		p, _ := e.Payload.(*air.TryExprPayload)
 		if err := c.compileExpr(e.Target); err != nil {
@@ -1413,11 +1365,10 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			if p.Catch.Result == nil {
 				c.emit(OpConstVoid, 0, 0, 0)
 			}
+			c.emit(OpReturn, 0, 0, 0)
 		}
-		jEnd := c.emit(OpJump, 0, 0, 0)
 		c.code[jOk].A = int32(len(c.code))
 		c.emit(OpResultUnwrap, 0, 0, 0)
-		c.code[jEnd].A = int32(len(c.code))
 	case air.ExprTryMaybe:
 		p, _ := e.Payload.(*air.TryExprPayload)
 		if err := c.compileExpr(e.Target); err != nil {
@@ -1436,15 +1387,58 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			if p.Catch.Result == nil {
 				c.emit(OpConstVoid, 0, 0, 0)
 			}
+			c.emit(OpReturn, 0, 0, 0)
 		}
-		jEnd := c.emit(OpJump, 0, 0, 0)
 		c.code[jSome].A = int32(len(c.code))
 		c.emit(OpMaybeUnwrap, 0, 0, 0)
-		c.code[jEnd].A = int32(len(c.code))
 
 	default:
 		return fmt.Errorf("unsupported AIR expr kind %d", e.Kind)
 	}
+	return nil
+}
+
+func (c *funcCompiler) compileLazyFallback(e *air.Expr, test, unwrap Op, expect bool) error {
+	if err := c.compileExpr(e.Target); err != nil {
+		return err
+	}
+	c.emit(OpDup, 0, 0, 0)
+	c.emit(test, 0, 0, 0)
+	missing := c.emit(OpJumpIfFalse, 0, 0, 0)
+	c.emit(unwrap, 0, 0, 0)
+	done := c.emit(OpJump, 0, 0, 0)
+	c.code[missing].A = int32(len(c.code))
+	c.emit(OpPop, 0, 0, 0)
+	if err := c.compileExpr(&e.Args[0]); err != nil {
+		return err
+	}
+	if expect {
+		c.emit(OpPanic, 0, 0, 0)
+	}
+	c.code[done].A = int32(len(c.code))
+	return nil
+}
+
+func (c *funcCompiler) compileAdapter(e *air.Expr, test, unwrap, wrap Op, rewrap bool) error {
+	if err := c.compileExpr(e.Target); err != nil {
+		return err
+	}
+	if err := c.compileExpr(&e.Args[0]); err != nil {
+		return err
+	}
+	callback := c.allocTemp()
+	c.emit(OpStoreLocalRaw, callback, 0, 0)
+	c.emit(OpDup, 0, 0, 0)
+	c.emit(test, 0, 0, 0)
+	skip := c.emit(OpJumpIfFalse, 0, 0, 0)
+	c.emit(unwrap, 0, 0, 0)
+	c.emit(OpLoadLocal, callback, 0, 0)
+	c.emit(OpSwap, 0, 0, 0)
+	c.emit(OpCallClosure, 1, 0, 0)
+	if rewrap {
+		c.emit(wrap, 0, 0, 0)
+	}
+	c.code[skip].A = int32(len(c.code))
 	return nil
 }
 
@@ -1503,6 +1497,8 @@ func (c *funcCompiler) emitZeroValue(tid air.TypeID) {
 		c.emit(OpConst, c.pc.addConst(ByteVal(0)), 0, 0)
 	case air.TypeRune:
 		c.emit(OpConst, c.pc.addConst(RuneVal(0)), 0, 0)
+	case air.TypeChannel, air.TypeReceiver, air.TypeSender:
+		c.emit(OpConst, c.pc.addConst(ForeignVal((chan Value)(nil))), 0, 0)
 	case air.TypeMaybe:
 		c.emit(OpMakeMaybeNone, 0, 0, 0)
 	case air.TypeList, air.TypeSlice:

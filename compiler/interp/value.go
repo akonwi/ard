@@ -202,6 +202,21 @@ func CloneValue(v Value) Value {
 	}
 }
 
+// assignValue preserves subfield addresses when replacing a struct in place.
+func assignValue(dst *Value, src Value) {
+	if dst.Kind == ValStruct && src.Kind == ValStruct {
+		old, next := dst.Obj.(*StructVal), src.Obj.(*StructVal)
+		if old.TypeID == next.TypeID {
+			snapshot := CloneValue(src).Obj.(*StructVal)
+			for i := range old.Fields {
+				assignValue(&old.Fields[i], snapshot.Fields[i])
+			}
+			return
+		}
+	}
+	*dst = CloneValue(src)
+}
+
 // ValuesEqual checks Ard value equality.
 func ValuesEqual(a, b Value) bool {
 	if a.Kind != b.Kind {
@@ -344,6 +359,9 @@ func (v Value) ToGoAny() any {
 	case ValStr:
 		return v.Str
 	case ValError:
+		if v.Obj != nil {
+			return v.Obj
+		}
 		return errors.New(v.Str)
 	case ValEnum:
 		return int(v.Num)

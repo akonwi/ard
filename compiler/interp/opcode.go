@@ -89,6 +89,7 @@ const (
 	OpCallClosure // call closure with A args (closure is below args on stack)
 	OpCallTrait   // call trait method slot B with A args (trait obj is below args)
 	OpCallForeign // call ForeignCalls[A] with B args
+	OpDefer       // register an out-of-line cleanup at A
 	OpReturn      // return top of stack
 	OpPanic       // panic with message on top of stack
 
@@ -177,6 +178,18 @@ const (
 	OpTestNumEq    // peek top.Num == int64(A) -> jump B if false (for bool, enum, union tag, maybe isSome, result isOk)
 )
 
+// Concurrency instructions are appended to preserve the original opcode values.
+const (
+	OpAsyncStart Op = OpTestNumEq + 1 + iota
+	OpMakeChannel
+	OpChannelRead // snapshot channel handle through a reference, if any
+	OpChannelCopy // snapshot a select send operand
+	OpChannelSend
+	OpChannelRecv
+	OpChannelClose
+	OpSelect // pop all spec operands, dispatch to selected arm, push Maybe if bound
+)
+
 // Inst is a compact 16-byte bytecode instruction.
 type Inst struct {
 	Op Op
@@ -210,20 +223,25 @@ type BytecodeFunc struct {
 	NumLocals    int
 	CaptureStart int // local index where captures are stored, or explicit CaptureSlots
 	CaptureSlots []air.LocalID
+	captureModes []air.CaptureMode
 	BoxedLocals  []bool
 	Code         []Inst
 }
 
 // BytecodeProgram is an immutable compiled bytecode program ready for execution.
 type BytecodeProgram struct {
-	AIR          *air.Program
-	Funcs        []BytecodeFunc
-	FuncByName   map[string]air.FunctionID
-	Entry        air.FunctionID
-	Consts       []Value
-	ClosureSpecs []ClosureSpec
-	ForeignCalls []ForeignCallSpec
-	Impls        []air.Impl
-	NumGlobals   int
-	GlobalInits  []*BytecodeFunc
+	usesConcurrency bool
+	selectSpecs     []selectSpec
+	typeArguments   [][]air.TypeID
+	hasDefers       bool
+	AIR             *air.Program
+	Funcs           []BytecodeFunc
+	FuncByName      map[string]air.FunctionID
+	Entry           air.FunctionID
+	Consts          []Value
+	ClosureSpecs    []ClosureSpec
+	ForeignCalls    []ForeignCallSpec
+	Impls           []air.Impl
+	NumGlobals      int
+	GlobalInits     []*BytecodeFunc
 }

@@ -6,14 +6,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/akonwi/ard/compiler/air"
 )
 
 type callFrame struct {
-	fn   *BytecodeFunc
-	pc   int
-	base int
+	types []air.TypeID
+	fn    *BytecodeFunc
+	pc    int
+	base  int
 }
 
 type mapIter struct {
@@ -28,36 +30,60 @@ type vmPanicError struct {
 
 func (e *vmPanicError) Error() string { return "panic: " + e.msg }
 
-type executionControl struct {
-	ctx        context.Context
-	remaining  uint64
-	limited    bool
-	untilCheck uint8
+type instructionBudget struct{ remaining atomic.Uint64 }
+
+func newExecutionControl(ctx context.Context, limit uint64) *executionControl {
+	control := &executionControl{ctx: ctx}
+	if limit != 0 {
+		control.budget = new(instructionBudget)
+		control.budget.remaining.Store(limit)
+	}
+	return control
 }
 
-func (c *executionControl) step() {
-	if c.limited && c.remaining == 0 {
-		panic(ErrStepLimit)
+type executionControl struct {
+	ctx    context.Context
+	budget *instructionBudget // shared by root and workers, nil means unlimited
+	tasks  *taskScope
+}
+
+func interrupted(r any) bool {
+	switch r {
+	case ErrStepLimit, context.Canceled, context.DeadlineExceeded:
+		return true
 	}
-	if c.limited {
-		c.remaining--
-	}
-	if c.untilCheck == 0 {
+	return false
+}
+
+func (c *executionControl) step(tick uint8) {
+	if tick == 0 {
 		if err := c.ctx.Err(); err != nil {
 			panic(err)
 		}
 	}
-	c.untilCheck++
+	if c.budget != nil {
+		remaining := &c.budget.remaining
+		for {
+			n := remaining.Load()
+			if n == 0 {
+				panic(ErrStepLimit)
+			}
+			if remaining.CompareAndSwap(n, n-1) {
+				break
+			}
+		}
+	}
 }
 
 // VM executes a compiled BytecodeProgram.
 type VM struct {
-	prog    *BytecodeProgram
-	stack   []Value
-	frames  []callFrame
-	globals []Value
-	inited  bool
-	control *executionControl
+	initialTypes []air.TypeID
+	prog         *BytecodeProgram
+	stack        []Value
+	frames       []callFrame
+	globals      []Value
+	inited       bool
+	control      *executionControl
 }
 
 // NewVM creates a VM instance for prog.
@@ -90,10 +116,7 @@ func (vm *VM) RunEntry() (Value, error) {
 	if vm.prog.Entry == air.NoFunction {
 		return VoidVal(), fmt.Errorf("program has no entry function")
 	}
-	if err := vm.initGlobals(); err != nil {
-		return VoidVal(), err
-	}
-	return vm.run(&vm.prog.Funcs[vm.prog.Entry], nil, nil)
+	return vm.runTop(&vm.prog.Funcs[vm.prog.Entry], nil)
 }
 
 // CallByName calls a top-level declared function by name.
@@ -102,10 +125,7 @@ func (vm *VM) CallByName(name string, args ...Value) (Value, error) {
 	if !ok {
 		return VoidVal(), fmt.Errorf("function %q not found", name)
 	}
-	if err := vm.initGlobals(); err != nil {
-		return VoidVal(), err
-	}
-	return vm.run(&vm.prog.Funcs[fnID], args, nil)
+	return vm.runTop(&vm.prog.Funcs[fnID], args)
 }
 
 func (vm *VM) run(entry *BytecodeFunc, args []Value, captures []Value) (retVal Value, retErr error) {
@@ -140,28 +160,43 @@ func (vm *VM) setupFrameLocals(stack []Value, base int, fn *BytecodeFunc, args [
 	for i, a := range args {
 		stack[base+i] = CloneValue(a)
 	}
-	for i, slot := range fn.CaptureSlots {
-		stack[base+int(slot)] = captures[i]
+	vm.initializeSlots(stack, base, fn, len(args), captures)
+}
+
+func (vm *VM) initializeSlots(stack []Value, base int, fn *BytecodeFunc, argc int, captures []Value) {
+	if len(fn.BoxedLocals) != 0 {
+		for i, boxed := range fn.BoxedLocals {
+			if boxed {
+				cell := new(Value)
+				if i < argc {
+					*cell = stack[base+i]
+				}
+				stack[base+i] = RefVal(cell)
+			}
+		}
 	}
-	if fn.BoxedLocals != nil {
-		for i, isBoxed := range fn.BoxedLocals {
-			if !isBoxed {
-				continue
-			}
-			// Skip if already populated as a CaptureSlot (already ValRef).
-			if stack[base+i].Kind == ValRef {
-				continue
-			}
-			cell := new(Value)
-			if i < len(args) {
-				*cell = stack[base+i]
-			}
-			stack[base+i] = RefVal(cell)
+	for i, slot := range fn.CaptureSlots {
+		value := captures[i]
+		if len(fn.BoxedLocals) != 0 && fn.BoxedLocals[slot] && fn.captureModes[i] != air.CaptureSlot {
+			*stack[base+int(slot)].RefPtr() = CloneValue(value)
+		} else {
+			stack[base+int(slot)] = value
 		}
 	}
 }
 
 func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
+	return vm.execute(entry, args, captures, 0, nil, vm.initialTypes)
+}
+
+type cleanup struct {
+	types     []air.TypeID
+	fn        *BytecodeFunc
+	pc, depth int
+	locals    []Value
+}
+
+func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, saved []Value, types []air.TypeID) Value {
 	vm.ensureStack(entry.NumLocals + 256)
 	stack := vm.stack
 	frames := vm.frames[:0]
@@ -173,18 +208,54 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 	foreignCalls := vm.prog.ForeignCalls
 
 	base := 0
-	if len(args) > 0 || len(captures) > 0 || entry.BoxedLocals != nil {
+	if saved != nil {
+		copy(stack, saved)
+	} else if len(args) > 0 || len(captures) > 0 || entry.BoxedLocals != nil {
 		vm.setupFrameLocals(stack, base, entry, args, captures)
 	}
 	sp := base + entry.NumLocals
 	fn := entry
 	code := fn.Code
-	pc := 0
+	pc := start
+
+	var cleanups []cleanup
+	var cleanupVM *VM
+	runCleanup := func(c cleanup) {
+		if cleanupVM == nil {
+			cleanupVM = NewVM(vm.prog)
+			cleanupVM.globals = vm.globals
+			cleanupVM.control = vm.control
+		}
+		cleanupVM.execute(c.fn, nil, nil, c.pc, c.locals, c.types)
+	}
+	if vm.prog.hasDefers {
+		defer func() {
+			failure := recover()
+			// A resource interruption is terminal; cleanup cannot extend its budget.
+			for len(cleanups) > 0 && !interrupted(failure) {
+				last := cleanups[len(cleanups)-1]
+				cleanups = cleanups[:len(cleanups)-1]
+				func() {
+					defer func() {
+						if next := recover(); next != nil {
+							failure = next
+						}
+					}()
+					runCleanup(last)
+				}()
+			}
+			if failure != nil {
+				panic(failure)
+			}
+		}()
+	}
 
 	control := vm.control
+	var tick uint8
 	for {
 		if control != nil {
-			control.step()
+			control.step(tick)
+			tick++
 		}
 		if sp+2 > len(stack) {
 			vm.ensureStack(sp + 2)
@@ -229,13 +300,13 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			sp++
 		case OpStoreBox:
 			sp--
-			*stack[base+int(inst.A)].Obj.(*Value) = CloneValue(stack[sp])
+			assignValue(stack[base+int(inst.A)].RefPtr(), stack[sp])
 		case OpLoadGlobal:
 			stack[sp] = globals[inst.A]
 			sp++
 		case OpStoreGlobal:
 			sp--
-			globals[inst.A] = CloneValue(stack[sp])
+			assignValue(&globals[inst.A], stack[sp])
 
 		case OpAddrLocal:
 			stack[sp] = stack[base+int(inst.A)]
@@ -249,7 +320,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			stack[sp-1] = *stack[sp-1].Obj.(*Value)
 		case OpSetPointee:
 			sp -= 2
-			*stack[sp].Obj.(*Value) = CloneValue(stack[sp+1])
+			assignValue(stack[sp].RefPtr(), stack[sp+1])
 		case OpFieldAddr:
 			target := stack[sp-1]
 			if target.Kind == ValRef {
@@ -412,7 +483,12 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 		case OpCall:
 			argc := int(inst.B)
 			callee := &funcs[inst.A]
-			frames = append(frames, callFrame{fn: fn, pc: pc, base: base})
+			frames = append(frames, callFrame{fn: fn, pc: pc, base: base, types: types})
+			if inst.C != 0 {
+				types = vm.resolveTypes(vm.prog.typeArguments[inst.C-1], types)
+			} else {
+				types = nil
+			}
 			newBase := sp - argc
 			newSP := newBase + callee.NumLocals
 			if newSP+64 > len(stack) {
@@ -449,7 +525,8 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			closIdx := sp - argc - 1
 			clos := stack[closIdx].Obj.(*ClosureVal)
 			callee := &funcs[clos.FnID]
-			frames = append(frames, callFrame{fn: fn, pc: pc, base: base})
+			frames = append(frames, callFrame{fn: fn, pc: pc, base: base, types: types})
+			types = clos.TypeArgs
 			// Shift args down over the closure slot so base starts at closIdx.
 			for i := 0; i < argc; i++ {
 				stack[closIdx+i] = CloneValue(stack[closIdx+1+i])
@@ -464,21 +541,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			for i := argc; i < callee.NumLocals; i++ {
 				stack[newBase+i] = Value{}
 			}
-			for i, slot := range callee.CaptureSlots {
-				stack[newBase+int(slot)] = clos.Captures[i]
-			}
-			if callee.BoxedLocals != nil {
-				for i, isBoxed := range callee.BoxedLocals {
-					if !isBoxed || stack[newBase+i].Kind == ValRef {
-						continue
-					}
-					cell := new(Value)
-					if i < argc {
-						*cell = stack[newBase+i]
-					}
-					stack[newBase+i] = RefVal(cell)
-				}
-			}
+			vm.initializeSlots(stack, newBase, callee, argc, clos.Captures)
 			base = newBase
 			sp = newSP
 			fn = callee
@@ -500,7 +563,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			}
 			calleeID := impls[tobj.ImplID].Methods[methodSlot]
 			callee := &funcs[calleeID]
-			frames = append(frames, callFrame{fn: fn, pc: pc, base: base})
+			frames = append(frames, callFrame{fn: fn, pc: pc, base: base, types: types})
 			if tobj.Ref != nil {
 				stack[recvIdx] = RefVal(tobj.Ref)
 			} else {
@@ -533,6 +596,35 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			code = callee.Code
 			pc = 0
 
+		case OpAsyncStart:
+			vm.startTask(stack[sp-1])
+			stack[sp-1] = VoidVal()
+		case OpMakeChannel:
+			stack[sp-1] = makeChannel(stack[sp-1])
+		case OpChannelRead:
+			stack[sp-1] = stack[sp-1].Deref()
+		case OpChannelCopy:
+			stack[sp-1] = CloneValue(stack[sp-1])
+		case OpChannelSend:
+			sp--
+			vm.sendChannel(stack[sp-1], stack[sp])
+			stack[sp-1] = VoidVal()
+		case OpChannelRecv:
+			stack[sp-1] = vm.recvChannel(stack[sp-1])
+		case OpChannelClose:
+			close(channel(stack[sp-1]))
+			stack[sp-1] = VoidVal()
+		case OpSelect:
+			spec := &vm.prog.selectSpecs[inst.A]
+			start := sp - spec.operands
+			arm, received := vm.selectChannel(spec, stack[start:sp])
+			sp = start
+			if arm.hasBind {
+				stack[sp] = received
+				sp++
+			}
+			pc = arm.pc
+
 		case OpCallForeign:
 			spec := &foreignCalls[inst.A]
 			argc := int(inst.B)
@@ -542,8 +634,17 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			stack[sp] = res
 			sp++
 
+		case OpDefer:
+			locals := make([]Value, fn.NumLocals)
+			copy(locals, stack[base:base+fn.NumLocals])
+			cleanups = append(cleanups, cleanup{fn: fn, pc: int(inst.A), depth: len(frames), locals: locals, types: types})
 		case OpReturn:
-			ret := stack[sp-1]
+			ret := CloneValue(stack[sp-1])
+			for len(cleanups) > 0 && cleanups[len(cleanups)-1].depth == len(frames) {
+				last := cleanups[len(cleanups)-1]
+				cleanups = cleanups[:len(cleanups)-1]
+				runCleanup(last)
+			}
 			if len(frames) == 0 {
 				vm.frames = frames
 				return ret
@@ -557,6 +658,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			code = fn.Code
 			pc = f.pc
 			base = f.base
+			types = f.types
 
 		// Strings & conversions
 		case OpStrConcat:
@@ -670,7 +772,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			if target.Kind == ValRef {
 				target = *target.Obj.(*Value)
 			}
-			target.Obj.(*StructVal).Fields[inst.A] = CloneValue(stack[sp+1])
+			assignValue(&target.Obj.(*StructVal).Fields[inst.A], stack[sp+1])
 		case OpMakeTuple:
 			n := int(inst.A)
 			elems := make([]Value, n)
@@ -702,6 +804,9 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 		case OpMakeListSized:
 			n := int(stack[sp-1].Num)
 			elems := make([]Value, n)
+			for i := range elems {
+				elems[i] = vm.zeroValue(air.TypeID(inst.A), types)
+			}
 			stack[sp-1] = NewListVal(elems)
 		case OpListAt:
 			sp--
@@ -777,6 +882,7 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			subVM.inited = true
 			subVM.control = vm.control
 			sort.SliceStable(l.Elems, func(i, j int) bool {
+				subVM.initialTypes = cmp.TypeArgs
 				res, err := subVM.run(&funcs[cmp.FnID], []Value{l.Elems[i], l.Elems[j]}, cmp.Captures)
 				if err != nil {
 					panic(err)
@@ -868,10 +974,11 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 				caps = make([]Value, len(spec.CaptureLocals))
 				for i, loc := range spec.CaptureLocals {
 					v := stack[base+int(loc)]
-					if spec.CaptureModes[i] == air.CaptureValue {
-						if v.Kind == ValRef {
-							v = *v.Obj.(*Value)
-						}
+					mode := spec.CaptureModes[i]
+					if mode != air.CaptureSlot && len(fn.BoxedLocals) != 0 && fn.BoxedLocals[loc] {
+						v = *v.RefPtr()
+					}
+					if mode == air.CaptureValue {
 						v = CloneValue(v)
 					}
 					caps[i] = v
@@ -880,12 +987,13 @@ func (vm *VM) exec(entry *BytecodeFunc, args []Value, captures []Value) Value {
 			stack[sp] = Value{Kind: ValClosure, Num: int64(spec.FnID), Obj: &ClosureVal{
 				FnID:     spec.FnID,
 				Captures: caps,
-				TypeArgs: spec.TypeArgs,
+				TypeArgs: vm.resolveTypes(spec.TypeArgs, types),
 			}}
 			sp++
 		case OpFunctionRef:
 			stack[sp] = Value{Kind: ValClosure, Num: int64(inst.A), Obj: &ClosureVal{
-				FnID: air.FunctionID(inst.A),
+				FnID:     air.FunctionID(inst.A),
+				TypeArgs: vm.instTypes(inst.C, types),
 			}}
 			sp++
 		case OpUnionWrap:
