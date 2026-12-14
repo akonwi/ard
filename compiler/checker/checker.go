@@ -5104,6 +5104,10 @@ func (c *Checker) checkTuple(expected *Tuple, expr *parse.TupleLiteral) *TupleLi
 			// A resolved expectation is the element's representation: the
 			// value converts to it (for example a struct to a trait object).
 			elementType = derefType(expected.elements[i])
+			if !c.requireNameableNeverElement(element, elementType, "tuple", item.GetLocation()) {
+				hasError = true
+				continue
+			}
 			if !strictEqualTypes(elementType, element.Type()) &&
 				!c.requireNameableGoType(elementType, "in this tuple literal", item.GetLocation()) {
 				hasError = true
@@ -5257,10 +5261,7 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 				hasError = true
 				continue
 			}
-			// A Never coercion has the expected type, but its Go lowering
-			// needs to spell that type for the unreachable placeholder value.
-			if _, never := element.(*NeverCoercion); never &&
-				!c.requireNameableGoType(expectedElementType, "for a non-returning list element", item.GetLocation()) {
+			if !c.requireNameableNeverElement(element, expectedElementType, "list", item.GetLocation()) {
 				hasError = true
 				continue
 			}
@@ -5347,6 +5348,15 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 		_type:    listType,
 		ListType: listType,
 	}
+}
+
+// A contextual Never element carries an expected type but no value to infer
+// from. Go lowering needs to spell its type for the unreachable placeholder.
+func (c *Checker) requireNameableNeverElement(element Expression, expected Type, collection string, location parse.Location) bool {
+	if _, coerced := element.(*NeverCoercion); coerced || IsNever(element.Type()) {
+		return c.requireNameableGoType(expected, "for a non-returning "+collection+" element", location)
+	}
+	return true
 }
 
 // An unnamed, nonempty slice can be built with Go type inference when each
@@ -12262,6 +12272,11 @@ func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, exp
 		}
 	case *parse.InstanceMethod:
 		checked := c.checkExprWithExpectedCall(s, expectedType)
+		// Keep divergence visible to collection checking. The usual expect
+		// rewrite below gives the method a value type and would hide Never.
+		if checked != nil && IsNever(checked.Type()) && unexportedGoTypeName(expectedType) != nil {
+			return &NeverCoercion{Value: checked, TargetType: expectedType}
+		}
 		if method, ok := checked.(*ResultMethod); ok && method.Kind == ResultExpect && IsNever(method.ReturnType) && expectedType != nil && !IsNever(expectedType) {
 			setResultConstructorValueType(method.Subject, expectedType)
 			method.ReturnType = expectedType

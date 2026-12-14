@@ -46,3 +46,19 @@ func TestUnnameableGoContextualListPanic(t *testing.T) {
 	checkUnnameableGoProgram(t, `fn main() { let _ = ffi::Count([ffi::Value, panic("x")]) }`,
 		"Go cannot name the unexported type `ffi::hidden` for a non-returning list element")
 }
+
+func TestUnnameableGoContextualNeverCollection(t *testing.T) {
+	for _, tc := range []struct{ name, src, element string }{
+		{"list expect", `fn main() { let _ = ffi::Count([ffi::Value, Result::err("x").expect("y")]) }`, "list"},
+		{"list maybe expect", `fn main() { let _ = ffi::Count([ffi::Value, Maybe::new().expect("y")]) }`, "list"},
+		{"tuple assignment", `fn main() {
+  mut pair = (ffi::Value, ffi::Value)
+  pair = (ffi::Value, panic("x"))
+}`, "tuple"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkUnnameableGoProgram(t, tc.src,
+				"Go cannot name the unexported type `ffi::hidden` for a non-returning "+tc.element+" element")
+		})
+	}
+}
