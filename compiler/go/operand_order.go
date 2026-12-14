@@ -22,6 +22,7 @@ type operand struct {
 	// declared with its Go type so an untyped constant expression keeps the
 	// type its context gives it. air.NoType declares the temporary with `:=`;
 	// use it only where the expression's own Go type is the one required.
+	// Go types that cannot be spelled here also use `:=`.
 	typ air.TypeID
 	// place marks an operand that designates storage to assign or mutate
 	// rather than a value. A place is materialized by address so later
@@ -252,12 +253,13 @@ func (l *lowerer) materializeOperand(stmts []ast.Stmt, op *operand) ([]ast.Stmt,
 	if operandIsInert(op.expr) {
 		return stmts, nil
 	}
-	temp := l.nextTemp()
-	if op.typ == air.NoType || l.isVoidType(op.typ) {
-		stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.DEFINE, Rhs: []ast.Expr{op.expr}})
-		op.expr = l.ident(temp)
+	// A Go value can have an unexported type (possibly nested, e.g. in a
+	// method value's signature). Infer it without changing when it is read.
+	if op.typ == air.NoType || l.isVoidType(op.typ) || l.typeUsesUnexportedGoName(op.typ) {
+		stmts, op.expr = l.materializeCallOperand(stmts, op.expr)
 		return stmts, nil
 	}
+	temp := l.nextTemp()
 	typ, err := l.goType(op.typ)
 	if err != nil {
 		return nil, err
@@ -269,6 +271,44 @@ func (l *lowerer) materializeOperand(stmts []ast.Stmt, op *operand) ([]ast.Stmt,
 	}}}})
 	op.expr = l.ident(temp)
 	return stmts, nil
+}
+
+// typeUsesUnexportedGoName follows the types spelled in a Go type expression,
+// not the fields of named structs or the methods of named interfaces.
+func (l *lowerer) typeUsesUnexportedGoName(id air.TypeID) bool {
+	if !validTypeID(l.program, id) {
+		return false
+	}
+	info := &l.program.Types[id-1]
+	var parts []air.TypeID
+	switch info.Kind {
+	case air.TypeForeignType:
+		if info.ForeignTarget == "go" && info.ForeignNamespace != "" && !token.IsExported(info.ForeignSymbol) {
+			return true
+		}
+		parts = info.GenericArgs
+	case air.TypeStruct, air.TypeEnum, air.TypeUnion:
+		parts = info.GenericArgs
+	case air.TypeFunction:
+		if l.typeUsesUnexportedGoName(info.Return) {
+			return true
+		}
+		parts = info.Params
+	case air.TypeTuple:
+		parts = info.Elems
+	case air.TypeMap:
+		return l.typeUsesUnexportedGoName(info.Key) || l.typeUsesUnexportedGoName(info.Value)
+	case air.TypeResult:
+		return l.typeUsesUnexportedGoName(info.Value) || l.typeUsesUnexportedGoName(info.Error)
+	case air.TypeList, air.TypeSlice, air.TypeFixedArray, air.TypeReference, air.TypeMaybe, air.TypeChannel, air.TypeSender, air.TypeReceiver:
+		return l.typeUsesUnexportedGoName(info.Elem)
+	}
+	for _, part := range parts {
+		if l.typeUsesUnexportedGoName(part) {
+			return true
+		}
+	}
+	return false
 }
 
 // materializePlace fixes the storage a place designates. A variable already
