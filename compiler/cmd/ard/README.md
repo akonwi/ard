@@ -36,10 +36,6 @@ Enter to run all tests. Esc exits with the latest completed run's status;
 Ctrl+C exits with 130. Watch mode requires an interactive terminal with styling
 available; ordinary `ard test` works without one.
 
-`ard build` prints stage progress on stderr in a terminal, then reports the
-artifact path, size, and elapsed time. Successful builds stay quiet in pipes
-and CI.
-
 The entry points own process exit and both wrap dispatch in `ARD_CPU_PROFILE`,
 so profiling can finish before exit. Version metadata still comes from the
 Go linker (`dev` by default).

@@ -135,11 +135,7 @@ func Run(argv []string) int {
 				ReportError(os.Stderr, err)
 				return 1
 			}
-			var progress io.Writer
-			if os.Getenv("CI") == "" && os.Getenv("TERM") != "dumb" && term.IsTerminal(int(os.Stderr.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
-				progress = os.Stderr
-			}
-			if _, err := buildGoBinaryWithOptions(args.Input, args.Output, checker.BuildOptions{Release: args.Release, Overrides: args.Overrides, Platform: args.Platform}, args.Race, args.NoSourceMap, progress); err != nil {
+			if _, err := buildGoBinaryWithOptions(args.Input, args.Output, checker.BuildOptions{Release: args.Release, Overrides: args.Overrides, Platform: args.Platform}, args.Race, args.NoSourceMap); err != nil {
 				ReportError(os.Stderr, err)
 				return 1
 			}
@@ -1872,15 +1868,10 @@ func reportTestResults(w io.Writer, outcomes []testOutcome, boxedSummary bool) {
 }
 
 func buildGoBinary(inputPath string, outputPath string) (string, error) {
-	return buildGoBinaryWithOptions(inputPath, outputPath, checker.BuildOptions{}, false, false, nil)
+	return buildGoBinaryWithOptions(inputPath, outputPath, checker.BuildOptions{}, false, false)
 }
 
-func buildGoBinaryWithOptions(inputPath string, outputPath string, buildOptions checker.BuildOptions, race bool, noSourceMap bool, progress io.Writer) (string, error) {
-	var started time.Time
-	if progress != nil {
-		started = time.Now()
-		fmt.Fprintln(progress, "Checking Ard source…")
-	}
+func buildGoBinaryWithOptions(inputPath string, outputPath string, buildOptions checker.BuildOptions, race bool, noSourceMap bool) (string, error) {
 	profile := newPipelineProfile("build go")
 	defer profile.Print()
 	var loaded *frontend.LoadResult
@@ -1918,9 +1909,6 @@ func buildGoBinaryWithOptions(inputPath string, outputPath string, buildOptions 
 	if profile != nil {
 		stageObserver = profile.Observe
 	}
-	if progress != nil {
-		fmt.Fprintln(progress, "Generating and compiling Go…")
-	}
 	if err := profile.Time("go.build", func() error {
 		var buildErr error
 		builtPath, buildErr = gotarget.BuildProgramWithOptions(program, outputPath, gotarget.BuildOptions{Release: buildOptions.Release, Race: race, NoSourceMap: noSourceMap}, stageObserver, loaded.ProjectInfo)
@@ -1928,37 +1916,7 @@ func buildGoBinaryWithOptions(inputPath string, outputPath string, buildOptions 
 	}); err != nil {
 		return "", err
 	}
-	if progress != nil {
-		reportBuildArtifact(progress, builtPath, time.Since(started))
-	}
 	return builtPath, nil
-}
-
-func reportBuildArtifact(w io.Writer, path string, elapsed time.Duration) {
-	label := path
-	if cwd, err := os.Getwd(); err == nil {
-		if rel, err := filepath.Rel(cwd, path); err == nil && filepath.IsLocal(rel) {
-			label = rel
-		}
-	}
-	fmt.Fprintf(w, "Built %s", strconv.Quote(label))
-	if info, err := os.Stat(path); err == nil {
-		fmt.Fprintf(w, " · %s", buildArtifactSize(info.Size()))
-	}
-	fmt.Fprintf(w, " · %s\n", elapsed.Round(time.Millisecond))
-}
-
-func buildArtifactSize(size int64) string {
-	const kib = 1024
-	const mib = kib * 1024
-	switch {
-	case size >= mib:
-		return fmt.Sprintf("%.1f MiB", float64(size)/mib)
-	case size >= kib:
-		return fmt.Sprintf("%.1f KiB", float64(size)/kib)
-	default:
-		return fmt.Sprintf("%d B", size)
-	}
 }
 
 // validateEntrypoint requires the program run or built from inputPath to
