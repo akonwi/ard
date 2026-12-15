@@ -26,15 +26,15 @@ private fn help(output: &mut os::File) {
   fmt::Fprintln(output, "{heading("Usage", color)}: ard-poc <command> [args]")
   fmt::Fprintln(
     output,
-    "\n{heading("Commands", color)}\n  help                 Show this help\n  check <file.ard>      Type-check a program",
+    "\n{heading("Commands", color)}\n  check  Type-check a program\n  help   Show help",
   )
   fmt::Fprintln(
     output,
-    "\n{heading("Check options", color)}\n  --platform <os>/<arch>   Check for a specific target\n  --all-platforms          Check every distinct platform variant\n                           Use only one of these options.",
+    "\n{heading("Check", color)}\n  ard-poc check [--platform <os>/<arch> | --all-platforms] <file.ard>\n\n  --platform <os>/<arch>  Check for one target\n  --all-platforms        Check each distinct platform variant",
   )
   fmt::Fprintln(
     output,
-    "\n{heading("Examples", color)}\n  ard-poc check main.ard\n  ard-poc check --platform linux/amd64 main.ard",
+    "\n{heading("Examples", color)}\n  ard-poc check main.ard\n  ard-poc check --platform linux/amd64 main.ard\n  ard-poc check --all-platforms main.ard",
   )
 }
 

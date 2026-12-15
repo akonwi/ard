@@ -65,7 +65,7 @@ def run(binary, args, tty=None, **env):
 def smoke(poc, installed):
     code, help_text, err = run(poc, ["help"])
     assert code == 0 and not err and b"\x1b" not in help_text
-    for heading in (b"Usage:", b"Commands", b"Check options", b"Examples"):
+    for heading in (b"Usage:", b"Commands", b"Check\n", b"Examples"):
         assert heading in help_text
     for alias in ("--help", "-h"):
         assert run(poc, [alias]) == (0, help_text, b"")
@@ -208,10 +208,26 @@ def benchmark(poc, installed):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("poc", type=Path)
+    parser.add_argument("poc", nargs="?", type=Path, help="test an existing prototype binary")
     parser.add_argument("--installed", type=Path, default=Path("/usr/local/bin/ard"))
     parser.add_argument("--bench", action="store_true")
     options = parser.parse_args()
-    smoke(options.poc.resolve(), options.installed)
-    if options.bench:
-        benchmark(options.poc.resolve(), options.installed)
+    if options.poc is not None:
+        binary = options.poc.resolve()
+        smoke(binary, options.installed)
+        if options.bench:
+            benchmark(binary, options.installed)
+    else:
+        # A fresh executable built by the installed compiler should work even
+        # though it links frontend APIs newer than the bootstrap executable.
+        with tempfile.TemporaryDirectory(prefix="ard-cli-smoke-") as directory:
+            binary = Path(directory) / "ard-poc"
+            source = Path(__file__).with_name("main.ard").resolve()
+            subprocess.run(
+                [options.installed, "build", source, "--release", "--out", binary],
+                cwd=ROOT / "compiler", env=ENV | {"CGO_ENABLED": "0"}, check=True,
+                timeout=180,
+            )
+            smoke(binary, options.installed)
+            if options.bench:
+                benchmark(binary, options.installed)

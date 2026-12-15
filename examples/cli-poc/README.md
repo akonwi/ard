@@ -4,21 +4,20 @@
 
 ## Demo
 
-From the repository root, with Ard v0.50.0, Go 1.27, and a local compiler checkout
-with the configurable frontend diagnostic API:
+From the repository root, with Ard v0.50.0 and Go 1.27:
 
 ```sh
 cd compiler
 poc=../examples/cli-poc
 bin="$poc/ard-out/ard-poc"
-"$poc/build-demo.sh" "${FRONTEND_COMPILER:?set FRONTEND_COMPILER to the compiler directory}"
+CGO_ENABLED=0 /usr/local/bin/ard build "$poc/main.ard" --release --out "$bin"
 "$bin" help
 "$bin" help | cat
 "$bin" check --platform linux/amd64 samples/fizzbuzz.ard
 "$bin" check --all-platforms samples/fizzbuzz.ard
 "$bin" check "$poc/fixtures/type-error.ard"; echo "status: $?"
 CI=1 "$bin" check "$poc/fixtures/type-error.ard"   # same diagnostic, no color
-python3 "$poc/test_cli.py" "$bin" --bench           # Linux PTY tests and optional timings
+python3 "$poc/test_cli.py"                         # build a fresh binary and run Linux smoke tests
 ```
 
 Help is grouped and uses bold headings on a terminal. Check uses the existing
@@ -31,14 +30,7 @@ is an unknown flag, whereas top-level `--help` and `-h` work.
 
 ## Bootstrap and compatibility
 
-This iteration needs `frontend.LoadOptions.DiagnosticWriter` and
-`DiagnosticRenderOptions`, which are not in the base compiler checkout. For
-example, set `FRONTEND_COMPILER` to the `compiler/` directory in the sibling
-`frontend-diagnostic-output` worktree. The build script stages a copy under the
-ignored `ard-out/` directory, overrides the module in that copy, and removes
-it after the build. It does not edit either checkout's module files.
-
-The installed release builds the staged prototype into one executable.
+The installed release builds the prototype against this checkout.
 Ard owns dispatch, flags, help, status, and the loop over representative
 platforms. It imports `frontend`, `checker`, `platform`, and `diagnostics`
 directly via Go interop, including structs, methods, slices, and Go error
@@ -85,8 +77,8 @@ path enters raw mode, queries the terminal, redraws, or uses an alternate screen
 ## Measurements and recommendation
 
 Linux/amd64, Go 1.27.4, `CGO_ENABLED=0`, debug sections retained on both binaries
-(installed v0.50.0 and prototype `--release`). The compiler checkouts have the
-same base revision; the prototype additionally uses the diagnostic API patch.
+(installed v0.50.0 and prototype `--release`). The prototype uses the checked-out compiler, including the configurable
+frontend diagnostic API that is newer than the installed release.
 Run timings are 80 alternating fresh processes per command and binary after 10
 warm-ups, with shared warm caches and output discarded. `help` measures startup
 plus rendering; `check` measures the whole command on the same sample.
