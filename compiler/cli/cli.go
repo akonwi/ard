@@ -44,20 +44,9 @@ func WithCPUProfile(dispatch func() int) int {
 	return dispatch()
 }
 
-// Run dispatches a command using process stdio and returns its exit status.
-// argv includes the executable name. Run never calls os.Exit.
-func Run(argv []string) int {
-	if len(argv) < 2 {
-		ReportError(os.Stderr, fmt.Errorf("expected a command"))
-		fmt.Fprintln(os.Stderr)
-		printUsage(os.Stderr)
-		return 1
-	}
-
+// runCommand handles cataloged commands implemented in Go.
+func runCommand(argv []string) int {
 	switch argv[1] {
-	case "help", "--help", "-h":
-		printUsage(os.Stdout)
-		return 0
 	case "version":
 		fmt.Println(version.Get())
 		return 0
@@ -65,7 +54,7 @@ func Run(argv []string) int {
 		{
 			args, err := parseCheckArgs(argv[2:])
 			if err != nil {
-				ReportError(os.Stderr, err)
+				ReportCheckArgumentError(err)
 				return 1
 			}
 			if args.AllPlatforms {
@@ -228,8 +217,6 @@ func Run(argv []string) int {
 		}
 	default:
 		ReportError(os.Stderr, fmt.Errorf("unknown command %q", argv[1]))
-		fmt.Fprintln(os.Stderr)
-		printUsage(os.Stderr)
 		return 1
 	}
 	return 0
@@ -309,35 +296,6 @@ func filterReportedJoin(err error) ([]error, bool) {
 		remaining[i] = &prefixedError{prefix: prefix, err: remaining[i]}
 	}
 	return remaining, true
-}
-
-func printUsage(w io.Writer) {
-	fmt.Fprint(w, `Usage: ard <command> [args]
-
-Commands:
-  check [--platform <os>/<arch> | --all-platforms] <file.ard>
-                                      Type-check a program for one or every platform
-  run [--race] [--no-source-map] <file.ard> [args...]
-                                      Run a program
-  build <file.ard> [--out <path>] [--release] [--race] [--no-source-map]
-        [--define <name=value>] [--platform <os>/<arch>]
-                                      Build a program (--release keeps Go debug sections)
-  test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]
-                                      Run Ard tests
-  add <git-source@ref> [as alias]    Add or update a Git dependency and lock it
-  update [alias...]                  Update Git dependencies to their latest commit
-  remove <alias>                     Remove a direct dependency
-  deps fetch                         Restore locked Git dependencies into the cache
-  deps verify                        Verify cached dependencies against ard.lock
-  cache clean [--all]                Clear cached run binaries (--all clears entire cache)
-  format [--check] <path>            Format Ard source
-  lsp                                Start the language server
-  version                            Print compiler version
-
-Flags:
-  --race                             Build with Go's race detector (run, build, test)
-  --no-source-map                    Report generated Go positions instead of Ard source (run, build, test)
-`)
 }
 
 func runAddCommand(args []string) error {

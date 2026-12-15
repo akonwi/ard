@@ -79,15 +79,19 @@ def run(binary, args, tty=None, **env):
 def smoke(poc, installed):
     code, help_text, err = run(poc, ["help"])
     assert code == 0 and not err and b"\x1b" not in help_text
-    for heading in (b"Usage:", b"Commands", b"Check\n", b"Examples"):
+    for heading in (b"Usage:", b"Build and run", b"Dependencies", b"Tools", b"ard <command> --help"):
         assert heading in help_text
     for alias in ("--help", "-h"):
         assert run(poc, [alias]) == (0, help_text, b"")
     assert run(poc, []) == (1, b"", b"error: expected a command\n\n" + help_text)
-    unknown = ["not-a-command"]
-    for signature in (b"Run and build", b"Dependencies", b"Tools", b"cache clean", b"lsp"):
-        assert signature in help_text
-    assert run(poc, unknown) == run(installed, unknown)
+    check_help = run(poc, ["check", "--help"])
+    assert check_help == run(poc, ["help", "check"])
+    assert check_help[0] == 0 and not check_help[2]
+    assert b"Usage: ard check" in check_help[1] and b"ard check --all-platforms main.ard" in check_help[1]
+    assert b"Dependencies" not in check_help[1]
+    assert b"Usage: ard deps fetch" in run(poc, ["deps", "fetch", "--help"])[1]
+    code, out, err = run(poc, ["chek"])
+    assert code == 1 and not out and b"Did you mean" in err and b"\tcheck\n" in err
     assert run(poc, ["version"], PATH="") == (0, b"dev\n", b"")
     args = ["format", "--check", GOOD]
     assert run(poc, args) == run(installed, args)
@@ -149,7 +153,6 @@ fn value() Int {
             (1, ["--platform", "linux/amd64", "--platform", "windows/amd64", GOOD]),
             (1, ["--all-platforms", "--platform", "linux/amd64", GOOD]),
             (1, [GOOD, "extra"]),
-            (1, ["--help"]),
             (1, ["--", GOOD]),
             (1, ["-x", GOOD]),
         ]
@@ -157,8 +160,14 @@ fn value() Int {
             command = ["check", *args]
             actual = run(poc, command)
             expected = run(installed, command)
-            assert actual == expected, (command, actual, expected)
+            # The only change to argument failures is a help hint on stderr.
+            hint = b"\nhint: run `ard check --help` for usage and examples\n"
             code, out, err = actual
+            assert (code, out, err.removesuffix(hint)) == (
+                expected[0], expected[1], expected[2].removesuffix(hint),
+            ), (command, actual, expected)
+            if args == []:
+                assert err.endswith(hint)
             assert code == status and bool(out) == (code == 0), (command, actual)
             assert b"\x1b" not in out + err, (command, actual)
         assert b"warning:" in run(poc, ["check", warning])[2]
@@ -190,7 +199,7 @@ fn main() {
   os::Exit(7)
 }
 ''')
-        assert run(poc, ["run", program]) == (7, b"stdout\n", b"stderr\n")
+        assert run(poc, ["run", program, "--help"]) == (7, b"stdout\n", b"stderr\n")
         profile = Path(directory) / "check.pprof"
         code, _, _ = run(poc, ["check", BAD], ARD_CPU_PROFILE=str(profile))
         assert code == 1

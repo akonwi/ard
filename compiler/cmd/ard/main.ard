@@ -7,46 +7,6 @@ use go:os
 use go:path/filepath
 use go:platform
 use go:strings
-use go:term
-
-private fn color_enabled(output: &mut os::File) Bool {
-  let allow_color = not os::LookupEnv("NO_COLOR").is_some()
-  allow_color and os::Getenv("CI") == "" and os::Getenv("TERM") != "dumb" and term::IsTerminal(Int::fit(output.Fd()))
-}
-
-private fn heading(text: Str, color: Bool) Str {
-  if color {
-    "\x1b[1m{text}\x1b[0m"
-  } else {
-    text
-  }
-}
-
-private fn help(output: &mut os::File) {
-  let color = color_enabled(output)
-  fmt::Fprintln(output, "{heading("Usage", color)}: ard <command> [args]")
-  fmt::Fprintln(
-    output,
-    "\n{heading("Commands", color)}\n  check  Type-check a program\n  help   Show help",
-  )
-  fmt::Fprintln(
-    output,
-    "\n{heading("Run and build", color)}\n  run [--race] [--no-source-map] <file.ard> [args...]\n  build <file.ard> [--out <path>] [--release] [--race] [--no-source-map]\n        [--define <name=value>] [--platform <os>/<arch>]\n  test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]",
-  )
-  fmt::Fprintln(
-    output,
-    "\n{heading("Dependencies", color)}\n  add <git-source@ref> [as alias]\n  update [alias...]\n  remove <alias>\n  deps fetch\n  deps verify\n  cache clean [--all]",
-  )
-  fmt::Fprintln(output, "\n{heading("Tools", color)}\n  format [--check] <path>\n  lsp\n  version")
-  fmt::Fprintln(
-    output,
-    "\n{heading("Check", color)}\n  ard check [--platform <os>/<arch> | --all-platforms] <file.ard>\n\n  --platform <os>/<arch>  Check for one target\n  --all-platforms        Check each distinct platform variant",
-  )
-  fmt::Fprintln(
-    output,
-    "\n{heading("Examples", color)}\n  ard check main.ard\n  ard check --platform linux/amd64 main.ard\n  ard check --all-platforms main.ard",
-  )
-}
 
 private struct CheckArgs {
   input: Str,
@@ -59,7 +19,7 @@ private fn parse_check_args(args: [Str]) CheckArgs!Error {
   mut target = platform::Platform{}
   mut seen_platform = false
   mut all_platforms = false
-  mut index = 2
+  mut index = 0
   while index < args.size() {
     let arg = args.at(index).or("")
     match arg {
@@ -119,7 +79,7 @@ private fn report_error(error: Error) {
 
 private fn check(input: Str, target: platform::Platform) Bool {
   let output = os::Stderr
-  let color = match color_enabled(output) {
+  let color = match bootstrap::ColorEnabled(output) {
     true => diagnostics::ColorAlways,
     false => diagnostics::ColorNever,
   }
@@ -175,7 +135,7 @@ private fn run_check(args: [Str]) Int {
   match parse_check_args(args) {
     ok(options) => check_with_options(options),
     err(error) => {
-      report_error(error)
+      bootstrap::ReportCheckArgumentError(error)
       1
     },
   }
@@ -192,38 +152,10 @@ private fn check_with_options(options: CheckArgs) Int {
   }
 }
 
-private fn dispatch(args: [Str]) Int {
-  match args.at(1) {
-    command => {
-      match command {
-        "help" => {
-          help(os::Stdout)
-          0
-        },
-        "--help" => {
-          help(os::Stdout)
-          0
-        },
-        "-h" => {
-          help(os::Stdout)
-          0
-        },
-        "check" => run_check(args),
-        _ => bootstrap::Run(args),
-      }
-    },
-    _ => {
-      fmt::Fprintln(os::Stderr, "error: expected a command\n")
-      help(os::Stderr)
-      1
-    },
-  }
-}
-
 fn main() {
   os::Exit(
     bootstrap::WithCPUProfile(fn() Int {
-      dispatch(os::Args)
+      bootstrap::RunWithCheck(os::Args, run_check)
     }),
   )
 }

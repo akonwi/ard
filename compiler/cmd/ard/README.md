@@ -1,9 +1,9 @@
 # Ard CLI
 
-This entry point implements `help` and `check` in Ard. The other commands call
-[`cli.Run`](../../cli/cli.go) in-process with the original arguments. The Go
-bootstrap entry point remains available with `go build .` from `compiler/`.
-Neither the default release build nor the installed CLI changes.
+This is the release entry point. It checks programs in Ard and calls the Go
+command handlers in-process. Both entry points use the same Cobra catalog
+for commands, help, and suggestions. Releases build this entry point with
+installed Ard; the Go entry point remains available with `go build .`.
 
 From `compiler/`, with Ard v0.50.0 and Go 1.27:
 
@@ -12,6 +12,7 @@ GOWORK=off CGO_ENABLED=0 /usr/local/bin/ard build cmd/ard/main.ard --release --o
 bin=./cmd/ard/ard-out/ard
 "$bin" help
 "$bin" help | cat
+"$bin" check --help
 "$bin" check --platform linux/amd64 samples/fizzbuzz.ard
 "$bin" check --all-platforms samples/fizzbuzz.ard
 "$bin" check cmd/ard/fixtures/type-error.ard
@@ -29,13 +30,11 @@ explicitly because `go mod tidy` cannot see imports from Ard source.
 Help and check success go to stdout. Usage errors, diagnostics, and platform
 progress go to stderr. For `help` and `check`, styling follows the destination
 descriptor. Pipes, `NO_COLOR`, `TERM=dumb`, and nonempty `CI` disable styling.
-Delegated commands retain the Go CLI's output policy. `check --help` remains an
-unknown flag; top-level `--help` and `-h` show help. Help does not open a terminal
+Delegated commands retain the Go CLI's output policy. Use `ard check --help`
+for options and examples. Help does not open a terminal
 session. Cooper's live inline mode owns the controlling terminal and is not a
 writer for these streams.
 
 The entry points own process exit and both wrap dispatch in `ARD_CPU_PROFILE`,
 so profiling can finish before exit. Version metadata still comes from the
-Go linker (`dev` by default). Unknown commands retain the Go usage output.
-The Ard and bootstrap help catalogs stay separate while both entry points
-exist. Switching the default entry point or release bootstrap is separate work.
+Go linker (`dev` by default).
