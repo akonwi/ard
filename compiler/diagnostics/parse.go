@@ -26,7 +26,12 @@ func ParseErrors(filePath string, parseErrors []parse.ParseError) []checker.Diag
 }
 
 func RenderParseErrors(w io.Writer, filePath string, parseErrors []parse.ParseError) error {
-	return Render(w, ParseErrors(filePath, parseErrors), FileSourceProvider())
+	return RenderParseErrorsWithOptions(w, filePath, parseErrors, RenderOptions{})
+}
+
+// RenderParseErrorsWithOptions renders parse errors with the given options.
+func RenderParseErrorsWithOptions(w io.Writer, filePath string, parseErrors []parse.ParseError, options RenderOptions) error {
+	return RenderWithOptions(w, ParseErrors(filePath, parseErrors), FileSourceProvider(), options)
 }
 
 func normalizeParseErrorLocation(location parse.Location) parse.Location {

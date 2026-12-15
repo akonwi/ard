@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -17,6 +18,10 @@ type LoadResult struct {
 
 type LoadOptions struct {
 	Build checker.BuildOptions
+	// DiagnosticWriter receives parse and checker diagnostics. A nil writer uses os.Stderr.
+	DiagnosticWriter io.Writer
+	// DiagnosticRenderOptions configures diagnostic rendering. The zero value uses automatic color and summarizes dependency warnings.
+	DiagnosticRenderOptions diagnostics.RenderOptions
 }
 
 func LoadModule(inputPath string) (*LoadResult, error) {
@@ -29,9 +34,14 @@ func LoadModuleWithOptions(inputPath string, options LoadOptions) (*LoadResult, 
 		return nil, fmt.Errorf("error reading file %s - %v", inputPath, err)
 	}
 
+	writer := options.DiagnosticWriter
+	if writer == nil {
+		writer = os.Stderr
+	}
+
 	result := parse.Parse(sourceCode, inputPath)
 	if len(result.Errors) > 0 {
-		if err := diagnostics.RenderParseErrors(os.Stderr, inputPath, result.Errors); err != nil {
+		if err := diagnostics.RenderParseErrorsWithOptions(writer, inputPath, result.Errors, options.DiagnosticRenderOptions); err != nil {
 			return nil, fmt.Errorf("render parse diagnostics: %w", err)
 		}
 		return nil, diagnostics.AlreadyReported(fmt.Errorf("parse errors"))
@@ -68,7 +78,7 @@ func LoadModuleWithOptions(inputPath string, options LoadOptions) (*LoadResult, 
 		if err != nil {
 			displayRoot = projectInfo.RootPath
 		}
-		if err := diagnostics.RenderRelative(os.Stderr, c.Diagnostics(), projectInfo.RootPath, displayRoot); err != nil {
+		if err := diagnostics.RenderRelativeWithOptions(writer, c.Diagnostics(), projectInfo.RootPath, displayRoot, options.DiagnosticRenderOptions); err != nil {
 			return nil, fmt.Errorf("render diagnostics: %w", err)
 		}
 	}
