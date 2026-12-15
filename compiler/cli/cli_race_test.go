@@ -166,7 +166,8 @@ func TestRaceFlag(t *testing.T) {
 			t.Fatalf("test --race exit = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 		}
 		for _, want := range []string{
-			"racy_test::racy_counter\n  data race detected",
+			"racy_test::racy_counter (",
+			"\n    data race detected\n",
 			"racy_test::calm",
 			"1 passed; 1 failed; 0 panicked",
 		} {

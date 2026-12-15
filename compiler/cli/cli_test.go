@@ -1388,6 +1388,63 @@ func TestFormatPath(t *testing.T) {
 		}
 	})
 }
+func TestTestCommandGroupedReport(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "ard.toml"), []byte("name = \"report\"\nard = \">= 0.1.0\"\n"))
+	writeTestFile(t, filepath.Join(dir, "a.ard"), []byte(`use go:fmt
+use go:os
+use go:time
+
+test fn passes() Void!Str {
+  fmt::Println("child stdout")
+  fmt::Fprintln(os::Stderr, "child stderr")
+  time::Sleep(time::Millisecond * 10)
+  Result::ok(())
+}
+
+test fn fails() Void!Str {
+  time::Sleep(time::Millisecond)
+  Result::err("first line\nsecond line")
+}
+`))
+	writeTestFile(t, filepath.Join(dir, "b.ard"), []byte(`use go:time
+
+test fn panics() Void!Str {
+  time::Sleep(time::Millisecond)
+  panic("boom")
+}
+`))
+
+	stdout, stderr, err := runCLIForTest(t, "test", dir)
+	if code := cliExitCode(t, err); code != 1 || stderr != "child stderr\nerror: tests failed\n" {
+		t.Fatalf("exit = %d; stderr = %q; stdout:\n%s", code, stderr, stdout)
+	}
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	lines := strings.Split(stdout, "\n")
+	if len(lines) != 13 || lines[0] != "child stdout" || lines[1] != a || lines[4] != "    first line" || lines[5] != "    second line" || lines[6] != "" || lines[7] != b || lines[9] != "    boom" || lines[10] != "" || lines[11] != "1 passed; 1 failed; 1 panicked" || strings.Contains(stdout, "\x1b") {
+		t.Fatalf("unexpected report:\n%s", stdout)
+	}
+	for _, tt := range []struct {
+		line    int
+		prefix  string
+		minimum time.Duration
+	}{
+		{2, "  ✓  " + a + "::passes (", 10 * time.Millisecond},
+		{3, "  ✗  " + a + "::fails (", time.Millisecond},
+		{8, "  💥  " + b + "::panics (", time.Millisecond},
+	} {
+		line := lines[tt.line]
+		duration, ok := strings.CutPrefix(line, tt.prefix)
+		if !ok || !strings.HasSuffix(duration, ")") {
+			t.Fatalf("missing timed result on line %d: %q", tt.line, line)
+		}
+		elapsed, err := time.ParseDuration(strings.TrimSuffix(duration, ")"))
+		if err != nil || elapsed < tt.minimum {
+			t.Fatalf("invalid elapsed time on %q: %v", line, err)
+		}
+	}
+}
+
 func TestTestCommand(t *testing.T) {
 	dir := t.TempDir()
 	projectDir := filepath.Join(dir, "project")

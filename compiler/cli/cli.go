@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/diagnostics"
@@ -1402,9 +1404,10 @@ func (s testStatus) symbol() string {
 }
 
 type testOutcome struct {
-	test    discoveredTest
-	status  testStatus
-	message string
+	test     discoveredTest
+	status   testStatus
+	message  string
+	duration time.Duration
 }
 
 func runTests(inputPath, filter string, failFast bool) bool {
@@ -1474,6 +1477,15 @@ func runGoTests(args testArgs) bool {
 	if profile != nil {
 		stageObserver = profile.Observe
 	}
+	if os.Getenv("CI") == "" && os.Getenv("TERM") != "dumb" && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) {
+		fmt.Fprintln(os.Stderr, "Building test runner…")
+		stageObserver = func(stage string, elapsed time.Duration, err error) {
+			profile.Observe(stage, elapsed, err)
+			if stage == "go.compile_link" && err == nil {
+				fmt.Fprintln(os.Stderr, "Running tests…")
+			}
+		}
+	}
 	goOutcomes, err := gotarget.RunTestsWithOptions(program, []string{"ard", "test", inputPath}, goTests, gotarget.TestOptions{FailFast: failFast, Race: args.Race, NoSourceMap: args.NoSourceMap, Observer: stageObserver}, projectInfo)
 	// A detected race fails the run as a whole; report the outcomes first so the
 	// race does not hide which tests passed or failed.
@@ -1495,7 +1507,7 @@ func runGoTests(args testArgs) bool {
 			if !ok {
 				test = discoveredTest{displayPath: strings.TrimSuffix(filepath.Clean(inputPath), filepath.Ext(inputPath)), name: goOutcome.Name}
 			}
-			outcome := testOutcome{test: test, message: goOutcome.Message}
+			outcome := testOutcome{test: test, message: goOutcome.Message, duration: goOutcome.Duration}
 			switch goOutcome.Status {
 			case "pass":
 				outcome.status = testPass
@@ -1505,13 +1517,12 @@ func runGoTests(args testArgs) bool {
 				outcome.status = testPanic
 			}
 			outcomes = append(outcomes, outcome)
-			reportTestOutcome(outcome)
 			if failFast && outcome.status != testPass {
 				break
 			}
 		}
 
-		reportTestSummary(outcomes)
+		reportTestResults(os.Stdout, outcomes)
 		for _, outcome := range outcomes {
 			if outcome.status != testPass {
 				ReportError(os.Stderr, fmt.Errorf("tests failed"))
@@ -1824,18 +1835,23 @@ func unattributedRace(raceDetected bool, outcomes []gotarget.TestOutcome) bool {
 	return true
 }
 
-func reportTestOutcome(outcome testOutcome) {
-	fmt.Printf("%s  %s\n", outcome.status.symbol(), outcome.test.displayName())
-	if outcome.message != "" && outcome.status != testPass {
-		fmt.Printf("  %s\n", outcome.message)
-	}
-}
-
-func reportTestSummary(outcomes []testOutcome) {
+func reportTestResults(w io.Writer, outcomes []testOutcome) {
 	passed := 0
 	failed := 0
 	panicked := 0
-	for _, outcome := range outcomes {
+	for i, outcome := range outcomes {
+		if i == 0 || outcome.test.displayPath != outcomes[i-1].test.displayPath {
+			if i > 0 {
+				fmt.Fprintln(w)
+			}
+			fmt.Fprintln(w, outcome.test.displayPath)
+		}
+		fmt.Fprintf(w, "  %s  %s (%s)\n", outcome.status.symbol(), outcome.test.displayName(), outcome.duration)
+		if outcome.message != "" && outcome.status != testPass {
+			for line := range strings.SplitSeq(outcome.message, "\n") {
+				fmt.Fprintf(w, "    %s\n", line)
+			}
+		}
 		switch outcome.status {
 		case testPass:
 			passed++
@@ -1845,7 +1861,7 @@ func reportTestSummary(outcomes []testOutcome) {
 			panicked++
 		}
 	}
-	fmt.Printf("\n%d passed; %d failed; %d panicked\n", passed, failed, panicked)
+	fmt.Fprintf(w, "\n%d passed; %d failed; %d panicked\n", passed, failed, panicked)
 }
 
 func buildGoBinary(inputPath string, outputPath string) (string, error) {
