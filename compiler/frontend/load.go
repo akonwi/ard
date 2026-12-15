@@ -41,7 +41,7 @@ func LoadModuleWithOptions(inputPath string, options LoadOptions) (*LoadResult, 
 
 	result := parse.Parse(sourceCode, inputPath)
 	if len(result.Errors) > 0 {
-		if err := diagnostics.RenderParseErrorsWithOptions(writer, inputPath, result.Errors, options.DiagnosticRenderOptions); err != nil {
+		if err := diagnostics.RenderWithOptions(writer, diagnostics.ParseErrors(inputPath, result.Errors), diagnostics.FileSourceProvider(), options.DiagnosticRenderOptions); err != nil {
 			return nil, fmt.Errorf("render parse diagnostics: %w", err)
 		}
 		return nil, diagnostics.AlreadyReported(fmt.Errorf("parse errors"))
