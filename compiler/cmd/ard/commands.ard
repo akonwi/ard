@@ -49,17 +49,12 @@ fn show_help(output: &mut os::File, cmd: &mut cobra::Command) {
   }
 }
 
-struct ExitStatus {
-  code: Int,
-}
-
 fn register(
   parent: &mut cobra::Command,
   cmd: &mut cobra::Command,
   path: [Str],
   argv: [Str],
-  status: &mut ExitStatus,
-  check: fn([Str]) Int,
+  dispatch: fn([Str], [Str]),
 ) {
   // Each handler owns its arguments, including flags passed through by run.
   cmd.DisableFlagParsing = true
@@ -69,19 +64,7 @@ fn register(
     if args.size() == 1 and is_help_flag(args.at(0).or("")) {
       command.Help()
     } else {
-      if command.Name() == "check" {
-        status.code = check(args)
-      } else {
-        let forwarded = &mut List::new<Str>()
-        forwarded.push(argv.at(0).or("ard"))
-        for part in path {
-          forwarded.push(part)
-        }
-        for arg in args {
-          forwarded.push(arg)
-        }
-        status.code = bootstrap::Run(forwarded.*)
-      }
+      dispatch(path, args)
       Result::ok(())
     }
   }
@@ -107,7 +90,7 @@ fn command_prefix(argv: [Str], path: [Str]) Void!Error {
   }
 }
 
-fn root_command(argv: [Str], status: &mut ExitStatus, check: fn([Str]) Int) &mut cobra::Command {
+fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
   let root = &mut cobra::Command{
     Use: "ard <command> [args]",
     SilenceErrors: true,
@@ -163,7 +146,7 @@ fn root_command(argv: [Str], status: &mut ExitStatus, check: fn([Str]) Int) &mut
       Example: "  ard deps verify",
     },
   ] {
-    register(deps, cmd, ["deps", cmd.Name()], argv, status, check)
+    register(deps, cmd, ["deps", cmd.Name()], argv, dispatch)
   }
   register(
     cache,
@@ -175,8 +158,7 @@ fn root_command(argv: [Str], status: &mut ExitStatus, check: fn([Str]) Int) &mut
     },
     ["cache", "clean"],
     argv,
-    status,
-    check,
+    dispatch,
   )
   for cmd in [
     &mut cobra::Command{
@@ -244,14 +226,33 @@ fn root_command(argv: [Str], status: &mut ExitStatus, check: fn([Str]) Int) &mut
       Example: "  ard version",
     },
   ] {
-    register(root, cmd, [cmd.Name()], argv, status, check)
+    register(root, cmd, [cmd.Name()], argv, dispatch)
   }
   root
 }
 
+fn run_handler(program: Str, path: [Str], args: [Str], check: fn([Str]) Int) Int {
+  if path.at(0).or("") == "check" {
+    check(args)
+  } else {
+    let forwarded = &mut List::new<Str>()
+    forwarded.push(program)
+    for part in path {
+      forwarded.push(part)
+    }
+    for arg in args {
+      forwarded.push(arg)
+    }
+    bootstrap::Run(forwarded.*)
+  }
+}
+
 fn run(argv: [Str], check: fn([Str]) Int) Int {
-  let status = &mut ExitStatus{code: 0}
-  let root = root_command(argv, status, check)
+  // Cobra's RunE only returns errors; handlers return an already-reported exit code.
+  mut exit_code = 0
+  let root = root_command(argv, fn(path: [Str], args: [Str]) {
+    exit_code = run_handler(argv.at(0).or("ard"), path, args, check)
+  })
   // Do not allow flags before a command to redirect top-level help.
   let first = argv.at(1).or("")
   if is_help_flag(first) {
@@ -266,7 +267,7 @@ fn run(argv: [Str], check: fn([Str]) Int) Int {
     root.SetArgs(args.*)
   }
   match root.Execute() {
-    ok(_) => status.code,
+    ok(_) => exit_code,
     err(error) => {
       bootstrap::ReportError(os::Stderr, error)
       fmt::Fprintln(os::Stderr)
