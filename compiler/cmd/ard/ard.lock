@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "root": "root",
+  "packages": [
+    {
+      "id": "git:383a36ce72376853:ede791e2b8ac44ab9e763bfa081b13149f7c768b",
+      "name": "cooper",
+      "git": "https://github.com/akonwi/cooper.git",
+      "commit": "ede791e2b8ac44ab9e763bfa081b13149f7c768b",
+      "requested": "ede791e2b8ac44ab9e763bfa081b13149f7c768b",
+      "integrity": "sha256:ee14a92b55abd6e52cdb157bb16b2c7acf8e70d6a9f5a6cfe6ed69371d820745"
+    },
+    {
+      "id": "root",
+      "name": "ard_cli",
+      "path": ".",
+      "dependencies": {
+        "cooper": "git:383a36ce72376853:ede791e2b8ac44ab9e763bfa081b13149f7c768b"
+      }
+    }
+  ]
+}

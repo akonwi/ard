@@ -1,14 +1,10 @@
+use ard_cli/terminal
+use ard_cli/watch
 use go:bootstrap
 use go:cobra
 use go:fmt
 use go:os
 use go:strings
-use go:term
-
-fn color_enabled(output: &mut os::File) Bool {
-  let allow_color = not os::LookupEnv("NO_COLOR").is_some()
-  allow_color and os::Getenv("CI") == "" and os::Getenv("TERM") != "dumb" and term::IsTerminal(Int::fit(output.Fd()))
-}
 
 fn heading(text: Str, color: Bool) Str {
   if color {
@@ -19,7 +15,7 @@ fn heading(text: Str, color: Bool) Str {
 }
 
 fn show_help(output: &mut os::File, cmd: &mut cobra::Command) {
-  let color = color_enabled(output)
+  let color = terminal::color_enabled(output)
   fmt::Fprintln(output, "{heading("Usage", color)}: {cmd.UseLine()}")
   if cmd.HasParent() {
     let description = match cmd.Long {
@@ -182,10 +178,11 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
       Example: "  ard build main.ard --out app",
     },
     &mut cobra::Command{
-      Use: "test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]",
+      Use: "test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map] [--watch]",
       GroupID: "build",
       Short: "Run Ard tests",
-      Example: "  ard test --filter parser",
+      Long: "Run Ard tests. Use --watch to rerun when source files change and edit the filter interactively.",
+      Example: "  ard test --filter parser\n  ard test --watch",
     },
     &mut cobra::Command{
       Use: "add <git-source@ref> [as alias]",
@@ -232,8 +229,11 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
 }
 
 fn run_handler(program: Str, path: [Str], args: [Str], check: fn([Str]) Int) Int {
-  if path.at(0).or("") == "check" {
+  let command = path.at(0).or("")
+  if command == "check" {
     check(args)
+  } else if command == "test" and bootstrap::TestWatchRequested(args) {
+    watch::run(args)
   } else {
     let forwarded = &mut List::new<Str>()
     forwarded.push(program)

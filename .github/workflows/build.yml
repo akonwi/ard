@@ -141,6 +141,10 @@ jobs:
           CGO_ENABLED: 0
         run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
 
+      - name: Fetch Ard CLI dependencies
+        working-directory: compiler/cmd/ard
+        run: "$RUNNER_TEMP/ard-bootstrap deps fetch"
+
       - name: Build hybrid binary
         env:
           TARGET: ${{ matrix.goos }}/${{ matrix.goarch }}

@@ -1,0 +1,7 @@
+use go:os
+use go:term
+
+fn color_enabled(output: &mut os::File) Bool {
+  let allow_color = not os::LookupEnv("NO_COLOR").is_some()
+  allow_color and os::Getenv("CI") == "" and os::Getenv("TERM") != "dumb" and term::IsTerminal(Int::fit(output.Fd()))
+}

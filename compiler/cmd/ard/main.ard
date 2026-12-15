@@ -1,4 +1,5 @@
 use ard_cli/commands
+use ard_cli/terminal
 use go:bootstrap
 use go:checker
 use go:diagnostics
@@ -80,7 +81,7 @@ fn report_error(error: Error) {
 
 fn check(input: Str, target: platform::Platform) Bool {
   let output = os::Stderr
-  let color = match commands::color_enabled(output) {
+  let color = match terminal::color_enabled(output) {
     true => diagnostics::ColorAlways,
     false => diagnostics::ColorNever,
   }

@@ -1,0 +1,140 @@
+use ard/async
+
+use ard_cli/terminal
+use go:bootstrap
+use cooper
+use cooper/screen
+use cooper/ui
+use go:os
+use go:term
+use go:time
+
+fn run(args: [Str]) Int {
+  let interactive = terminal::color_enabled(os::Stdout) and term::IsTerminal(Int::fit(os::Stdin.Fd())) and term::IsTerminal(Int::fit(os::Stderr.Fd()))
+  let result = match interactive {
+    true => watch(args),
+    false => {
+      Result::err(
+        Error::new("ard test --watch requires an interactive terminal with styling enabled"),
+      )
+    },
+  }
+  match result {
+    ok(code) => code,
+    err(error) => {
+      bootstrap::ReportError(os::Stderr, error)
+      1
+    },
+  }
+}
+
+fn watch(args: [Str]) Int!Error {
+  let session = try bootstrap::OpenTestWatch(args)
+  defer session.Close()
+  bootstrap::RunTestWatchUI(fn(tty: &mut bootstrap::TestWatchTerminal) Int {
+    match run_ui(session, tty) {
+      ok(code) => code,
+      err(error) => {
+        bootstrap::ReportError(os::Stderr, error)
+        1
+      },
+    }
+  })
+}
+
+fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerminal) Int!Error {
+  let app = try cooper::app(
+    exit_on_ctrl_c: false,
+    use_mouse: false,
+    screen: screen::config(screen::Mode::inline, height: 3),
+  )
+  defer app.destroy()
+  defer tty.Stop()
+
+  let ctx = app.context
+  let row = ui::style(height: ui::cells(1), flex_shrink: 0.0)
+  let status = ui::text(ctx, content: "Running tests…", styles: row)
+  let filter_row = ui::box(
+    ctx,
+    styles: ui::style(
+      flex_direction: ui::FlexDirection::row,
+      height: ui::cells(1),
+      flex_shrink: 0.0,
+    ),
+  )
+  filter_row.add(ui::text(ctx, content: "Filter: "))
+  let filter = ui::input(
+    ctx,
+    value: session.Update().Filter,
+    placeholder: "All tests",
+    styles: ui::style(flex_grow: 1.0, min_width: ui::cells(0)),
+  )
+  filter_row.add(filter)
+  app.root.add(status)
+  app.root.add(filter_row)
+  app.root.add(ui::text(ctx, content: "Enter rerun · Esc quit", styles: row))
+
+  let _ = filter.on_submit(fn(value: Str) {
+    session.Rerun(value)
+  })
+  mut interrupted = false
+  let _ = app.on_key(fn(key: &mut cooper::KeyEvent) {
+    if key.event_type == cooper::KeyEventType::press {
+      if key.matches("c", ctrl: true) {
+        interrupted = true
+        key.stop_propagation()
+        tty.Stop()
+        app.destroy()
+      } else if key.matches("escape") {
+        key.stop_propagation()
+        tty.Stop()
+        app.destroy()
+      }
+    }
+  })
+
+  let _ = try app.start()
+  tty.Ready()
+  let _ = ctx.dispatch(fn() {
+    let _ = filter.focus()
+  })
+  session.Start()
+  let cancellation = ctx.cancellation
+  let dispatch = ctx.dispatch
+  mut revision = 0
+  async::start(fn() {
+    mut active = true
+    while active {
+      select {
+        cancellation.recv() => { active = false },
+        time::After(100 * time::Millisecond).recv() => {
+          active = dispatch(fn() {
+            let update = session.Update()
+            for completion in session.Drain() {
+              if completion.Omitted > 0 {
+                let _ = ctx.append_output("\nEarlier runs omitted: {completion.Omitted}")
+              }
+              let _ = ctx.append_output("\nTest run {completion.Number}\n{completion.Output}")
+            }
+            if update.Revision != revision {
+              revision = update.Revision
+              if update.Running {
+                status.set_content("Running tests…")
+              } else if update.Code == 0 {
+                status.set_content("Last run passed · watching")
+              } else {
+                status.set_content("Last run failed · watching")
+              }
+            }
+          }).is_ok()
+        },
+      }
+    }
+  })
+  let _ = try app.wait()
+  if interrupted {
+    Result::ok(130)
+  } else {
+    Result::ok(session.Update().Code)
+  }
+}

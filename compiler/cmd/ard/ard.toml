@@ -10,3 +10,6 @@ platform = "github.com/akonwi/ard/compiler/platform"
 diagnostics = "github.com/akonwi/ard/compiler/diagnostics"
 cobra = "github.com/spf13/cobra"
 term = "golang.org/x/term"
+
+[dependencies]
+cooper = { git = "https://github.com/akonwi/cooper.git", commit = "ede791e2b8ac44ab9e763bfa081b13149f7c768b" }
