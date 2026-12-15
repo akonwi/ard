@@ -27,11 +27,12 @@ uses module mode and links the current checkout; `go.mod` records dependencies
 explicitly because `go mod tidy` cannot see imports from Ard source.
 
 Help and check success go to stdout. Usage errors, diagnostics, and platform
-progress go to stderr. Styling follows the destination descriptor. Pipes,
-`NO_COLOR`, `TERM=dumb`, and nonempty `CI` disable styling. `check --help`
-remains an unknown flag; top-level `--help` and `-h` show help. Help does not
-open a terminal session. Cooper's live inline mode owns the controlling
-terminal and is not a writer for these streams.
+progress go to stderr. For `help` and `check`, styling follows the destination
+descriptor. Pipes, `NO_COLOR`, `TERM=dumb`, and nonempty `CI` disable styling.
+Delegated commands retain the Go CLI's output policy. `check --help` remains an
+unknown flag; top-level `--help` and `-h` show help. Help does not open a terminal
+session. Cooper's live inline mode owns the controlling terminal and is not a
+writer for these streams.
 
 The entry points own process exit and both wrap dispatch in `ARD_CPU_PROFILE`,
 so profiling can finish before exit. Version metadata still comes from the

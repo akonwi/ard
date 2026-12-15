@@ -91,7 +91,6 @@ func Run(argv []string) int {
 			}
 			inputPath := args.Input
 			profile := newPipelineProfile("run go")
-			defer profile.Print()
 			var loaded *frontend.LoadResult
 			if err := profile.Time("frontend.load_module", func() error {
 				var loadErr error
@@ -125,6 +124,7 @@ func Run(argv []string) int {
 				ReportError(os.Stderr, err)
 				return 1
 			}
+			profile.Print()
 		}
 	case "build":
 		{

@@ -29,6 +29,12 @@ jobs:
         working-directory: compiler
         run: go run main.go test std_lib
 
+      - name: Bootstrap and smoke-test the Ard CLI
+        working-directory: compiler
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/ard-bootstrap" .
+          python3 cmd/ard/test_cli.py --installed "$RUNNER_TEMP/ard-bootstrap"
+
   test-go-backend:
     runs-on: ubuntu-latest
 

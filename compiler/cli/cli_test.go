@@ -403,6 +403,15 @@ helper = { git = "https://github.com/example/helper.git", commit = "deadbeef" }
 	})
 }
 
+func TestRunFailureDoesNotPrintPipelineProfile(t *testing.T) {
+	t.Setenv(pipelineProfileEnvVar, "1")
+	path := filepath.Join(t.TempDir(), "missing.ard")
+	stdout, stderr, err := runCLIForTest(t, "run", path)
+	if code := cliExitCode(t, err); code != 1 || stdout != "" || !strings.Contains(stderr, "error reading file") || strings.Contains(stderr, "pipeline profile") {
+		t.Fatalf("run exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
 func TestTestCommandReportsPipelineProfile(t *testing.T) {
 	projectDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(projectDir, "ard.toml"), []byte("name = \"profiletest\"\nard = \">= 0.27.0\"\n"), 0o644); err != nil {
