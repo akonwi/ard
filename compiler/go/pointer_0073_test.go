@@ -327,3 +327,75 @@ fn main() {
 		t.Fatalf("RunProgram: %v", err)
 	}
 }
+
+func TestPointerFieldCoercion(t *testing.T) {
+	stdout, stderr, err := runGoTargetSourceOutput(t, `
+struct Box { value: &Int }
+fn main() {
+  let value = &mut 1
+  let box = Box{value: value}
+  if box.value.* != 1 { panic("missing") }
+  value.* = 2
+  if box.value.* != 2 { panic("pointer field did not share storage") }
+}
+`)
+	if err != nil || stdout != "" || stderr != "" {
+		t.Fatalf("expected silent success; got stdout %q, stderr %q, error %v", stdout, stderr, err)
+	}
+}
+
+func TestPointerDestinationCoercion(t *testing.T) {
+	const prelude = `
+struct Box { value: &Int }
+struct Cell<$T> { value: $T }
+struct Ref<$T> { value: &$T }
+fn read(value: &Int) Int { value.* }
+fn readonly(value: &mut Int) &Int { value }
+`
+	for _, tt := range []struct {
+		name string
+		body string
+	}{
+		{"field assignment", `mut box = Box{value: &0}
+box.value = value
+box.value.*`},
+		{"tuple element", `let pair: (&Int, Int) = (value, 0)
+let first, _ = pair
+first.*`},
+		{"list element", `let items: [&Int] = [value]
+items.at(0).expect("missing").*`},
+		{"function argument", `read(value)`},
+		{"function return", `readonly(value).*`},
+		{"generic field", `let cell = Cell<&Int>{value}
+cell.value.*`},
+		{"contextual generic field", `let cell: Cell<&Int> = Cell{value}
+cell.value.*`},
+		{"inferred pointer referent", `let cell = Ref{value}
+cell.value.*`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerParitySource(t, prelude+`fn main() Int {
+let value = &mut 1
+`+tt.body+"\n}")
+			if got := runGoTargetParityJSON(t, program); got != `1` {
+				t.Fatalf("result = %s, want 1", got)
+			}
+		})
+	}
+}
+
+func TestPointerListFieldCoercion(t *testing.T) {
+	program := lowerParitySource(t, `
+struct Box { value: &[Str] }
+fn main() [Int] {
+  let value = &mut ["one"]
+  let explicit = Box{value: value}
+  let shorthand = Box{value}
+  value.push("two")
+  [explicit.value.size(), shorthand.value.size()]
+}
+`)
+	if got := runGoTargetParityJSON(t, program); got != `[2,2]` {
+		t.Fatalf("result = %s, want [2,2]", got)
+	}
+}

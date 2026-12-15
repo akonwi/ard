@@ -328,6 +328,15 @@ ffi::TakeNumbers(values)`},
 		{name: "named Go slice parameter types empty literal", source: `ffi::TakeNumbers([])`},
 		{name: "named Go map parameter accepts map", source: `let values = ["a": 1]
 ffi::TakeScores(values)`},
+		{name: "pointer field rejects a pointer to a different descriptor type", source: `struct Box { value: &[Int] }
+mut values: ffi::Numbers = [1, 2]
+let writer = &mut values
+let box = Box{value: writer}`, wantError: true},
+		{name: "pointer field rejects distinct descriptor pointers in a conditional", source: `struct Cell<$T> { value: $T }
+mut values: ffi::Numbers = [1, 2]
+let writer = &mut values
+let reader = &[3]
+let cell = Cell<&[Int]>{value: { if true { writer } else { reader } }}`, wantError: true},
 		{name: "Go slice function value accepts list", source: `let values = [1, 2]
 let take = ffi::TakeSlice
 take(values)`},
@@ -352,4 +361,60 @@ ffi::TakeSlicePtr(&mut values)`},
 			assertGoReferenceCheckerResult(t, source, resolver, tt.wantError)
 		})
 	}
+}
+
+func TestPointerFieldCoercion(t *testing.T) {
+	assertReferenceCheckerResult(t, `
+struct Box { value: &Int }
+fn main() {
+  let value = &mut 1
+  let box = Box{value: value}
+  if box.value.* != 1 { panic("missing") }
+}
+`, false)
+}
+
+func TestPointerFieldTypeMismatch(t *testing.T) {
+	for _, tt := range []struct {
+		name, declaration, initializer, expected, actual string
+	}{
+		{"no read-only to writable coercion", `struct Box { value: &mut Int }`, `Box{value: &1}`, "&mut Int", "&Int"},
+		{"no read-only to writable coercion in specialized field", `struct Box<$T> { value: $T }`, `Box<&mut Int>{value: &1}`, "&mut Int", "&Int"},
+		{"no read-only to writable coercion during inference", `struct Box<$T> { value: &mut $T }`, `Box{value: &1}`, "&mut Int", "&Int"},
+		{"wrong referent", `struct Box { value: &Int }`, `Box{value: &mut "wrong"}`, "&Int", "&mut Str"},
+		{"bare value", `struct Box { value: &Int }`, `Box{value: 1}`, "&Int", "Int"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := tt.declaration + "\nfn main() {\n  let box = " + tt.initializer + "\n}"
+			parsed := parse.Parse([]byte(source), "test.ard")
+			if len(parsed.Errors) != 0 {
+				t.Fatalf("parse errors: %v", parsed.Errors)
+			}
+			checked := checker.New("test.ard", parsed.Program, nil)
+			checked.Check()
+			var errors []checker.Diagnostic
+			for _, d := range checked.Diagnostics() {
+				if d.Kind == checker.Error {
+					errors = append(errors, d)
+				}
+			}
+			want := "Type mismatch: Expected " + tt.expected + ", got " + tt.actual
+			if len(errors) != 1 || errors[0].Message != want || errors[0].Code == checker.DiagnosticCodeReferenceValueMaterialization {
+				t.Fatalf("expected a field error %q, got %#v", want, errors)
+			}
+		})
+	}
+}
+
+func TestReadOnlyPointerCannotInitializeMutableTraitField(t *testing.T) {
+	assertReferenceCheckerResult(t, `trait View {
+  fn mut update()
+}
+struct Counter { value: Int }
+impl View for Counter {
+  fn mut update() { self.value = 1 }
+}
+struct Holder<$T> { tag: $T, view: mut View }
+let counter = Counter{value: 0}
+let holder = Holder<Int>{tag: 0, view: &counter}`, true)
 }

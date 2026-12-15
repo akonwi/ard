@@ -2979,16 +2979,7 @@ func (c *Checker) areCompatible(expected Type, actual Type) bool {
 			if trait, ok := expectedRef.Of().(*Trait); ok {
 				return validationEqualTypes(trait, actualRef.Of()) || referenceReferentImplementsTrait(actualRef.Of(), trait)
 			}
-			if validationEqualTypes(expectedRef.Of(), actualRef.Of()) {
-				return true
-			}
-			// Descriptor boundaries project the descriptor value, so Go's
-			// unnamed-to-named slice/map assignability applies through the
-			// reference wrapper (ADR 0057).
-			if isDescriptorBoundaryArdType(expectedRef.Of()) && isDescriptorBoundaryArdType(actualRef.Of()) {
-				return c.areCompatible(expectedRef.Of(), actualRef.Of())
-			}
-			return false
+			return validationEqualTypes(expectedRef.Of(), actualRef.Of())
 		}
 	}
 	// A named Go map type accepts an Ard map with the same key/value shape,
@@ -3054,6 +3045,23 @@ func (c *Checker) areCompatible(expected Type, actual Type) bool {
 		}
 	}
 	return validationEqualTypes(expected, actual)
+}
+
+// argumentTypesCompatible allows Go descriptor-value parameters to pass the
+// descriptor rather than the pointer. This does not apply to stored pointers.
+func (c *Checker) argumentTypesCompatible(expected, actual Type, param Parameter) bool {
+	if c.areCompatible(expected, actual) {
+		return true
+	}
+	if param.ForeignABI != ForeignParameterDescriptorValue {
+		return false
+	}
+	want, got := pointerAsMutableRef(expected), pointerAsMutableRef(actual)
+	if want == nil || got == nil || (got.ReadOnly() && !want.ReadOnly()) {
+		return false
+	}
+	return sliceDescriptorProjectionCompatible(expected, actual) ||
+		(isDescriptorBoundaryArdType(want.Of()) && isDescriptorBoundaryArdType(got.Of()) && c.areCompatible(want.Of(), got.Of()))
 }
 
 // sliceDescriptorProjectionCompatible permits the one nominal conversion
@@ -3518,7 +3526,7 @@ func referenceTraitProjection(expected Type, actual Expression) (Expression, boo
 		return nil, false
 	}
 	actualRef, ok := actual.Type().(*MutableRef)
-	if !ok || validationEqualTypes(actualRef.Of(), trait) || !referenceReferentImplementsTrait(actualRef.Of(), trait) {
+	if !ok || actualRef.ReadOnly() || validationEqualTypes(actualRef.Of(), trait) || !referenceReferentImplementsTrait(actualRef.Of(), trait) {
 		return nil, false
 	}
 	return &ReferenceTraitProjection{Value: actual, Destination: expected}, true
@@ -7302,37 +7310,50 @@ func (c *Checker) validateStructInstance(structType *StructDef, properties []par
 			seen[fieldName] = c.sourceSpan(property.Name.GetLocation())
 			providedFields[fieldName] = true
 
-			// A `mut T` (MutableRef) field accepts an existing `mut T` reference value
-			// directly (a stored handle), in addition to borrowing a mutable base-type
-			// lvalue below (ADR 0031). Try the reference value first once generic
-			// arguments are resolved; unresolved reference fields must unify below.
 			fieldHasUnresolvedGeneric := genericScope != nil && hasUnresolvedGenericsFrom(field, genericScope.genericContext)
-			if _, ok := mutableRefBase(field); ok && !fieldHasUnresolvedGeneric {
-				diagCount := len(c.diagnostics)
-				spansMark := c.spansMark()
-				resolvedField := derefType(field)
-				if checked := c.checkExprAs(property.Value, resolvedField); checked != nil && validationEqualTypes(checked.Type(), resolvedField) {
-					field = resolvedField
-					setField(fieldName, checked, field)
+			if _, isReference := deref(field).(*MutableRef); isReference {
+				// A pointer field stores a handle, not a pointee value. Keep the
+				// full destination type for contextual checking and diagnostics.
+				var value Expression
+				if fieldHasUnresolvedGeneric {
+					value = c.checkExpr(property.Value)
+					if value == nil {
+						continue
+					}
+					if err := c.unifyTypes(field, value.Type(), genericScope); err != nil {
+						c.addUnificationTypeMismatch(err, field, value.Type(), property.Value.GetLocation())
+						continue
+					}
+					field = derefType(field)
+				} else {
+					field = derefType(field)
+					value = c.checkExprAs(property.Value, field)
+					if value == nil {
+						continue
+					}
+				}
+				// Permit only the top-level permission drop. The stored pointer
+				// needs the same referent type; Go descriptor value compatibility
+				// does not make pointers to distinct descriptors assignable.
+				expected := field.(*MutableRef)
+				actual, isPointer := deref(value.Type()).(*MutableRef)
+				if !IsInvalid(value.Type()) && (!isPointer || (actual.ReadOnly() && !expected.ReadOnly()) || !validationEqualTypes(expected.Of(), actual.Of())) {
+					c.addTypeMismatch(field, value.Type(), property.Value.GetLocation())
 					continue
 				}
-				c.diagnostics = c.diagnostics[:diagCount]
-				c.spansTruncate(spansMark)
+				setField(fieldName, value, field)
+				continue
 			}
 
 			// Once a generic field is fully resolved, validate it as an ordinary
 			// destination so trait and Go-interface conversions are materialized.
-			// Maybe and mutable-reference fields retain their specialized paths.
+			// Maybe fields retain their specialized wrapping path.
 			if genericScope != nil && !fieldHasUnresolvedGeneric {
-				resolvedField := derefType(field)
-				field = resolvedField
-				_, isMaybe := resolvedField.(*Maybe)
-				_, isMutableRef := resolvedField.(*MutableRef)
-				if !isMaybe && !isMutableRef {
+				field = derefType(field)
+				if _, isMaybe := field.(*Maybe); !isMaybe {
 					diagCount := len(c.diagnostics)
 					spansMark := c.spansMark()
-					if checked := c.checkExprAs(property.Value, resolvedField); checked != nil {
-						field = resolvedField
+					if checked := c.checkExprAs(property.Value, field); checked != nil {
 						setField(fieldName, checked, field)
 						continue
 					}
@@ -7342,35 +7363,12 @@ func (c *Checker) validateStructInstance(structType *StructDef, properties []par
 			}
 
 			fieldExpected := field
-			fieldIsMutableRef := false
-			if base, ok := mutableRefBase(field); ok {
-				fieldExpected = base
-				fieldIsMutableRef = true
-			}
 
 			// For generic structs, unify types to resolve generics
 			if genericScope != nil {
 				// Check expression without type context first (let it infer if possible)
 				checkVal := c.checkExpr(property.Value)
 				if checkVal == nil {
-					continue
-				}
-
-				if fieldIsMutableRef {
-					if !isReferenceValued(checkVal) {
-						c.addDiagnostic(referenceDestinationDiagnostic{
-							Expected: field,
-							Actual:   checkVal.Type(),
-							Span:     c.sourceSpan(property.GetLocation()),
-						}.build())
-						continue
-					}
-					if err := c.unifyTypes(field, checkVal.Type(), genericScope); err != nil {
-						c.addUnificationTypeMismatch(err, field, checkVal.Type(), property.Value.GetLocation())
-						continue
-					}
-					field = derefType(field)
-					setField(fieldName, checkVal, field)
 					continue
 				}
 
@@ -7472,16 +7470,6 @@ func (c *Checker) validateStructInstance(structType *StructDef, properties []par
 					}
 				}
 				if val != nil {
-					if fieldIsMutableRef && !isReferenceValued(val) {
-						// A reference-valued field accepts only an actual
-						// reference (ADR 0057).
-						c.addDiagnostic(referenceDestinationDiagnostic{
-							Expected: MakeMutableRef(fieldExpected),
-							Actual:   val.Type(),
-							Span:     c.sourceSpan(property.GetLocation()),
-						}.build())
-						continue
-					}
 					setField(fieldName, val, field)
 				}
 			}
@@ -10492,7 +10480,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						}
 						if converted, ok := c.destinationConversion(effectiveFnDef.Parameters[i].Type, checkedArg); ok {
 							checkedArg = converted
-						} else if !c.areCompatible(effectiveFnDef.Parameters[i].Type, checkedArg.Type()) && !sliceDescriptorProjectionCompatible(effectiveFnDef.Parameters[i].Type, checkedArg.Type()) {
+						} else if !c.argumentTypesCompatible(parameter.Type, checkedArg.Type(), parameter) {
 							legacyMessage := typeMismatch(effectiveFnDef.Parameters[i].Type, checkedArg.Type())
 							c.addIncorrectArgumentType(legacyMessage, effectiveFnDef.Parameters[i].Type, checkedArg.Type(), expr.GetLocation(), effectiveFnDef.Parameters[i], false)
 							return nil
@@ -12095,16 +12083,7 @@ func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, exp
 				if checked == nil {
 					return nil
 				}
-				if !c.areCompatible(expectedType, checked.Type()) {
-					c.addDiagnostic(c.buildTypeMismatch(typeMismatchDiagnostic{
-						Expected:    expectedType,
-						Actual:      checked.Type(),
-						ActualSpan:  c.sourceSpan(expr.GetLocation()),
-						Expectation: expectation,
-					}))
-					return nil
-				}
-				return checked
+				return c.finishCheckExprAs(expr, expectedType, expectation, argumentParameter, checked)
 			}
 		}
 	case *parse.StaticProperty:
@@ -12410,9 +12389,11 @@ func (c *Checker) finishCheckExprAs(expr parse.Expression, expectedType Type, ex
 		return converted
 	}
 
-	compatible := c.areCompatible(expectedType, checked.Type())
-	if !compatible && argumentParameter != nil && argumentParameter.ForeignABI == ForeignParameterDescriptorValue {
-		compatible = sliceDescriptorProjectionCompatible(expectedType, checked.Type())
+	var compatible bool
+	if argumentParameter != nil {
+		compatible = c.argumentTypesCompatible(expectedType, checked.Type(), *argumentParameter)
+	} else {
+		compatible = c.areCompatible(expectedType, checked.Type())
 	}
 	if !compatible {
 		if argumentParameter != nil {
@@ -13857,7 +13838,7 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 			// broad compatibility already accepts the nominal implementation.
 			if converted, ok := c.destinationConversion(paramType, checkedArg); ok {
 				checkedArg = converted
-			} else if !c.areCompatible(paramType, checkedArg.Type()) && !(fnDefCopy.Parameters[i].ForeignABI == ForeignParameterDescriptorValue && sliceDescriptorProjectionCompatible(paramType, checkedArg.Type())) {
+			} else if !c.argumentTypesCompatible(paramType, checkedArg.Type(), fnDefCopy.Parameters[i]) {
 				legacyMessage := typeMismatch(paramType, checkedArg.Type())
 				c.addIncorrectArgumentType(legacyMessage, paramType, checkedArg.Type(), resolvedExprs[i].GetLocation(), fnDefCopy.Parameters[i], false)
 				return nil, nil
