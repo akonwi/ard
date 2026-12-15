@@ -233,6 +233,7 @@ type BytecodeFunc struct {
 // BytecodeProgram is an immutable compiled bytecode program ready for execution.
 type BytecodeProgram struct {
 	usesConcurrency bool
+	contextCalls    map[int32]contextHostFunc
 	selectSpecs     []selectSpec
 	typeArguments   [][]air.TypeID
 	hasDefers       bool

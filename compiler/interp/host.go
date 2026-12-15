@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,8 @@ import (
 // Functions with Result/Maybe return shapes return the already-wrapped Ard Value.
 type HostFunc func(args []Value) Value
 
+type contextHostFunc func(context.Context, []Value) Value
+
 // HostPackage holds both the checker metadata and runtime dispatch table for
 // one Go package exposed to interpreted Ard code.
 type HostPackage struct {
@@ -25,15 +28,17 @@ type HostPackage struct {
 // go/packages or the go toolchain. It also serves as the VM's lookup table for
 // registered host functions.
 type HostPackageResolver struct {
-	packages map[string]*HostPackage
-	stdout   io.Writer
+	packages     map[string]*HostPackage
+	contextFuncs map[string]map[string]contextHostFunc
+	stdout       io.Writer
 }
 
 // NewHostPackageResolver creates an empty HostPackageResolver.
 func NewHostPackageResolver() *HostPackageResolver {
 	return &HostPackageResolver{
-		packages: make(map[string]*HostPackage),
-		stdout:   os.Stdout,
+		packages:     make(map[string]*HostPackage),
+		contextFuncs: make(map[string]map[string]contextHostFunc),
+		stdout:       os.Stdout,
 	}
 }
 

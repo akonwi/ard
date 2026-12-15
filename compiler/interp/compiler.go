@@ -152,6 +152,12 @@ func (pc *progCompiler) addForeignCall(p *air.ForeignExprPayload) (int32, error)
 		HasSpread:   p.Spread != nil,
 		Fn:          fn,
 	})
+	if contextFn := pc.resolver.contextFuncs[p.Namespace][p.Symbol]; contextFn != nil {
+		if pc.bp.contextCalls == nil {
+			pc.bp.contextCalls = make(map[int32]contextHostFunc)
+		}
+		pc.bp.contextCalls[idx] = contextFn
+	}
 	pc.foreign[key] = idx
 	return idx, nil
 }

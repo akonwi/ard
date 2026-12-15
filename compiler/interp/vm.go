@@ -642,7 +642,16 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			spec := &foreignCalls[inst.A]
 			argc := int(inst.B)
 			argStart := sp - argc
-			res := spec.Fn(stack[argStart:sp])
+			var res Value
+			if call := vm.prog.contextCalls[inst.A]; call != nil {
+				ctx := context.Background()
+				if vm.control != nil {
+					ctx = vm.channelContext()
+				}
+				res = call(ctx, stack[argStart:sp])
+			} else {
+				res = spec.Fn(stack[argStart:sp])
+			}
 			sp = argStart
 			stack[sp] = res
 			sp++

@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"context"
 	"fmt"
 	"go/token"
 	"path"
@@ -34,19 +35,28 @@ func (e *Engine) RegisterPackage(importPath string, bindings Package) error {
 		names = append(names, symbol)
 	}
 	sort.Strings(names)
+	contextFuncs := make(map[string]contextHostFunc)
 	for _, symbol := range names {
 		def, fn, err := hostBinding(symbol, reflect.ValueOf(bindings.Funcs[symbol]))
 		if err != nil {
 			return fmt.Errorf("go:%s::%s: %w", importPath, symbol, err)
 		}
 		pkg.CheckerPkg.Functions[symbol] = def
-		pkg.Funcs[symbol] = fn
+		pkg.Funcs[symbol] = func(args []Value) Value { return fn(context.Background(), args) }
+		if reflect.TypeOf(bindings.Funcs[symbol]).NumIn() > 0 && reflect.TypeOf(bindings.Funcs[symbol]).In(0) == contextType {
+			contextFuncs[symbol] = fn
+		}
 	}
 	e.resolver.packages[importPath] = pkg
+	if len(contextFuncs) > 0 {
+		e.resolver.contextFuncs[importPath] = contextFuncs
+	}
 	return nil
 }
 
-func hostBinding(name string, fn reflect.Value) (*checker.FunctionDef, HostFunc, error) {
+var contextType = reflect.TypeFor[context.Context]()
+
+func hostBinding(name string, fn reflect.Value) (*checker.FunctionDef, contextHostFunc, error) {
 	if !token.IsIdentifier(name) || !token.IsExported(name) {
 		return nil, nil, fmt.Errorf("expected an exported Go identifier")
 	}
@@ -55,12 +65,16 @@ func hostBinding(name string, fn reflect.Value) (*checker.FunctionDef, HostFunc,
 	}
 	typ := fn.Type()
 	def := &checker.FunctionDef{Name: name, ReturnType: checker.Void, ForeignResultShape: checker.ForeignResultDirect}
-	for i := 0; i < typ.NumIn(); i++ {
+	start := 0
+	if typ.NumIn() > 0 && typ.In(0) == contextType {
+		start = 1
+	}
+	for i := start; i < typ.NumIn(); i++ {
 		t := scalarType(typ.In(i))
 		if t == nil {
-			return nil, nil, fmt.Errorf("unsupported parameter %d type %s", i+1, typ.In(i))
+			return nil, nil, fmt.Errorf("unsupported parameter %d type %s", i-start+1, typ.In(i))
 		}
-		def.Parameters = append(def.Parameters, checker.Parameter{Name: fmt.Sprintf("arg%d", i+1), Type: t})
+		def.Parameters = append(def.Parameters, checker.Parameter{Name: fmt.Sprintf("arg%d", i-start+1), Type: t})
 	}
 	errType := reflect.TypeFor[error]()
 	switch typ.NumOut() {
@@ -85,10 +99,13 @@ func hostBinding(name string, fn reflect.Value) (*checker.FunctionDef, HostFunc,
 	default:
 		return nil, nil, fmt.Errorf("unsupported result signature %s", typ)
 	}
-	return def, func(args []Value) Value {
-		in := make([]reflect.Value, len(args))
+	return def, func(ctx context.Context, args []Value) Value {
+		in := make([]reflect.Value, len(args)+start)
+		if start != 0 {
+			in[0] = reflect.ValueOf(ctx)
+		}
 		for i, v := range args {
-			in[i] = toHost(v, typ.In(i))
+			in[i+start] = toHost(v, typ.In(i+start))
 		}
 		out := fn.Call(in)
 		switch def.ForeignResultShape {
