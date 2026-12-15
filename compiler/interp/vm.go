@@ -361,13 +361,13 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 		case OpIntDiv:
 			sp--
 			if stack[sp].Num == 0 {
-				panic(&vmPanicError{msg: "integer divide by zero"})
+				control.panicArd("integer divide by zero")
 			}
 			stack[sp-1].Num /= stack[sp].Num
 		case OpIntMod:
 			sp--
 			if stack[sp].Num == 0 {
-				panic(&vmPanicError{msg: "integer divide by zero"})
+				control.panicArd("integer divide by zero")
 			}
 			stack[sp-1].Num %= stack[sp].Num
 		case OpIntNeg:
@@ -504,7 +504,7 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			}
 		case OpPanic:
 			sp--
-			panic(&vmPanicError{msg: control.stringify(stack[sp])})
+			control.panicArd(control.stringify(stack[sp]))
 
 		case OpCall:
 			argc := int(inst.B)
@@ -674,7 +674,8 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 				} else {
 					text, err := call.schema.encode(vm.control, stack[argStart])
 					if err != nil {
-						panic(&vmPanicError{msg: "json::encode: " + err.Error()})
+						control.allocate(uint64(len("json::encode: ")) + uint64(len(err.Error())))
+						control.panicArd("json::encode: " + err.Error())
 					}
 					res = StrVal(text)
 				}
@@ -1117,7 +1118,7 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			sp--
 			m := stack[sp-1].Deref()
 			if m.Num == 0 {
-				panic(&vmPanicError{msg: stack[sp].Str})
+				control.panicArd(stack[sp].Str)
 			}
 			stack[sp-1] = *m.Obj.(*Value)
 		case OpMaybeOr:
@@ -1155,7 +1156,7 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			sp--
 			r := stack[sp-1].Deref()
 			if r.Num == 0 {
-				panic(&vmPanicError{msg: stack[sp].Str})
+				control.panicArd(stack[sp].Str)
 			}
 			stack[sp-1] = *r.Obj.(*Value)
 		case OpResultOr:

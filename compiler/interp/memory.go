@@ -216,3 +216,11 @@ func growthCapacity(n int) int {
 	}
 	return n + 1
 }
+
+// Precharge the formatted panic message before unwinding: VM.run adds the
+// execution prefix, and async callers may wrap the resulting error again.
+func (c *executionControl) panicArd(message string) {
+	c.allocate(memoryObject)
+	c.allocateItems(uint64(len(message)), 4)
+	panic(&vmPanicError{msg: message})
+}

@@ -181,3 +181,24 @@ func TestJSONSchemaInternalMapAndScalars(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONSchemaInternalMapSortChargesSteps(t *testing.T) {
+	p := &air.Program{Types: []air.TypeInfo{{Kind: air.TypeStr}, {Kind: air.TypeBool}, {Kind: air.TypeMap, Key: 1, Value: 2}}}
+	s, err := buildJSONSchema(p, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.decode(nil, `{"z":true,"a":false}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := newExecutionControl(t.Context(), 100)
+	if _, err := s.encode(control, v); err != nil {
+		t.Fatal(err)
+	}
+	// Start, root, two key scans, output bytes, and two values already cost
+	// seven steps. Deterministic ordering must also charge comparisons.
+	if used := 100 - control.budget.remaining.Load(); used <= 7 {
+		t.Fatalf("used %d steps; map comparisons were not charged", used)
+	}
+}

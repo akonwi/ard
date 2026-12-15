@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -651,7 +651,14 @@ func (e *jsonTypedEncoder) mapValue(s *jsonSchema, entries map[MapKey]Value, pat
 		left -= len(k.Str) + 4
 		keys = append(keys, k.Str)
 	}
-	sort.Strings(keys)
+	if e.control == nil {
+		slices.Sort(keys)
+	} else {
+		slices.SortFunc(keys, func(a, b string) int {
+			jsonStep(e.control)
+			return strings.Compare(a, b)
+		})
+	}
 	if err := e.write(path, "{"); err != nil {
 		return err
 	}

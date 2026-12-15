@@ -150,3 +150,23 @@ func TestMemoryLimitStackGrowth(t *testing.T) {
 		t.Fatalf("shallow call: %d, %v", n, err)
 	}
 }
+
+func TestMemoryLimitPanicMessage(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"panic", `panic(MSG)`},
+		{"maybe expect", `Maybe::new<Int>().expect(MSG)`},
+		{"result expect", `let bad: Int!Str = Result::err("bad")
+  bad.expect(MSG)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.ReplaceAll(tc.body, "MSG", `"`+strings.Repeat("a", 1<<20)+`"`)
+			p, err := NewEngine(WithMemoryLimit(64<<10)).Compile("panic.ard", "fn run() {\n  "+body+"\n  ()\n}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Call0[struct{}](t.Context(), "run"); !errors.Is(err, ErrMemoryLimit) {
+				t.Fatalf("expected memory limit, got %T (message length %d)", err, len(err.Error()))
+			}
+		})
+	}
+}
