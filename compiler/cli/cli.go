@@ -367,6 +367,10 @@ func runAddCommand(args []string) error {
 	if _, err := os.Stat(filepath.Join(project.RootPath, "ard.toml")); err != nil {
 		return withCLIHint(fmt.Errorf("ard add requires an ard.toml project"), "run this command from a directory containing ard.toml")
 	}
+	before, _, err := checker.ReadDependencyLock(project.RootPath)
+	if err != nil {
+		return err
+	}
 	replacedAliases, err := dependencyAliasesForGitInManifest(filepath.Join(project.RootPath, "ard.toml"), dep.Git, dep.Alias)
 	if err != nil {
 		return err
@@ -381,13 +385,11 @@ func runAddCommand(args []string) error {
 	if err := checker.WriteDependencyLock(project.RootPath, lock); err != nil {
 		return err
 	}
-	fmt.Printf("Added %s\n", dep.Alias)
-	fetchedDep, err := checker.FetchDependency(project.RootPath, dep.Alias)
-	if err != nil {
+	if err := reportLockChanges(project.RootPath, before); err != nil {
 		return err
 	}
-	fmt.Printf("Fetched %s -> %s\n", fetchedDep.Alias, fetchedDep.RootPath)
-	return nil
+	_, err = checker.FetchDependency(project.RootPath, dep.Alias)
+	return err
 }
 
 func dependencyAliasesForGitInManifest(path string, git string, keepAlias string) ([]string, error) {
@@ -450,6 +452,10 @@ func runRemoveCommand(args []string) error {
 	if _, err := os.Stat(manifestPath); err != nil {
 		return withCLIHint(fmt.Errorf("ard remove requires an ard.toml project"), "run this command from a directory containing ard.toml")
 	}
+	before, _, err := checker.ReadDependencyLock(project.RootPath)
+	if err != nil {
+		return err
+	}
 	removed, err := removeDependencyFromManifest(manifestPath, alias)
 	if err != nil {
 		return err
@@ -460,8 +466,7 @@ func runRemoveCommand(args []string) error {
 	if err := checker.PruneLockDependency(project.RootPath, alias); err != nil {
 		return err
 	}
-	fmt.Printf("Removed %s\n", alias)
-	return nil
+	return reportLockChanges(project.RootPath, before)
 }
 
 // runUpdateCommand updates one or more Git dependencies to the latest commit on
@@ -501,10 +506,6 @@ func runUpdateCommand(args []string) error {
 			}
 		}
 		sort.Strings(targets)
-		if len(targets) == 0 {
-			fmt.Println("No Git dependencies to update")
-			return nil
-		}
 	}
 
 	// updates maps a canonical git source to the newly resolved commit.
@@ -520,7 +521,6 @@ func runUpdateCommand(args []string) error {
 				relockedPaths = append(relockedPaths, alias)
 				continue
 			}
-			fmt.Printf("Skipping %s (path dependency)\n", alias)
 			continue
 		}
 		latest, err := resolveGitLatestCommit(dep.Git)
@@ -540,14 +540,18 @@ func runUpdateCommand(args []string) error {
 		}
 		sameSource := checker.CanonicalGitSource(dep.Git) == checker.CanonicalGitSource(lockedGit)
 		if latest == locked && sameSource && lockCurrent {
-			fmt.Printf("%s is already up to date (%s)\n", alias, shortCommit(latest))
 			continue
 		}
 		updates[checker.CanonicalGitSource(dep.Git)] = latest
 	}
 	if len(updates) == 0 && len(relockedPaths) == 0 {
-		fmt.Println("All dependencies are up to date")
+		fmt.Println("No lock changes")
 		return nil
+	}
+
+	before, _, err := checker.ReadDependencyLock(project.RootPath)
+	if err != nil {
+		return err
 	}
 
 	if len(updates) == 0 {
@@ -564,8 +568,7 @@ func runUpdateCommand(args []string) error {
 				return err
 			}
 		}
-		printRelockedPaths(project.RootPath, declared, relockedPaths)
-		return nil
+		return reportLockChanges(project.RootPath, before)
 	}
 
 	// Rebuilding the graph for Git updates also re-locks every path
@@ -597,24 +600,15 @@ func runUpdateCommand(args []string) error {
 	if err := checker.WriteDependencyLock(project.RootPath, lock); err != nil {
 		return err
 	}
+	if err := reportLockChanges(project.RootPath, before); err != nil {
+		return err
+	}
 	for _, alias := range updatedAliases {
 		if _, err := checker.FetchDependency(project.RootPath, alias); err != nil {
 			return err
 		}
-		fmt.Printf("Updated %s -> %s\n", alias, shortCommit(updates[checker.CanonicalGitSource(declared[alias].Git)]))
 	}
-	printRelockedPaths(project.RootPath, declared, relockedPaths)
 	return nil
-}
-
-func printRelockedPaths(projectRoot string, declared map[string]checker.DependencyInfo, aliases []string) {
-	for _, alias := range aliases {
-		path := declared[alias].SourcePath
-		if rel, err := filepath.Rel(projectRoot, path); err == nil {
-			path = filepath.ToSlash(rel)
-		}
-		fmt.Printf("Locked %s -> path %s\n", alias, path)
-	}
 }
 
 func shortCommit(commit string) string {

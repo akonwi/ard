@@ -1875,8 +1875,9 @@ func TestRunUpdateCommandUpdatesGitDependency(t *testing.T) {
 	}
 
 	t.Chdir(root)
-	if err := runUpdateCommand([]string{"helper"}); err != nil {
-		t.Fatalf("runUpdateCommand: %v", err)
+	stdout, stderr, err := runCLIForTest(t, "update", "helper")
+	if want := "~ helper  " + c1[:7] + " -> " + c2[:7] + "\n"; err != nil || stderr != "" || stdout != want {
+		t.Fatalf("update: stdout=%q stderr=%q err=%v; want %q", stdout, stderr, err, want)
 	}
 
 	data, _ := os.ReadFile(filepath.Join(root, "ard.toml"))
@@ -1892,8 +1893,9 @@ func TestRunUpdateCommandUpdatesGitDependency(t *testing.T) {
 	}
 
 	// Second run is a no-op: the dependency is already at the latest commit.
-	if err := runUpdateCommand([]string{"helper"}); err != nil {
-		t.Fatalf("runUpdateCommand (second): %v", err)
+	stdout, stderr, err = runCLIForTest(t, "update", "helper")
+	if err != nil || stderr != "" || stdout != "No lock changes\n" {
+		t.Fatalf("no-op update: stdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 	if data2, _ := os.ReadFile(filepath.Join(root, "ard.toml")); !strings.Contains(string(data2), c2) {
 		t.Fatalf("second update disturbed the manifest:\n%s", data2)
