@@ -358,8 +358,8 @@ helper = { git = "https://github.com/example/helper.git", commit = "deadbeef" }
 		if !strings.Contains(stdout, "0 passed; 1 failed; 0 panicked") {
 			t.Fatalf("stdout missing test summary:\n%s", stdout)
 		}
-		if !strings.Contains(stderr, "error: tests failed") {
-			t.Fatalf("stderr missing failure diagnostic:\n%s", stderr)
+		if stderr != "" {
+			t.Fatalf("unexpected stderr:\n%s", stderr)
 		}
 	})
 
@@ -450,9 +450,6 @@ test fn fails() Void!Str {
 		}
 		if !strings.Contains(stdout, "0 passed; 1 failed; 0 panicked") {
 			t.Fatalf("stdout missing test summary:\n%s", stdout)
-		}
-		if !strings.Contains(stderr, "error: tests failed") {
-			t.Fatalf("stderr missing test failure:\n%s", stderr)
 		}
 		assertTestPipelineProfile(t, stderr)
 	})
@@ -1436,7 +1433,7 @@ test fn panics() Void!Str {
 `))
 
 	stdout, stderr, err := runCLIForTest(t, "test", dir)
-	if code := cliExitCode(t, err); code != 1 || stderr != "child stderr\nerror: tests failed\n" {
+	if code := cliExitCode(t, err); code != 1 || stderr != "child stderr\n" {
 		t.Fatalf("exit = %d; stderr = %q; stdout:\n%s", code, stderr, stdout)
 	}
 	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")

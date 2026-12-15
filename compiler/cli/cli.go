@@ -1525,7 +1525,6 @@ func runGoTests(args testArgs) bool {
 		reportTestResults(os.Stdout, outcomes, os.Getenv(testWatchSummaryEnv) == "1")
 		for _, outcome := range outcomes {
 			if outcome.status != testPass {
-				ReportError(os.Stderr, fmt.Errorf("tests failed"))
 				testsPassed = false
 				break
 			}

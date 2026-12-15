@@ -175,10 +175,8 @@ func TestRaceFlag(t *testing.T) {
 				t.Fatalf("stdout missing %q:\n%s", want, stdout)
 			}
 		}
-		for _, want := range []string{raceReportHeader, "error: tests failed"} {
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("stderr missing %q:\n%s", want, stderr)
-			}
+		if !strings.Contains(stderr, raceReportHeader) {
+			t.Fatalf("stderr missing race report:\n%s", stderr)
 		}
 	})
 
@@ -258,7 +256,7 @@ func TestUnattributedRace(t *testing.T) {
 		{name: "no race", outcomes: []gotarget.TestOutcome{failing}, want: false},
 		{name: "race attributed to a test", raceDetected: true, outcomes: []gotarget.TestOutcome{passing, raced}, want: false},
 		// An ordinary failure is not a race attribution: without this the race
-		// would be hidden behind "tests failed".
+		// would not be reported.
 		{name: "race beside an ordinary failure", raceDetected: true, outcomes: []gotarget.TestOutcome{passing, failing}, want: true},
 		{name: "race outside every passing test", raceDetected: true, outcomes: []gotarget.TestOutcome{passing}, want: true},
 	}
