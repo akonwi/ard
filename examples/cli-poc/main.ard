@@ -110,9 +110,18 @@ private fn report_error(error: Error) {
 }
 
 private fn check(input: Str, target: platform::Platform) Bool {
+  let output = os::Stderr
+  let color = match color_enabled(output) {
+    true => diagnostics::ColorAlways,
+    false => diagnostics::ColorNever,
+  }
   match frontend::LoadModuleWithOptions(
     input,
-    frontend::LoadOptions{Build: checker::BuildOptions{Platform: target}},
+    frontend::LoadOptions{
+      Build: checker::BuildOptions{Platform: target},
+      DiagnosticWriter: output,
+      DiagnosticRenderOptions: diagnostics::RenderOptions{Color: color},
+    },
   ) {
     ok(_) => true,
     err(error) => {
@@ -165,11 +174,6 @@ private fn run_check(args: [Str]) Int {
 }
 
 private fn check_with_options(options: CheckArgs) Int {
-  // The frontend renders to stderr and only offers auto color.
-  // Force plain output for this process if our stream policy is stricter.
-  if not color_enabled(os::Stderr) {
-    os::Setenv("NO_COLOR", "1").expect("set diagnostic color policy")
-  }
   if options.all_platforms {
     check_all(options.input)
   } else if check(options.input, options.target) {

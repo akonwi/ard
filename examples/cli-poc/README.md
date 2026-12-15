@@ -4,13 +4,14 @@
 
 ## Demo
 
-From the repository root, with Ard v0.50.0 and Go 1.27 installed:
+From the repository root, with Ard v0.50.0, Go 1.27, and a local compiler checkout
+with the configurable frontend diagnostic API:
 
 ```sh
 cd compiler
 poc=../examples/cli-poc
 bin="$poc/ard-out/ard-poc"
-CGO_ENABLED=0 /usr/local/bin/ard build "$poc/main.ard" --release --out "$bin"
+"$poc/build-demo.sh" "${FRONTEND_COMPILER:?set FRONTEND_COMPILER to the compiler directory}"
 "$bin" help
 "$bin" help | cat
 "$bin" check --platform linux/amd64 samples/fizzbuzz.ard
@@ -30,7 +31,14 @@ is an unknown flag, whereas top-level `--help` and `-h` work.
 
 ## Bootstrap and compatibility
 
-The installed release builds the prototype in one command into one executable.
+This iteration needs `frontend.LoadOptions.DiagnosticWriter` and
+`DiagnosticRenderOptions`, which are not in the base compiler checkout. For
+example, set `FRONTEND_COMPILER` to the `compiler/` directory in the sibling
+`frontend-diagnostic-output` worktree. The build script stages a copy under the
+ignored `ard-out/` directory, overrides the module in that copy, and removes
+it after the build. It does not edit either checkout's module files.
+
+The installed release builds the staged prototype into one executable.
 Ard owns dispatch, flags, help, status, and the loop over representative
 platforms. It imports `frontend`, `checker`, `platform`, and `diagnostics`
 directly via Go interop, including structs, methods, slices, and Go error
@@ -41,14 +49,18 @@ compiler checkout and explicitly records the graph used by Ard; a naked
 require/replace does not supply the needed dependencies and checksums, and
 `go mod tidy` in a project with only Ard imports would drop them.
 
-`frontend.LoadModuleWithOptions` renders directly to `os.Stderr`. The prototype
-uses a process-local `NO_COLOR` setting when it needs a stricter policy than
-the existing renderer's auto mode. It suppresses `AlreadyReported` errors, but
-it does not port the production command boundary's joined-error traversal,
-hint interfaces, or profiling. Check parity was exercised for 19 cases, including
-file-read, parse and type errors, warning-only success, explicit platform and
-multi-variant failure, and invalid flags. The PTY tests exercise both redirection
-directions without a controlling terminal and verify the terminal mode is unchanged.
+The prototype passes `os.Stderr` and an explicit `ColorAlways` or `ColorNever`
+to `frontend.LoadModuleWithOptions`. It reads color settings without modifying
+the environment. The smoke test checks that `NO_COLOR` is preserved in the
+compiler's `go env` subprocess, both when unset and when set to a custom value.
+
+Check parity was exercised for 28 cases, including read, parse, type, import
+and manifest errors, warning-only success, explicit platform checks,
+multi-variant success and failure, and invalid flags. The PTY tests cover both
+redirection directions, including success on stdout alongside warnings or
+progress on stderr, and verify terminal settings are unchanged. `AlreadyReported`
+errors are suppressed. Profiling is out of scope; joined-error traversal and
+hints were not ported because the checked frontend paths do not produce them.
 
 ## Why the demo doesn't link Cooper
 
@@ -73,24 +85,24 @@ path enters raw mode, queries the terminal, redraws, or uses an alternate screen
 ## Measurements and recommendation
 
 Linux/amd64, Go 1.27.4, `CGO_ENABLED=0`, debug sections retained on both binaries
-(installed v0.50.0 and prototype `--release`). The compiler revision is the same.
+(installed v0.50.0 and prototype `--release`). The compiler checkouts have the
+same base revision; the prototype additionally uses the diagnostic API patch.
 Run timings are 80 alternating fresh processes per command and binary after 10
 warm-ups, with shared warm caches and output discarded. `help` measures startup
 plus rendering; `check` measures the whole command on the same sample.
 
 | | Installed | Prototype |
 |---|---:|---:|
-| Executable bytes | 21,346,252 | 14,018,247 |
-| Help median / p95 | 2.50 / 2.90 ms | 1.91 / 2.40 ms |
-| Check median / p95 | 54.74 / 67.34 ms | 54.32 / 67.39 ms |
+| Executable bytes | 21,346,252 | 14,016,864 |
+| Help median / p95 | 1.91 / 2.49 ms | 1.49 / 1.97 ms |
+| Check median / p95 | 55.24 / 68.74 ms | 54.32 / 68.56 ms |
 
 The size comparison is full CLI against help/check only; it does not predict
 savings for a full port. Check time is effectively unchanged on this workload.
 
-**Recommendation:** Keep the production CLI untouched. If proceeding, first
-make frontend diagnostics injectable (a writer plus render options, or
-structured diagnostics), and expand parity coverage before moving more commands.
-Use direct one-shot output unless Cooper offers a public passive writer that
-accepts a destination stream and works without a terminal session. Evaluate
-full-command size and bootstrap/release implications only after that boundary is
-settled.
+**Recommendation:** Keep the production CLI untouched. The writer and render
+options are enough to remove environment mutation; structured diagnostics are
+not needed for this prototype. If proceeding, stabilize the frontend API and
+expand parity coverage before moving more commands. Use direct one-shot output
+unless Cooper offers a passive writer that accepts a destination stream without
+opening a terminal session.

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pty
 import re
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -86,6 +87,7 @@ def smoke(poc, installed):
 
         syntax = fixture("parse-error", 'fn main() {\n  let name =\n}\n')
         warning = fixture("warning", 'fn main() {\n  let (a, b) = (1, 2)\n}\n')
+        unresolved = fixture("unresolved", 'use missing/module\nfn main() {}\n')
         variant = fixture("variant", '''#platform(windows)
 fn value() Int {
   "wrong type"
@@ -96,19 +98,31 @@ fn value() Int {
   1
 }
 ''')
+        valid_variant = fixture("valid-variant", Path(variant).read_text().replace('"wrong type"', "2"))
+        broken_project = Path(directory) / "malformed-manifest"
+        broken_project.mkdir()
+        (broken_project / "ard.toml").write_text("[invalid\n")
+        (broken_project / "main.ard").write_text("fn main() {}\n")
         cases = [
             (0, [GOOD]),
             (0, ["--platform", "linux/amd64", GOOD]),
             (0, [GOOD, "--all-platforms"]),
+            (0, [GOOD, "--all-platforms", "--all-platforms"]),
+            (0, [valid_variant, "--all-platforms"]),
             (0, [warning]),
             (0, [variant, "--platform", "linux/amd64"]),
             (1, [variant, "--platform", "windows/amd64"]),
             (1, [variant, "--all-platforms"]),
             (1, [BAD]),
             (1, [syntax]),
+            (1, [syntax, "--all-platforms"]),
+            (1, [unresolved]),
+            (1, [str(broken_project / "main.ard")]),
             (1, [str(Path(directory) / "missing.ard")]),
             (1, []),
+            (1, [""]),
             (1, ["--platform"]),
+            (1, ["--platform", "", GOOD]),
             (1, ["--platform", "-x"]),
             (1, ["--platform", "bad", GOOD]),
             (1, ["--platform", "linux/bad", GOOD]),
@@ -116,6 +130,8 @@ fn value() Int {
             (1, ["--all-platforms", "--platform", "linux/amd64", GOOD]),
             (1, [GOOD, "extra"]),
             (1, ["--help"]),
+            (1, ["--", GOOD]),
+            (1, ["-x", GOOD]),
         ]
         for status, args in cases:
             command = ["check", *args]
@@ -130,13 +146,41 @@ fn value() Int {
         _, _, plain = run(poc, ["check", BAD])
         assert b" --> " in plain and b"^^" in plain
         assert b"error: type errors" not in plain
-        assert run(poc, ["check", BAD], tty="stdout") == (1, b"", plain)
-        code, out, err = run(poc, ["check", BAD], tty="stderr")
-        assert code == 1 and not out and ANSI.search(err) and ANSI.sub(b"", err) == plain
+        for path in (BAD, syntax, warning, valid_variant):
+            args = ["check", path]
+            if path == valid_variant:
+                args.append("--all-platforms")
+            plain = run(poc, args)
+            assert run(poc, args, tty="stdout") == plain
+            code, out, err = run(poc, args, tty="stderr")
+            assert (code, out, ANSI.sub(b"", err)) == plain
+            assert bool(ANSI.search(err)) == (path != valid_variant)
+            assert b"\x1b" not in ANSI.sub(b"", err), "non-SGR escape in diagnostics"
+            for env in ({"CI": "true"}, {"NO_COLOR": ""}, {"TERM": "dumb"}):
+                assert run(poc, args, tty="stderr", **env) == plain
         for env in ({"CI": "true"}, {"NO_COLOR": ""}, {"TERM": "dumb"}):
             assert run(poc, ["help"], tty="stdout", **env) == (0, help_text, b"")
-            assert run(poc, ["check", BAD], tty="stderr", **env) == (1, b"", plain)
+        assert_no_color_unchanged(poc, Path(directory))
     print(f"Passed {len(cases)} check parity cases and pipe/PTY stream and color tests.")
+
+
+def assert_no_color_unchanged(poc, directory):
+    # The frontend uses `go env` to select the host platform. Observe the
+    # child environment to detect both setting and overwriting NO_COLOR.
+    go = directory / "go"
+    go.write_text('''#!/bin/sh
+printf '%s:%s' "${NO_COLOR+x}" "${NO_COLOR-}" > "$TRACE"
+exec "$REAL_GO" "$@"
+''')
+    go.chmod(0o755)
+    trace = directory / "trace"
+    real_go = shutil.which("go")
+    assert real_go is not None
+    env = {"PATH": f"{directory}{os.pathsep}{ENV['PATH']}", "REAL_GO": real_go, "TRACE": str(trace)}
+    for policy, expected in (({"CI": "true"}, ":"), ({"NO_COLOR": "custom"}, "x:custom")):
+        trace.unlink(missing_ok=True)
+        assert run(poc, ["check", GOOD, "--all-platforms"], **(env | policy))[0] == 0
+        assert trace.read_text() == expected, (policy, trace.read_text(), expected)
 
 
 def benchmark(poc, installed):
