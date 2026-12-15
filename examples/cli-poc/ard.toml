@@ -1,0 +1,10 @@
+name = "cli_poc"
+ard = ">= 0.50.0"
+target = "go"
+
+[go.imports]
+frontend = "github.com/akonwi/ard/compiler/frontend"
+checker = "github.com/akonwi/ard/compiler/checker"
+platform = "github.com/akonwi/ard/compiler/platform"
+diagnostics = "github.com/akonwi/ard/compiler/diagnostics"
+term = "golang.org/x/term"

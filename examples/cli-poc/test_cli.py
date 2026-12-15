@@ -1,0 +1,173 @@
+"""Linux pipe and PTY smoke tests; optional paired startup measurements."""
+
+import argparse
+import errno
+import os
+from pathlib import Path
+import pty
+import re
+import statistics
+import subprocess
+import tempfile
+import termios
+import time
+
+
+ROOT = Path(__file__).resolve().parents[2]
+GOOD = "samples/fizzbuzz.ard"
+BAD = "../examples/cli-poc/fixtures/type-error.ard"
+ANSI = re.compile(rb"\x1b\[[0-9;]*m")
+ENV = {k: v for k, v in os.environ.items() if k not in {"CI", "NO_COLOR"}}
+ENV["TERM"] = "xterm-256color"
+
+
+def run(binary, args, tty=None, **env):
+    if tty is None:
+        result = subprocess.run(
+            [binary, *args], cwd=ROOT / "compiler", env=ENV | env,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+        )
+        return result.returncode, result.stdout, result.stderr
+
+    master, slave = pty.openpty()
+    try:
+        try:
+            original = termios.tcgetattr(slave)
+            result = subprocess.run(
+                [binary, *args], cwd=ROOT / "compiler", env=ENV | env,
+                stdin=subprocess.DEVNULL, start_new_session=True, timeout=30,
+                stdout=slave if tty == "stdout" else subprocess.PIPE,
+                stderr=slave if tty == "stderr" else subprocess.PIPE,
+            )
+            assert termios.tcgetattr(slave) == original, args
+        finally:
+            os.close(slave)
+        chunks = []
+        while True:
+            try:
+                block = os.read(master, 8192)
+            except OSError as error:
+                if error.errno != errno.EIO:  # Linux signals PTY EOF with EIO.
+                    raise
+                break
+            if not block:
+                break
+            chunks.append(block)
+        data = b"".join(chunks).replace(b"\r\n", b"\n")
+    finally:
+        os.close(master)
+    out = data if tty == "stdout" else result.stdout
+    err = data if tty == "stderr" else result.stderr
+    return result.returncode, out, err
+
+
+def smoke(poc, installed):
+    code, help_text, err = run(poc, ["help"])
+    assert code == 0 and not err and b"\x1b" not in help_text
+    for heading in (b"Usage:", b"Commands", b"Check options", b"Examples"):
+        assert heading in help_text
+    for alias in ("--help", "-h"):
+        assert run(poc, [alias]) == (0, help_text, b"")
+    for args, message in (([], b"expected a command"), (["run"], b'unknown command "run"')):
+        assert run(poc, args) == (1, b"", b"error: " + message + b"\n\n" + help_text)
+    for tty in ("stdout", "stderr"):
+        code, out, err = run(poc, ["help"], tty=tty)
+        assert code == 0 and not err and ANSI.sub(b"", out) == help_text
+        assert bool(ANSI.search(out)) == (tty == "stdout")
+        assert b"\x1b" not in ANSI.sub(b"", out), "non-SGR escape in help"
+    code, out, err = run(poc, [], tty="stderr")
+    assert code == 1 and not out and ANSI.search(err)
+
+    with tempfile.TemporaryDirectory() as directory:
+        def fixture(name, source):
+            path = Path(directory) / (name + ".ard")
+            path.write_text(source)
+            return str(path)
+
+        syntax = fixture("parse-error", 'fn main() {\n  let name =\n}\n')
+        warning = fixture("warning", 'fn main() {\n  let (a, b) = (1, 2)\n}\n')
+        variant = fixture("variant", '''#platform(windows)
+fn value() Int {
+  "wrong type"
+}
+
+#platform(unix)
+fn value() Int {
+  1
+}
+''')
+        cases = [
+            (0, [GOOD]),
+            (0, ["--platform", "linux/amd64", GOOD]),
+            (0, [GOOD, "--all-platforms"]),
+            (0, [warning]),
+            (0, [variant, "--platform", "linux/amd64"]),
+            (1, [variant, "--platform", "windows/amd64"]),
+            (1, [variant, "--all-platforms"]),
+            (1, [BAD]),
+            (1, [syntax]),
+            (1, [str(Path(directory) / "missing.ard")]),
+            (1, []),
+            (1, ["--platform"]),
+            (1, ["--platform", "-x"]),
+            (1, ["--platform", "bad", GOOD]),
+            (1, ["--platform", "linux/bad", GOOD]),
+            (1, ["--platform", "linux/amd64", "--platform", "windows/amd64", GOOD]),
+            (1, ["--all-platforms", "--platform", "linux/amd64", GOOD]),
+            (1, [GOOD, "extra"]),
+            (1, ["--help"]),
+        ]
+        for status, args in cases:
+            command = ["check", *args]
+            actual = run(poc, command)
+            expected = run(installed, command)
+            assert actual == expected, (command, actual, expected)
+            code, out, err = actual
+            assert code == status and bool(out) == (code == 0), (command, actual)
+            assert b"\x1b" not in out + err, (command, actual)
+        assert b"warning:" in run(poc, ["check", warning])[2]
+        assert b"Checking for windows/amd64" in run(poc, ["check", variant, "--all-platforms"])[2]
+        _, _, plain = run(poc, ["check", BAD])
+        assert b" --> " in plain and b"^^" in plain
+        assert b"error: type errors" not in plain
+        assert run(poc, ["check", BAD], tty="stdout") == (1, b"", plain)
+        code, out, err = run(poc, ["check", BAD], tty="stderr")
+        assert code == 1 and not out and ANSI.search(err) and ANSI.sub(b"", err) == plain
+        for env in ({"CI": "true"}, {"NO_COLOR": ""}, {"TERM": "dumb"}):
+            assert run(poc, ["help"], tty="stdout", **env) == (0, help_text, b"")
+            assert run(poc, ["check", BAD], tty="stderr", **env) == (1, b"", plain)
+    print(f"Passed {len(cases)} check parity cases and pipe/PTY stream and color tests.")
+
+
+def benchmark(poc, installed):
+    count = 80
+    binaries = [installed, poc]
+    for binary in binaries:
+        print(f"{binary}: {Path(binary).stat().st_size:,} bytes")
+    for name, args in (("help", ["help"]), ("check", ["check", GOOD])):
+        times = {binary: [] for binary in binaries}
+        for index in range(-10, count):
+            for binary in (binaries if index % 2 else binaries[::-1]):
+                start = time.perf_counter_ns()
+                subprocess.run(
+                    [binary, *args], cwd=ROOT / "compiler", env=ENV,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, check=True,
+                )
+                elapsed_ms = (time.perf_counter_ns() - start) / 1e6
+                if index >= 0:
+                    times[binary].append(elapsed_ms)
+        for binary, samples in times.items():
+            p95 = sorted(samples)[count * 95 // 100 - 1]
+            print(f"{name}: {binary} median {statistics.median(samples):.2f} ms, p95 {p95:.2f} ms (n={count})")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("poc", type=Path)
+    parser.add_argument("--installed", type=Path, default=Path("/usr/local/bin/ard"))
+    parser.add_argument("--bench", action="store_true")
+    options = parser.parse_args()
+    smoke(options.poc.resolve(), options.installed)
+    if options.bench:
+        benchmark(options.poc.resolve(), options.installed)
