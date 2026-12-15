@@ -137,3 +137,11 @@ such as non-finite floats or `some(none)` with an execution error.
 Both directions cap JSON at 1 MiB and 64 object/array levels and charge the
 execution's instruction budget for work and bytes. A depleted instruction
 budget terminates the invocation instead of yielding a catchable JSON error.
+
+## Engine options
+
+`WithAsync(false)` rejects `use ard/async` (including aliases). Async is
+otherwise enabled, as before. This option does not disable channel operations.
+`WithStdout(w)` configures the opt-in `fmt` print bindings per engine. The
+default is `os.Stdout`; pass `io.Discard` to suppress output. Supply a writer
+safe for concurrent use if your programs can print concurrently.

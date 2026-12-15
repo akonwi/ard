@@ -37,7 +37,7 @@ func CompileSource(filename, src string, resolver *HostPackageResolver) (*Byteco
 }
 
 func checkOptions(resolver *HostPackageResolver) checker.CheckOptions {
-	return checker.CheckOptions{GoResolver: resolver, Platform: platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH}}
+	return checker.CheckOptions{GoResolver: resolver, DisableAsync: resolver.disableAsync, Platform: platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH}}
 }
 
 // CompileAIR compiles an AIR Program into an immutable BytecodeProgram.

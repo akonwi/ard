@@ -1289,6 +1289,10 @@ func (c *Checker) Check() {
 			c.program.Imports[imp.Name] = mod
 		} else if strings.HasPrefix(imp.Path, "ard/") {
 			// Handle standard library imports
+			if imp.Path == "ard/async" && c.options.DisableAsync {
+				c.addDiagnostic(ardImportResolutionDiagnostic{Path: imp.Path, Cause: "ard/async is disabled by the host", Span: c.sourceSpan(imp.PathLocation)}.build())
+				continue
+			}
 			if mod, ok := findInStdLib(imp.Path); ok {
 				c.program.Imports[imp.Name] = mod
 			} else {

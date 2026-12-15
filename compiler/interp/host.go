@@ -29,11 +29,12 @@ type HostPackage struct {
 // go/packages or the go toolchain. It also serves as the VM's lookup table for
 // registered host functions.
 type HostPackageResolver struct {
-	packages    map[string]*HostPackage
-	registered  map[string]map[string]registeredFunc
-	recordTypes map[recordKey]reflect.Type
-	jsonEnabled bool
-	stdout      io.Writer
+	packages     map[string]*HostPackage
+	registered   map[string]map[string]registeredFunc
+	recordTypes  map[recordKey]reflect.Type
+	jsonEnabled  bool
+	disableAsync bool
+	stdout       io.Writer
 }
 
 // NewHostPackageResolver creates an empty HostPackageResolver.
