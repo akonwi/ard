@@ -1,0 +1,277 @@
+use go:bootstrap
+use go:cobra
+use go:fmt
+use go:os
+use go:strings
+use go:term
+
+fn color_enabled(output: &mut os::File) Bool {
+  let allow_color = not os::LookupEnv("NO_COLOR").is_some()
+  allow_color and os::Getenv("CI") == "" and os::Getenv("TERM") != "dumb" and term::IsTerminal(Int::fit(output.Fd()))
+}
+
+fn heading(text: Str, color: Bool) Str {
+  if color {
+    "\x1b[1m{text}\x1b[0m"
+  } else {
+    text
+  }
+}
+
+fn show_help(output: &mut os::File, cmd: &mut cobra::Command) {
+  let color = color_enabled(output)
+  fmt::Fprintln(output, "{heading("Usage", color)}: {cmd.UseLine()}")
+  if cmd.HasParent() {
+    let description = match cmd.Long {
+      "" => cmd.Short,
+      text => text,
+    }
+    fmt::Fprintln(output, "\n{description}")
+    if cmd.HasSubCommands() {
+      fmt::Fprintln(output, "\n{heading("Commands", color)}")
+      for child in cmd.Commands() {
+        fmt::Fprintf(output, "  %-8s %s\n", child.Name(), child.Short)
+      }
+    }
+    if cmd.Example != "" {
+      fmt::Fprintln(output, "\n{heading("Examples", color)}\n{cmd.Example}")
+    }
+  } else {
+    for group in cmd.Groups() {
+      fmt::Fprintln(output, "\n{heading(group.Title, color)}")
+      for child in cmd.Commands() {
+        if child.GroupID == group.ID {
+          fmt::Fprintf(output, "  %-8s %s\n", child.Name(), child.Short)
+        }
+      }
+    }
+    fmt::Fprintln(output, "\nRun `ard <command> --help` for options and examples.")
+  }
+}
+
+struct ExitStatus {
+  code: Int,
+}
+
+fn register(
+  parent: &mut cobra::Command,
+  cmd: &mut cobra::Command,
+  path: [Str],
+  argv: [Str],
+  status: &mut ExitStatus,
+  check: fn([Str]) Int,
+) {
+  // Each handler owns its arguments, including flags passed through by run.
+  cmd.DisableFlagParsing = true
+  cmd.DisableFlagsInUseLine = true
+  cmd.RunE = fn(command: &mut cobra::Command, args: [Str]) Void!Error {
+    let _ = try command_prefix(argv, path)
+    if args.size() == 1 and is_help_flag(args.at(0).or("")) {
+      command.Help()
+    } else {
+      if command.Name() == "check" {
+        status.code = check(args)
+      } else {
+        let forwarded = &mut List::new<Str>()
+        forwarded.push(argv.at(0).or("ard"))
+        for part in path {
+          forwarded.push(part)
+        }
+        for arg in args {
+          forwarded.push(arg)
+        }
+        status.code = bootstrap::Run(forwarded.*)
+      }
+      Result::ok(())
+    }
+  }
+  parent.AddCommand(cmd)
+}
+
+fn is_help_flag(arg: Str) Bool {
+  arg == "--help" or arg == "-h"
+}
+
+fn command_prefix(argv: [Str], path: [Str]) Void!Error {
+  // Cobra can find a command after an option. Do not reorder those options.
+  mut index = 1
+  mut matches = true
+  for part in path {
+    matches = matches and argv.at(index).or("") == part
+    index =+ 1
+  }
+  if matches {
+    Result::ok(())
+  } else {
+    Result::err(Error::new("expected command \"{strings::Join(path, " ")}\" before options"))
+  }
+}
+
+fn root_command(argv: [Str], status: &mut ExitStatus, check: fn([Str]) Int) &mut cobra::Command {
+  let root = &mut cobra::Command{
+    Use: "ard <command> [args]",
+    SilenceErrors: true,
+    SilenceUsage: true,
+    DisableFlagsInUseLine: true,
+    RunE: fn(_: &mut cobra::Command, _: [Str]) Void!Error {
+      Result::err(Error::new("expected a command"))
+    },
+  }
+  root.CompletionOptions.DisableDefaultCmd = true
+  root.SetHelpFunc(fn(cmd: &mut cobra::Command, _: [Str]) {
+    show_help(os::Stdout, cmd)
+  })
+  root.AddGroup(
+    &mut cobra::Group{ID: "build", Title: "Build and run"},
+    &mut cobra::Group{ID: "deps", Title: "Dependencies"},
+    &mut cobra::Group{ID: "tools", Title: "Tools"},
+  )
+  root.SetHelpCommand(
+    &mut cobra::Command{
+      Use: "help [command]",
+      Short: "Show help for a command",
+      GroupID: "tools",
+      DisableFlagsInUseLine: true,
+      RunE: fn(_: &mut cobra::Command, args: [Str]) Void!Error {
+        let target, extra = try root.Find(args)
+        match extra.at(0) {
+          arg => Result::err(Error::new("unexpected argument: {arg}")),
+          _ => target.Help(),
+        }
+      },
+    },
+  )
+  let deps = &mut cobra::Command{
+    Use: "deps <fetch|verify>",
+    GroupID: "deps",
+    Short: "Fetch or verify locked dependencies",
+  }
+  let cache = &mut cobra::Command{
+    Use: "cache clean [--all]",
+    GroupID: "deps",
+    Short: "Clear cached run binaries",
+  }
+  for cmd in [
+    &mut cobra::Command{
+      Use: "fetch",
+      Short: "Restore locked dependencies into the cache",
+      Example: "  ard deps fetch",
+    },
+    &mut cobra::Command{
+      Use: "verify",
+      Short: "Verify cached dependencies against ard.lock",
+      Example: "  ard deps verify",
+    },
+  ] {
+    register(deps, cmd, ["deps", cmd.Name()], argv, status, check)
+  }
+  register(
+    cache,
+    &mut cobra::Command{
+      Use: "clean [--all]",
+      Short: "Clear cached run binaries",
+      Long: "Clear cached run binaries. Use --all to clear the entire cache.",
+      Example: "  ard cache clean",
+    },
+    ["cache", "clean"],
+    argv,
+    status,
+    check,
+  )
+  for cmd in [
+    &mut cobra::Command{
+      Use: "check [--platform <os>/<arch> | --all-platforms] <file.ard>",
+      GroupID: "build",
+      Short: "Type-check a program",
+      Long: "Type-check a program. Use --platform to check one target or --all-platforms to check each distinct platform variant.",
+      Example: "  ard check main.ard\n  ard check --platform linux/amd64 main.ard\n  ard check --all-platforms main.ard",
+    },
+    &mut cobra::Command{
+      Use: "run [--race] [--no-source-map] <file.ard> [args...]",
+      GroupID: "build",
+      Short: "Run a program",
+      Example: "  ard run main.ard --verbose",
+    },
+    &mut cobra::Command{
+      Use: "build <file.ard> [--out <path>] [--release] [--race] [--no-source-map] [--define <name=value>] [--platform <os>/<arch>]",
+      GroupID: "build",
+      Short: "Build an executable",
+      Long: "Build an executable. Use --release to keep Go debug sections.",
+      Example: "  ard build main.ard --out app",
+    },
+    &mut cobra::Command{
+      Use: "test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]",
+      GroupID: "build",
+      Short: "Run Ard tests",
+      Example: "  ard test --filter parser",
+    },
+    &mut cobra::Command{
+      Use: "add <git-source@ref> [as alias]",
+      GroupID: "deps",
+      Short: "Add or update a Git dependency",
+      Example: "  ard add github.com/akonwi/cooper@latest",
+    },
+    &mut cobra::Command{
+      Use: "update [alias...]",
+      GroupID: "deps",
+      Short: "Update Git dependencies",
+      Example: "  ard update cooper",
+    },
+    &mut cobra::Command{
+      Use: "remove <alias>",
+      GroupID: "deps",
+      Short: "Remove a direct dependency",
+      Example: "  ard remove cooper",
+    },
+    deps,
+    cache,
+    &mut cobra::Command{
+      Use: "format [--check] <path>",
+      GroupID: "tools",
+      Short: "Format Ard source",
+      Example: "  ard format --check main.ard",
+    },
+    &mut cobra::Command{
+      Use: "lsp",
+      GroupID: "tools",
+      Short: "Start the language server",
+      Example: "  ard lsp",
+    },
+    &mut cobra::Command{
+      Use: "version",
+      GroupID: "tools",
+      Short: "Print the Ard version",
+      Example: "  ard version",
+    },
+  ] {
+    register(root, cmd, [cmd.Name()], argv, status, check)
+  }
+  root
+}
+
+fn run(argv: [Str], check: fn([Str]) Int) Int {
+  let status = &mut ExitStatus{code: 0}
+  let root = root_command(argv, status, check)
+  // Do not allow flags before a command to redirect top-level help.
+  let first = argv.at(1).or("")
+  if is_help_flag(first) {
+    root.SetArgs([first])
+  } else {
+    let args = &mut List::new<Str>()
+    mut index = 1
+    while index < argv.size() {
+      args.push(argv.at(index).or(""))
+      index =+ 1
+    }
+    root.SetArgs(args.*)
+  }
+  match root.Execute() {
+    ok(_) => status.code,
+    err(error) => {
+      bootstrap::ReportError(os::Stderr, error)
+      fmt::Fprintln(os::Stderr)
+      show_help(os::Stderr, root)
+      1
+    },
+  }
+}

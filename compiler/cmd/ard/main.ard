@@ -1,3 +1,4 @@
+use ard_cli/commands
 use go:bootstrap
 use go:checker
 use go:diagnostics
@@ -79,7 +80,7 @@ fn report_error(error: Error) {
 
 fn check(input: Str, target: platform::Platform) Bool {
   let output = os::Stderr
-  let color = match bootstrap::ColorEnabled(output) {
+  let color = match commands::color_enabled(output) {
     true => diagnostics::ColorAlways,
     false => diagnostics::ColorNever,
   }
@@ -135,7 +136,8 @@ fn run_check(args: [Str]) Int {
   match parse_check_args(args) {
     ok(options) => check_with_options(options),
     err(error) => {
-      bootstrap::ReportCheckArgumentError(error)
+      report_error(error)
+      fmt::Fprintln(os::Stderr, "\nhint: run `ard check --help` for usage and examples")
       1
     },
   }
@@ -155,7 +157,7 @@ fn check_with_options(options: CheckArgs) Int {
 fn main() {
   os::Exit(
     bootstrap::WithCPUProfile(fn() Int {
-      bootstrap::RunWithCheck(os::Args, run_check)
+      commands::run(os::Args, run_check)
     }),
   )
 }

@@ -92,6 +92,9 @@ def smoke(poc, installed):
     assert b"Usage: ard deps fetch" in run(poc, ["deps", "fetch", "--help"])[1]
     code, out, err = run(poc, ["chek"])
     assert code == 1 and not out and b"Did you mean" in err and b"\tcheck\n" in err
+    for args in (["--bad=x", "version"], ["--bad=x", "deps", "verify"], ["deps", "--bad=x", "verify"]):
+        code, out, err = run(poc, args)
+        assert code == 1 and not out and b"before options" in err, (args, code, out, err)
     assert run(poc, ["version"], PATH="") == (0, b"dev\n", b"")
     args = ["format", "--check", GOOD]
     assert run(poc, args) == run(installed, args)

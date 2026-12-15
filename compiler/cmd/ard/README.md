@@ -1,8 +1,8 @@
 # Ard CLI
 
-This is the release entry point. It checks programs in Ard and calls the Go
-command handlers in-process. Both entry points use the same Cobra catalog
-for commands, help, and suggestions. CI builds the Go entry point with `go build .` and uses it to compile
+This is the release entry point. Its Ard command catalog uses Cobra through
+Go interop. `check` runs in Ard; the other command handlers run in-process
+in Go. CI builds the Go bootstrap with `go build .` and uses it to compile
 the release binary. For local builds, use installed Ard.
 
 From `compiler/`, with Ard v0.50.0 and Go 1.27:
