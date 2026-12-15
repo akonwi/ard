@@ -8,7 +8,7 @@ repository = "https://github.com/akonwi/ard"
 
 [grammars.ard]
 repository = "https://github.com/akonwi/tree-sitter-ard"
-commit = "eb92055d4a5eb29b6ad9c1e21d8e1040ce02a59b"
+commit = "7f729fcb73899564069c1243f24fd5a3fedd3f26"
 
 [language_servers.ard-lsp]
 name = "Ard Language Server"
