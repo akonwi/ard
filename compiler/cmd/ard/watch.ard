@@ -46,7 +46,7 @@ fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerm
   let app = try cooper::app(
     exit_on_ctrl_c: false,
     use_mouse: false,
-    screen: screen::config(screen::Mode::inline, height: 3),
+    screen: screen::config(screen::Mode::inline, height: 6),
   )
   defer app.destroy()
   defer tty.Stop()
@@ -54,25 +54,46 @@ fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerm
   let ctx = app.context
   let row = ui::style(height: ui::cells(1), flex_shrink: 0.0)
   let status = ui::text(ctx, content: "Running tests…", styles: row)
-  let filter_row = ui::box(
+  let controls = ui::box(
     ctx,
+    title: "Filter",
     styles: ui::style(
-      flex_direction: ui::FlexDirection::row,
-      height: ui::cells(1),
+      border: ui::Border::rounded,
+      width: ui::percent(100.0),
+      height: ui::cells(5),
       flex_shrink: 0.0,
+      overflow: ui::Overflow::hidden,
     ),
   )
-  filter_row.add(ui::text(ctx, content: "Filter: "))
+  let inset_row = ui::style(
+    height: ui::cells(1),
+    flex_shrink: 0.0,
+    margin: ui::Edges{
+      top: ui::cells(0),
+      right: ui::cells(1),
+      bottom: ui::cells(0),
+      left: ui::cells(1),
+    },
+  )
   let filter = ui::input(
     ctx,
     value: session.Update().Filter,
     placeholder: "All tests",
-    styles: ui::style(flex_grow: 1.0, min_width: ui::cells(0)),
+    styles: inset_row,
   )
-  filter_row.add(filter)
+  controls.add(filter)
+  controls.add(ui::divider(ctx))
+  controls.add(
+    ui::text(
+      ctx,
+      content: "Enter rerun · Esc quit",
+      styles: inset_row,
+      text_style: ui::text_style(dim: true),
+      selectable: false,
+    ),
+  )
   app.root.add(status)
-  app.root.add(filter_row)
-  app.root.add(ui::text(ctx, content: "Enter rerun · Esc quit", styles: row))
+  app.root.add(controls)
 
   let _ = filter.on_submit(fn(value: Str) {
     session.Rerun(value)
