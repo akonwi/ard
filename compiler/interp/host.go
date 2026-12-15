@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -28,17 +29,19 @@ type HostPackage struct {
 // go/packages or the go toolchain. It also serves as the VM's lookup table for
 // registered host functions.
 type HostPackageResolver struct {
-	packages     map[string]*HostPackage
-	contextFuncs map[string]map[string]contextHostFunc
-	stdout       io.Writer
+	packages    map[string]*HostPackage
+	registered  map[string]map[string]registeredFunc
+	recordTypes map[recordKey]reflect.Type
+	stdout      io.Writer
 }
 
 // NewHostPackageResolver creates an empty HostPackageResolver.
 func NewHostPackageResolver() *HostPackageResolver {
 	return &HostPackageResolver{
-		packages:     make(map[string]*HostPackage),
-		contextFuncs: make(map[string]map[string]contextHostFunc),
-		stdout:       os.Stdout,
+		packages:    make(map[string]*HostPackage),
+		registered:  make(map[string]map[string]registeredFunc),
+		recordTypes: make(map[recordKey]reflect.Type),
+		stdout:      os.Stdout,
 	}
 }
 

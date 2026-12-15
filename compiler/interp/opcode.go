@@ -1,6 +1,9 @@
 package interp
 
-import "github.com/akonwi/ard/compiler/air"
+import (
+	"github.com/akonwi/ard/compiler/air"
+	"reflect"
+)
 
 // Op is a bytecode opcode for the Ard AIR VM.
 type Op uint8
@@ -233,6 +236,7 @@ type BytecodeFunc struct {
 // BytecodeProgram is an immutable compiled bytecode program ready for execution.
 type BytecodeProgram struct {
 	usesConcurrency bool
+	recordTypes     map[recordKey]reflect.Type
 	contextCalls    map[int32]contextHostFunc
 	selectSpecs     []selectSpec
 	typeArguments   [][]air.TypeID

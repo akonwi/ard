@@ -3,6 +3,7 @@ package interp
 import (
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -34,85 +35,316 @@ func (Result[T, E]) abiTypes() (reflect.Type, reflect.Type) {
 var goErrorType = reflect.TypeFor[error]()
 var aggregateABIType = reflect.TypeFor[aggregateABI]()
 
-func (p *Program) checkAggregate(info air.TypeInfo, typ reflect.Type) error {
-	if !typ.Implements(aggregateABIType) || typ.Kind() != reflect.Struct {
-		return fmt.Errorf("Ard %s requires an interp.Maybe or interp.Result type, got %s", info.Name, typ)
-	}
-	success, failure := reflect.Zero(typ).Interface().(aggregateABI).abiTypes()
-	if info.Kind == air.TypeMaybe && failure == nil {
-		return p.checkBoundaryType(info.Elem, success)
-	}
-	if info.Kind == air.TypeResult && failure != nil {
-		if err := p.checkBoundaryType(info.Value, success); err != nil {
-			return err
-		}
-		return p.checkBoundaryType(info.Error, failure)
-	}
-	return fmt.Errorf("Ard %s cannot be marshalled as %s", info.Name, typ)
+// boundaryCodec matches a checked AIR type to a Go representation before execution.
+type boundaryCodec struct {
+	typ                reflect.Type
+	id                 air.TypeID
+	kind               air.TypeKind
+	elem, key, failure *boundaryCodec
+	fields             []boundaryField
 }
 
-func fromBoundary(v reflect.Value) Value {
-	switch {
-	case v.Type() == goErrorType:
+type boundaryField struct {
+	index int
+	codec *boundaryCodec
+}
+
+const maxBoundaryDepth = 128
+
+type recordKey struct{ module, name string }
+type codecKey struct {
+	id  air.TypeID
+	typ reflect.Type
+}
+
+type codecBuilder struct {
+	program *BytecodeProgram
+	cache   map[codecKey]*boundaryCodec
+}
+
+func (p *BytecodeProgram) boundaryCodec(id air.TypeID, typ reflect.Type) (*boundaryCodec, error) {
+	return (&codecBuilder{program: p, cache: make(map[codecKey]*boundaryCodec)}).build(id, typ, 0)
+}
+
+func (b *codecBuilder) build(id air.TypeID, typ reflect.Type, depth int) (*boundaryCodec, error) {
+	program := b.program.AIR
+	if depth == maxBoundaryDepth {
+		return nil, fmt.Errorf("boundary schema is recursive or exceeds %d levels", maxBoundaryDepth)
+	}
+	if id <= air.NoType || int(id) > len(program.Types) {
+		return nil, fmt.Errorf("invalid Ard boundary type ID %d", id)
+	}
+	key := codecKey{id, typ}
+	if codec, ok := b.cache[key]; ok {
+		if codec == nil {
+			return nil, fmt.Errorf("recursive boundary schema at Go %s", typ)
+		}
+		return codec, nil
+	}
+	b.cache[key] = nil
+	info := program.Types[id-1]
+	c := &boundaryCodec{typ: typ, id: id, kind: info.Kind}
+	mismatch := func() (*boundaryCodec, error) { return nil, fmt.Errorf("Go %s does not match Ard %s", typ, info.Name) }
+	child := func(id air.TypeID, goType reflect.Type, label string) (*boundaryCodec, error) {
+		c, err := b.build(id, goType, depth+1)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", label, err)
+		}
+		return c, nil
+	}
+	var err error
+	switch info.Kind {
+	case air.TypeMaybe, air.TypeResult:
+		success, failure, ok := containerTypes(typ)
+		if !ok {
+			return mismatch()
+		}
+		if info.Kind == air.TypeMaybe && failure == nil {
+			c.elem, err = child(info.Elem, success, "value")
+		} else if info.Kind == air.TypeResult && failure != nil {
+			if c.elem, err = child(info.Value, success, "ok"); err == nil {
+				c.failure, err = child(info.Error, failure, "err")
+			}
+		} else {
+			return mismatch()
+		}
+	case air.TypeList:
+		if typ.Kind() != reflect.Slice {
+			return mismatch()
+		}
+		c.elem, err = child(info.Elem, typ.Elem(), "element")
+	case air.TypeMap:
+		if typ.Kind() != reflect.Map {
+			return mismatch()
+		}
+		if c.key, err = child(info.Key, typ.Key(), "key"); err == nil {
+			c.elem, err = child(info.Value, typ.Elem(), "value")
+		}
+	case air.TypeStruct:
+		if registered := b.program.recordTypes[recordKey{info.ModulePath, info.Name}]; registered != nil && registered != typ {
+			return nil, fmt.Errorf("Ard %s requires registered Go %s, got %s", info.Name, registered, typ)
+		}
+		if typ.Kind() != reflect.Struct || typ.Implements(aggregateABIType) {
+			return mismatch()
+		}
+		fields, err := goRecordFields(typ)
+		if err != nil {
+			return nil, err
+		}
+		if len(info.Fields) != len(fields) {
+			return mismatch()
+		}
+		c.fields = make([]boundaryField, len(fields))
+		for _, field := range info.Fields {
+			name := field.Name
+			if field.JSON.HasName {
+				name = field.JSON.Name
+			}
+			i, ok := fields[name]
+			if !ok {
+				return nil, fmt.Errorf("Go %s has no field %q for Ard %s", typ, name, info.Name)
+			}
+			delete(fields, name)
+			codec, err := child(field.Type, typ.Field(i).Type, name)
+			if err != nil {
+				return nil, err
+			}
+			c.fields[field.Index] = boundaryField{i, codec}
+		}
+	case air.TypeTraitObject:
+		if !program.Traits[info.Trait].BuiltinError || typ != goErrorType {
+			return mismatch()
+		}
+	case air.TypeVoid:
+		if typ != reflect.TypeFor[struct{}]() {
+			return mismatch()
+		}
+	default:
+		if goScalarKind(typ) != info.Kind {
+			return mismatch()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	b.cache[key] = c
+	return c, nil
+}
+
+func goRecordFields(typ reflect.Type) (map[string]int, error) {
+	fields := make(map[string]int, typ.NumField())
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if !f.IsExported() || tag == "-" {
+			continue
+		}
+		if f.Anonymous {
+			return nil, fmt.Errorf("Go %s: embedded field %s is not supported", typ, f.Name)
+		}
+		if tag == "" {
+			tag = f.Name
+		}
+		if _, exists := fields[tag]; exists {
+			return nil, fmt.Errorf("Go %s: duplicate field name %q", typ, tag)
+		}
+		fields[tag] = i
+	}
+	return fields, nil
+}
+
+func goScalarKind(typ reflect.Type) air.TypeKind {
+	switch typ.Kind() {
+	case reflect.Int:
+		return air.TypeInt
+	case reflect.Bool:
+		return air.TypeBool
+	case reflect.String:
+		return air.TypeStr
+	case reflect.Float64:
+		return air.TypeFloat64
+	case reflect.Uint8:
+		return air.TypeByte
+	case reflect.Int32:
+		return air.TypeRune
+	default:
+		return air.TypeKind(255)
+	}
+}
+
+func (c *boundaryCodec) fromGo(v reflect.Value) Value {
+	switch c.kind {
+	case air.TypeTraitObject:
 		if v.IsNil() {
 			return Value{Kind: ValError}
 		}
 		return hostError(v.Interface().(error))
-	case v.Type() == reflect.TypeFor[struct{}]():
+	case air.TypeVoid:
 		return VoidVal()
-	case v.Type().Implements(aggregateABIType):
-		if some := v.FieldByName("Some"); some.IsValid() {
-			if some.Bool() {
-				return SomeVal(fromBoundary(v.FieldByName("Value")))
-			}
+	case air.TypeMaybe:
+		if !v.Field(1).Bool() {
 			return NoneVal()
 		}
-		if v.FieldByName("Ok").Bool() {
-			return OkVal(fromBoundary(v.FieldByName("Value")))
+		return SomeVal(c.elem.fromGo(v.Field(0)))
+	case air.TypeResult:
+		if v.Field(2).Bool() {
+			return OkVal(c.elem.fromGo(v.Field(0)))
 		}
-		return ErrVal(fromBoundary(v.FieldByName("Err")))
+		return ErrVal(c.failure.fromGo(v.Field(1)))
+	case air.TypeStruct:
+		fields := make([]Value, len(c.fields))
+		for i, f := range c.fields {
+			fields[i] = f.codec.fromGo(v.Field(f.index))
+		}
+		return Value{Kind: ValStruct, Num: int64(c.id), Obj: &StructVal{TypeID: c.id, Fields: fields}}
+	case air.TypeList:
+		elems := make([]Value, v.Len())
+		for i := range elems {
+			elems[i] = c.elem.fromGo(v.Index(i))
+		}
+		return NewListVal(elems)
+	case air.TypeMap:
+		out := NewMapVal(v.Len())
+		entries := out.Obj.(*MapVal).Entries
+		iter := v.MapRange()
+		for iter.Next() {
+			entries[makeMapKey(c.key.fromGo(iter.Key()))] = c.elem.fromGo(iter.Value())
+		}
+		return out
 	default:
 		return fromHost(v)
 	}
 }
 
-func toBoundary(v Value, typ reflect.Type) (reflect.Value, error) {
-	if typ == goErrorType && v.Kind == ValError {
-		val := reflect.New(typ).Elem()
-		if err := v.ToGoAny(); err != nil {
-			val.Set(reflect.ValueOf(err))
-		}
-		return val, nil
-	}
-	if !typ.Implements(aggregateABIType) {
-		return marshalHost(v, typ)
-	}
-	out := reflect.New(typ).Elem()
-	var field reflect.Value
-	switch v.Kind {
-	case ValMaybe:
-		if v.Num == 0 {
-			return out, nil
-		}
-		out.FieldByName("Some").SetBool(true)
-		field = out.FieldByName("Value")
-	case ValResult:
-		ok := v.Num != 0
-		out.FieldByName("Ok").SetBool(ok)
-		if ok {
-			field = out.FieldByName("Value")
-		} else {
-			field = out.FieldByName("Err")
-		}
-	default:
-		return reflect.Value{}, fmt.Errorf("Ard value does not match Go %s", typ)
-	}
-	payload, err := toBoundary(*v.Obj.(*Value), field.Type())
-	if err != nil {
+func (c *boundaryCodec) toGo(v Value) (reflect.Value, error) {
+	out := reflect.New(c.typ).Elem()
+	if err := c.writeGo(out, v); err != nil {
 		return reflect.Value{}, err
 	}
-	field.Set(payload)
 	return out, nil
+}
+
+func (c *boundaryCodec) writeGo(out reflect.Value, v Value) error {
+	switch c.kind {
+	case air.TypeTraitObject:
+		if v.Kind != ValError {
+			break
+		}
+		if err := v.ToGoAny(); err != nil {
+			out.Set(reflect.ValueOf(err))
+		}
+		return nil
+	case air.TypeVoid:
+		if v.Kind == ValVoid {
+			return nil
+		}
+	case air.TypeMaybe:
+		if v.Kind != ValMaybe {
+			break
+		}
+		if v.Num == 0 {
+			return nil
+		}
+		out.Field(1).SetBool(true)
+		return c.elem.writeGo(out.Field(0), *v.Obj.(*Value))
+	case air.TypeResult:
+		if v.Kind != ValResult {
+			break
+		}
+		if v.Num == 0 {
+			return c.failure.writeGo(out.Field(1), *v.Obj.(*Value))
+		}
+		out.Field(2).SetBool(true)
+		return c.elem.writeGo(out.Field(0), *v.Obj.(*Value))
+	case air.TypeStruct:
+		s, ok := v.Obj.(*StructVal)
+		if v.Kind != ValStruct || !ok || s.TypeID != c.id || len(c.fields) != len(s.Fields) {
+			break
+		}
+		for i, f := range c.fields {
+			if err := f.codec.writeGo(out.Field(f.index), s.Fields[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	case air.TypeList:
+		if v.Kind != ValList {
+			break
+		}
+		elems := v.Obj.(*ListVal).Elems
+		out.Set(reflect.MakeSlice(c.typ, len(elems), len(elems)))
+		for i, elem := range elems {
+			if err := c.elem.writeGo(out.Index(i), elem); err != nil {
+				return err
+			}
+		}
+		return nil
+	case air.TypeMap:
+		if v.Kind != ValMap {
+			break
+		}
+		entries := v.Obj.(*MapVal).Entries
+		out.Set(reflect.MakeMapWithSize(c.typ, len(entries)))
+		for k, elem := range entries {
+			key, err := c.key.toGo(k.toValue())
+			if err != nil {
+				return err
+			}
+			val, err := c.elem.toGo(elem)
+			if err != nil {
+				return err
+			}
+			out.SetMapIndex(key, val)
+		}
+		return nil
+	default:
+		raw := reflect.ValueOf(v.ToGoAny())
+		if raw.IsValid() && raw.Kind() == c.typ.Kind() {
+			out.Set(raw.Convert(c.typ))
+			return nil
+		}
+	}
+	return fmt.Errorf("Ard value does not match Go %s", c.typ)
 }
 
 func hostError(err error) Value { return Value{Kind: ValError, Str: err.Error(), Obj: err} }

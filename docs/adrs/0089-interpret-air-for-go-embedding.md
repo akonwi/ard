@@ -90,3 +90,30 @@ Host errors support `err.error()` and string interpolation in Ard. To order
 strings without changing Ard operator semantics, opt into
 `interp.WithStdlib("strings")`, import `use go:strings`, and use
 `strings::Compare(a, b) < 0`. This is lexicographic byte order, not collation.
+
+## Typed records and callbacks
+
+`RegisterPackage` discovers exported named Go structs in function signatures;
+`RegisterPackageWithTypes` can also expose named structs not used by any
+callback. For a package registered as `host/search`, `use go:host/search`
+exposes a Go `Match` as the Ard record `search::Match`. It is a record, not a
+live Go object; it does not expose Go methods. An optional leading
+`context.Context` parameter is not part of the Ard signature; the VM supplies
+its execution context, including cancellation and inherited values.
+
+Structs, slices and maps are copied in both directions. Nil slices/maps arrive
+as empty collections, and empty Ard collections become non-nil Go collections;
+use `interp.Maybe[T]` for absence. `interp.Maybe` and `interp.Result` can nest
+with these types, as can the existing Go `(T, bool)` and `(T, error)` return
+conventions. Scalars (including supported named Go scalars) use their Ard
+primitive; map keys are limited to the supported comparable primitive types.
+The `json` tag name specifies the Ard field name; options don't affect the
+record's shape. Untagged fields retain their Go names. Unexported and `json:"-"`
+fields are not exposed and are zeroed on return to Go. Embedded fields,
+recursive schemas, pointers, arbitrary interfaces, and custom serializers are
+not supported. Unusable field names and collisions fail registration.
+
+`Call0`, `Call1`, and `Call2` support Ard-owned records using a Go struct with
+matching field names and types (including `#json` names). Registered records
+require their exact registered Go type. Calls validate the boundary schemas
+before executing the script, including globals and host callbacks.

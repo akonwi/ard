@@ -2369,6 +2369,10 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 			targetName := ty.Type.Target.(*parse.Identifier).Name
 			if goPkg := c.program.GoImports[targetName]; goPkg != nil {
 				if goType := goPkg.Types[ty.Type.Property.(*parse.Identifier).Name]; goType != nil {
+					if record, ok := goType.(*StructDef); ok && len(ty.TypeArgs) > 0 {
+						baseType = c.specializeAliasedType(record, ty.TypeArgs, ty.GetLocation())
+						break
+					}
 					if foreign, ok := goType.(*ForeignType); ok && len(ty.TypeArgs) > 0 {
 						named, _ := foreign.GoType.(*gotypes.Named)
 						if named != nil && named.TypeParams() != nil && named.TypeParams().Len() != len(ty.TypeArgs) {
@@ -10953,6 +10957,17 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						return nil
 					case *parse.StructInstance:
 						typ := goPkg.Types[prop.Name.Name]
+						if record, ok := typ.(*StructDef); ok {
+							typeArgs, ok := c.resolveStructTypeArgs(prop)
+							if !ok {
+								return nil
+							}
+							instance := c.validateStructInstance(record, prop.Properties, prop.Name.Name, prop.GetLocation(), typeArgs, false)
+							if instance == nil {
+								return nil
+							}
+							return instance
+						}
 						foreign, ok := typ.(*ForeignType)
 						if !ok {
 							c.addUnresolvedReference(undefinedGoType, fmt.Sprintf("%s::%s", id.Name, prop.Name.Name), prop.Name.GetLocation())

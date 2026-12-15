@@ -2,6 +2,7 @@ package interp
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"runtime"
 	"strconv"
@@ -66,6 +67,9 @@ func CompileAIR(prog *air.Program, resolver *HostPackageResolver) (*BytecodeProg
 		NumGlobals: len(prog.Globals),
 	}
 
+	if resolver != nil {
+		bp.recordTypes = maps.Clone(resolver.recordTypes)
+	}
 	pc := &progCompiler{
 		air:      prog,
 		bp:       bp,
@@ -123,7 +127,8 @@ func (pc *progCompiler) addConst(v Value) int32 {
 	return idx
 }
 
-func (pc *progCompiler) addForeignCall(p *air.ForeignExprPayload) (int32, error) {
+func (pc *progCompiler) addForeignCall(e *air.Expr) (int32, error) {
+	p := e.Payload.(*air.ForeignExprPayload)
 	if p.Spread != nil {
 		return 0, fmt.Errorf("go:%s::%s: variadic spread is not supported in interpreted mode", p.Namespace, p.Symbol)
 	}
@@ -140,24 +145,25 @@ func (pc *progCompiler) addForeignCall(p *air.ForeignExprPayload) (int32, error)
 	if pc.resolver == nil {
 		return 0, fmt.Errorf("no host package resolver configured for go:%s::%s", p.Namespace, p.Symbol)
 	}
-	fn, ok := pc.resolver.LookupFunc(p.Namespace, p.Symbol)
-	if !ok {
-		return 0, fmt.Errorf("unregistered host function go:%s::%s", p.Namespace, p.Symbol)
-	}
 	idx := int32(len(pc.bp.ForeignCalls))
-	pc.bp.ForeignCalls = append(pc.bp.ForeignCalls, ForeignCallSpec{
-		Namespace:   p.Namespace,
-		Symbol:      p.Symbol,
-		ResultShape: p.ResultShape,
-		HasSpread:   p.Spread != nil,
-		Fn:          fn,
-	})
-	if contextFn := pc.resolver.contextFuncs[p.Namespace][p.Symbol]; contextFn != nil {
+	spec := ForeignCallSpec{Namespace: p.Namespace, Symbol: p.Symbol, ResultShape: p.ResultShape, HasSpread: p.Spread != nil}
+	if binding, ok := pc.resolver.registered[p.Namespace][p.Symbol]; ok {
+		fn, err := binding.bind(pc.bp, e)
+		if err != nil {
+			return 0, fmt.Errorf("go:%s::%s: %w", p.Namespace, p.Symbol, err)
+		}
 		if pc.bp.contextCalls == nil {
 			pc.bp.contextCalls = make(map[int32]contextHostFunc)
 		}
-		pc.bp.contextCalls[idx] = contextFn
+		pc.bp.contextCalls[idx] = fn
+	} else {
+		fn, ok := pc.resolver.LookupFunc(p.Namespace, p.Symbol)
+		if !ok {
+			return 0, fmt.Errorf("unregistered host function go:%s::%s", p.Namespace, p.Symbol)
+		}
+		spec.Fn = fn
 	}
+	pc.bp.ForeignCalls = append(pc.bp.ForeignCalls, spec)
 	pc.foreign[key] = idx
 	return idx, nil
 }
@@ -985,15 +991,12 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 	case air.ExprAsyncStart, air.ExprMakeChannel, air.ExprChannelSend, air.ExprChannelRecv, air.ExprChannelClose, air.ExprChannelNarrow, air.ExprSelect:
 		return c.compileConcurrency(e)
 	case air.ExprForeignCall:
-		p := e.Payload.(*air.ForeignExprPayload)
-		idx, err := c.pc.addForeignCall(p)
+		idx, err := c.pc.addForeignCall(e)
 		if err != nil {
 			return err
 		}
-		for i := range e.Args {
-			if err := c.compileExpr(&e.Args[i]); err != nil {
-				return err
-			}
+		if err := c.compileOperandSnapshots(e.Args); err != nil {
+			return err
 		}
 		c.emit(OpCallForeign, idx, int32(len(e.Args)), 0)
 	case air.ExprInterfaceConversion, air.ExprToAny, air.ExprScalarConvert:

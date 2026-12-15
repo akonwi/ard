@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
-
-	"github.com/akonwi/ard/compiler/air"
 )
 
 // ErrStepLimit is returned when execution exhausts its instruction budget.
@@ -98,13 +96,14 @@ func callTyped[R any](ctx context.Context, p *Program, name string, args []refle
 	}
 	values := make([]Value, len(args))
 	for i, arg := range args {
-		if err := p.checkBoundaryType(sig.Params[i].Type, arg.Type()); err != nil {
+		codec, err := p.code.boundaryCodec(sig.Params[i].Type, arg.Type())
+		if err != nil {
 			return out, fmt.Errorf("%s argument %d: %w", name, i+1, err)
 		}
-		values[i] = fromBoundary(arg)
+		values[i] = codec.fromGo(arg)
 	}
-	result := reflect.TypeFor[R]()
-	if err := p.checkBoundaryType(sig.Return, result); err != nil {
+	result, err := p.code.boundaryCodec(sig.Return, reflect.TypeFor[R]())
+	if err != nil {
 		return out, fmt.Errorf("%s result: %w", name, err)
 	}
 	vm := NewVM(p.code)
@@ -116,44 +115,10 @@ func callTyped[R any](ctx context.Context, p *Program, name string, args []refle
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	rv, err := toBoundary(v, result)
+	rv, err := result.toGo(v)
 	if err != nil {
 		return out, err
 	}
 	reflect.ValueOf(&out).Elem().Set(rv)
 	return out, nil
-}
-
-func (p *Program) checkBoundaryType(id air.TypeID, typ reflect.Type) error {
-	info := p.code.AIR.Types[id-1]
-	var expected reflect.Type
-	switch info.Kind {
-	case air.TypeMaybe, air.TypeResult:
-		return p.checkAggregate(info, typ)
-	case air.TypeTraitObject:
-		if p.code.AIR.Traits[info.Trait].BuiltinError && typ == goErrorType {
-			return nil
-		}
-		return fmt.Errorf("Ard type %s is not supported by typed calls", info.Name)
-	case air.TypeVoid:
-		expected = reflect.TypeFor[struct{}]()
-	case air.TypeInt:
-		expected = reflect.TypeFor[int]()
-	case air.TypeBool:
-		expected = reflect.TypeFor[bool]()
-	case air.TypeStr:
-		expected = reflect.TypeFor[string]()
-	case air.TypeFloat64:
-		expected = reflect.TypeFor[float64]()
-	case air.TypeByte:
-		expected = reflect.TypeFor[byte]()
-	case air.TypeRune:
-		expected = reflect.TypeFor[rune]()
-	default:
-		return fmt.Errorf("Ard type %s is not supported by typed calls", info.Name)
-	}
-	if typ != expected {
-		return fmt.Errorf("expected Go %s for Ard %s, got %s", expected, info.Name, typ)
-	}
-	return nil
 }
