@@ -167,6 +167,7 @@ type lexer struct {
 	lineStarts []int
 	tokens     []token
 	errors     []ParseError
+	highlights *[]HighlightSpan // nil during ordinary parsing
 	// position in the source
 	cursor int
 	// position of the current token to take
@@ -256,15 +257,6 @@ func (l lexer) peek() *char {
 		line:  l.line,
 		col:   l.column,
 	}
-}
-
-func (l *lexer) check(string string) bool {
-	for i, r := range string {
-		if l.isAtEnd() || l.source[i+l.cursor] != byte(r) {
-			return false
-		}
-	}
-	return true
 }
 
 func (l *lexer) advance() *char {
@@ -571,6 +563,9 @@ func (l *lexer) takeString(start char) (token, bool) {
 
 			// Add the string content token
 			l.tokens = append(l.tokens, str)
+			if l.highlights != nil {
+				l.recordHighlight(string_, start.index, l.cursor)
+			}
 
 			// Add the expression open token
 			exprChar := l.advance() // Consume the '{'
@@ -708,6 +703,9 @@ func (l *lexer) appendRawStringChunk(state *rawStringState, tokenStart char, sta
 	}
 	index := len(l.tokens)
 	l.tokens = append(l.tokens, entry)
+	if l.highlights != nil {
+		l.recordHighlight(string_, tokenStart.index, l.cursor)
+	}
 	state.chunks = append(state.chunks, rawStringChunk{
 		tokenIndex:          index,
 		start:               start,
@@ -1107,21 +1105,18 @@ func (l *lexer) takeIdentifier() token {
 	}
 }
 
-func (l *lexer) at(i int) *char {
-	if i < 0 || i >= len(l.source) {
-		return nil
-	}
-	return &char{
-		raw:   l.source[i],
-		index: i,
-	}
-}
-
 func (l *lexer) takeNumber() token {
 	// record the start column
 	column := l.column - 1
-	for l.hasMore() && (l.peek().isDigit() || l.check("_") || (l.check(".") && !l.check(".."))) {
-		if l.check(".") && !l.at(l.cursor+1).isDigit() {
+	for l.hasMore() {
+		c := l.source[l.cursor]
+		if c == '.' {
+			// A decimal point needs a following digit. A trailing period
+			// (including at EOF) is a separate token.
+			if l.cursor+1 >= len(l.source) || l.source[l.cursor+1] < '0' || l.source[l.cursor+1] > '9' {
+				break
+			}
+		} else if c != '_' && (c < '0' || c > '9') {
 			break
 		}
 		l.advance()

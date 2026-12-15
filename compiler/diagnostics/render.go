@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/term"
 	"golang.org/x/text/width"
 
 	"github.com/akonwi/ard/compiler/checker"
@@ -80,6 +81,7 @@ func Render(w io.Writer, diagnostics []checker.Diagnostic, source SourceProvider
 
 func RenderWithOptions(w io.Writer, diagnostics []checker.Diagnostic, source SourceProvider, options RenderOptions) error {
 	color := colorEnabled(w, options.Color)
+	load := sourceLoader(source, color)
 	shown, dependency := splitCollapsedWarnings(diagnostics, options)
 	var summaries []string
 	if len(dependency) > 0 {
@@ -91,7 +93,7 @@ func RenderWithOptions(w io.Writer, diagnostics []checker.Diagnostic, source Sou
 				return err
 			}
 		}
-		if err := renderDiagnostic(w, diagnostic, source, diagnosticStyle(diagnostic.Kind, color)); err != nil {
+		if err := renderDiagnostic(w, diagnostic, load, diagnosticStyle(diagnostic.Kind, color)); err != nil {
 			return err
 		}
 	}
@@ -195,10 +197,11 @@ func RenderDiagnostic(w io.Writer, diagnostic checker.Diagnostic, source SourceP
 }
 
 func RenderDiagnosticWithOptions(w io.Writer, diagnostic checker.Diagnostic, source SourceProvider, options RenderOptions) error {
-	return renderDiagnostic(w, diagnostic, source, diagnosticStyle(diagnostic.Kind, colorEnabled(w, options.Color)))
+	color := colorEnabled(w, options.Color)
+	return renderDiagnostic(w, diagnostic, sourceLoader(source, color), diagnosticStyle(diagnostic.Kind, color))
 }
 
-func renderDiagnostic(w io.Writer, diagnostic checker.Diagnostic, source SourceProvider, style renderStyle) error {
+func renderDiagnostic(w io.Writer, diagnostic checker.Diagnostic, source loadSource, style renderStyle) error {
 	title := diagnostic.Title
 	if title == "" {
 		title = diagnostic.Message
@@ -239,7 +242,7 @@ func renderDiagnostic(w io.Writer, diagnostic checker.Diagnostic, source SourceP
 	return nil
 }
 
-func renderLabel(w io.Writer, label checker.DiagnosticLabel, source SourceProvider, style renderStyle, labelColor string) error {
+func renderLabel(w io.Writer, label checker.DiagnosticLabel, source loadSource, style renderStyle, labelColor string) error {
 	span := label.Span
 	contents, err := source(span.FilePath)
 	if err != nil {
@@ -254,12 +257,12 @@ func renderLabel(w io.Writer, label checker.DiagnosticLabel, source SourceProvid
 	if _, err := fmt.Fprintf(w, "%s%*s |%s\n", style.gutter, gutterWidth, "", style.reset()); err != nil {
 		return err
 	}
-	lines := strings.Split(string(contents), "\n")
+	lines := contents.lines
 	if row < 1 || row > len(lines) {
 		return nil
 	}
 	line := lines[row-1]
-	if _, err := fmt.Fprintf(w, "%s%*d |%s %s\n", style.gutter, gutterWidth, row, style.reset(), line); err != nil {
+	if _, err := fmt.Fprintf(w, "%s%*d |%s %s\n", style.gutter, gutterWidth, row, style.reset(), contents.highlightedLine(row-1)); err != nil {
 		return err
 	}
 	start, underlineWidth := underline(label, line)
@@ -301,15 +304,11 @@ func colorEnabled(w io.Writer, mode ColorMode) bool {
 	case ColorNever:
 		return false
 	}
-	if _, disabled := os.LookupEnv("NO_COLOR"); disabled || os.Getenv("TERM") == "dumb" {
+	if _, disabled := os.LookupEnv("NO_COLOR"); disabled || os.Getenv("CI") != "" || os.Getenv("TERM") == "dumb" {
 		return false
 	}
 	file, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := file.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	return ok && term.IsTerminal(int(file.Fd()))
 }
 
 func diagnosticLevelLabel(kind checker.DiagnosticKind) string {
