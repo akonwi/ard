@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -51,6 +53,11 @@ func RunWithCheck(argv []string, check func([]string) int) int {
 		cmd.DisableFlagParsing = true
 		cmd.DisableFlagsInUseLine = true
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			// Cobra can find a command after an option. Do not reorder options
+			// ahead of our command path when handing off unparsed arguments.
+			if len(argv) <= len(path) || !slices.Equal(argv[1:1+len(path)], path) {
+				return fmt.Errorf("expected command %q before options", strings.Join(path, " "))
+			}
 			if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 				return cmd.Help()
 			}
@@ -96,6 +103,9 @@ func RunWithCheck(argv []string, check func([]string) int) int {
 	args := []string{}
 	if len(argv) > 0 {
 		args = argv[1:]
+		if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+			args = args[:1]
+		}
 	}
 	root.SetArgs(args)
 	if err := root.Execute(); err != nil {

@@ -20,6 +20,9 @@ func TestCommandSuggestionAndCheckHint(t *testing.T) {
 		want string
 	}{
 		{[]string{"chek"}, "Did you mean"},
+		{[]string{"--bad=x", "version"}, "before options"},
+		{[]string{"--bad=x", "deps", "verify"}, "before options"},
+		{[]string{"deps", "--bad=x", "verify"}, "before options"},
 		{[]string{"check"}, "hint: run `ard check --help` for usage and examples"},
 	} {
 		out, stderr, err := runCLIForTest(t, test.cmd...)

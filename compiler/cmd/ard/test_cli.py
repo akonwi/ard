@@ -194,12 +194,12 @@ fn value() Int {
 use go:os
 
 fn main() {
-  fmt::Println("stdout")
+  fmt::Println(os::Args.at(1).or("missing argument"))
   fmt::Fprintln(os::Stderr, "stderr")
   os::Exit(7)
 }
 ''')
-        assert run(poc, ["run", program, "--help"]) == (7, b"stdout\n", b"stderr\n")
+        assert run(poc, ["run", program, "--help"]) == (7, b"--help\n", b"stderr\n")
         profile = Path(directory) / "check.pprof"
         code, _, _ = run(poc, ["check", BAD], ARD_CPU_PROFILE=str(profile))
         assert code == 1
