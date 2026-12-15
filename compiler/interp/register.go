@@ -36,7 +36,7 @@ func (e *Engine) RegisterPackageWithTypes(importPath string, bindings Package, r
 		return fmt.Errorf("Go package %q is already registered", importPath)
 	}
 	pkg := &HostPackage{CheckerPkg: newCheckerGoPkg(importPath, name)}
-	schema := &hostSchema{pkg: pkg.CheckerPkg, types: make(map[reflect.Type]checker.Type), visiting: make(map[reflect.Type]bool)}
+	schema := &hostSchema{pkg: pkg.CheckerPkg, types: make(map[reflect.Type]checker.Type), visiting: make(map[reflect.Type]bool), height: make(map[reflect.Type]int)}
 	for _, record := range records {
 		if record == nil || record.Kind() != reflect.Struct || !token.IsExported(record.Name()) || record.Implements(aggregateABIType) {
 			return fmt.Errorf("go:%s: expected a named Go record, got %v", importPath, record)

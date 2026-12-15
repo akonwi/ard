@@ -42,6 +42,7 @@ type boundaryCodec struct {
 	kind               air.TypeKind
 	elem, key, failure *boundaryCodec
 	fields             []boundaryField
+	height             int
 }
 
 type boundaryField struct {
@@ -79,18 +80,22 @@ func (b *codecBuilder) build(id air.TypeID, typ reflect.Type, depth int) (*bound
 		if codec == nil {
 			return nil, fmt.Errorf("recursive boundary schema at Go %s", typ)
 		}
+		if depth+codec.height > maxBoundaryDepth {
+			return nil, fmt.Errorf("too-deep boundary schema at Go %s", typ)
+		}
 		return codec, nil
 	}
 	b.cache[key] = nil
 	info := program.Types[id-1]
-	c := &boundaryCodec{typ: typ, id: id, kind: info.Kind}
+	c := &boundaryCodec{typ: typ, id: id, kind: info.Kind, height: 1}
 	mismatch := func() (*boundaryCodec, error) { return nil, fmt.Errorf("Go %s does not match Ard %s", typ, info.Name) }
 	child := func(id air.TypeID, goType reflect.Type, label string) (*boundaryCodec, error) {
-		c, err := b.build(id, goType, depth+1)
+		descendant, err := b.build(id, goType, depth+1)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", label, err)
 		}
-		return c, nil
+		c.height = max(c.height, 1+descendant.height)
+		return descendant, nil
 	}
 	var err error
 	switch info.Kind {

@@ -201,3 +201,17 @@ fn nil_error(e: Error) Bool { err::IsNil(e) }`)
 		}
 	}
 }
+
+func TestEmbedSchemaDepthDoesNotDependOnRegistrationOrder(t *testing.T) {
+	typ := reflect.TypeFor[int]()
+	bind := func(result reflect.Type) any {
+		return reflect.MakeFunc(reflect.FuncOf(nil, []reflect.Type{result}, false), func([]reflect.Value) []reflect.Value { panic("not called") }).Interface()
+	}
+	for i := 0; i < 127; i++ {
+		typ = reflect.SliceOf(typ)
+	}
+	e := interp.NewEngine()
+	if err := e.RegisterPackage("host/deep", interp.Package{Funcs: map[string]any{"A": bind(typ), "B": bind(reflect.SliceOf(typ))}}); err == nil || !strings.Contains(err.Error(), "too-deep") {
+		t.Fatalf("deep schema: %v", err)
+	}
+}

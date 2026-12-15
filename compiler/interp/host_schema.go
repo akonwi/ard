@@ -16,6 +16,7 @@ type hostSchema struct {
 	pkg      *checker.GoPackage
 	types    map[reflect.Type]checker.Type
 	visiting map[reflect.Type]bool
+	height   map[reflect.Type]int
 }
 
 func (s *hostSchema) project(typ reflect.Type, depth int) (out checker.Type, err error) {
@@ -23,16 +24,27 @@ func (s *hostSchema) project(typ reflect.Type, depth int) (out checker.Type, err
 		return nil, fmt.Errorf("recursive or too-deep host schema at %s", typ)
 	}
 	if t := s.types[typ]; t != nil {
+		if depth+s.height[typ] > maxBoundaryDepth {
+			return nil, fmt.Errorf("too-deep host schema at %s", typ)
+		}
 		return t, nil
 	}
 	s.visiting[typ] = true
+	height := 1
 	defer func() {
 		delete(s.visiting, typ)
 		if err == nil {
 			s.types[typ] = out
+			s.height[typ] = height
 		}
 	}()
-	child := func(t reflect.Type) (checker.Type, error) { return s.project(t, depth+1) }
+	child := func(t reflect.Type) (checker.Type, error) {
+		projected, err := s.project(t, depth+1)
+		if err == nil {
+			height = max(height, 1+s.height[t])
+		}
+		return projected, err
+	}
 	switch goScalarKind(typ) {
 	case air.TypeInt:
 		return checker.Int, nil
