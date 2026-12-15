@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -997,6 +998,41 @@ func TestBuildGoBinary(t *testing.T) {
 		t.Fatalf("stat built binary: %v", err)
 	}
 }
+func TestBuildProgress(t *testing.T) {
+	t.Setenv(pipelineProfileEnvVar, "off")
+	dir := t.TempDir()
+	source := filepath.Join(dir, "main.ard")
+	output := filepath.Join(dir, "app")
+	writeTestFile(t, source, []byte("fn main() {}\n"))
+
+	var progress strings.Builder
+	if _, err := buildGoBinaryWithOptions(source, output, checker.BuildOptions{}, false, false, &progress); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "Checking Ard source…\nGenerating and compiling Go…\nBuilt " + strconv.Quote(output) + " · " + buildArtifactSize(info.Size()) + " · "
+	elapsed, ok := strings.CutPrefix(strings.TrimSuffix(progress.String(), "\n"), prefix)
+	if _, err := time.ParseDuration(elapsed); !ok || err != nil {
+		t.Fatalf("unexpected progress: %q", progress.String())
+	}
+
+	stdout, stderr, err := runCLIForTest(t, "build", source, "--out", output)
+	if err != nil || stdout != "" || stderr != "" {
+		t.Fatalf("piped build: stdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	progress.Reset()
+	if _, err := buildGoBinaryWithOptions(filepath.Join(dir, "missing.ard"), output, checker.BuildOptions{}, false, false, &progress); err == nil {
+		t.Fatal("expected build failure")
+	}
+	if progress.String() != "Checking Ard source…\n" {
+		t.Fatalf("failed build progress: %q", progress.String())
+	}
+}
+
 func TestBuildGoBinaryEmbedsBuildValueOverrides(t *testing.T) {
 	tempDir := t.TempDir()
 	manifest := `name = "buildmeta"
@@ -1029,7 +1065,7 @@ fn main() {
 			{Name: "build_number", Value: "42"},
 			{Name: "experimental", Value: "true"},
 		},
-	}, false, false)
+	}, false, false, nil)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
