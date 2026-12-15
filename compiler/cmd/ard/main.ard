@@ -8,13 +8,13 @@ use go:path/filepath
 use go:platform
 use go:strings
 
-private struct CheckArgs {
+struct CheckArgs {
   input: Str,
   target: platform::Platform,
   all_platforms: Bool,
 }
 
-private fn parse_check_args(args: [Str]) CheckArgs!Error {
+fn parse_check_args(args: [Str]) CheckArgs!Error {
   mut input = ""
   mut target = platform::Platform{}
   mut seen_platform = false
@@ -53,7 +53,7 @@ private fn parse_check_args(args: [Str]) CheckArgs!Error {
   }
 }
 
-private fn validate_platform_arg(seen: Bool, value: Str) Void!Error {
+fn validate_platform_arg(seen: Bool, value: Str) Void!Error {
   if seen {
     Result::err(Error::new("--platform may be provided only once"))
   } else if value == "" or strings::HasPrefix(value, "-") {
@@ -63,7 +63,7 @@ private fn validate_platform_arg(seen: Bool, value: Str) Void!Error {
   }
 }
 
-private fn validate_input(input: Str, arg: Str) Void!Error {
+fn validate_input(input: Str, arg: Str) Void!Error {
   if strings::HasPrefix(arg, "-") {
     Result::err(Error::new("unknown flag: {arg}"))
   } else if input != "" {
@@ -73,11 +73,11 @@ private fn validate_input(input: Str, arg: Str) Void!Error {
   }
 }
 
-private fn report_error(error: Error) {
+fn report_error(error: Error) {
   bootstrap::ReportError(os::Stderr, error)
 }
 
-private fn check(input: Str, target: platform::Platform) Bool {
+fn check(input: Str, target: platform::Platform) Bool {
   let output = os::Stderr
   let color = match bootstrap::ColorEnabled(output) {
     true => diagnostics::ColorAlways,
@@ -99,7 +99,7 @@ private fn check(input: Str, target: platform::Platform) Bool {
   }
 }
 
-private fn check_all(input: Str) Int {
+fn check_all(input: Str) Int {
   let host = platform::Detect(filepath::Dir(input))
   match frontend::RepresentativePlatforms(input, host) {
     ok(targets) => check_targets(input, targets),
@@ -110,7 +110,7 @@ private fn check_all(input: Str) Int {
   }
 }
 
-private fn check_targets(input: Str, targets: [platform::Platform]) Int {
+fn check_targets(input: Str, targets: [platform::Platform]) Int {
   mut failed = false
   let names = &mut List::new<Str>()
   for target in targets {
@@ -131,7 +131,7 @@ private fn check_targets(input: Str, targets: [platform::Platform]) Int {
   }
 }
 
-private fn run_check(args: [Str]) Int {
+fn run_check(args: [Str]) Int {
   match parse_check_args(args) {
     ok(options) => check_with_options(options),
     err(error) => {
@@ -141,7 +141,7 @@ private fn run_check(args: [Str]) Int {
   }
 }
 
-private fn check_with_options(options: CheckArgs) Int {
+fn check_with_options(options: CheckArgs) Int {
   if options.all_platforms {
     check_all(options.input)
   } else if check(options.input, options.target) {

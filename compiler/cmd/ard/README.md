@@ -2,8 +2,8 @@
 
 This is the release entry point. It checks programs in Ard and calls the Go
 command handlers in-process. Both entry points use the same Cobra catalog
-for commands, help, and suggestions. Releases build this entry point with
-installed Ard; the Go entry point remains available with `go build .`.
+for commands, help, and suggestions. CI builds the Go entry point with `go build .` and uses it to compile
+the release binary. For local builds, use installed Ard.
 
 From `compiler/`, with Ard v0.50.0 and Go 1.27:
 
