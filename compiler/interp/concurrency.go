@@ -12,7 +12,7 @@ import (
 
 // Async tasks share Ard globals and captured reference cells, like the Go
 // target. Programs must synchronize conflicting accesses. Each task gets its
-// own VM stack; the instruction budget and lifetime belong to the host call.
+// own VM stack; the resource budgets and lifetime belong to the host call.
 // On return the root cancels pending work and joins all descendants. This is
 // cooperative: an in-flight Go binding must return before its task can stop.
 type taskScope struct {
@@ -31,13 +31,15 @@ func (vm *VM) runTop(entry *BytecodeFunc, args []Value) (Value, error) {
 	}
 	previous := vm.control
 	var parent context.Context = context.Background()
-	var budget *instructionBudget
+	var control executionControl
 	if previous != nil {
-		parent, budget = previous.ctx, previous.budget
+		control = *previous
+		parent = previous.ctx
 	}
 	ctx, cancel := context.WithCancel(parent)
 	scope := &taskScope{cancel: cancel}
-	vm.control = &executionControl{ctx: ctx, budget: budget, tasks: scope}
+	control.ctx, control.tasks = ctx, scope
+	vm.control = &control
 	defer func() {
 		cancel()
 		scope.tasks.Wait()
@@ -68,10 +70,8 @@ func (vm *VM) startTask(v Value) {
 	}
 	closure := v.Obj.(*ClosureVal)
 	scope := control.tasks
-	worker := NewVM(vm.prog)
-	worker.globals = vm.globals
+	worker := newVM(vm.prog, control, vm)
 	worker.inited = true
-	worker.control = control
 	worker.initialTypes = closure.TypeArgs
 	// A running worker remains counted until it has finished spawning children.
 	scope.tasks.Add(1)
@@ -89,7 +89,7 @@ func (vm *VM) startTask(v Value) {
 
 // Channels are opaque VM handles. Directional views share the same handle;
 // checker/AIR already constrain the operations on each view.
-func makeChannel(capacity Value) Value {
+func makeChannel(control *executionControl, capacity Value) Value {
 	var size int64
 	if capacity.Bool() { // AIR carries the optional Int capacity as Maybe<Int>.
 		size = capacity.Obj.(*Value).Num
@@ -97,6 +97,8 @@ func makeChannel(capacity Value) Value {
 	if size < 0 || int64(int(size)) != size {
 		panic("invalid Ard channel capacity")
 	}
+	control.allocate(memoryObject)
+	control.allocateItems(uint64(size), memoryValue)
 	return ForeignVal(make(chan Value, int(size)))
 }
 
@@ -113,7 +115,7 @@ func (vm *VM) channelContext() context.Context {
 func (vm *VM) sendChannel(ch, value Value) {
 	ctx := vm.channelContext()
 	select {
-	case channel(ch) <- CloneValue(value):
+	case channel(ch) <- vm.control.cloneValue(value):
 	case <-ctx.Done():
 		panic(ctx.Err())
 	}
@@ -123,17 +125,13 @@ func (vm *VM) recvChannel(ch Value) Value {
 	ctx := vm.channelContext()
 	select {
 	case value, ok := <-channel(ch):
-		return receivedValue(value, ok)
+		if ok {
+			return vm.control.some(value)
+		}
+		return NoneVal()
 	case <-ctx.Done():
 		panic(ctx.Err())
 	}
-}
-
-func receivedValue(value Value, ok bool) Value {
-	if ok {
-		return SomeVal(value)
-	}
-	return NoneVal()
 }
 
 type selectSpec struct {
@@ -149,6 +147,7 @@ type selectArm struct {
 
 func (vm *VM) selectChannel(spec *selectSpec, operands []Value) (selectArm, Value) {
 	ctx := vm.channelContext()
+	vm.control.allocateItems(uint64(len(spec.arms))+1, memoryObject)
 	cases := make([]reflect.SelectCase, len(spec.arms)+1)
 	i := 0
 	for k, arm := range spec.arms {
@@ -170,7 +169,7 @@ func (vm *VM) selectChannel(spec *selectSpec, operands []Value) (selectArm, Valu
 	}
 	arm := spec.arms[chosen]
 	if arm.hasBind && ok {
-		return arm, SomeVal(value.Interface().(Value))
+		return arm, vm.control.some(value.Interface().(Value))
 	}
 	return arm, NoneVal()
 }

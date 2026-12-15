@@ -2,6 +2,7 @@ package interp
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 
@@ -101,6 +102,57 @@ func TestJSONSchemaInternalLimits(t *testing.T) {
 		_, decErr := schema.decode(nil, strings.Repeat("[", d)+`"x"`+strings.Repeat("]", d))
 		if (encErr == nil) != (d == 64) || (decErr == nil) != (d == 64) {
 			t.Fatalf("depth %d: encode %v decode %v", d, encErr, decErr)
+		}
+	}
+}
+
+func TestJSONSchemaInternalPrimitives(t *testing.T) {
+	p := &air.Program{Types: []air.TypeInfo{{Kind: air.TypeInt}, {Kind: air.TypeFloat64}, {Kind: air.TypeByte}, {Kind: air.TypeStr}, {Kind: air.TypeMaybe, Elem: 4}, {Kind: air.TypeMaybe, Elem: 5}}}
+	for _, tc := range []struct {
+		typeID air.TypeID
+		wire   string
+	}{
+		{1, `-9223372036854775808`}, {1, `9223372036854775807`}, {2, `1.25`}, {3, `255`},
+		{4, `"\u0000\"\\\n🌱"`}, {5, `null`}, {6, `""`},
+	} {
+		s, err := buildJSONSchema(p, tc.typeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := s.decode(nil, tc.wire)
+		if err != nil {
+			t.Fatalf("decode %q: %v", tc.wire, err)
+		}
+		if out, err := s.encode(nil, v); err != nil || out != tc.wire {
+			t.Fatalf("encode %q: got %q, %v", tc.wire, out, err)
+		}
+	}
+	for _, tc := range []struct {
+		typeID air.TypeID
+		wire   string
+	}{
+		{1, `9223372036854775808`}, {1, `1e0`}, {2, `1e400`}, {3, `256`}, {4, "\"\x00\""}, {4, `"\uD800"`},
+	} {
+		s, err := buildJSONSchema(p, tc.typeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.decode(nil, tc.wire); err == nil {
+			t.Errorf("accepted %q as schema %d", tc.wire, tc.typeID)
+		}
+	}
+	for _, tc := range []struct {
+		typeID air.TypeID
+		v      Value
+	}{
+		{2, FloatVal(math.NaN())}, {2, FloatVal(math.Inf(1))}, {4, StrVal("\xff")}, {6, SomeVal(NoneVal())},
+	} {
+		s, err := buildJSONSchema(p, tc.typeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.encode(nil, tc.v); err == nil {
+			t.Errorf("encoded invalid value as schema %d", tc.typeID)
 		}
 	}
 }

@@ -145,3 +145,15 @@ otherwise enabled, as before. This option does not disable channel operations.
 `WithStdout(w)` configures the opt-in `fmt` print bindings per engine. The
 default is `os.Stdout`; pass `io.Discard` to suppress output. Supply a writer
 safe for concurrent use if your programs can print concurrently.
+
+`WithMemoryLimit(bytes)` bounds cumulative logical allocation charged during
+one typed invocation, including its async tasks and typed boundary copies.
+Zero is unlimited. Charged work includes VM stacks and container growth,
+aggregate copies, string construction, and embedded JSON buffers and values.
+VM allocations are charged before they occur; an exhausted budget terminates
+the invocation with `ErrMemoryLimit`. It is not an exact Go heap count or a
+security sandbox: the charge does not depend on garbage collection, does not
+cover compilation, and cannot constrain allocations inside registered Go
+callbacks or the delegated `fmt`, `strings`, and `strconv` wrappers. JSON
+parser scratch space is estimated. Use process isolation when a hard memory
+cap is required.

@@ -1,7 +1,6 @@
 package interp
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -16,7 +15,7 @@ import (
 // Functions with Result/Maybe return shapes return the already-wrapped Ard Value.
 type HostFunc func(args []Value) Value
 
-type contextHostFunc func(context.Context, []Value) Value
+type contextHostFunc func(*executionControl, []Value) Value
 
 // HostPackage holds both the checker metadata and runtime dispatch table for
 // one Go package exposed to interpreted Ard code.

@@ -172,6 +172,8 @@ func (s *jsonSchema) decode(control *executionControl, input string) (Value, err
 	for i := 0; control != nil && i < jsonByteSteps(len(input)); i++ {
 		jsonStep(control)
 	}
+	control.allocate(memoryObject)
+	control.allocateItems(uint64(len(input)), 2) // decoder input scratch and decoded token text
 	d := jsonTypedDecoder{
 		tokens:  jsontext.NewDecoder(strings.NewReader(input), jsontext.AllowDuplicateNames(true)),
 		control: control,
@@ -216,7 +218,7 @@ func (d *jsonTypedDecoder) read(s *jsonSchema, path jsonPath, depth int) (Value,
 		if err != nil {
 			return Value{}, err
 		}
-		return SomeVal(v), nil
+		return d.control.some(v), nil
 	}
 	t, err := d.token(path)
 	if err != nil {
@@ -280,9 +282,10 @@ func (d *jsonTypedDecoder) read(s *jsonSchema, path jsonPath, depth int) (Value,
 			if err != nil {
 				return Value{}, err
 			}
-			items = append(items, v)
+			items = d.control.pushList(items, v)
 		}
 		_, err := d.token(path)
+		d.control.allocate(memoryObject)
 		return NewListVal(items), err
 	case air.TypeMap, air.TypeStruct:
 		if t.Kind() != '{' {
@@ -303,10 +306,13 @@ func (d *jsonTypedDecoder) object(s *jsonSchema, path jsonPath, depth int) (Valu
 	var result Value
 	var entries map[MapKey]Value
 	if s.kind == air.TypeStruct {
-		fields = make([]Value, len(s.fields))
+		fields = d.control.allocValues(len(s.fields))
+		d.control.allocateItems(uint64(len(s.fields)), 1)
 		seen = make([]bool, len(s.fields))
+		d.control.allocate(memoryObject)
 		result = s.record(fields)
 	} else {
+		d.control.allocate(memoryObject)
 		result = NewMapVal(0)
 		entries = result.Obj.(*MapVal).Entries
 	}
@@ -327,6 +333,7 @@ func (d *jsonTypedDecoder) object(s *jsonSchema, path jsonPath, depth int) (Valu
 			if err != nil {
 				return Value{}, err
 			}
+			d.control.allocate(memoryMapEntry)
 			entries[key] = v
 		} else {
 			index, ok := s.byName[name]
@@ -393,11 +400,14 @@ func (d *jsonTypedDecoder) zero(s *jsonSchema, path jsonPath) (Value, error) {
 	case air.TypeMaybe:
 		return NoneVal(), nil
 	case air.TypeList:
+		d.control.allocate(memoryObject)
 		return NewListVal(nil), nil
 	case air.TypeMap:
+		d.control.allocate(memoryObject)
 		return NewMapVal(0), nil
 	case air.TypeStruct:
-		fields := make([]Value, len(s.fields))
+		d.control.allocate(memoryObject)
+		fields := d.control.allocValues(len(s.fields))
 		for i, field := range s.fields {
 			v, err := d.zero(field.typ, path.key(field.name))
 			if err != nil {
@@ -419,6 +429,7 @@ func (s *jsonSchema) encode(control *executionControl, v Value) (string, error) 
 	if err := e.writeValue(s, v, jsonPath{}, 0); err != nil {
 		return "", err
 	}
+	control.allocate(uint64(len(e.out)))
 	return string(e.out), nil
 }
 
@@ -435,6 +446,7 @@ func (e *jsonTypedEncoder) write(path jsonPath, text string) error {
 	for i := jsonByteSteps(used); e.control != nil && i < jsonByteSteps(used+len(text)); i++ {
 		jsonStep(e.control)
 	}
+	e.control.allocate(uint64(len(text)))
 	e.out = append(e.out, text...)
 	return nil
 }
@@ -626,6 +638,7 @@ func (e *jsonTypedEncoder) mapValue(s *jsonSchema, entries map[MapKey]Value, pat
 	if left < 0 || len(entries) > left/4 {
 		return path.fail("JSON output exceeds 1 MiB")
 	}
+	e.control.allocateItems(uint64(len(entries)), 16)
 	keys := make([]string, 0, len(entries))
 	for k := range entries {
 		jsonStep(e.control)

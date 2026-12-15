@@ -217,7 +217,7 @@ func goScalarKind(typ reflect.Type) air.TypeKind {
 	}
 }
 
-func (c *boundaryCodec) fromGo(v reflect.Value) Value {
+func (c *boundaryCodec) fromGo(v reflect.Value, control *executionControl) Value {
 	switch c.kind {
 	case air.TypeTraitObject:
 		if v.IsNil() {
@@ -230,46 +230,58 @@ func (c *boundaryCodec) fromGo(v reflect.Value) Value {
 		if !v.Field(1).Bool() {
 			return NoneVal()
 		}
-		return SomeVal(c.elem.fromGo(v.Field(0)))
+		control.allocate(memoryValue)
+		return SomeVal(c.elem.fromGo(v.Field(0), control))
 	case air.TypeResult:
+		control.allocate(memoryValue)
 		if v.Field(2).Bool() {
-			return OkVal(c.elem.fromGo(v.Field(0)))
+			return OkVal(c.elem.fromGo(v.Field(0), control))
 		}
-		return ErrVal(c.failure.fromGo(v.Field(1)))
+		return ErrVal(c.failure.fromGo(v.Field(1), control))
 	case air.TypeStruct:
+		control.allocate(memoryObject)
+		control.allocateItems(uint64(len(c.fields)), memoryValue)
 		fields := make([]Value, len(c.fields))
 		for i, f := range c.fields {
-			fields[i] = f.codec.fromGo(v.Field(f.index))
+			fields[i] = f.codec.fromGo(v.Field(f.index), control)
 		}
 		return Value{Kind: ValStruct, Num: int64(c.id), Obj: &StructVal{TypeID: c.id, Fields: fields}}
 	case air.TypeList:
+		control.allocate(memoryObject)
+		control.allocateItems(uint64(v.Len()), memoryValue)
 		elems := make([]Value, v.Len())
 		for i := range elems {
-			elems[i] = c.elem.fromGo(v.Index(i))
+			elems[i] = c.elem.fromGo(v.Index(i), control)
 		}
 		return NewListVal(elems)
 	case air.TypeMap:
+		control.allocate(memoryObject)
+		control.allocateItems(uint64(v.Len()), memoryMapEntry)
 		out := NewMapVal(v.Len())
 		entries := out.Obj.(*MapVal).Entries
 		iter := v.MapRange()
 		for iter.Next() {
-			entries[makeMapKey(c.key.fromGo(iter.Key()))] = c.elem.fromGo(iter.Value())
+			entries[makeMapKey(c.key.fromGo(iter.Key(), control))] = c.elem.fromGo(iter.Value(), control)
 		}
 		return out
 	default:
+		if c.kind == air.TypeStr {
+			control.allocate(uint64(v.Len()))
+		}
 		return fromHost(v)
 	}
 }
 
-func (c *boundaryCodec) toGo(v Value) (reflect.Value, error) {
+func (c *boundaryCodec) toGo(v Value, control *executionControl) (reflect.Value, error) {
+	control.allocate(uint64(c.typ.Size()))
 	out := reflect.New(c.typ).Elem()
-	if err := c.writeGo(out, v); err != nil {
+	if err := c.writeGo(out, v, control); err != nil {
 		return reflect.Value{}, err
 	}
 	return out, nil
 }
 
-func (c *boundaryCodec) writeGo(out reflect.Value, v Value) error {
+func (c *boundaryCodec) writeGo(out reflect.Value, v Value, control *executionControl) error {
 	switch c.kind {
 	case air.TypeTraitObject:
 		if v.Kind != ValError {
@@ -291,23 +303,23 @@ func (c *boundaryCodec) writeGo(out reflect.Value, v Value) error {
 			return nil
 		}
 		out.Field(1).SetBool(true)
-		return c.elem.writeGo(out.Field(0), *v.Obj.(*Value))
+		return c.elem.writeGo(out.Field(0), *v.Obj.(*Value), control)
 	case air.TypeResult:
 		if v.Kind != ValResult {
 			break
 		}
 		if v.Num == 0 {
-			return c.failure.writeGo(out.Field(1), *v.Obj.(*Value))
+			return c.failure.writeGo(out.Field(1), *v.Obj.(*Value), control)
 		}
 		out.Field(2).SetBool(true)
-		return c.elem.writeGo(out.Field(0), *v.Obj.(*Value))
+		return c.elem.writeGo(out.Field(0), *v.Obj.(*Value), control)
 	case air.TypeStruct:
 		s, ok := v.Obj.(*StructVal)
 		if v.Kind != ValStruct || !ok || s.TypeID != c.id || len(c.fields) != len(s.Fields) {
 			break
 		}
 		for i, f := range c.fields {
-			if err := f.codec.writeGo(out.Field(f.index), s.Fields[i]); err != nil {
+			if err := f.codec.writeGo(out.Field(f.index), s.Fields[i], control); err != nil {
 				return err
 			}
 		}
@@ -317,9 +329,11 @@ func (c *boundaryCodec) writeGo(out reflect.Value, v Value) error {
 			break
 		}
 		elems := v.Obj.(*ListVal).Elems
+		control.allocate(memoryObject)
+		control.allocateItems(uint64(len(elems)), uint64(c.typ.Elem().Size()))
 		out.Set(reflect.MakeSlice(c.typ, len(elems), len(elems)))
 		for i, elem := range elems {
-			if err := c.elem.writeGo(out.Index(i), elem); err != nil {
+			if err := c.elem.writeGo(out.Index(i), elem, control); err != nil {
 				return err
 			}
 		}
@@ -329,13 +343,15 @@ func (c *boundaryCodec) writeGo(out reflect.Value, v Value) error {
 			break
 		}
 		entries := v.Obj.(*MapVal).Entries
+		control.allocate(memoryObject)
+		control.allocateItems(uint64(len(entries)), memoryMapEntry)
 		out.Set(reflect.MakeMapWithSize(c.typ, len(entries)))
 		for k, elem := range entries {
-			key, err := c.key.toGo(k.toValue())
+			key, err := c.key.toGo(k.toValue(), control)
 			if err != nil {
 				return err
 			}
-			val, err := c.elem.toGo(elem)
+			val, err := c.elem.toGo(elem, control)
 			if err != nil {
 				return err
 			}

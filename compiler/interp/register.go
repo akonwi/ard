@@ -157,40 +157,53 @@ func (f registeredFunc) bind(program *BytecodeProgram, e *air.Expr) (contextHost
 			return nil, fmt.Errorf("result: %w", err)
 		}
 	}
-	return func(ctx context.Context, values []Value) Value {
+	return func(control *executionControl, values []Value) Value {
+		control.allocateItems(uint64(len(values)+start), 24)
 		in := make([]reflect.Value, len(values)+start)
 		if start != 0 {
+			ctx := context.Background()
+			if control != nil {
+				ctx = control.ctx
+			}
 			in[0] = reflect.ValueOf(ctx)
 		}
 		for i, codec := range args {
-			v, err := codec.toGo(values[i])
+			v, err := codec.toGo(values[i], control)
 			if err != nil {
 				panic(err)
 			}
 			in[i+start] = v
 		}
+		if control != nil {
+			if err := control.ctx.Err(); err != nil {
+				panic(err)
+			}
+		}
 		out := f.value.Call(in)
 		switch f.def.ForeignResultShape {
 		case checker.ForeignResultErrorOnly:
+			control.allocate(memoryValue)
 			if !out[0].IsNil() {
 				return ErrVal(hostError(out[0].Interface().(error)))
 			}
 			return OkVal(VoidVal())
 		case checker.ForeignResultValueError:
+			control.allocate(memoryValue)
 			if !out[1].IsNil() {
 				return ErrVal(hostError(out[1].Interface().(error)))
 			}
-			return OkVal(result.fromGo(out[0]))
+			return OkVal(result.fromGo(out[0], control))
 		case checker.ForeignResultValueBool:
 			if !out[1].Bool() {
 				return NoneVal()
 			}
-			return SomeVal(result.fromGo(out[0]))
+			control.allocate(memoryValue)
+			return SomeVal(result.fromGo(out[0], control))
 		}
 		if result == nil {
 			return VoidVal()
 		}
-		return result.fromGo(out[0])
+		return result.fromGo(out[0], control)
 	}, nil
 }
 
