@@ -216,7 +216,7 @@ func (c *boundaryCodec) fromGo(v reflect.Value) Value {
 	switch c.kind {
 	case air.TypeTraitObject:
 		if v.IsNil() {
-			return Value{Kind: ValError}
+			return Value{Kind: ValError, Obj: nilHostError}
 		}
 		return hostError(v.Interface().(error))
 	case air.TypeVoid:

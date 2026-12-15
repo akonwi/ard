@@ -178,3 +178,26 @@ fn echo(x: data::SchemaOnly) data::SchemaOnly { x }`)
 		t.Fatal("different Go type of the same shape was accepted for a registered type")
 	}
 }
+
+func TestEmbedNilHostErrorRoundTrip(t *testing.T) {
+	e := interp.NewEngine()
+	if err := e.RegisterPackage("host/err", interp.Package{Funcs: map[string]any{
+		"IsNil": func(e error) bool { return e == nil },
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Compile("error.ard", `use go:host/err
+fn nil_error(e: Error) Bool { err::IsNil(e) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		value error
+		want  bool
+	}{{nil, true}, {errors.New(""), false}} {
+		got, err := p.Call1[error, bool](t.Context(), "nil_error", tc.value)
+		if err != nil || got != tc.want {
+			t.Fatalf("nil_error(%#v) = %t, %v; want %t", tc.value, got, err, tc.want)
+		}
+	}
+}
