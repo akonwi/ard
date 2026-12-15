@@ -559,10 +559,16 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			argc := int(inst.A)
 			methodSlot := int(inst.B)
 			recvIdx := sp - argc - 1
-			tobj := stack[recvIdx].Obj.(*TraitObjVal)
-			// Special case: BuiltinError.message() when ImplID == -1 or ValError.
+			recv := stack[recvIdx]
+			// A host Error carries an optional Go error, not a trait wrapper.
+			// The builtin Error trait has one method, error() Str.
+			if recv.Kind == ValError {
+				sp = recvIdx + 1
+				stack[recvIdx] = StrVal(recv.Str)
+				continue
+			}
+			tobj := recv.Obj.(*TraitObjVal)
 			if tobj.ImplID < 0 {
-				// BuiltinError: slot 0 is message() Str
 				sp = recvIdx
 				stack[sp] = StrVal(ValueToString(tobj.Value))
 				sp++

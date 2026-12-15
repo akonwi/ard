@@ -1297,7 +1297,12 @@ func (c *Checker) Check() {
 		} else {
 			// Handle user module imports
 			if c.moduleResolver == nil {
-				panic(fmt.Sprintf("No module resolver provided for user import: %s", imp.Path))
+				c.addDiagnostic(ardImportResolutionDiagnostic{
+					Path:  imp.Path,
+					Cause: "user modules require a module resolver",
+					Span:  c.sourceSpan(imp.PathLocation),
+				}.build())
+				continue
 			}
 
 			resolved, err := c.moduleResolver.ResolveImport(c.modulePath, imp.Path)

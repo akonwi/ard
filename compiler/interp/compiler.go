@@ -8,6 +8,7 @@ import (
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/diagnostics"
 	"github.com/akonwi/ard/compiler/parse"
 	"github.com/akonwi/ard/compiler/platform"
 )
@@ -17,8 +18,7 @@ import (
 func CompileSource(filename, src string, resolver *HostPackageResolver) (*BytecodeProgram, error) {
 	res := parse.Parse([]byte(src), filename)
 	if len(res.Errors) > 0 {
-		d := res.Errors[0]
-		return nil, fmt.Errorf("parse error at %s:%d:%d: %s", filename, d.Location.Start.Row, d.Location.Start.Col, d.Message)
+		return nil, newCompileError("parse", diagnostics.ParseErrors(filename, res.Errors))
 	}
 	if resolver == nil {
 		resolver = NewHostPackageResolver()
@@ -26,12 +26,7 @@ func CompileSource(filename, src string, resolver *HostPackageResolver) (*Byteco
 	c := checker.New(filename, res.Program, nil, checkOptions(resolver))
 	c.Check()
 	if c.HasErrors() {
-		for _, d := range c.Diagnostics() {
-			if d.Kind == checker.Error {
-				loc := d.Location()
-				return nil, fmt.Errorf("check error at %s:%d:%d: %s", filename, loc.Start.Row, loc.Start.Col, d.Message)
-			}
-		}
+		return nil, newCompileError("check", c.Diagnostics())
 	}
 	airProg, err := air.Lower(c.Module())
 	if err != nil {

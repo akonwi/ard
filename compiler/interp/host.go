@@ -233,6 +233,7 @@ func (r *HostPackageResolver) buildStringsPackage() *HostPackage {
 		}
 	}
 
+	addFn("Compare", []checker.Parameter{{Name: "a", Type: checker.Str}, {Name: "b", Type: checker.Str}}, checker.Int)
 	addFn("Contains", []checker.Parameter{{Name: "s", Type: checker.Str}, {Name: "substr", Type: checker.Str}}, checker.Bool)
 	addFn("HasPrefix", []checker.Parameter{{Name: "s", Type: checker.Str}, {Name: "prefix", Type: checker.Str}}, checker.Bool)
 	addFn("HasSuffix", []checker.Parameter{{Name: "s", Type: checker.Str}, {Name: "suffix", Type: checker.Str}}, checker.Bool)
@@ -262,6 +263,7 @@ func (r *HostPackageResolver) buildStringsPackage() *HostPackage {
 	return &HostPackage{
 		CheckerPkg: pkg,
 		Funcs: map[string]HostFunc{
+			"Compare":    func(a []Value) Value { return IntVal(int64(strings.Compare(a[0].Str, a[1].Str))) },
 			"Contains":   func(a []Value) Value { return BoolVal(strings.Contains(a[0].Str, a[1].Str)) },
 			"HasPrefix":  func(a []Value) Value { return BoolVal(strings.HasPrefix(a[0].Str, a[1].Str)) },
 			"HasSuffix":  func(a []Value) Value { return BoolVal(strings.HasSuffix(a[0].Str, a[1].Str)) },

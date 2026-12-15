@@ -75,3 +75,18 @@ The final VM sum loop was **3.74 ms** vs **0.093 ms** Go (about **40×**), and
 `fib(25)` was **15.72 ms** vs **0.390 ms** Go (about **40×**); all four loop
 benchmarks remained allocation-free. Loop benchmarks time the low-level VM,
 not an embedding call with an active execution limit.
+
+## Compile failures and string ordering
+
+Parse and checker failures from `Engine.Compile` and `CompileSource` can be
+inspected with `errors.As(err, &compileError)` where `compileError` is an
+`*interp.CompileError`. Its `Diagnostics` contain codes, severity, and source
+labels for the failed phase. `Error()` is still a short first-error summary.
+Other failures, such as invalid engine configuration or unsupported bytecode
+operations, are ordinary Go errors. Compile does not execute host functions;
+user module imports fail without loading files when there is no module resolver.
+
+Host errors support `err.error()` and string interpolation in Ard. To order
+strings without changing Ard operator semantics, opt into
+`interp.WithStdlib("strings")`, import `use go:strings`, and use
+`strings::Compare(a, b) < 0`. This is lexicographic byte order, not collation.
