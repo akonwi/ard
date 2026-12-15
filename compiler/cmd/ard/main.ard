@@ -1,3 +1,4 @@
+use go:bootstrap
 use go:checker
 use go:diagnostics
 use go:fmt
@@ -21,34 +22,29 @@ private fn heading(text: Str, color: Bool) Str {
   }
 }
 
-private fn help(output: &mut os::File, name: Str, hybrid: Bool) {
+private fn help(output: &mut os::File) {
   let color = color_enabled(output)
-  fmt::Fprintln(output, "{heading("Usage", color)}: {name} <command> [args]")
+  fmt::Fprintln(output, "{heading("Usage", color)}: ard <command> [args]")
   fmt::Fprintln(
     output,
     "\n{heading("Commands", color)}\n  check  Type-check a program\n  help   Show help",
   )
-  if hybrid {
-    fmt::Fprintln(
-      output,
-      "\n{heading("Run and build", color)}\n  run [--race] [--no-source-map] <file.ard> [args...]\n  build <file.ard> [--out <path>] [--release] [--race] [--no-source-map]\n        [--define <name=value>] [--platform <os>/<arch>]\n  test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]",
-    )
-    fmt::Fprintln(
-      output,
-      "\n{heading("Dependencies", color)}\n  add <git-source@ref> [as alias]\n  update [alias...]\n  remove <alias>\n  deps fetch\n  deps verify\n  cache clean [--all]",
-    )
-    fmt::Fprintln(
-      output,
-      "\n{heading("Tools", color)}\n  format [--check] <path>\n  lsp\n  version",
-    )
-  }
   fmt::Fprintln(
     output,
-    "\n{heading("Check", color)}\n  {name} check [--platform <os>/<arch> | --all-platforms] <file.ard>\n\n  --platform <os>/<arch>  Check for one target\n  --all-platforms        Check each distinct platform variant",
+    "\n{heading("Run and build", color)}\n  run [--race] [--no-source-map] <file.ard> [args...]\n  build <file.ard> [--out <path>] [--release] [--race] [--no-source-map]\n        [--define <name=value>] [--platform <os>/<arch>]\n  test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]",
   )
   fmt::Fprintln(
     output,
-    "\n{heading("Examples", color)}\n  {name} check main.ard\n  {name} check --platform linux/amd64 main.ard\n  {name} check --all-platforms main.ard",
+    "\n{heading("Dependencies", color)}\n  add <git-source@ref> [as alias]\n  update [alias...]\n  remove <alias>\n  deps fetch\n  deps verify\n  cache clean [--all]",
+  )
+  fmt::Fprintln(output, "\n{heading("Tools", color)}\n  format [--check] <path>\n  lsp\n  version")
+  fmt::Fprintln(
+    output,
+    "\n{heading("Check", color)}\n  ard check [--platform <os>/<arch> | --all-platforms] <file.ard>\n\n  --platform <os>/<arch>  Check for one target\n  --all-platforms        Check each distinct platform variant",
+  )
+  fmt::Fprintln(
+    output,
+    "\n{heading("Examples", color)}\n  ard check main.ard\n  ard check --platform linux/amd64 main.ard\n  ard check --all-platforms main.ard",
   )
 }
 
@@ -118,9 +114,7 @@ private fn validate_input(input: Str, arg: Str) Void!Error {
 }
 
 private fn report_error(error: Error) {
-  if not diagnostics::IsAlreadyReported(error) {
-    fmt::Fprintln(os::Stderr, "error: {error}")
-  }
+  bootstrap::ReportError(os::Stderr, error)
 }
 
 private fn check(input: Str, target: platform::Platform) Bool {
@@ -198,31 +192,38 @@ private fn check_with_options(options: CheckArgs) Int {
   }
 }
 
-fn dispatch(name: Str, delegate: fn()?) {
-  let hybrid = delegate.is_some()
-  match os::Args.at(1) {
+private fn dispatch(args: [Str]) Int {
+  match args.at(1) {
     command => {
       match command {
-        "help" => help(os::Stdout, name, hybrid),
-        "--help" => help(os::Stdout, name, hybrid),
-        "-h" => help(os::Stdout, name, hybrid),
-        "check" => os::Exit(run_check(os::Args)),
-        _ => {
-          match delegate {
-            legacy => legacy(),
-            _ => {
-              fmt::Fprintf(os::Stderr, "error: unknown command %q\n\n", command)
-              help(os::Stderr, name, hybrid)
-              os::Exit(1)
-            },
-          }
+        "help" => {
+          help(os::Stdout)
+          0
         },
+        "--help" => {
+          help(os::Stdout)
+          0
+        },
+        "-h" => {
+          help(os::Stdout)
+          0
+        },
+        "check" => run_check(args),
+        _ => bootstrap::Run(args),
       }
     },
     _ => {
       fmt::Fprintln(os::Stderr, "error: expected a command\n")
-      help(os::Stderr, name, hybrid)
-      os::Exit(1)
+      help(os::Stderr)
+      1
     },
   }
+}
+
+fn main() {
+  os::Exit(
+    bootstrap::WithCPUProfile(fn() Int {
+      dispatch(os::Args)
+    }),
+  )
 }

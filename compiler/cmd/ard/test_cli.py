@@ -2,6 +2,7 @@
 
 import argparse
 import errno
+import gzip
 import os
 from pathlib import Path
 import pty
@@ -15,9 +16,9 @@ import threading
 import time
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 GOOD = "samples/fizzbuzz.ard"
-BAD = "../examples/cli-poc/fixtures/type-error.ard"
+BAD = "cmd/ard/fixtures/type-error.ard"
 ANSI = re.compile(rb"\x1b\[[0-9;]*m")
 ENV = {k: v for k, v in os.environ.items() if k not in {"CI", "NO_COLOR"}}
 ENV["TERM"] = "xterm-256color"
@@ -75,7 +76,7 @@ def run(binary, args, tty=None, **env):
     return result.returncode, out, err
 
 
-def smoke(poc, installed, hybrid=False):
+def smoke(poc, installed):
     code, help_text, err = run(poc, ["help"])
     assert code == 0 and not err and b"\x1b" not in help_text
     for heading in (b"Usage:", b"Commands", b"Check\n", b"Examples"):
@@ -84,15 +85,12 @@ def smoke(poc, installed, hybrid=False):
         assert run(poc, [alias]) == (0, help_text, b"")
     assert run(poc, []) == (1, b"", b"error: expected a command\n\n" + help_text)
     unknown = ["not-a-command"]
-    if hybrid:
-        for signature in (b"Run and build", b"Dependencies", b"Tools", b"cache clean", b"lsp"):
-            assert signature in help_text
-        assert run(poc, unknown) == run(installed, unknown)
-        assert run(poc, ["version"], PATH="") == (0, b"dev\n", b"")
-        args = ["format", "--check", GOOD]
-        assert run(poc, args) == run(installed, args)
-    else:
-        assert run(poc, unknown) == (1, b"", b'error: unknown command "not-a-command"\n\n' + help_text)
+    for signature in (b"Run and build", b"Dependencies", b"Tools", b"cache clean", b"lsp"):
+        assert signature in help_text
+    assert run(poc, unknown) == run(installed, unknown)
+    assert run(poc, ["version"], PATH="") == (0, b"dev\n", b"")
+    args = ["format", "--check", GOOD]
+    assert run(poc, args) == run(installed, args)
     for tty in ("stdout", "stderr"):
         code, out, err = run(poc, ["help"], tty=tty)
         assert code == 0 and not err and ANSI.sub(b"", out) == help_text
@@ -183,8 +181,7 @@ fn value() Int {
         for env in ({"CI": "true"}, {"NO_COLOR": ""}, {"TERM": "dumb"}):
             assert run(poc, ["help"], tty="stdout", **env) == (0, help_text, b"")
         assert_no_color_unchanged(poc, Path(directory))
-        if hybrid:
-            program = fixture("exit-code", '''use go:fmt
+        program = fixture("exit-code", '''use go:fmt
 use go:os
 
 fn main() {
@@ -193,10 +190,14 @@ fn main() {
   os::Exit(7)
 }
 ''')
-            assert run(poc, ["run", program]) == (7, b"stdout\n", b"stderr\n")
+        assert run(poc, ["run", program]) == (7, b"stdout\n", b"stderr\n")
+        profile = Path(directory) / "check.pprof"
+        code, _, _ = run(poc, ["check", BAD], ARD_CPU_PROFILE=str(profile))
+        assert code == 1
+        with gzip.open(profile, "rb") as result:
+            assert result.read(), "profile not finalized after failure"
     print(f"Passed {len(cases)} check parity cases and pipe/PTY stream and color tests.")
-    if hybrid:
-        print("Passed hybrid delegation tests (version, format, run, unknown command).")
+    print("Passed Go command delegation and CPU profiling smoke tests.")
 
 
 def assert_no_color_unchanged(poc, directory):
@@ -246,29 +247,21 @@ if __name__ == "__main__":
     parser.add_argument("poc", nargs="?", type=Path, help="test an existing prototype binary")
     parser.add_argument("--installed", default="/usr/local/bin/ard")
     parser.add_argument("--bench", action="store_true")
-    parser.add_argument("--hybrid", action="store_true", help="exercise the in-process Go fallback")
     options = parser.parse_args()
     installed = shutil.which(options.installed)
     if installed is None:
         parser.error(f"cannot execute {options.installed!r}")
     options.installed = Path(installed).resolve()
-    if options.hybrid and options.poc is None:
-        demo = Path(__file__).resolve().parent
-        subprocess.run(
-            [demo / "build-hybrid.sh"], cwd=ROOT / "compiler",
-            env=ENV | {"ARD": str(options.installed)}, check=True, timeout=180,
-        )
-        options.poc = demo / "ard-out" / "ard-hybrid"
     if options.poc is not None:
         binary = options.poc.resolve()
-        smoke(binary, options.installed, hybrid=options.hybrid)
+        smoke(binary, options.installed)
         if options.bench:
             benchmark(binary, options.installed)
     else:
         # A fresh executable built by the installed compiler should work even
         # though it links frontend APIs newer than the bootstrap executable.
         with tempfile.TemporaryDirectory(prefix="ard-cli-smoke-") as directory:
-            binary = Path(directory) / "ard-poc"
+            binary = Path(directory) / "ard"
             source = Path(__file__).with_name("main.ard").resolve()
             subprocess.run(
                 [options.installed, "build", source, "--release", "--out", binary],

@@ -1,8 +1,9 @@
-name = "cli_poc"
+name = "ard_cli"
 ard = ">= 0.50.0"
 target = "go"
 
 [go.imports]
+bootstrap = "github.com/akonwi/ard/compiler/cli"
 frontend = "github.com/akonwi/ard/compiler/frontend"
 checker = "github.com/akonwi/ard/compiler/checker"
 platform = "github.com/akonwi/ard/compiler/platform"

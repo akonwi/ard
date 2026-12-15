@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -130,9 +130,7 @@ func TestRaceFlag(t *testing.T) {
 		if err != nil {
 			t.Fatalf("run failed: %v\nstderr:\n%s", err, stderr)
 		}
-		// The CLI helper process appends the test framework's PASS line when
-		// main returns normally.
-		if strings.TrimSpace(strings.TrimSuffix(stdout, "PASS\n")) != "2" || strings.Contains(stderr, raceReportHeader) {
+		if strings.TrimSpace(stdout) != "2" || strings.Contains(stderr, raceReportHeader) {
 			t.Fatalf("stdout = %q, stderr = %q; want plain output", stdout, stderr)
 		}
 	})
@@ -350,7 +348,7 @@ func TestNonMutMethodThroughPointerDoesNotRace(t *testing.T) {
 	if code := cliExitCode(t, err); code != 0 || strings.Contains(stderr, raceReportHeader) {
 		t.Fatalf("run --race exit = %d, want 0 with no race report\nstderr:\n%s", code, stderr)
 	}
-	if got := strings.TrimSpace(strings.TrimSuffix(stdout, "PASS\n")); got != "b 1" {
+	if got := strings.TrimSpace(stdout); got != "b 1" {
 		t.Fatalf("stdout = %q, want %q", got, "b 1")
 	}
 }

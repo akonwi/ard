@@ -1,5 +1,0 @@
-use cli_poc/cli
-
-fn main() {
-  cli::dispatch("ard-poc")
-}

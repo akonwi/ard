@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"errors"
@@ -67,7 +67,7 @@ func (e testCLIHintError) Hint() string  { return e.hint }
 func TestReportCLIError(t *testing.T) {
 	t.Run("plain error", func(t *testing.T) {
 		var output strings.Builder
-		reportCLIError(&output, testCLIHintError{message: "project not found", hint: "run this command inside an Ard project"})
+		ReportError(&output, testCLIHintError{message: "project not found", hint: "run this command inside an Ard project"})
 		want := "error: project not found\n\nhint: run this command inside an Ard project\n"
 		if got := output.String(); got != want {
 			t.Fatalf("output = %q, want %q", got, want)
@@ -76,7 +76,7 @@ func TestReportCLIError(t *testing.T) {
 
 	t.Run("already rendered", func(t *testing.T) {
 		var output strings.Builder
-		reportCLIError(&output, diagnostics.AlreadyReported(testCLIHintError{message: "type errors"}))
+		ReportError(&output, diagnostics.AlreadyReported(testCLIHintError{message: "type errors"}))
 		if got := output.String(); got != "" {
 			t.Fatalf("output = %q, want empty", got)
 		}
@@ -85,7 +85,7 @@ func TestReportCLIError(t *testing.T) {
 	t.Run("joined failure", func(t *testing.T) {
 		var output strings.Builder
 		err := errors.Join(diagnostics.AlreadyReported(errors.New("type errors")), errors.New("cleanup failed"))
-		reportCLIError(&output, err)
+		ReportError(&output, err)
 		if got, want := output.String(), "error: cleanup failed\n"; got != want {
 			t.Fatalf("output = %q, want %q", got, want)
 		}
@@ -97,7 +97,7 @@ func TestReportCLIError(t *testing.T) {
 			diagnostics.AlreadyReported(errors.New("type errors")),
 			testCLIHintError{message: "cleanup failed", hint: "remove the stale output"},
 		)
-		reportCLIError(&output, fmt.Errorf("load failed: %w", joined))
+		ReportError(&output, fmt.Errorf("load failed: %w", joined))
 		want := "error: load failed: cleanup failed\n\nhint: remove the stale output\n"
 		if got := output.String(); got != want {
 			t.Fatalf("output = %q, want %q", got, want)
@@ -127,7 +127,7 @@ func TestCheckDoesNotRepeatRenderedDiagnostics(t *testing.T) {
 		if err == nil {
 			t.Fatal("check succeeded; expected type error")
 		}
-		reportCLIError(os.Stderr, err)
+		ReportError(os.Stderr, err)
 	})
 	if strings.Count(output, "error:") != 1 || strings.Contains(output, "error: type errors") {
 		t.Fatalf("unexpected duplicate diagnostics:\n%s", output)
@@ -161,8 +161,8 @@ func TestCLIHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "missing CLI helper separator")
 		os.Exit(2)
 	}
-	os.Args = append([]string{"ard"}, os.Args[separator+1:]...)
-	main()
+	argv := append([]string{"ard"}, os.Args[separator+1:]...)
+	os.Exit(WithCPUProfile(func() int { return Run(argv) }))
 }
 
 func runCLIForTest(t *testing.T, args ...string) (string, string, error) {
@@ -674,7 +674,7 @@ func TestRunGoProgram(t *testing.T) {
 	}
 }
 func TestRunGoTargetVariablesSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "variables.ard")
+	sourcePath := filepath.Join("..", "samples", "variables.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -688,7 +688,7 @@ func TestRunGoTargetVariablesSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetNullablesSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "nullables.ard")
+	sourcePath := filepath.Join("..", "samples", "nullables.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -702,7 +702,7 @@ func TestRunGoTargetNullablesSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetTraitsSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "traits.ard")
+	sourcePath := filepath.Join("..", "samples", "traits.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -716,7 +716,7 @@ func TestRunGoTargetTraitsSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetAsyncSample(t *testing.T) {
-	output := runGoSampleBinary(t, filepath.Join("samples", "async.ard"), "")
+	output := runGoSampleBinary(t, filepath.Join("..", "samples", "async.ard"), "")
 	// async::start fires a goroutine and the program coordinates completion over
 	// a channel, so both lines must be present and in order.
 	for _, want := range []string{"working in a goroutine", "done"} {
@@ -726,7 +726,7 @@ func TestRunGoTargetAsyncSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetTypeUnionsSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "type-unions.ard")
+	sourcePath := filepath.Join("..", "samples", "type-unions.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -740,7 +740,7 @@ func TestRunGoTargetTypeUnionsSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetTemperaturesSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "temperatures.ard")
+	sourcePath := filepath.Join("..", "samples", "temperatures.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -754,7 +754,7 @@ func TestRunGoTargetTemperaturesSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetLightsSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "lights.ard")
+	sourcePath := filepath.Join("..", "samples", "lights.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -776,41 +776,41 @@ func TestRunGoTargetSampleStdoutConformance(t *testing.T) {
 	}{
 		{
 			name: "fizzbuzz",
-			path: filepath.Join("samples", "fizzbuzz.ard"),
+			path: filepath.Join("..", "samples", "fizzbuzz.ard"),
 			stdout: strings.Join([]string{
 				"1", "2", "Fizz", "4", "Buzz", "Fizz", "7", "8", "Fizz", "Buzz", "",
 			}, "\n"),
 		},
 		{
 			name: "loops",
-			path: filepath.Join("samples", "loops.ard"),
+			path: filepath.Join("..", "samples", "loops.ard"),
 			stdout: strings.Join([]string{
 				"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "counting from 1 to 3", "1", "2", "3", "",
 			}, "\n"),
 		},
 		{
 			name: "collections",
-			path: filepath.Join("samples", "collections.ard"),
+			path: filepath.Join("..", "samples", "collections.ard"),
 			stdout: strings.Join([]string{
 				"numbers.size = 0", "adding numbers from 0 to 10", "numbers.size = 11", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "7th element = 6", "",
 			}, "\n"),
 		},
 		{
 			name: "maps",
-			path: filepath.Join("samples", "maps.ard"),
+			path: filepath.Join("..", "samples", "maps.ard"),
 			stdout: strings.Join([]string{
 				"size is 1", "entries:", "1 = one", "2 = 2", "3 = 3", "4 = 4", "5 = 5", "there is an entry for 2", "2 is not found", "entries:", "1 = one", "3 = 3", "4 = 4", "5 = 5", "",
 			}, "\n"),
 		},
 		{
 			name:   "word_frequency",
-			path:   filepath.Join("samples", "word_frequency.ard"),
+			path:   filepath.Join("..", "samples", "word_frequency.ard"),
 			stdin:  "ard ard lang\n",
 			stdout: "Enter some text to analyze:\n\nWord Frequency Analysis:\n------------------------\nTotal words: 3\nUnique words: 2\n\nMost frequent words:\n1. ard: 2\n2. lang: 1\n",
 		},
 		{
 			name:  "guess_scripted_stdin",
-			path:  filepath.Join("samples", "guess.ard"),
+			path:  filepath.Join("..", "samples", "guess.ard"),
 			stdin: "50\n40\n47\n",
 			stdout: strings.Join([]string{
 				"Guess the number!",
@@ -828,7 +828,7 @@ func TestRunGoTargetSampleStdoutConformance(t *testing.T) {
 		},
 		{
 			name:  "todo_list_scripted_stdin",
-			path:  filepath.Join("samples", "todo-list.ard"),
+			path:  filepath.Join("..", "samples", "todo-list.ard"),
 			stdin: "Write tests\nShip\n\n",
 			stdout: strings.Join([]string{
 				"Todo List:",
@@ -911,7 +911,7 @@ func runGoSampleBinary(t *testing.T, sourcePath, stdin string) string {
 	return stdout.String()
 }
 func TestRunGoTargetModulesSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "modules.ard")
+	sourcePath := filepath.Join("..", "samples", "modules.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
