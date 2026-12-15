@@ -1388,6 +1388,26 @@ func TestFormatPath(t *testing.T) {
 		}
 	})
 }
+func TestTestReportSummaryStyle(t *testing.T) {
+	outcomes := []testOutcome{{status: testPass}, {status: testFail}, {status: testPanic}}
+	for _, tc := range []struct {
+		name  string
+		boxed bool
+		want  string
+	}{
+		{"plain", false, "1 passed; 1 failed; 1 panicked"},
+		{"boxed", true, "[ 1 passed │ 1 failed │ 1 panicked ]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			reportTestResults(&out, outcomes, tc.boxed)
+			if _, got, _ := strings.Cut(strings.TrimSuffix(out.String(), "\n"), "\n\n"); got != tc.want {
+				t.Fatalf("summary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTestCommandGroupedReport(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "ard.toml"), []byte("name = \"report\"\nard = \">= 0.1.0\"\n"))

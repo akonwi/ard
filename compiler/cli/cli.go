@@ -1522,7 +1522,7 @@ func runGoTests(args testArgs) bool {
 			}
 		}
 
-		reportTestResults(os.Stdout, outcomes)
+		reportTestResults(os.Stdout, outcomes, os.Getenv(testWatchSummaryEnv) == "1")
 		for _, outcome := range outcomes {
 			if outcome.status != testPass {
 				ReportError(os.Stderr, fmt.Errorf("tests failed"))
@@ -1835,7 +1835,7 @@ func unattributedRace(raceDetected bool, outcomes []gotarget.TestOutcome) bool {
 	return true
 }
 
-func reportTestResults(w io.Writer, outcomes []testOutcome) {
+func reportTestResults(w io.Writer, outcomes []testOutcome, boxedSummary bool) {
 	passed := 0
 	failed := 0
 	panicked := 0
@@ -1860,6 +1860,10 @@ func reportTestResults(w io.Writer, outcomes []testOutcome) {
 		case testPanic:
 			panicked++
 		}
+	}
+	if boxedSummary {
+		fmt.Fprintf(w, "\n[ %d passed │ %d failed │ %d panicked ]\n", passed, failed, panicked)
+		return
 	}
 	fmt.Fprintf(w, "\n%d passed; %d failed; %d panicked\n", passed, failed, panicked)
 }

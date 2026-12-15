@@ -15,6 +15,9 @@ import (
 	"unicode"
 )
 
+// testWatchSummaryEnv selects the summary style in the watch subprocess.
+const testWatchSummaryEnv = "ARD_INTERNAL_BOXED_TEST_SUMMARY"
+
 const testWatchInterval = 250 * time.Millisecond
 const testWatchOutputLimit = 16 * 1024
 const testWatchCompletionLimit = 8
@@ -345,7 +348,7 @@ func testWatchChildArgs(args testArgs, filter string) []string {
 func (w *TestWatch) runChild(ctx context.Context, filter string) (string, int) {
 	cmd := exec.Command(w.executable, testWatchChildArgs(w.args, filter)...)
 	cmd.Dir = w.cwd
-	cmd.Env = append(cmd.Environ(), "CI=1", "NO_COLOR=1", "ARD_CPU_PROFILE=")
+	cmd.Env = append(cmd.Environ(), "CI=1", "NO_COLOR=1", "ARD_CPU_PROFILE=", testWatchSummaryEnv+"=1")
 	cmd.WaitDelay = 500 * time.Millisecond
 	var output testWatchOutput
 	cmd.Stdout = &output
