@@ -24,7 +24,11 @@ func CompileSource(filename, src string, resolver *HostPackageResolver) (*Byteco
 	if resolver == nil {
 		resolver = NewHostPackageResolver()
 	}
-	c := checker.New(filename, res.Program, nil, checkOptions(resolver))
+	c := checker.New(filename, res.Program, nil, checker.CheckOptions{
+		GoResolver:   resolver,
+		DisableAsync: resolver.disableAsync,
+		Platform:     platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
+	})
 	c.Check()
 	if c.HasErrors() {
 		return nil, newCompileError("check", c.Diagnostics())
@@ -34,10 +38,6 @@ func CompileSource(filename, src string, resolver *HostPackageResolver) (*Byteco
 		return nil, fmt.Errorf("air lower: %w", err)
 	}
 	return CompileAIR(airProg, resolver)
-}
-
-func checkOptions(resolver *HostPackageResolver) checker.CheckOptions {
-	return checker.CheckOptions{GoResolver: resolver, DisableAsync: resolver.disableAsync, Platform: platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH}}
 }
 
 // CompileAIR compiles an AIR Program into an immutable BytecodeProgram.
