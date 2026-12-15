@@ -838,3 +838,46 @@ func TestCompletionBuiltinReceivers(t *testing.T) {
 		}
 	})
 }
+
+func TestPrivateModuleVariableNavigation(t *testing.T) {
+	for _, tt := range []struct{ name, decl string }{
+		{"well typed", `private let private = 1`},
+		{"invalid initializer", `private let private: Int = "wrong"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checkPrivateModuleVariableNavigation(t, tt.decl+"\nlet visible = private\n")
+		})
+	}
+}
+
+func checkPrivateModuleVariableNavigation(t *testing.T, source string) {
+	t.Helper()
+	srv, docURI := spanServer(t, source, "")
+	ctx := context.Background()
+	decl := protocol.Position{Line: 0, Character: 12}
+	use := protocol.Position{Line: 1, Character: 14}
+	defs := srv.definitionFromSpans(ctx, docURI, use)
+	if len(defs) != 1 || defs[0].URI != protocol.DocumentURI(docURI) || defs[0].Range.Start != decl {
+		t.Errorf("definition = %#v, want variable name at %v", defs, decl)
+	}
+	for _, from := range []protocol.Position{decl, use} {
+		refs, err := srv.referencesFromSpans(ctx, docURI, from, true)
+		if err != nil || len(refs) != 2 || refs[0].Range.Start != decl || refs[1].Range.Start != use {
+			t.Errorf("references from %v = %#v, %v; want variable name and local use", from, refs, err)
+		}
+		edit, err := srv.renameFromSpans(ctx, docURI, from, "label")
+		if err != nil || edit == nil {
+			t.Fatalf("rename from %v = %#v, %v", from, edit, err)
+		}
+		edits := edit.Changes[docURI]
+		if len(edit.Changes) != 1 || len(edits) != 2 {
+			t.Fatalf("rename from %v: want two same-file edits, got %#v", from, edit)
+		}
+		for _, e := range edits {
+			start, end := e.Range.Start, e.Range.End
+			if (start != decl && start != use) || end.Line != start.Line || end.Character != start.Character+7 || e.NewText != "label" {
+				t.Errorf("rename from %v produced unexpected edit %#v", from, e)
+			}
+		}
+	}
+}

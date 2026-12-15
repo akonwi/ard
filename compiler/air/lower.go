@@ -596,7 +596,7 @@ func (l *lowerer) declareGlobal(module ModuleID, def *checker.VariableDef) (Glob
 		Name:    def.Name,
 		Type:    typeID,
 		Mutable: def.Mutable,
-		Private: def.Mutable,
+		Private: !def.IsPublic(),
 	})
 	l.program.Modules[module].Globals = appendUniqueGlobal(l.program.Modules[module].Globals, id)
 	return id, nil

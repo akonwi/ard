@@ -1065,3 +1065,18 @@ func TestFormatBitwiseOperators(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatPrivateVariableDeclarations(t *testing.T) {
+	input := []byte("private   let label=\"demo\" // internal\nprivate mut count=0\nfn main(){}\n")
+	want := "private let label = \"demo\" // internal\nprivate mut count = 0\nfn main() {}\n"
+	for range 2 {
+		got, err := Format(input, "main.ard")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("format = %q, want %q", got, want)
+		}
+		input = got
+	}
+}

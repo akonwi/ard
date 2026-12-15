@@ -1767,3 +1767,61 @@ func TestImportedGenericStaticFunctionValueWithoutFixingContextIsRejected(t *tes
 		})
 	}
 }
+
+func TestPrivateModuleVariables(t *testing.T) {
+	projectDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectDir, "ard.toml"), []byte("name = \"demo\"\nard = \">= 0.1.0\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lib := `struct Config {}
+private let config = Config{}
+private struct Hidden {}
+private let hidden = Hidden{}
+private let label = "demo"
+private mut count = 0
+mut other_count = 0
+let visible = label
+fn read() Str {
+  let local = hidden
+  count = count + 1
+  label
+}
+`
+	if err := os.WriteFile(filepath.Join(projectDir, "lib.ard"), []byte(lib), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, expr string
+		missing    bool
+	}{
+		{"public let", "lib::visible", false},
+		{"public function", "lib::read()", false},
+		{"private let", "lib::label", true},
+		{"private nominal type", "lib::hidden", true},
+		{"private binding of public type", "lib::config", true},
+		{"private mut", "lib::count", true},
+		{"bare mut", "lib::other_count", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mainPath := filepath.Join(projectDir, "main.ard")
+			parsed := parse.Parse([]byte("use demo/lib\n\nfn main() {\n  let value = "+tt.expr+"\n}\n"), mainPath)
+			if len(parsed.Errors) > 0 {
+				t.Fatalf("parse errors: %v", parsed.Errors)
+			}
+			resolver, err := checker.NewModuleResolver(projectDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := checker.New(mainPath, parsed.Program, resolver)
+			c.Check()
+			if tt.missing {
+				diagnostics := c.Diagnostics()
+				if len(diagnostics) != 1 || diagnostics[0].Code != checker.DiagnosticCodeUndefinedQualifiedMember || diagnostics[0].Message != "Undefined: "+tt.expr {
+					t.Fatalf("expected %s to be inaccessible, got %s", tt.expr, diagnosticsString(diagnostics))
+				}
+			} else if c.HasErrors() {
+				t.Fatalf("unexpected diagnostics: %s", diagnosticsString(c.Diagnostics()))
+			}
+		})
+	}
+}

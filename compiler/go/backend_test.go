@@ -2910,15 +2910,16 @@ fn main() {
 
 // Module-level `mut` in an imported module is private module state shared
 // by every importer: functions can read it, assign it, and borrow it. (#517)
-func TestRunProgramSupportsImportedModuleLevelMut(t *testing.T) {
+func TestRunProgramSupportsImportedModulePrivateGlobals(t *testing.T) {
 	tempDir := t.TempDir()
 	files := map[string]string{
 		"ard.toml": "name = \"app\"\nard = \">= 0.1.0\"\n",
 		"lib.ard": `
 struct Box { number: Int }
 
-mut shared = Box{number: 7}
-mut calls = 0
+private let initial = 7
+mut shared = Box{number: initial}
+private mut calls = 0
 
 fn read() Int { shared.number }
 
