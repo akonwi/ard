@@ -37,11 +37,30 @@ func TestPrintLockDiff(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
-			printLockDiff(&out, tc.before, tc.after)
+			printLockDiff(&out, tc.before, tc.after, false)
 			if got := out.String(); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPrintLockDiffColorsOnlyMarkers(t *testing.T) {
+	before := checker.LockFile{Root: "root", Packages: []checker.LockedPackage{
+		{ID: "root", Dependencies: map[string]string{"change": "old", "remove": "old"}},
+		{ID: "old", Path: "../old"},
+	}}
+	after := checker.LockFile{Root: "root", Packages: []checker.LockedPackage{
+		{ID: "root", Dependencies: map[string]string{"add": "new", "change": "new"}},
+		{ID: "new", Path: "../new"},
+	}}
+	var out strings.Builder
+	printLockDiff(&out, before, after, true)
+	want := "\x1b[32m+\x1b[0m add  path ../new\n" +
+		"\x1b[33m~\x1b[0m change  path ../old -> path ../new\n" +
+		"\x1b[31m-\x1b[0m remove  path ../old\n"
+	if got := out.String(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

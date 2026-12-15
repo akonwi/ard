@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/term"
+
 	"github.com/akonwi/ard/compiler/checker"
 )
 
@@ -77,7 +79,7 @@ func lockPinChange(a, b checker.LockedPackage) string {
 	return old + " -> " + newPin
 }
 
-func printLockDiff(w io.Writer, before, after checker.LockFile) {
+func printLockDiff(w io.Writer, before, after checker.LockFile, color bool) {
 	old, newGraph := reachableLock(before), reachableLock(after)
 	aliases := maps.Clone(newGraph.direct)
 	if aliases == nil {
@@ -87,6 +89,16 @@ func printLockDiff(w io.Writer, before, after checker.LockFile) {
 	changed := false
 	line := func(mark, label, detail string) {
 		changed = true
+		if color {
+			switch mark {
+			case "+":
+				mark = "\x1b[32m+\x1b[0m"
+			case "~":
+				mark = "\x1b[33m~\x1b[0m"
+			case "-":
+				mark = "\x1b[31m-\x1b[0m"
+			}
+		}
 		fmt.Fprintf(w, "%s %s  %s\n", mark, printableLockText(label), printableLockText(detail))
 	}
 	for _, alias := range slices.Sorted(maps.Keys(aliases)) {
@@ -168,6 +180,8 @@ func reportLockChanges(root string, before checker.LockFile) error {
 	if err != nil {
 		return err
 	}
-	printLockDiff(os.Stdout, before, after)
+	_, noColor := os.LookupEnv("NO_COLOR")
+	color := !noColor && os.Getenv("CI") == "" && os.Getenv("TERM") != "dumb" && term.IsTerminal(int(os.Stdout.Fd()))
+	printLockDiff(os.Stdout, before, after, color)
 	return nil
 }
