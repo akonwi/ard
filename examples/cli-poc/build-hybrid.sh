@@ -29,7 +29,7 @@ ARD
 
 # Add imports used by the legacy Go commands (LSP, formatter, backend, etc.).
 # Keep the explicit requirements for the packages imported only from Ard.
-export CGO_ENABLED=0
+export CGO_ENABLED=0 GOWORK=off
 (
   cd "$stage"
   go mod edit -replace "github.com/akonwi/ard/compiler=$compiler"

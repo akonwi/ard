@@ -10,7 +10,7 @@ From the repository root, with Ard v0.50.0 and Go 1.27:
 cd compiler
 poc=../examples/cli-poc
 bin="$poc/ard-out/ard-poc"
-CGO_ENABLED=0 /usr/local/bin/ard build "$poc/main.ard" --release --out "$bin"
+GOWORK=off CGO_ENABLED=0 /usr/local/bin/ard build "$poc/main.ard" --release --out "$bin"
 "$bin" help
 "$bin" help | cat
 "$bin" check --platform linux/amd64 samples/fizzbuzz.ard
@@ -31,6 +31,8 @@ is an unknown flag, whereas top-level `--help` and `-h` work.
 ## Bootstrap and compatibility
 
 The installed release builds the prototype against this checkout.
+The builds use module mode (`GOWORK=off`) so the prototype resolves its own
+Go dependencies even inside an active Go workspace.
 Ard owns dispatch, flags, help, status, and the loop over representative
 platforms. It imports `frontend`, `checker`, `platform`, and `diagnostics`
 directly via Go interop, including structs, methods, slices, and Go error

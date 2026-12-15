@@ -11,6 +11,7 @@ import statistics
 import subprocess
 import tempfile
 import termios
+import threading
 import time
 
 
@@ -20,6 +21,7 @@ BAD = "../examples/cli-poc/fixtures/type-error.ard"
 ANSI = re.compile(rb"\x1b\[[0-9;]*m")
 ENV = {k: v for k, v in os.environ.items() if k not in {"CI", "NO_COLOR"}}
 ENV["TERM"] = "xterm-256color"
+ENV["GOWORK"] = "off"
 
 
 def run(binary, args, tty=None, **env):
@@ -31,9 +33,26 @@ def run(binary, args, tty=None, **env):
         return result.returncode, result.stdout, result.stderr
 
     master, slave = pty.openpty()
+    chunks = []
+    read_errors = []
+
+    def drain():
+        while True:
+            try:
+                block = os.read(master, 8192)
+            except OSError as error:
+                if error.errno != errno.EIO:  # Linux signals PTY EOF with EIO.
+                    read_errors.append(error)
+                break
+            if not block:
+                break
+            chunks.append(block)
+
+    reader = threading.Thread(target=drain, daemon=True)
     try:
         try:
             original = termios.tcgetattr(slave)
+            reader.start()
             result = subprocess.run(
                 [binary, *args], cwd=ROOT / "compiler", env=ENV | env,
                 stdin=subprocess.DEVNULL, start_new_session=True, timeout=30,
@@ -43,17 +62,11 @@ def run(binary, args, tty=None, **env):
             assert termios.tcgetattr(slave) == original, args
         finally:
             os.close(slave)
-        chunks = []
-        while True:
-            try:
-                block = os.read(master, 8192)
-            except OSError as error:
-                if error.errno != errno.EIO:  # Linux signals PTY EOF with EIO.
-                    raise
-                break
-            if not block:
-                break
-            chunks.append(block)
+        reader.join(timeout=5)
+        if reader.is_alive():
+            raise TimeoutError("PTY did not close")
+        if read_errors:
+            raise read_errors[0]
         data = b"".join(chunks).replace(b"\r\n", b"\n")
     finally:
         os.close(master)
@@ -231,15 +244,19 @@ def benchmark(poc, installed):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("poc", nargs="?", type=Path, help="test an existing prototype binary")
-    parser.add_argument("--installed", type=Path, default=Path("/usr/local/bin/ard"))
+    parser.add_argument("--installed", default="/usr/local/bin/ard")
     parser.add_argument("--bench", action="store_true")
     parser.add_argument("--hybrid", action="store_true", help="exercise the in-process Go fallback")
     options = parser.parse_args()
+    installed = shutil.which(options.installed)
+    if installed is None:
+        parser.error(f"cannot execute {options.installed!r}")
+    options.installed = Path(installed).resolve()
     if options.hybrid and options.poc is None:
         demo = Path(__file__).resolve().parent
         subprocess.run(
             [demo / "build-hybrid.sh"], cwd=ROOT / "compiler",
-            env=ENV | {"ARD": str(options.installed.resolve())}, check=True, timeout=180,
+            env=ENV | {"ARD": str(options.installed)}, check=True, timeout=180,
         )
         options.poc = demo / "ard-out" / "ard-hybrid"
     if options.poc is not None:
