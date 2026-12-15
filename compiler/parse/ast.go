@@ -116,6 +116,7 @@ type VariableDeclaration struct {
 	Name         string
 	NameLocation Location
 	Mutable      bool
+	Private      bool
 	Value        Expression
 	Type         DeclaredType
 	Attributes   []Attribute
@@ -366,6 +367,9 @@ func (v VariableDeclaration) String() string {
 	binding := "let"
 	if v.Mutable {
 		binding = "mut"
+	}
+	if v.Private {
+		binding = "private " + binding
 	}
 	return fmt.Sprintf("%s %s: %s", binding, v.Name, v.Type)
 }

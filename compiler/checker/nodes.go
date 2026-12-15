@@ -196,9 +196,15 @@ func (m *MapLiteral) Type() Type {
 
 type VariableDef struct {
 	Mutable bool
+	Private bool
 	Name    string
 	__type  Type
 	Value   Expression
+}
+
+// IsPublic reports whether this binding is exportable when declared at module scope.
+func (v *VariableDef) IsPublic() bool {
+	return !v.Mutable && !v.Private
 }
 
 func (v *VariableDef) NonProducing() {}

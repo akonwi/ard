@@ -593,3 +593,31 @@ func TestMissingTryKeywordWithCatchBlock(t *testing.T) {
 		},
 	})
 }
+
+func TestPrivateVariableDeclaration(t *testing.T) {
+	for _, keyword := range []string{"let", "mut"} {
+		t.Run(keyword, func(t *testing.T) {
+			result := Parse([]byte(`private `+keyword+` label = "demo"`+"\nfn main() {}\n"), "main.ard")
+			if len(result.Errors) != 0 {
+				t.Fatalf("unexpected parse errors: %v", result.Errors)
+			}
+			decl, ok := result.Program.Statements[0].(*VariableDeclaration)
+			if !ok || !decl.Private || decl.Name != "label" || decl.Mutable != (keyword == "mut") || decl.GetLocation().Start != (Point{Row: 1, Col: 1}) {
+				t.Fatalf("unexpected declaration: %#v", result.Program.Statements[0])
+			}
+		})
+	}
+}
+
+func TestPrivateVariableModifierDiagnostics(t *testing.T) {
+	runTests(t, []test{
+		{name: "local let", input: `fn main() { private let label = "demo" }`, wantErrs: []string{"'private' is only allowed on top-level variable declarations"}},
+		{name: "local mut", input: `fn main() { private mut count = 0 }`, wantErrs: []string{"'private' is only allowed on top-level variable declarations"}},
+		{name: "destructuring", input: `private let a, b = (1, 2)`, wantErrs: []string{"Tuple destructuring cannot be declared 'private'"}},
+		{name: "impl", input: `private impl Box {}`, wantErrs: []string{"'private' is not supported on this statement"}},
+	})
+	result := Parse([]byte("fn main() {\n  let private = 1\n  private\n}"), "main.ard")
+	if len(result.Errors) != 0 {
+		t.Fatalf("private should remain valid as an identifier: %v", result.Errors)
+	}
+}

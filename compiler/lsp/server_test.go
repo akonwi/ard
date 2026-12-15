@@ -2076,12 +2076,16 @@ fn main() {
 }
 
 // TestCompletionUserModuleStaticMembers verifies user module functions and variables complete after ::.
-func TestCompletionUserModuleStaticMembersExcludesTests(t *testing.T) {
+func TestCompletionUserModuleStaticMembersExcludesNonPublicDeclarations(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "ard.toml"), []byte("name = \"test_project\"\nard = \">= 0.0.0\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	toolsSource := `fn helper() Int { 1 }
+	toolsSource := `private let label = "demo"
+private mut count = 0
+let visible = label
+
+fn helper() Int { 1 }
 
 test fn helper_test() Void!Str { Result::ok(()) }
 `
@@ -2102,8 +2106,11 @@ fn main() {
 	srv, docURI := spanServer(t, source, filePath)
 	items := srv.completionFromSpans(context.Background(), docURI, source, protocol.Position{Line: 3, Character: 9})
 	assertCompletion(t, items, "helper", "fn () Int")
-	if _, ok := completionItemByLabel(items, "helper_test"); ok {
-		t.Fatalf("test function completion should be excluded: %#v", items)
+	assertCompletion(t, items, "visible", "Str")
+	for _, name := range []string{"helper_test", "label", "count"} {
+		if _, ok := completionItemByLabel(items, name); ok {
+			t.Errorf("%s completion should be excluded: %#v", name, items)
+		}
 	}
 }
 

@@ -158,14 +158,15 @@ private type Scratch = [Config]      // private, even though Config is public
 
 A type alias can name any type, including pointers, `Maybe` and `Result` types, collections, function types, and Go types. Its own `private` marker decides whether other modules can use it, whatever the type it names.
 
-Mutable top-level variables are private by default because they represent shared mutable module state.
+Use `private let` for an immutable variable that only this module can access. Top-level `mut` variables are always module-local; `private mut` spells this out explicitly. Local variables inside functions do not accept `private`.
 
 ```ard
 // constants.ard
 let API_URL = "https://api.example.com"  // public
 let MAX_RETRIES = 3                      // public
 
-mut internal_counter = 0                 // private
+private let INTERNAL_LABEL = "demo"     // private
+private mut internal_counter = 0         // private
 mut debug_mode = false                   // private
 ```
 

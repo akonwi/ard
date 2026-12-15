@@ -153,3 +153,25 @@ func TestValidateRejectsMalformedGlobalInitializerLocals(t *testing.T) {
 		})
 	}
 }
+
+func TestLowerGlobalVisibilityIsIndependentOfMutability(t *testing.T) {
+	program := lowerSource(t, `
+		private let label = "demo"
+		let visible = label
+		private mut count = 0
+		mut other_count = 0
+		fn main() {}
+	`)
+	want := map[string]struct{ private, mutable bool }{
+		"label": {true, false}, "visible": {false, false},
+		"count": {true, true}, "other_count": {true, true},
+	}
+	if len(program.Globals) != len(want) {
+		t.Fatalf("globals = %v, want four", program.Globals)
+	}
+	for _, global := range program.Globals {
+		if flags, ok := want[global.Name]; !ok || flags.private != global.Private || flags.mutable != global.Mutable {
+			t.Errorf("unexpected flags for %s: private=%v, mutable=%v", global.Name, global.Private, global.Mutable)
+		}
+	}
+}

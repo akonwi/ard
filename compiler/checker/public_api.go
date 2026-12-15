@@ -91,7 +91,7 @@ func (c *Checker) validatePublicAPI() {
 
 	for _, statement := range c.program.Statements {
 		variable, ok := statement.Stmt.(*VariableDef)
-		if !ok || variable.Mutable {
+		if !ok || !variable.IsPublic() {
 			continue
 		}
 		c.validatePublicType("public variable `"+variable.Name+"`", variable.__type, locations[variable.Name])

@@ -291,7 +291,7 @@ func (p *parser) parse() (*Program, error) {
 				break
 			}
 		}
-		stmt, err := p.parseStatement()
+		stmt, err := p.parseStatementEndingAt(true)
 		if err != nil {
 			return nil, err
 		}
@@ -439,12 +439,12 @@ func (p *parser) breakStatement() *Break {
 }
 
 func (p *parser) parseStatement() (Statement, error) {
-	return p.parseStatementEndingAt()
+	return p.parseStatementEndingAt(false)
 }
 
 // parseStatementEndingAt parses a statement that may also end at one of the
 // given tokens, as the C-style for-loop update ends at `;` or `{`.
-func (p *parser) parseStatementEndingAt(terminators ...kind) (Statement, error) {
+func (p *parser) parseStatementEndingAt(topLevel bool, terminators ...kind) (Statement, error) {
 	// A statement starts a fresh struct-operand context so a struct-allowing
 	// value position doesn't leak into statements nested in it (e.g. an
 	// anonymous-function body containing `if mut x { ... }`). (#285)
@@ -469,13 +469,34 @@ func (p *parser) parseStatementEndingAt(terminators ...kind) (Statement, error) 
 	if p.match(defer_) {
 		return p.deferStatement()
 	}
+	var visibility *token
+	if p.check(private) {
+		switch p.peek2().kind {
+		case let, mut:
+			modifier := p.advance()
+			modifier.text = string(private)
+			visibility = &modifier
+			if !topLevel {
+				p.addError(visibility, "'private' is only allowed on top-level variable declarations")
+			}
+		case impl:
+			modifier := p.advance()
+			modifier.text = string(private)
+			p.addError(&modifier, "'private' is not supported on this statement")
+			p.skipRestOfStatement(terminators)
+			return nil, nil
+		}
+	}
 	if p.match(let, mut) {
 		// A comma after the first name makes this `let a, b = value`.
 		if p.check(left_paren) || p.peek2().kind == comma {
+			if visibility != nil && topLevel {
+				p.addError(visibility, "Tuple destructuring cannot be declared 'private'")
+			}
 			stmt, err := p.parseTupleDestructure(p.previous(), terminators)
 			return p.endStatement(stmt, err, terminators)
 		}
-		stmt, err := p.parseVariableDef(terminators)
+		stmt, err := p.parseVariableDef(visibility, terminators)
 		return p.endStatement(stmt, err, terminators)
 	}
 	if p.match(if_) {
@@ -687,7 +708,7 @@ const tupleDestructureAnnotationError = "Tuple destructuring cannot have a type 
 
 // parseVariableDef parses `name[: Type] = value` after `let` or `mut`.
 // terminators are the tokens that end the statement in the current context.
-func (p *parser) parseVariableDef(terminators []kind) (Statement, error) {
+func (p *parser) parseVariableDef(visibility *token, terminators []kind) (Statement, error) {
 	start := p.previous()
 	kind := start.kind
 	name := p.consumeVariableName(fmt.Sprintf("Expected identifier after '%s'", string(kind)))
@@ -715,16 +736,19 @@ func (p *parser) parseVariableDef(terminators []kind) (Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	end := value.GetLocation().End
+	if visibility != nil {
+		start = visibility
+	}
 	return &VariableDeclaration{
 		Mutable:      kind == mut,
+		Private:      visibility != nil,
 		Name:         name.text,
 		NameLocation: name.getLocation(),
 		Value:        value,
 		Type:         declaredType,
 		Location: Location{
 			Start: Point{Row: start.line, Col: start.column},
-			End:   end,
+			End:   value.GetLocation().End,
 		},
 	}, nil
 }
@@ -989,7 +1013,7 @@ func (p *parser) forLoop() (Statement, error) {
 
 	// Parse C-style for loop: for [let|mut] variable = ...; condition; update
 	p.match(let, mut)
-	initial, err := p.parseVariableDef([]kind{semicolon})
+	initial, err := p.parseVariableDef(nil, []kind{semicolon})
 	if err != nil {
 		return nil, err
 	}
@@ -1011,7 +1035,7 @@ func (p *parser) forLoop() (Statement, error) {
 		return nil, nil
 	}
 	p.advance() // consume second ';'
-	incrementer, err := p.parseStatementEndingAt(semicolon, left_brace)
+	incrementer, err := p.parseStatementEndingAt(false, semicolon, left_brace)
 	if err != nil {
 		return nil, err
 	}
@@ -3252,7 +3276,10 @@ func (p *parser) try(allowCatch bool, noCatchError string) (Expression, error) {
 }
 
 func (p *parser) functionDef(asMethod bool, isTest bool) (Statement, error) {
-	private := p.match(private)
+	private := p.check(private, fn)
+	if private {
+		p.advance()
+	}
 
 	if p.match(fn) {
 		keyword := p.previous()
@@ -4777,12 +4804,11 @@ func (p *parser) primary() (Expression, error) {
 	case and, not, or, true_, false_, struct_, enum, impl, trait, fn, let, mut,
 		break_, match, while_, for_, use, as, in, if_, else_, type_, private:
 		tok := p.advance()
-		name := tok.text
-		if name == "" {
-			name = string(tok.kind)
+		if tok.text == "" {
+			tok.text = string(tok.kind)
 		}
 		return &Identifier{
-			Name:     name,
+			Name:     tok.text,
 			Location: tok.getLocation(),
 		}, nil
 	default:

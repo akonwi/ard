@@ -320,6 +320,15 @@ func (c *Checker) recordBinding(loc parse.Location, sym *Symbol) {
 	c.recordBindingWithSpan(loc, loc, sym)
 }
 
+func (c *Checker) recordVariableBinding(decl *parse.VariableDeclaration, sym *Symbol) {
+	if decl.Private {
+		// Index the name, not the visibility keyword, for local navigation.
+		c.recordBinding(decl.NameLocation, sym)
+		return
+	}
+	c.recordBindingWithSpan(decl.NameLocation, decl.GetLocation(), sym)
+}
+
 // recordBindingWithSpan allows diagnostics to use a precise declaration name
 // while preserving a broader semantic span used by hover and navigation.
 func (c *Checker) recordBindingWithSpan(declarationLoc parse.Location, semanticLoc parse.Location, sym *Symbol) {

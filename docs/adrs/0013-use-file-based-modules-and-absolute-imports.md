@@ -31,8 +31,8 @@ Visibility rules are:
 
 - functions, structs, enums, and traits are public by default
 - `private` makes those declarations accessible only within the same file
-- immutable `let` variables are public
-- mutable `mut` variables are private module state
+- immutable top-level `let` variables are public by default; `private let` keeps them module-local
+- mutable top-level `mut` variables are always private module state; `private mut` states this explicitly
 - struct fields are public by default
 - methods are public by default and can be made private with `private`
 

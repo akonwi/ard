@@ -33,8 +33,22 @@ func (m *UserModule) setFilePath(path string) {
 func NewUserModule(filePath string, program *Program, globalScope *SymbolTable, typeAliases map[string]bool) *UserModule {
 	publicSymbols := make(map[string]Symbol)
 
-	// Extract public symbols from the global scope
+	// A variable's declaration decides whether it is exported, not the
+	// visibility of its value's type (which may itself be a declaration).
+	variables := make(map[string]bool)
+	for _, stmt := range program.Statements {
+		if variable, ok := stmt.Stmt.(*VariableDef); ok {
+			variables[variable.Name] = true
+			if variable.IsPublic() {
+				publicSymbols[variable.Name] = Symbol{Name: variable.Name, Type: variable.Type()}
+			}
+		}
+	}
+
 	for name, sym := range globalScope.symbols {
+		if variables[name] {
+			continue
+		}
 		// A type alias's scope symbol carries its target type, which can be any
 		// type (`&mut Box<Int>`, `[Str]`, a Go type) and has its own visibility.
 		// The alias declaration alone decides whether the alias is exported.
@@ -64,21 +78,6 @@ func NewUserModule(filePath string, program *Program, globalScope *SymbolTable, 
 		case *Union:
 			if !s.Private {
 				publicSymbols[name] = *sym
-			}
-		}
-	}
-
-	// Extract public variables from program statements
-	// Immutable variables are public, mutable variables are private
-	for _, stmt := range program.Statements {
-		if s, ok := stmt.Stmt.(*VariableDef); ok {
-			if !s.Mutable { // Only immutable variables are public
-				// Create a symbol for the public variable
-				publicSymbols[s.Name] = Symbol{
-					Name:    s.Name,
-					Type:    s.__type,
-					mutable: s.Mutable,
-				}
 			}
 		}
 	}

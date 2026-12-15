@@ -3693,7 +3693,7 @@ func typeErasesInference(t Type) bool {
 // error type, references to it are themselves silent failures (ADR 0074).
 func (c *Checker) bindFailedVariable(decl *parse.VariableDeclaration, bindingType Type) {
 	bound := c.scope.add(decl.Name, bindingType, decl.Mutable)
-	c.recordBindingWithSpan(decl.NameLocation, decl.GetLocation(), bound)
+	c.recordVariableBinding(decl, bound)
 }
 
 func (c *Checker) checkStmt(stmt *parse.Statement) *Statement {
@@ -4317,6 +4317,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 
 			v := &VariableDef{
 				Mutable: s.Mutable,
+				Private: s.Private,
 				Name:    s.Name,
 				Value:   val,
 				__type:  __type,
@@ -4324,10 +4325,9 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 			bound := c.scope.add(v.Name, v.__type, v.Mutable)
 			_, bindingIsReference := mutableRefBase(v.__type)
 			bound.foreignDescriptor = bindingIsReference && expressionUsesForeignDescriptor(val)
-			c.recordBindingWithSpan(s.NameLocation, s.GetLocation(), bound)
-			if c.spans != nil && c.scope.parent == nil {
-				// Module-level values are importable; give them a canonical
-				// identity for cross-module references.
+			c.recordVariableBinding(s, bound)
+			if c.spans != nil && c.scope.parent == nil && v.IsPublic() {
+				// Only exported values need a canonical identity for cross-file references.
 				c.spans.add(SpanRecord{
 					Loc:   s.GetLocation(),
 					Key:   ValueKey(c.typeOwnerPath(), v.Name),

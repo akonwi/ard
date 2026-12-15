@@ -318,6 +318,9 @@ func (p printer) renderVariableDeclarationDoc(node *parse.VariableDeclaration) d
 		binding = "mut"
 	}
 	prefix := binding + " " + node.Name
+	if node.Private {
+		prefix = "private " + prefix
+	}
 	if node.Type != nil {
 		prefix += ": " + p.renderType(node.Type)
 	}
