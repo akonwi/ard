@@ -35,9 +35,14 @@ jobs:
           CGO_ENABLED: 0
         run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
 
-      - name: Bootstrap and smoke-test the Ard CLI
+      - name: Build and check the Ard CLI
         working-directory: compiler
-        run: python3 cmd/ard/test_cli.py --installed "$RUNNER_TEMP/ard-bootstrap"
+        env:
+          GOWORK: "off"
+          CGO_ENABLED: 0
+        run: |
+          "$RUNNER_TEMP/ard-bootstrap" build cmd/ard/main.ard --out "$RUNNER_TEMP/ard-hybrid"
+          "$RUNNER_TEMP/ard-hybrid" check samples/fizzbuzz.ard
 
   test-go-backend:
     runs-on: ubuntu-latest

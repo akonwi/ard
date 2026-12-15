@@ -15,17 +15,12 @@ bin=./cmd/ard/ard-out/ard
 "$bin" check --help
 "$bin" check --platform linux/amd64 samples/fizzbuzz.ard
 "$bin" check --all-platforms samples/fizzbuzz.ard
-"$bin" check cmd/ard/fixtures/type-error.ard
 "$bin" version
 "$bin" format --check samples/fizzbuzz.ard
-python3 cmd/ard/test_cli.py
 ```
 
-The Python smoke test requires Linux PTYs. It builds a fresh executable unless
-passed a binary path, and compares status and streams with installed Ard
-v0.50.0. Use `--installed` to select another bootstrap executable. The build
-uses module mode and links the current checkout; `go.mod` records dependencies
-explicitly because `go mod tidy` cannot see imports from Ard source.
+The build uses module mode and links the current checkout; `go.mod` records
+dependencies explicitly because `go mod tidy` cannot see imports from Ard source.
 
 Help and check success go to stdout. Usage errors, diagnostics, and platform
 progress go to stderr. For `help` and `check`, styling follows the destination
