@@ -117,3 +117,23 @@ not supported. Unusable field names and collisions fail registration.
 matching field names and types (including `#json` names). Registered records
 require their exact registered Go type. Calls validate the boundary schemas
 before executing the script, including globals and host callbacks.
+
+## Embedded JSON
+
+`WithStdlib("json")` enables the virtual `use go:json` package in the
+interpreter only. `json::decode<Answer>(text)` returns `Answer!Str`;
+`json::encode(answer)` returns `Str`. The codec supports records, lists,
+`Str`-keyed maps, `Maybe`, and `Bool`, `Str`, `Int`, `Float64`, `Byte` and
+`Rune` (the last two use JSON integers). The schema must be concrete and
+non-recursive. `Result`, `Any` and other unsupported types fail compilation.
+
+Decoding is strict about JSON syntax, field names, types, missing required
+fields, and duplicate or unknown keys. Errors name the path. Missing or null
+`Maybe` values decode as none. `#json` controls naming and omission; skipped
+fields get their type's zero when decoding and are not accepted in the input.
+Encoding skips `none` only where requested and rejects unrepresentable values
+such as non-finite floats or `some(none)` with an execution error.
+
+Both directions cap JSON at 1 MiB and 64 object/array levels and charge the
+execution's instruction budget for work and bytes. A depleted instruction
+budget terminates the invocation instead of yielding a catchable JSON error.

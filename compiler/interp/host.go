@@ -32,6 +32,7 @@ type HostPackageResolver struct {
 	packages    map[string]*HostPackage
 	registered  map[string]map[string]registeredFunc
 	recordTypes map[recordKey]reflect.Type
+	jsonEnabled bool
 	stdout      io.Writer
 }
 
@@ -73,7 +74,7 @@ func (r *HostPackageResolver) LookupFunc(namespace, symbol string) (HostFunc, bo
 }
 
 // RegisterStdlib registers the built-in fast typed wrappers for the named Go
-// standard library packages. Supported in Stage 1: "fmt", "strings", "strconv".
+// standard library packages. Supported: "fmt", "strings", "strconv", and virtual "json".
 func (r *HostPackageResolver) RegisterStdlib(names ...string) error {
 	for _, name := range names {
 		switch name {
@@ -83,6 +84,12 @@ func (r *HostPackageResolver) RegisterStdlib(names ...string) error {
 			r.packages["strings"] = r.buildStringsPackage()
 		case "strconv":
 			r.packages["strconv"] = r.buildStrconvPackage()
+		case "json":
+			if r.packages["json"] != nil && !r.jsonEnabled {
+				return fmt.Errorf("Go package %q is already registered", name)
+			}
+			r.packages["json"] = buildJSONPackage()
+			r.jsonEnabled = true
 		default:
 			return fmt.Errorf("unsupported stdlib package %q", name)
 		}
@@ -429,4 +436,15 @@ func (r *HostPackageResolver) buildStrconvPackage() *HostPackage {
 			},
 		},
 	}
+}
+
+func buildJSONPackage() *HostPackage {
+	pkg := newCheckerGoPkg("json", "json")
+	pkg.Functions["encode"] = &checker.FunctionDef{Name: "encode", Parameters: []checker.Parameter{{Name: "value", Type: checker.Any}}, ReturnType: checker.Str}
+	pkg.VirtualGenericFunctions = map[string]func(checker.Type) *checker.FunctionDef{
+		"decode": func(t checker.Type) *checker.FunctionDef {
+			return &checker.FunctionDef{Name: "decode", Parameters: []checker.Parameter{{Name: "s", Type: checker.Str}}, ReturnType: checker.MakeResult(t, checker.Str)}
+		},
+	}
+	return &HostPackage{CheckerPkg: pkg}
 }

@@ -10383,7 +10383,18 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				fnDef := goPkg.Functions[name]
 				var callTypeArgs []Type
 				pointerResult := false
-				if goFn := goPkg.Generics[name]; goFn != nil {
+				if makeVirtual := goPkg.VirtualGenericFunctions[name]; makeVirtual != nil {
+					if len(s.Function.TypeArgs) != 1 {
+						qualified := modName + "::" + name
+						c.addDiagnostic(invalidGoFunctionTypeArgumentsDiagnostic{
+							Name: qualified, Expected: 1, Actual: len(s.Function.TypeArgs), Span: c.sourceSpan(s.GetLocation()),
+							LegacyMessage: qualified + " requires one explicit type argument",
+						}.build())
+						return nil
+					}
+					callTypeArgs = []Type{c.resolveType(s.Function.TypeArgs[0])}
+					fnDef = makeVirtual(callTypeArgs[0])
+				} else if goFn := goPkg.Generics[name]; goFn != nil {
 					fnDef, callTypeArgs, pointerResult = c.instantiateGoFunctionCall(modName, name, goFn, s)
 					if fnDef == nil {
 						return nil

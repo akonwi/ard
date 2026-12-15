@@ -643,7 +643,22 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			argc := int(inst.B)
 			argStart := sp - argc
 			var res Value
-			if call := vm.prog.contextCalls[inst.A]; call != nil {
+			if call, ok := vm.prog.jsonCalls[inst.A]; ok {
+				if call.decode {
+					v, err := call.schema.decode(vm.control, stack[argStart].Str)
+					if err != nil {
+						res = ErrVal(StrVal(err.Error()))
+					} else {
+						res = OkVal(v)
+					}
+				} else {
+					text, err := call.schema.encode(vm.control, stack[argStart])
+					if err != nil {
+						panic(&vmPanicError{msg: "json::encode: " + err.Error()})
+					}
+					res = StrVal(text)
+				}
+			} else if call := vm.prog.contextCalls[inst.A]; call != nil {
 				ctx := context.Background()
 				if vm.control != nil {
 					ctx = vm.channelContext()

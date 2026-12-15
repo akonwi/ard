@@ -16,8 +16,11 @@ type GoPackage struct {
 	TypesName string
 	Functions map[string]*FunctionDef
 	Generics  map[string]*types.Func
-	Types     map[string]Type
-	Constants map[string]Type
+	// VirtualGenericFunctions are supplied only by embedding resolvers.
+	// Each requires one explicit type argument and can only be called directly.
+	VirtualGenericFunctions map[string]func(Type) *FunctionDef
+	Types                   map[string]Type
+	Constants               map[string]Type
 	// IntConstants holds the exact value of each integer constant, so the
 	// checker can evaluate constant expressions as Go will.
 	IntConstants         map[string]*big.Int

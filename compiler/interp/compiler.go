@@ -139,6 +139,29 @@ func (pc *progCompiler) addForeignCall(e *air.Expr) (int32, error) {
 	if p.Spread != nil {
 		key += "#spread"
 	}
+	var jsonType air.TypeID
+	isJSON := pc.resolver != nil && pc.resolver.jsonEnabled && p.Namespace == "json"
+	if isJSON {
+		switch p.Symbol {
+		case "decode":
+			if len(p.TypeArgs) != 1 || len(e.Args) != 1 {
+				return 0, fmt.Errorf("invalid json::decode AIR signature")
+			}
+			jsonType = p.TypeArgs[0]
+		case "encode":
+			if len(e.Args) != 1 {
+				return 0, fmt.Errorf("invalid json::encode AIR signature")
+			}
+			arg := &e.Args[0]
+			if arg.Kind == air.ExprToAny || arg.Kind == air.ExprInterfaceConversion {
+				arg = arg.Target
+			}
+			jsonType = arg.Type
+		default:
+			return 0, fmt.Errorf("unknown virtual json function %q", p.Symbol)
+		}
+		key += "#" + strconv.Itoa(int(jsonType))
+	}
 	if idx, ok := pc.foreign[key]; ok {
 		return idx, nil
 	}
@@ -147,7 +170,16 @@ func (pc *progCompiler) addForeignCall(e *air.Expr) (int32, error) {
 	}
 	idx := int32(len(pc.bp.ForeignCalls))
 	spec := ForeignCallSpec{Namespace: p.Namespace, Symbol: p.Symbol, ResultShape: p.ResultShape, HasSpread: p.Spread != nil}
-	if binding, ok := pc.resolver.registered[p.Namespace][p.Symbol]; ok {
+	if isJSON {
+		schema, err := buildJSONSchema(pc.air, jsonType)
+		if err != nil {
+			return 0, fmt.Errorf("json::%s: %w", p.Symbol, err)
+		}
+		if pc.bp.jsonCalls == nil {
+			pc.bp.jsonCalls = make(map[int32]jsonCall)
+		}
+		pc.bp.jsonCalls[idx] = jsonCall{schema: schema, decode: p.Symbol == "decode"}
+	} else if binding, ok := pc.resolver.registered[p.Namespace][p.Symbol]; ok {
 		fn, err := binding.bind(pc.bp, e)
 		if err != nil {
 			return 0, fmt.Errorf("go:%s::%s: %w", p.Namespace, p.Symbol, err)
