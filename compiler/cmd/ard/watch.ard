@@ -121,7 +121,7 @@ fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerm
               if update.Running {
                 status.set_content("Running tests…")
               } else if update.Code == 0 {
-                status.set_content("Last run passed · watching")
+                status.set_content("")
               } else {
                 status.set_content("Last run failed · watching")
               }
