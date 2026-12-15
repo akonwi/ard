@@ -1448,7 +1448,7 @@ test fn panics() Void!Str {
 	}{
 		{2, "  ✓  " + a + "::passes (", 10 * time.Millisecond},
 		{3, "  ✗  " + a + "::fails (", time.Millisecond},
-		{8, "  💥  " + b + "::panics (", time.Millisecond},
+		{8, "  !  " + b + "::panics (", time.Millisecond},
 	} {
 		line := lines[tt.line]
 		duration, ok := strings.CutPrefix(line, tt.prefix)
@@ -1517,7 +1517,7 @@ test fn panics() Void!Str {
 		if ok {
 			t.Fatalf("expected failing test command behavior\n%s", output)
 		}
-		if !strings.Contains(output, "✗") || !strings.Contains(output, "💥") || !strings.Contains(output, "0 passed; 1 failed; 1 panicked") {
+		if !strings.Contains(output, "✗") || !strings.Contains(output, "  !  ") || !strings.Contains(output, "0 passed; 1 failed; 1 panicked") {
 			t.Fatalf("unexpected output:\n%s", output)
 		}
 	})
@@ -1530,7 +1530,7 @@ test fn panics() Void!Str {
 		if ok {
 			t.Fatalf("expected failing test command behavior\n%s", output)
 		}
-		if strings.Contains(output, "💥") || !strings.Contains(output, "0 passed; 1 failed; 0 panicked") {
+		if strings.Contains(output, "  !  ") || !strings.Contains(output, "0 passed; 1 failed; 0 panicked") {
 			t.Fatalf("unexpected output:\n%s", output)
 		}
 	})

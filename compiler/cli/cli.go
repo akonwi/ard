@@ -1397,7 +1397,7 @@ func (s testStatus) symbol() string {
 	case testFail:
 		return "✗"
 	case testPanic:
-		return "💥"
+		return "!"
 	default:
 		return "?"
 	}
