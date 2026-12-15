@@ -135,18 +135,33 @@ jobs:
         working-directory: compiler
         run: go mod download
 
-      - name: Build binary
+      - name: Install Ard v0.50.0 bootstrap
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          asset=ard_v0.50.0_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location \
+            "https://github.com/akonwi/ard/releases/download/v0.50.0/$asset" -o "$asset"
+          echo "41142a2056edfa366c280cc63b42647964c1d2a6df11b83a209793ae64014c74  $asset" | sha256sum --check
+          mkdir ard-bootstrap
+          tar -xzf "$asset" -C ard-bootstrap ard
+          [[ "$(ard-bootstrap/ard version)" == v0.50.0 ]]
+
+      - name: Build hybrid binary
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
+          TARGET: ${{ matrix.goos }}/${{ matrix.goarch }}
+          GOWORK: "off"
           CGO_ENABLED: 0
           VERSION: ${{ inputs.version }}
         working-directory: compiler
         run: |
-          go build \
-            -ldflags="-X github.com/akonwi/ard/compiler/version.Version=${VERSION}" \
-            -o ard \
-            .
+          set -euo pipefail
+          # GOFLAGS quotes the entire -ldflags argument, including its space.
+          export GOFLAGS="'-ldflags=-X github.com/akonwi/ard/compiler/version.Version=${VERSION}'"
+          "$RUNNER_TEMP/ard-bootstrap/ard" build cmd/ard/main.ard --release --platform "$TARGET" --out ard
+          if [[ "$TARGET" == linux/amd64 ]]; then
+            [[ "$(./ard version)" == "$VERSION" ]]
+          fi
 
       - name: Package binary
         env:

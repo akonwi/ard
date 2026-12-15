@@ -29,11 +29,21 @@ jobs:
         working-directory: compiler
         run: go run main.go test std_lib
 
+      - name: Install Ard v0.50.0 bootstrap
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          asset=ard_v0.50.0_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location \
+            "https://github.com/akonwi/ard/releases/download/v0.50.0/$asset" -o "$asset"
+          echo "41142a2056edfa366c280cc63b42647964c1d2a6df11b83a209793ae64014c74  $asset" | sha256sum --check
+          mkdir ard-bootstrap
+          tar -xzf "$asset" -C ard-bootstrap ard
+          [[ "$(ard-bootstrap/ard version)" == v0.50.0 ]]
+
       - name: Bootstrap and smoke-test the Ard CLI
         working-directory: compiler
-        run: |
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/ard-bootstrap" .
-          python3 cmd/ard/test_cli.py --installed "$RUNNER_TEMP/ard-bootstrap"
+        run: python3 cmd/ard/test_cli.py --installed "$RUNNER_TEMP/ard-bootstrap/ard"
 
   test-go-backend:
     runs-on: ubuntu-latest
