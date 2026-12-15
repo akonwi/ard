@@ -1,0 +1,228 @@
+use go:checker
+use go:diagnostics
+use go:fmt
+use go:frontend
+use go:os
+use go:path/filepath
+use go:platform
+use go:strings
+use go:term
+
+private fn color_enabled(output: &mut os::File) Bool {
+  let allow_color = not os::LookupEnv("NO_COLOR").is_some()
+  allow_color and os::Getenv("CI") == "" and os::Getenv("TERM") != "dumb" and term::IsTerminal(Int::fit(output.Fd()))
+}
+
+private fn heading(text: Str, color: Bool) Str {
+  if color {
+    "\x1b[1m{text}\x1b[0m"
+  } else {
+    text
+  }
+}
+
+private fn help(output: &mut os::File, name: Str, hybrid: Bool) {
+  let color = color_enabled(output)
+  fmt::Fprintln(output, "{heading("Usage", color)}: {name} <command> [args]")
+  fmt::Fprintln(
+    output,
+    "\n{heading("Commands", color)}\n  check  Type-check a program\n  help   Show help",
+  )
+  if hybrid {
+    fmt::Fprintln(
+      output,
+      "\n{heading("Run and build", color)}\n  run [--race] [--no-source-map] <file.ard> [args...]\n  build <file.ard> [--out <path>] [--release] [--race] [--no-source-map]\n        [--define <name=value>] [--platform <os>/<arch>]\n  test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]",
+    )
+    fmt::Fprintln(
+      output,
+      "\n{heading("Dependencies", color)}\n  add <git-source@ref> [as alias]\n  update [alias...]\n  remove <alias>\n  deps fetch\n  deps verify\n  cache clean [--all]",
+    )
+    fmt::Fprintln(
+      output,
+      "\n{heading("Tools", color)}\n  format [--check] <path>\n  lsp\n  version",
+    )
+  }
+  fmt::Fprintln(
+    output,
+    "\n{heading("Check", color)}\n  {name} check [--platform <os>/<arch> | --all-platforms] <file.ard>\n\n  --platform <os>/<arch>  Check for one target\n  --all-platforms        Check each distinct platform variant",
+  )
+  fmt::Fprintln(
+    output,
+    "\n{heading("Examples", color)}\n  {name} check main.ard\n  {name} check --platform linux/amd64 main.ard\n  {name} check --all-platforms main.ard",
+  )
+}
+
+private struct CheckArgs {
+  input: Str,
+  target: platform::Platform,
+  all_platforms: Bool,
+}
+
+private fn parse_check_args(args: [Str]) CheckArgs!Error {
+  mut input = ""
+  mut target = platform::Platform{}
+  mut seen_platform = false
+  mut all_platforms = false
+  mut index = 2
+  while index < args.size() {
+    let arg = args.at(index).or("")
+    match arg {
+      "--platform" => {
+        let value = args.at(index + 1).or("")
+        let _ = try validate_platform_arg(seen_platform, value)
+        target = try platform::Parse(value)
+        seen_platform = true
+        index =+ 1
+      },
+      "--all-platforms" => { all_platforms = true },
+      _ => {
+        let _ = try validate_input(input, arg)
+        input = arg
+      },
+    }
+    index =+ 1
+  }
+  if seen_platform and all_platforms {
+    Result::err(Error::new("--platform and --all-platforms cannot be combined"))
+  } else if input == "" {
+    Result::err(Error::new("expected filepath argument"))
+  } else {
+    Result::ok(
+      CheckArgs{
+        input,
+        target,
+        all_platforms,
+      },
+    )
+  }
+}
+
+private fn validate_platform_arg(seen: Bool, value: Str) Void!Error {
+  if seen {
+    Result::err(Error::new("--platform may be provided only once"))
+  } else if value == "" or strings::HasPrefix(value, "-") {
+    Result::err(Error::new("--platform requires <os>/<arch>"))
+  } else {
+    Result::ok(())
+  }
+}
+
+private fn validate_input(input: Str, arg: Str) Void!Error {
+  if strings::HasPrefix(arg, "-") {
+    Result::err(Error::new("unknown flag: {arg}"))
+  } else if input != "" {
+    Result::err(Error::new("unexpected argument: {arg}"))
+  } else {
+    Result::ok(())
+  }
+}
+
+private fn report_error(error: Error) {
+  if not diagnostics::IsAlreadyReported(error) {
+    fmt::Fprintln(os::Stderr, "error: {error}")
+  }
+}
+
+private fn check(input: Str, target: platform::Platform) Bool {
+  let output = os::Stderr
+  let color = match color_enabled(output) {
+    true => diagnostics::ColorAlways,
+    false => diagnostics::ColorNever,
+  }
+  match frontend::LoadModuleWithOptions(
+    input,
+    frontend::LoadOptions{
+      Build: checker::BuildOptions{Platform: target},
+      DiagnosticWriter: output,
+      DiagnosticRenderOptions: diagnostics::RenderOptions{Color: color},
+    },
+  ) {
+    ok(_) => true,
+    err(error) => {
+      report_error(error)
+      false
+    },
+  }
+}
+
+private fn check_all(input: Str) Int {
+  let host = platform::Detect(filepath::Dir(input))
+  match frontend::RepresentativePlatforms(input, host) {
+    ok(targets) => check_targets(input, targets),
+    err(error) => {
+      report_error(error)
+      1
+    },
+  }
+}
+
+private fn check_targets(input: Str, targets: [platform::Platform]) Int {
+  mut failed = false
+  let names = &mut List::new<Str>()
+  for target in targets {
+    let name = target.String()
+    names.push(name)
+    if targets.size() > 1 {
+      fmt::Fprintln(os::Stderr, "Checking for {name}")
+    }
+    if not check(input, target) {
+      failed = true
+    }
+  }
+  if failed {
+    1
+  } else {
+    fmt::Println("✅ No errors found on {strings::Join(names, ", ")}")
+    0
+  }
+}
+
+private fn run_check(args: [Str]) Int {
+  match parse_check_args(args) {
+    ok(options) => check_with_options(options),
+    err(error) => {
+      report_error(error)
+      1
+    },
+  }
+}
+
+private fn check_with_options(options: CheckArgs) Int {
+  if options.all_platforms {
+    check_all(options.input)
+  } else if check(options.input, options.target) {
+    fmt::Println("✅ No errors found")
+    0
+  } else {
+    1
+  }
+}
+
+fn dispatch(name: Str, delegate: fn()?) {
+  let hybrid = delegate.is_some()
+  match os::Args.at(1) {
+    command => {
+      match command {
+        "help" => help(os::Stdout, name, hybrid),
+        "--help" => help(os::Stdout, name, hybrid),
+        "-h" => help(os::Stdout, name, hybrid),
+        "check" => os::Exit(run_check(os::Args)),
+        _ => {
+          match delegate {
+            legacy => legacy(),
+            _ => {
+              fmt::Fprintf(os::Stderr, "error: unknown command %q\n\n", command)
+              help(os::Stderr, name, hybrid)
+              os::Exit(1)
+            },
+          }
+        },
+      }
+    },
+    _ => {
+      fmt::Fprintln(os::Stderr, "error: expected a command\n")
+      help(os::Stderr, name, hybrid)
+      os::Exit(1)
+    },
+  }
+}

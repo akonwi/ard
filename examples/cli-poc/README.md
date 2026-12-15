@@ -54,6 +54,40 @@ progress on stderr, and verify terminal settings are unchanged. `AlreadyReported
 errors are suppressed. Profiling is out of scope; joined-error traversal and
 hints were not ported because the checked frontend paths do not produce them.
 
+## One executable with the Go commands
+
+From `compiler/`, after setting `poc` as above:
+
+```sh
+"$poc/build-hybrid.sh"
+hybrid="$poc/ard-out/ard-hybrid"
+"$hybrid" help
+"$hybrid" check samples/fizzbuzz.ard
+"$hybrid" version
+"$hybrid" format --check samples/fizzbuzz.ard
+python3 "$poc/test_cli.py" --hybrid
+```
+
+`ard-hybrid` runs the same Ard help and check code. Other commands call the
+existing Go dispatcher in-process with the original arguments. The build
+script stages `compiler/main.go` as an importable Go package, changing only
+its package and entry declarations in the temporary copy. No production
+source or release workflow is changed. The test suite verifies delegation
+for `version` (with no `PATH`), `format`, an unknown command, and `run`
+with its exit status and separate stdout/stderr. `version` prints `dev`;
+unknown commands still use the legacy Go error and usage. Go commands can
+still invoke their usual tools, including `go` when needed.
+
+This is a composition test, not a shipping build recipe. A real Ard-first
+migration should extract an importable Go dispatcher instead of rewriting a
+source copy during builds, and decide where process exit, profiling, version
+metadata, and the full command catalog live. A Go-first alternative would
+keep the Go entry point and link generated Ard packages for help/check; it
+would preserve Go ownership of process lifecycle but needs a supported
+package-generation path for runtime and module dependencies. Embedding the
+interpreter would introduce a second execution path and require separate FFI
+bindings for compiler APIs. None of those production changes are in this demo.
+
 ## Why the demo doesn't link Cooper
 
 The read-only Cooper checkout builds with v0.50.0 and **does** support a bounded
@@ -76,25 +110,21 @@ path enters raw mode, queries the terminal, redraws, or uses an alternate screen
 
 ## Measurements and recommendation
 
-Linux/amd64, Go 1.27.4, `CGO_ENABLED=0`, debug sections retained on both binaries
-(installed v0.50.0 and prototype `--release`). The prototype uses the checked-out compiler, including the configurable
-frontend diagnostic API that is newer than the installed release.
-Run timings are 80 alternating fresh processes per command and binary after 10
-warm-ups, with shared warm caches and output discarded. `help` measures startup
-plus rendering; `check` measures the whole command on the same sample.
+Linux/amd64, Go 1.27.4, `CGO_ENABLED=0`, debug sections retained. For each
+prototype, `test_cli.py --bench` pairs 80 fresh processes per command with
+installed v0.50.0 after 10 warm-ups. Output is discarded; caches are warm.
 
-| | Installed | Prototype |
-|---|---:|---:|
-| Executable bytes | 21,346,252 | 14,016,864 |
-| Help median / p95 | 1.91 / 2.49 ms | 1.49 / 1.97 ms |
-| Check median / p95 | 55.24 / 68.74 ms | 54.32 / 68.56 ms |
+| Pair | Executable bytes: installed / demo | Help median: installed / demo | Check median: installed / demo |
+|---|---:|---:|---:|
+| Help/check | 21,346,252 / 14,016,394 | 1.85 / 1.39 ms | 49.28 / 48.58 ms |
+| Hybrid | 21,346,252 / 21,451,161 | 1.82 / 1.81 ms | 48.81 / 48.76 ms |
 
-The size comparison is full CLI against help/check only; it does not predict
-savings for a full port. Check time is effectively unchanged on this workload.
+The hybrid adds about 105 kB with no material change in these timings. The
+smaller help/check binary does not predict full-port size.
 
-**Recommendation:** Keep the production CLI untouched. The writer and render
-options are enough to remove environment mutation; structured diagnostics are
-not needed for this prototype. If proceeding, stabilize the frontend API and
-expand parity coverage before moving more commands. Use direct one-shot output
-unless Cooper offers a passive writer that accepts a destination stream without
-opening a terminal session.
+**Recommendation:** Keep the production CLI untouched for now. The merged
+frontend writer and render options suffice for a first help/check migration.
+For a separately approved production step, prefer Ard-first dispatch calling
+an importable Go command layer, paired with broader parity coverage. Keep
+help passive unless Cooper offers a writer that accepts a destination stream
+without opening a terminal session.

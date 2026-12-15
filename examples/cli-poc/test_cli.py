@@ -62,15 +62,24 @@ def run(binary, args, tty=None, **env):
     return result.returncode, out, err
 
 
-def smoke(poc, installed):
+def smoke(poc, installed, hybrid=False):
     code, help_text, err = run(poc, ["help"])
     assert code == 0 and not err and b"\x1b" not in help_text
     for heading in (b"Usage:", b"Commands", b"Check\n", b"Examples"):
         assert heading in help_text
     for alias in ("--help", "-h"):
         assert run(poc, [alias]) == (0, help_text, b"")
-    for args, message in (([], b"expected a command"), (["run"], b'unknown command "run"')):
-        assert run(poc, args) == (1, b"", b"error: " + message + b"\n\n" + help_text)
+    assert run(poc, []) == (1, b"", b"error: expected a command\n\n" + help_text)
+    unknown = ["not-a-command"]
+    if hybrid:
+        for signature in (b"Run and build", b"Dependencies", b"Tools", b"cache clean", b"lsp"):
+            assert signature in help_text
+        assert run(poc, unknown) == run(installed, unknown)
+        assert run(poc, ["version"], PATH="") == (0, b"dev\n", b"")
+        args = ["format", "--check", GOOD]
+        assert run(poc, args) == run(installed, args)
+    else:
+        assert run(poc, unknown) == (1, b"", b'error: unknown command "not-a-command"\n\n' + help_text)
     for tty in ("stdout", "stderr"):
         code, out, err = run(poc, ["help"], tty=tty)
         assert code == 0 and not err and ANSI.sub(b"", out) == help_text
@@ -161,7 +170,20 @@ fn value() Int {
         for env in ({"CI": "true"}, {"NO_COLOR": ""}, {"TERM": "dumb"}):
             assert run(poc, ["help"], tty="stdout", **env) == (0, help_text, b"")
         assert_no_color_unchanged(poc, Path(directory))
+        if hybrid:
+            program = fixture("exit-code", '''use go:fmt
+use go:os
+
+fn main() {
+  fmt::Println("stdout")
+  fmt::Fprintln(os::Stderr, "stderr")
+  os::Exit(7)
+}
+''')
+            assert run(poc, ["run", program]) == (7, b"stdout\n", b"stderr\n")
     print(f"Passed {len(cases)} check parity cases and pipe/PTY stream and color tests.")
+    if hybrid:
+        print("Passed hybrid delegation tests (version, format, run, unknown command).")
 
 
 def assert_no_color_unchanged(poc, directory):
@@ -211,10 +233,18 @@ if __name__ == "__main__":
     parser.add_argument("poc", nargs="?", type=Path, help="test an existing prototype binary")
     parser.add_argument("--installed", type=Path, default=Path("/usr/local/bin/ard"))
     parser.add_argument("--bench", action="store_true")
+    parser.add_argument("--hybrid", action="store_true", help="exercise the in-process Go fallback")
     options = parser.parse_args()
+    if options.hybrid and options.poc is None:
+        demo = Path(__file__).resolve().parent
+        subprocess.run(
+            [demo / "build-hybrid.sh"], cwd=ROOT / "compiler",
+            env=ENV | {"ARD": str(options.installed.resolve())}, check=True, timeout=180,
+        )
+        options.poc = demo / "ard-out" / "ard-hybrid"
     if options.poc is not None:
         binary = options.poc.resolve()
-        smoke(binary, options.installed)
+        smoke(binary, options.installed, hybrid=options.hybrid)
         if options.bench:
             benchmark(binary, options.installed)
     else:
