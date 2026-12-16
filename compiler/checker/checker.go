@@ -1289,6 +1289,10 @@ func (c *Checker) Check() {
 			c.program.Imports[imp.Name] = mod
 		} else if strings.HasPrefix(imp.Path, "ard/") {
 			// Handle standard library imports
+			if imp.Path == "ard/async" && c.options.DisableAsync {
+				c.addDiagnostic(ardImportResolutionDiagnostic{Path: imp.Path, Cause: "ard/async is disabled by the host", Span: c.sourceSpan(imp.PathLocation)}.build())
+				continue
+			}
 			if mod, ok := findInStdLib(imp.Path); ok {
 				c.program.Imports[imp.Name] = mod
 			} else {
@@ -1297,7 +1301,12 @@ func (c *Checker) Check() {
 		} else {
 			// Handle user module imports
 			if c.moduleResolver == nil {
-				panic(fmt.Sprintf("No module resolver provided for user import: %s", imp.Path))
+				c.addDiagnostic(ardImportResolutionDiagnostic{
+					Path:  imp.Path,
+					Cause: "user modules require a module resolver",
+					Span:  c.sourceSpan(imp.PathLocation),
+				}.build())
+				continue
 			}
 
 			resolved, err := c.moduleResolver.ResolveImport(c.modulePath, imp.Path)
@@ -2364,6 +2373,10 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 			targetName := ty.Type.Target.(*parse.Identifier).Name
 			if goPkg := c.program.GoImports[targetName]; goPkg != nil {
 				if goType := goPkg.Types[ty.Type.Property.(*parse.Identifier).Name]; goType != nil {
+					if record, ok := goType.(*StructDef); ok && len(ty.TypeArgs) > 0 {
+						baseType = c.specializeAliasedType(record, ty.TypeArgs, ty.GetLocation())
+						break
+					}
 					if foreign, ok := goType.(*ForeignType); ok && len(ty.TypeArgs) > 0 {
 						named, _ := foreign.GoType.(*gotypes.Named)
 						if named != nil && named.TypeParams() != nil && named.TypeParams().Len() != len(ty.TypeArgs) {
@@ -10374,7 +10387,18 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				fnDef := goPkg.Functions[name]
 				var callTypeArgs []Type
 				pointerResult := false
-				if goFn := goPkg.Generics[name]; goFn != nil {
+				if makeVirtual := goPkg.VirtualGenericFunctions[name]; makeVirtual != nil {
+					if len(s.Function.TypeArgs) != 1 {
+						qualified := modName + "::" + name
+						c.addDiagnostic(invalidGoFunctionTypeArgumentsDiagnostic{
+							Name: qualified, Expected: 1, Actual: len(s.Function.TypeArgs), Span: c.sourceSpan(s.GetLocation()),
+							LegacyMessage: qualified + " requires one explicit type argument",
+						}.build())
+						return nil
+					}
+					callTypeArgs = []Type{c.resolveType(s.Function.TypeArgs[0])}
+					fnDef = makeVirtual(callTypeArgs[0])
+				} else if goFn := goPkg.Generics[name]; goFn != nil {
 					fnDef, callTypeArgs, pointerResult = c.instantiateGoFunctionCall(modName, name, goFn, s)
 					if fnDef == nil {
 						return nil
@@ -10948,6 +10972,17 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						return nil
 					case *parse.StructInstance:
 						typ := goPkg.Types[prop.Name.Name]
+						if record, ok := typ.(*StructDef); ok {
+							typeArgs, ok := c.resolveStructTypeArgs(prop)
+							if !ok {
+								return nil
+							}
+							instance := c.validateStructInstance(record, prop.Properties, prop.Name.Name, prop.GetLocation(), typeArgs, false)
+							if instance == nil {
+								return nil
+							}
+							return instance
+						}
 						foreign, ok := typ.(*ForeignType)
 						if !ok {
 							c.addUnresolvedReference(undefinedGoType, fmt.Sprintf("%s::%s", id.Name, prop.Name.Name), prop.Name.GetLocation())

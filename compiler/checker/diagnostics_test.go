@@ -560,13 +560,13 @@ func TestOperatorDiagnosticsAreStructured(t *testing.T) {
 		{"shift count", "1 << 1.5\n", checker.DiagnosticCodeInvalidBitwiseOperation, "Shift count must be an integer", 0},
 		{"constant overflow", "1 << 63\n", checker.DiagnosticCodeNumericLiteralOverflow, "Constant value 9223372036854775808 overflows Int", 0},
 		{"division by zero", "fn f(a: Int) Int { a / 0 }\n", checker.DiagnosticCodeDivisionByZero, "Division by zero", 0},
-		{"relational", "\"left\" < \"right\"\n", checker.DiagnosticCodeInvalidRelationalOperation, "Cannot compare different types", 1},
+		{"relational", "\"left\" < \"right\"\n", checker.DiagnosticCodeInvalidRelationalOperation, "Type Str does not support < ordering", 1},
 		{"incompatible equality", "1 == \"one\"\n", checker.DiagnosticCodeInvalidEqualityOperation, "Invalid: Int == Str", 1},
 		{"unsupported equality", "[1] == [1]\n", checker.DiagnosticCodeInvalidEqualityOperation, "Invalid: [Int] == [Int]", 1},
 		{"and", "true and 1\n", checker.DiagnosticCodeInvalidBooleanOperation, "The 'and' operator can only be used between Bools", 0},
 		{"or", "true or 1\n", checker.DiagnosticCodeInvalidBooleanOperation, "The 'or' operator can only be used with Boolean values", 0},
 		{"chained equality", "1 < 2 == 1\n", checker.DiagnosticCodeInvalidChainedComparison, "equality operators cannot be chained", 0},
-		{"chained relational", "\"a\" < \"b\" < \"c\"\n", checker.DiagnosticCodeInvalidRelationalOperation, "The '<' operator can only be used for Int or Float64", 1},
+		{"chained relational", "\"a\" < \"b\" < \"c\"\n", checker.DiagnosticCodeInvalidRelationalOperation, "Type Str does not support < ordering", 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

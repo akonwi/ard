@@ -18,6 +18,8 @@ type CheckOptions struct {
 	// GoResolver overrides the project-aware go/packages resolver created for
 	// checked programs that import Go.
 	GoResolver GoPackageResolver
+	// DisableAsync denies ard/async imports in embedded scripts.
+	DisableAsync bool
 	// RecordSpans makes the checker record a position-indexed table of
 	// resolved source spans for tooling (see SpanIndex). Off for normal
 	// compilation.

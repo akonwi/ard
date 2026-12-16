@@ -1996,6 +1996,9 @@ func (d invalidRelationalDiagnostic) build() Diagnostic {
 	primary := DiagnosticLabel{Span: d.RightSpan, Message: fmt.Sprintf("right operand has type `%s`", d.RightType)}
 	secondary := DiagnosticLabel{Span: d.LeftSpan, Message: fmt.Sprintf("left operand has type `%s`", d.LeftType)}
 	if d.Unsupported {
+		if d.LeftType == Str && d.RightType == Str {
+			d.LegacyMessage = fmt.Sprintf("Type Str does not support %s ordering", d.Operator)
+		}
 		primary.Message = fmt.Sprintf("type `%s` does not support `%s` ordering", d.RightType, d.Operator)
 		secondary.Message = fmt.Sprintf("left operand also has type `%s`", d.LeftType)
 	}

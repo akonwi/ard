@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,8 @@ import (
 // HostFunc is a fast typed runtime wrapper for a host Go function.
 // Functions with Result/Maybe return shapes return the already-wrapped Ard Value.
 type HostFunc func(args []Value) Value
+
+type contextHostFunc func(*executionControl, []Value) Value
 
 // HostPackage holds both the checker metadata and runtime dispatch table for
 // one Go package exposed to interpreted Ard code.
@@ -25,15 +28,21 @@ type HostPackage struct {
 // go/packages or the go toolchain. It also serves as the VM's lookup table for
 // registered host functions.
 type HostPackageResolver struct {
-	packages map[string]*HostPackage
-	stdout   io.Writer
+	packages     map[string]*HostPackage
+	registered   map[string]map[string]registeredFunc
+	recordTypes  map[recordKey]reflect.Type
+	jsonEnabled  bool
+	disableAsync bool
+	stdout       io.Writer
 }
 
 // NewHostPackageResolver creates an empty HostPackageResolver.
 func NewHostPackageResolver() *HostPackageResolver {
 	return &HostPackageResolver{
-		packages: make(map[string]*HostPackage),
-		stdout:   os.Stdout,
+		packages:    make(map[string]*HostPackage),
+		registered:  make(map[string]map[string]registeredFunc),
+		recordTypes: make(map[recordKey]reflect.Type),
+		stdout:      os.Stdout,
 	}
 }
 
@@ -65,7 +74,7 @@ func (r *HostPackageResolver) LookupFunc(namespace, symbol string) (HostFunc, bo
 }
 
 // RegisterStdlib registers the built-in fast typed wrappers for the named Go
-// standard library packages. Supported in Stage 1: "fmt", "strings", "strconv".
+// standard library packages. Supported: "fmt", "strings", "strconv", and virtual "json".
 func (r *HostPackageResolver) RegisterStdlib(names ...string) error {
 	for _, name := range names {
 		switch name {
@@ -75,6 +84,12 @@ func (r *HostPackageResolver) RegisterStdlib(names ...string) error {
 			r.packages["strings"] = r.buildStringsPackage()
 		case "strconv":
 			r.packages["strconv"] = r.buildStrconvPackage()
+		case "json":
+			if r.packages["json"] != nil && !r.jsonEnabled {
+				return fmt.Errorf("Go package %q is already registered", name)
+			}
+			r.packages["json"] = buildJSONPackage()
+			r.jsonEnabled = true
 		default:
 			return fmt.Errorf("unsupported stdlib package %q", name)
 		}
@@ -233,6 +248,7 @@ func (r *HostPackageResolver) buildStringsPackage() *HostPackage {
 		}
 	}
 
+	addFn("Compare", []checker.Parameter{{Name: "a", Type: checker.Str}, {Name: "b", Type: checker.Str}}, checker.Int)
 	addFn("Contains", []checker.Parameter{{Name: "s", Type: checker.Str}, {Name: "substr", Type: checker.Str}}, checker.Bool)
 	addFn("HasPrefix", []checker.Parameter{{Name: "s", Type: checker.Str}, {Name: "prefix", Type: checker.Str}}, checker.Bool)
 	addFn("HasSuffix", []checker.Parameter{{Name: "s", Type: checker.Str}, {Name: "suffix", Type: checker.Str}}, checker.Bool)
@@ -262,6 +278,7 @@ func (r *HostPackageResolver) buildStringsPackage() *HostPackage {
 	return &HostPackage{
 		CheckerPkg: pkg,
 		Funcs: map[string]HostFunc{
+			"Compare":    func(a []Value) Value { return IntVal(int64(strings.Compare(a[0].Str, a[1].Str))) },
 			"Contains":   func(a []Value) Value { return BoolVal(strings.Contains(a[0].Str, a[1].Str)) },
 			"HasPrefix":  func(a []Value) Value { return BoolVal(strings.HasPrefix(a[0].Str, a[1].Str)) },
 			"HasSuffix":  func(a []Value) Value { return BoolVal(strings.HasSuffix(a[0].Str, a[1].Str)) },
@@ -419,4 +436,15 @@ func (r *HostPackageResolver) buildStrconvPackage() *HostPackage {
 			},
 		},
 	}
+}
+
+func buildJSONPackage() *HostPackage {
+	pkg := newCheckerGoPkg("json", "json")
+	pkg.Functions["encode"] = &checker.FunctionDef{Name: "encode", Parameters: []checker.Parameter{{Name: "value", Type: checker.Any}}, ReturnType: checker.Str}
+	pkg.VirtualGenericFunctions = map[string]func(checker.Type) *checker.FunctionDef{
+		"decode": func(t checker.Type) *checker.FunctionDef {
+			return &checker.FunctionDef{Name: "decode", Parameters: []checker.Parameter{{Name: "s", Type: checker.Str}}, ReturnType: checker.MakeResult(t, checker.Str)}
+		},
+	}
+	return &HostPackage{CheckerPkg: pkg}
 }

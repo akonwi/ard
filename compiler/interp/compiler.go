@@ -2,12 +2,14 @@ package interp
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"runtime"
 	"strconv"
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/diagnostics"
 	"github.com/akonwi/ard/compiler/parse"
 	"github.com/akonwi/ard/compiler/platform"
 )
@@ -17,31 +19,25 @@ import (
 func CompileSource(filename, src string, resolver *HostPackageResolver) (*BytecodeProgram, error) {
 	res := parse.Parse([]byte(src), filename)
 	if len(res.Errors) > 0 {
-		d := res.Errors[0]
-		return nil, fmt.Errorf("parse error at %s:%d:%d: %s", filename, d.Location.Start.Row, d.Location.Start.Col, d.Message)
+		return nil, newCompileError("parse", diagnostics.ParseErrors(filename, res.Errors))
 	}
 	if resolver == nil {
 		resolver = NewHostPackageResolver()
 	}
-	c := checker.New(filename, res.Program, nil, checkOptions(resolver))
+	c := checker.New(filename, res.Program, nil, checker.CheckOptions{
+		GoResolver:   resolver,
+		DisableAsync: resolver.disableAsync,
+		Platform:     platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
+	})
 	c.Check()
 	if c.HasErrors() {
-		for _, d := range c.Diagnostics() {
-			if d.Kind == checker.Error {
-				loc := d.Location()
-				return nil, fmt.Errorf("check error at %s:%d:%d: %s", filename, loc.Start.Row, loc.Start.Col, d.Message)
-			}
-		}
+		return nil, newCompileError("check", c.Diagnostics())
 	}
 	airProg, err := air.Lower(c.Module())
 	if err != nil {
 		return nil, fmt.Errorf("air lower: %w", err)
 	}
 	return CompileAIR(airProg, resolver)
-}
-
-func checkOptions(resolver *HostPackageResolver) checker.CheckOptions {
-	return checker.CheckOptions{GoResolver: resolver, Platform: platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH}}
 }
 
 // CompileAIR compiles an AIR Program into an immutable BytecodeProgram.
@@ -71,6 +67,9 @@ func CompileAIR(prog *air.Program, resolver *HostPackageResolver) (*BytecodeProg
 		NumGlobals: len(prog.Globals),
 	}
 
+	if resolver != nil {
+		bp.recordTypes = maps.Clone(resolver.recordTypes)
+	}
 	pc := &progCompiler{
 		air:      prog,
 		bp:       bp,
@@ -128,7 +127,8 @@ func (pc *progCompiler) addConst(v Value) int32 {
 	return idx
 }
 
-func (pc *progCompiler) addForeignCall(p *air.ForeignExprPayload) (int32, error) {
+func (pc *progCompiler) addForeignCall(e *air.Expr) (int32, error) {
+	p := e.Payload.(*air.ForeignExprPayload)
 	if p.Spread != nil {
 		return 0, fmt.Errorf("go:%s::%s: variadic spread is not supported in interpreted mode", p.Namespace, p.Symbol)
 	}
@@ -139,24 +139,63 @@ func (pc *progCompiler) addForeignCall(p *air.ForeignExprPayload) (int32, error)
 	if p.Spread != nil {
 		key += "#spread"
 	}
+	var jsonType air.TypeID
+	isJSON := pc.resolver != nil && pc.resolver.jsonEnabled && p.Namespace == "json"
+	if isJSON {
+		switch p.Symbol {
+		case "decode":
+			if len(p.TypeArgs) != 1 || len(e.Args) != 1 {
+				return 0, fmt.Errorf("invalid json::decode AIR signature")
+			}
+			jsonType = p.TypeArgs[0]
+		case "encode":
+			if len(e.Args) != 1 {
+				return 0, fmt.Errorf("invalid json::encode AIR signature")
+			}
+			arg := &e.Args[0]
+			if arg.Kind == air.ExprToAny || arg.Kind == air.ExprInterfaceConversion {
+				arg = arg.Target
+			}
+			jsonType = arg.Type
+		default:
+			return 0, fmt.Errorf("unknown virtual json function %q", p.Symbol)
+		}
+		key += "#" + strconv.Itoa(int(jsonType))
+	}
 	if idx, ok := pc.foreign[key]; ok {
 		return idx, nil
 	}
 	if pc.resolver == nil {
 		return 0, fmt.Errorf("no host package resolver configured for go:%s::%s", p.Namespace, p.Symbol)
 	}
-	fn, ok := pc.resolver.LookupFunc(p.Namespace, p.Symbol)
-	if !ok {
-		return 0, fmt.Errorf("unregistered host function go:%s::%s", p.Namespace, p.Symbol)
-	}
 	idx := int32(len(pc.bp.ForeignCalls))
-	pc.bp.ForeignCalls = append(pc.bp.ForeignCalls, ForeignCallSpec{
-		Namespace:   p.Namespace,
-		Symbol:      p.Symbol,
-		ResultShape: p.ResultShape,
-		HasSpread:   p.Spread != nil,
-		Fn:          fn,
-	})
+	spec := ForeignCallSpec{Namespace: p.Namespace, Symbol: p.Symbol, ResultShape: p.ResultShape, HasSpread: p.Spread != nil}
+	if isJSON {
+		schema, err := buildJSONSchema(pc.air, jsonType)
+		if err != nil {
+			return 0, fmt.Errorf("json::%s: %w", p.Symbol, err)
+		}
+		if pc.bp.jsonCalls == nil {
+			pc.bp.jsonCalls = make(map[int32]jsonCall)
+		}
+		pc.bp.jsonCalls[idx] = jsonCall{schema: schema, decode: p.Symbol == "decode"}
+	} else if binding, ok := pc.resolver.registered[p.Namespace][p.Symbol]; ok {
+		fn, err := binding.bind(pc.bp, e)
+		if err != nil {
+			return 0, fmt.Errorf("go:%s::%s: %w", p.Namespace, p.Symbol, err)
+		}
+		if pc.bp.contextCalls == nil {
+			pc.bp.contextCalls = make(map[int32]contextHostFunc)
+		}
+		pc.bp.contextCalls[idx] = fn
+	} else {
+		fn, ok := pc.resolver.LookupFunc(p.Namespace, p.Symbol)
+		if !ok {
+			return 0, fmt.Errorf("unregistered host function go:%s::%s", p.Namespace, p.Symbol)
+		}
+		spec.Fn = fn
+	}
+	pc.bp.ForeignCalls = append(pc.bp.ForeignCalls, spec)
 	pc.foreign[key] = idx
 	return idx, nil
 }
@@ -984,15 +1023,12 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 	case air.ExprAsyncStart, air.ExprMakeChannel, air.ExprChannelSend, air.ExprChannelRecv, air.ExprChannelClose, air.ExprChannelNarrow, air.ExprSelect:
 		return c.compileConcurrency(e)
 	case air.ExprForeignCall:
-		p := e.Payload.(*air.ForeignExprPayload)
-		idx, err := c.pc.addForeignCall(p)
+		idx, err := c.pc.addForeignCall(e)
 		if err != nil {
 			return err
 		}
-		for i := range e.Args {
-			if err := c.compileExpr(&e.Args[i]); err != nil {
-				return err
-			}
+		if err := c.compileOperandSnapshots(e.Args); err != nil {
+			return err
 		}
 		c.emit(OpCallForeign, idx, int32(len(e.Args)), 0)
 	case air.ExprInterfaceConversion, air.ExprToAny, air.ExprScalarConvert:

@@ -24,6 +24,7 @@ func (vm *VM) resolveTypes(args, parent []air.TypeID) []air.TypeID {
 			panic(fmt.Errorf("missing type argument for %s", info.Name))
 		}
 		if copyArgs == nil {
+			vm.control.allocateItems(uint64(len(args)), memoryTypeID)
 			copyArgs = append([]air.TypeID(nil), args...)
 		}
 		copyArgs[i] = parent[info.ParamIndex]
@@ -58,15 +59,18 @@ func (vm *VM) zeroValue(id air.TypeID, args []air.TypeID) Value {
 	case air.TypeChannel, air.TypeReceiver, air.TypeSender:
 		return ForeignVal((chan Value)(nil))
 	case air.TypeList, air.TypeSlice:
+		vm.control.allocate(memoryObject)
 		return NewListVal(nil)
 	case air.TypeTuple:
-		elems := make([]Value, len(ti.Elems))
+		vm.control.allocate(memoryObject)
+		elems := vm.control.allocValues(len(ti.Elems))
 		for i, id := range ti.Elems {
 			elems[i] = vm.zeroValue(id, args)
 		}
 		return Value{Kind: ValTuple, Obj: &TupleVal{Elems: elems}}
 	case air.TypeStruct:
-		fields := make([]Value, len(ti.Fields))
+		vm.control.allocate(memoryObject)
+		fields := vm.control.allocValues(len(ti.Fields))
 		for i, f := range ti.Fields {
 			fields[i] = vm.zeroValue(f.Type, args)
 		}

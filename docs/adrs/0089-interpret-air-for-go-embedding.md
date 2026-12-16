@@ -75,3 +75,85 @@ The final VM sum loop was **3.74 ms** vs **0.093 ms** Go (about **40×**), and
 `fib(25)` was **15.72 ms** vs **0.390 ms** Go (about **40×**); all four loop
 benchmarks remained allocation-free. Loop benchmarks time the low-level VM,
 not an embedding call with an active execution limit.
+
+## Compile failures and string ordering
+
+Parse and checker failures from `Engine.Compile` and `CompileSource` can be
+inspected with `errors.As(err, &compileError)` where `compileError` is an
+`*interp.CompileError`. Its `Diagnostics` contain codes, severity, and source
+labels for the failed phase. `Error()` is still a short first-error summary.
+Other failures, such as invalid engine configuration or unsupported bytecode
+operations, are ordinary Go errors. Compile does not execute host functions;
+user module imports fail without loading files when there is no module resolver.
+
+Host errors support `err.error()` and string interpolation in Ard. To order
+strings without changing Ard operator semantics, opt into
+`interp.WithStdlib("strings")`, import `use go:strings`, and use
+`strings::Compare(a, b) < 0`. This is lexicographic byte order, not collation.
+
+## Typed records and callbacks
+
+`RegisterPackage` discovers exported named Go structs in function signatures;
+`RegisterPackageWithTypes` can also expose named structs not used by any
+callback. For a package registered as `host/search`, `use go:host/search`
+exposes a Go `Match` as the Ard record `search::Match`. It is a record, not a
+live Go object; it does not expose Go methods. An optional leading
+`context.Context` parameter is not part of the Ard signature; the VM supplies
+its execution context, including cancellation and inherited values.
+
+Structs, slices and maps are copied in both directions. Nil slices/maps arrive
+as empty collections, and empty Ard collections become non-nil Go collections;
+use `interp.Maybe[T]` for absence. `interp.Maybe` and `interp.Result` can nest
+with these types, as can the existing Go `(T, bool)` and `(T, error)` return
+conventions. Scalars (including supported named Go scalars) use their Ard
+primitive; map keys are limited to the supported comparable primitive types.
+The `json` tag name specifies the Ard field name; options don't affect the
+record's shape. Untagged fields retain their Go names. Unexported and `json:"-"`
+fields are not exposed and are zeroed on return to Go. Embedded fields,
+recursive schemas, pointers, arbitrary interfaces, and custom serializers are
+not supported. Unusable field names and collisions fail registration.
+
+`Call0`, `Call1`, and `Call2` support Ard-owned records using a Go struct with
+matching field names and types (including `#json` names). Registered records
+require their exact registered Go type. Calls validate the boundary schemas
+before executing the script, including globals and host callbacks.
+
+## Embedded JSON
+
+`WithStdlib("json")` enables the virtual `use go:json` package in the
+interpreter only. `json::decode<Answer>(text)` returns `Answer!Str`;
+`json::encode(answer)` returns `Str`. The codec supports records, lists,
+`Str`-keyed maps, `Maybe`, and `Bool`, `Str`, `Int`, `Float64`, `Byte` and
+`Rune` (the last two use JSON integers). The schema must be concrete and
+non-recursive. `Result`, `Any` and other unsupported types fail compilation.
+
+Decoding is strict about JSON syntax, field names, types, missing required
+fields, and duplicate or unknown keys. Errors name the path. Missing or null
+`Maybe` values decode as none. `#json` controls naming and omission; skipped
+fields get their type's zero when decoding and are not accepted in the input.
+Encoding skips `none` only where requested and rejects unrepresentable values
+such as non-finite floats or `some(none)` with an execution error.
+
+Both directions cap JSON at 1 MiB and 64 object/array levels and charge the
+execution's instruction budget for work and bytes. A depleted instruction
+budget terminates the invocation instead of yielding a catchable JSON error.
+
+## Engine options
+
+`WithAsync(false)` rejects `use ard/async` (including aliases). Async is
+otherwise enabled, as before. This option does not disable channel operations.
+`WithStdout(w)` configures the opt-in `fmt` print bindings per engine. The
+default is `os.Stdout`; pass `io.Discard` to suppress output. Supply a writer
+safe for concurrent use if your programs can print concurrently.
+
+`WithMemoryLimit(bytes)` bounds cumulative logical allocation charged during
+one typed invocation, including its async tasks and typed boundary copies.
+Zero is unlimited. Charged work includes VM stacks and container growth,
+aggregate copies, string construction, and embedded JSON buffers and values.
+VM allocations are charged before they occur; an exhausted budget terminates
+the invocation with `ErrMemoryLimit`. It is not an exact Go heap count or a
+security sandbox: the charge does not depend on garbage collection, does not
+cover compilation, and cannot constrain allocations inside registered Go
+callbacks or the delegated `fmt`, `strings`, and `strconv` wrappers. JSON
+parser scratch space is estimated. Use process isolation when a hard memory
+cap is required.

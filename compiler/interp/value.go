@@ -55,10 +55,13 @@ func BoolVal(v bool) Value {
 	}
 	return Value{Kind: ValBool}
 }
-func ByteVal(v byte) Value      { return Value{Kind: ValByte, Num: int64(v)} }
-func RuneVal(v rune) Value      { return Value{Kind: ValRune, Num: int64(v)} }
-func StrVal(v string) Value     { return Value{Kind: ValStr, Str: v} }
-func EnumVal(disc int64) Value  { return Value{Kind: ValEnum, Num: disc} }
+func ByteVal(v byte) Value     { return Value{Kind: ValByte, Num: int64(v)} }
+func RuneVal(v rune) Value     { return Value{Kind: ValRune, Num: int64(v)} }
+func StrVal(v string) Value    { return Value{Kind: ValStr, Str: v} }
+func EnumVal(disc int64) Value { return Value{Kind: ValEnum, Num: disc} }
+
+var nilHostError = new(struct{})
+
 func ErrorVal(msg string) Value { return Value{Kind: ValError, Str: msg} }
 func ForeignVal(v any) Value    { return Value{Kind: ValForeign, Obj: v} }
 
@@ -359,6 +362,9 @@ func (v Value) ToGoAny() any {
 	case ValStr:
 		return v.Str
 	case ValError:
+		if v.Obj == nilHostError {
+			return nil
+		}
 		if v.Obj != nil {
 			return v.Obj
 		}

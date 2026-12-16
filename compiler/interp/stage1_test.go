@@ -2,12 +2,14 @@ package interp
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/parse"
+	"github.com/akonwi/ard/compiler/platform"
 )
 
 const sumLoopArd = `
@@ -539,6 +541,11 @@ func BenchmarkMixedScript320_CompileAndRun(b *testing.B) {
 func BenchmarkMixedScript320_Breakdown(b *testing.B) {
 	var buf bytes.Buffer
 	resolver := newStage1Resolver(&buf)
+	options := checker.CheckOptions{
+		GoResolver:   resolver,
+		DisableAsync: resolver.disableAsync,
+		Platform:     platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
+	}
 
 	b.Run("1_Parse", func(b *testing.B) {
 		src := []byte(mixedScriptArd)
@@ -553,7 +560,7 @@ func BenchmarkMixedScript320_Breakdown(b *testing.B) {
 	parsed := parse.Parse([]byte(mixedScriptArd), "mixed.ard")
 	b.Run("2_Check", func(b *testing.B) {
 		for b.Loop() {
-			c := checker.New("mixed.ard", parsed.Program, nil, checkOptions(resolver))
+			c := checker.New("mixed.ard", parsed.Program, nil, options)
 			c.Check()
 			if c.HasErrors() {
 				b.Fatal(c.Diagnostics()[0])
@@ -561,7 +568,7 @@ func BenchmarkMixedScript320_Breakdown(b *testing.B) {
 		}
 	})
 
-	chk := checker.New("mixed.ard", parsed.Program, nil, checkOptions(resolver))
+	chk := checker.New("mixed.ard", parsed.Program, nil, options)
 	chk.Check()
 	mod := chk.Module()
 	b.Run("3_AIRLower", func(b *testing.B) {
