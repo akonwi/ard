@@ -31,8 +31,6 @@ jobs:
 
       - name: Build Ard bootstrap
         working-directory: compiler
-        env:
-          CGO_ENABLED: 0
         run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
 
       - name: Fetch Ard CLI dependencies
@@ -43,7 +41,6 @@ jobs:
         working-directory: compiler
         env:
           GOWORK: "off"
-          CGO_ENABLED: 0
         run: |
           "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --out "$RUNNER_TEMP/ard-hybrid"
           "$RUNNER_TEMP/ard-hybrid" check samples/fizzbuzz.ard

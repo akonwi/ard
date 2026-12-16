@@ -9,7 +9,7 @@ From `compiler/`, with Ard v0.50.0 and Go 1.27:
 
 ```sh
 (cd ../cli && /usr/local/bin/ard deps fetch)
-GOWORK=off CGO_ENABLED=0 /usr/local/bin/ard build ../cli/main.ard --release --out ../cli/ard-out/ard
+GOWORK=off /usr/local/bin/ard build ../cli/main.ard --release --out ../cli/ard-out/ard
 bin=../cli/ard-out/ard
 "$bin" help
 "$bin" help | cat
