@@ -1,4 +1,4 @@
-module github.com/akonwi/ard/compiler/cmd/ard
+module github.com/akonwi/ard/cli
 
 go 1.27.0
 
@@ -30,4 +30,4 @@ require (
 	golang.org/x/tools v0.51.0 // indirect
 )
 
-replace github.com/akonwi/ard/compiler => ../..
+replace github.com/akonwi/ard/compiler => ../compiler

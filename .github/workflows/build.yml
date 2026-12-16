@@ -142,7 +142,7 @@ jobs:
         run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
 
       - name: Fetch Ard CLI dependencies
-        working-directory: compiler/cmd/ard
+        working-directory: cli
         run: "$RUNNER_TEMP/ard-bootstrap deps fetch"
 
       - name: Build hybrid binary
@@ -156,7 +156,7 @@ jobs:
           set -euo pipefail
           # GOFLAGS quotes the entire -ldflags argument, including its space.
           export GOFLAGS="'-ldflags=-X github.com/akonwi/ard/compiler/version.Version=${VERSION}'"
-          "$RUNNER_TEMP/ard-bootstrap" build cmd/ard/main.ard --release --platform "$TARGET" --out ard
+          "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --release --platform "$TARGET" --out ard
           if [[ "$TARGET" == linux/amd64 ]]; then
             [[ "$(./ard version)" == "$VERSION" ]]
           fi

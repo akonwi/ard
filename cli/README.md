@@ -8,9 +8,9 @@ the release binary. For local builds, use installed Ard.
 From `compiler/`, with Ard v0.50.0 and Go 1.27:
 
 ```sh
-(cd cmd/ard && /usr/local/bin/ard deps fetch)
-GOWORK=off CGO_ENABLED=0 /usr/local/bin/ard build cmd/ard/main.ard --release --out cmd/ard/ard-out/ard
-bin=./cmd/ard/ard-out/ard
+(cd ../cli && /usr/local/bin/ard deps fetch)
+GOWORK=off CGO_ENABLED=0 /usr/local/bin/ard build ../cli/main.ard --release --out ../cli/ard-out/ard
+bin=../cli/ard-out/ard
 "$bin" help
 "$bin" help | cat
 "$bin" check --help
