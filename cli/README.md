@@ -34,7 +34,12 @@ session.
 sources change. Edit the filter and press Enter to rerun, or clear it and press
 Enter to run all tests. Esc exits with the latest completed run's status;
 Ctrl+C exits with 130. Watch mode requires an interactive terminal with styling
-available; ordinary `ard test` works without one.
+available; ordinary `ard test` works without one. The live footer follows the
+terminal theme when the terminal reports its colors and `COLORTERM` advertises
+truecolor; otherwise it keeps the terminal's default text color.
+
+To exercise watch mode's terminal behavior on Unix, run
+`python3 scripts/test-watch-pty.py /path/to/built/ard` from the repository root.
 
 The entry points own process exit and both wrap dispatch in `ARD_CPU_PROFILE`,
 so profiling can finish before exit. Version metadata still comes from the

@@ -5,6 +5,8 @@ use go:bootstrap
 use cooper
 use cooper/screen
 use cooper/ui
+use cooper/ui/color
+use go:math
 use go:os
 use go:term
 use go:time
@@ -41,6 +43,36 @@ fn watch(args: [Str]) Int!Error {
     }
   })
   Result::ok(code)
+}
+
+private fn linear_channel(channel: Uint8) Float64 {
+  let value = Float64::fit(Int::from(Byte::from(channel))) / 255.0
+  if value <= 0.04045 {
+    value / 12.92
+  } else {
+    math::Pow((value + 0.055) / 1.055, 2.4)
+  }
+}
+
+private fn luminance(value: color::Color) Float64 {
+  0.2126 * linear_channel(value.red) + 0.7152 * linear_channel(value.green) + 0.0722 * linear_channel(value.blue)
+}
+
+private fn readable_foreground(theme: cooper::Theme, candidate: color::Color) color::Color? {
+  // Prefer the terminal's own foreground if the contrast of an override is
+  // unknown. The Cooper border role also paints the title: treat it as text.
+  if theme.terminal_colors.foreground.is_some() and theme.terminal_colors.background.is_some() {
+    let fg = luminance(candidate)
+    let bg = luminance(theme.background)
+    let ratio = (math::Max(fg, bg) + 0.05) / (math::Min(fg, bg) + 0.05)
+    if ratio >= 4.5 {
+      Maybe::new(candidate)
+    } else {
+      Maybe::new<color::Color>()
+    }
+  } else {
+    Maybe::new<color::Color>()
+  }
 }
 
 fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerminal) Int!Error {
@@ -80,19 +112,29 @@ fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerm
     ctx,
     value: session.Update().Filter,
     placeholder: "All tests",
+    placeholder_style: ui::text_style(),
     styles: inset_row,
   )
   controls.add(filter)
   controls.add(ui::divider(ctx))
-  controls.add(
-    ui::text(
-      ctx,
-      content: "Enter rerun · Esc quit",
-      styles: inset_row,
-      text_style: ui::text_style(dim: true),
-      selectable: false,
-    ),
-  )
+  let hint = ui::text(ctx, content: "Enter rerun · Esc quit", styles: inset_row, selectable: false)
+  controls.add(hint)
+
+  let style_footer = fn(theme: cooper::Theme) {
+    let accent = readable_foreground(theme, theme.primary_text)
+    status.set_text_style(ui::text_style(foreground: accent))
+    controls.set_border_color(accent)
+    let muted = ui::text_style(foreground: readable_foreground(theme, theme.muted_foreground))
+    filter.set_placeholder_style(muted)
+    hint.set_text_style(muted)
+  }
+  // Cooper's Vaxis backend honors these truecolor declarations. Without one,
+  // an RGB override could be quantized to an unverified palette color.
+  let colorterm = os::Getenv("COLORTERM")
+  if colorterm == "truecolor" or colorterm == "24bit" {
+    style_footer(app.theme())
+    let _ = app.on_theme_changed(style_footer)
+  }
   app.root.add(status)
   app.root.add(controls)
 
