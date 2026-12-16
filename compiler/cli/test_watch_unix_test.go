@@ -37,7 +37,7 @@ exit 7
 		if got.Running || got.Code != 7 || got.Completed != want || got.Revision != want*2 {
 			t.Fatalf("unexpected state: %+v", got)
 		}
-		wantCompletion := TestWatchCompletion{Number: want, Output: "profile= ci=1 no_color=1 filter=initial\n" + source}
+		wantCompletion := TestWatchCompletion{Number: want, Output: "profile= ci=1 no_color=1 filter=initial\n" + source, Code: 7}
 		if batch := watch.Drain(); len(batch) != 1 || batch[0] != wantCompletion {
 			t.Fatalf("unexpected completions: %+v", batch)
 		}

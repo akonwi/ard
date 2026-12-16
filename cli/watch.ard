@@ -1,9 +1,11 @@
 use ard/async
+use ard/testing
 
 use ard_cli/terminal
 use go:bootstrap
 use cooper
 use cooper/screen
+use cooper/testing as headless
 use cooper/ui
 use cooper/ui/color
 use go:math
@@ -73,6 +75,30 @@ private fn readable_foreground(theme: cooper::Theme, candidate: color::Color) co
   } else {
     Maybe::new<color::Color>()
   }
+}
+
+private fn append_completion(ctx: &mut cooper::Runtime, completion: bootstrap::TestWatchCompletion) {
+  if completion.Omitted > 0 {
+    let _ = ctx.append_output("\nEarlier runs omitted: {completion.Omitted}")
+  }
+  let passed = completion.Code == 0
+  let label = match passed {
+    true => "PASS",
+    false => "FAIL",
+  }
+  let foreground = match passed {
+    true => ui::indexed(2),
+    false => ui::indexed(1),
+  }
+  let _ = ctx.append_output(
+    ui::styled_text(
+      [
+        ui::span("\nTest run {completion.Number}: "),
+        ui::span(label, style: ui::span_style(foreground: foreground)),
+        ui::span("\n{completion.Output}"),
+      ],
+    ),
+  )
 }
 
 fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerminal) Int!Error {
@@ -175,10 +201,7 @@ fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerm
           active = dispatch(fn() {
             let update = session.Update()
             for completion in session.Drain() {
-              if completion.Omitted > 0 {
-                let _ = ctx.append_output("\nEarlier runs omitted: {completion.Omitted}")
-              }
-              let _ = ctx.append_output("\nTest run {completion.Number}\n{completion.Output}")
+              append_completion(ctx, completion)
             }
             if update.Revision != revision {
               revision = update.Revision
@@ -199,4 +222,32 @@ fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerm
   } else {
     Result::ok(session.Update().Code)
   }
+}
+
+test fn drained_completions_keep_their_own_summary_styles() Void!Str {
+  let app = headless::new(40, 10, screen: screen::config(screen::Mode::inline, height: 6))
+  defer app.destroy()
+  app.render()
+  let completions = [
+    bootstrap::TestWatchCompletion{Number: 1, Output: "first\n"},
+    bootstrap::TestWatchCompletion{
+      Number: 2,
+      Output: "second\n",
+      Code: 7,
+    },
+  ]
+  for completion in completions {
+    append_completion(app.context, completion)
+  }
+  let _ = app.flush()
+  let output = app.output_blocks()
+  try testing::assert(output.size() == 2, "one managed block per completion")
+  try testing::assert(
+    output.at(0).expect("first summary") == "\nTest run 1: \x1b[32mPASS\x1b[39m\nfirst\n",
+    "pass keeps its own exit code and only the label is styled",
+  )
+  testing::assert(
+    output.at(1).expect("second summary") == "\nTest run 2: \x1b[31mFAIL\x1b[39m\nsecond\n",
+    "failure keeps its own exit code and only the label is styled",
+  )
 }

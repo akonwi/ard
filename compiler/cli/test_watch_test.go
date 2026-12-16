@@ -198,7 +198,12 @@ func TestWatchDrainsCompletionsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer watch.Close()
-	watch.run = func(_ context.Context, filter string) (string, int) { return filter, 7 }
+	watch.run = func(_ context.Context, filter string) (string, int) {
+		if filter == "first" {
+			return filter, 0
+		}
+		return filter, 7
+	}
 	wait := func(n int) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
@@ -213,7 +218,7 @@ func TestWatchDrainsCompletionsInOrder(t *testing.T) {
 	wait(1)
 	watch.Rerun("second")
 	wait(2)
-	want := []TestWatchCompletion{{Number: 1, Output: "first"}, {Number: 2, Output: "second"}}
+	want := []TestWatchCompletion{{Number: 1, Output: "first"}, {Number: 2, Output: "second", Code: 7}}
 	if got := watch.Drain(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("drained %+v, want %+v", got, want)
 	}
@@ -233,7 +238,7 @@ func TestWatchDrainsCompletionsInOrder(t *testing.T) {
 		t.Fatalf("drained %d entries, want %d", len(got), testWatchCompletionLimit)
 	}
 	for i, completion := range got {
-		want := TestWatchCompletion{Number: i + 5, Output: "overflow"}
+		want := TestWatchCompletion{Number: i + 5, Output: "overflow", Code: 7}
 		if i == 0 {
 			want.Omitted = 2
 		}
@@ -243,7 +248,7 @@ func TestWatchDrainsCompletionsInOrder(t *testing.T) {
 	}
 	watch.Rerun("last")
 	wait(testWatchCompletionLimit + 5)
-	want = []TestWatchCompletion{{Number: testWatchCompletionLimit + 5, Output: "last"}}
+	want = []TestWatchCompletion{{Number: testWatchCompletionLimit + 5, Output: "last", Code: 7}}
 	if got := watch.Drain(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after overflow: drained %+v, want %+v", got, want)
 	}

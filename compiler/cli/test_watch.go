@@ -37,6 +37,8 @@ type TestWatchUpdate struct {
 type TestWatchCompletion struct {
 	Number int
 	Output string
+	// Code is the exit status of this run, not necessarily the latest run.
+	Code int
 	// Omitted counts older undrained completions lost to the queue limit.
 	// Only the first completion in a drained batch can have a nonzero count.
 	Omitted int
@@ -243,6 +245,7 @@ func (w *TestWatch) loop(ctx context.Context) {
 				w.completions = append(w.completions, TestWatchCompletion{
 					Number: w.update.Completed,
 					Output: completed.output,
+					Code:   completed.code,
 				})
 			}
 			w.mu.Unlock()

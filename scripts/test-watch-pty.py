@@ -155,6 +155,22 @@ def main(binary):
         assert code == 0 and all(styles.values()), styles
         assert all(style == (None, False) for values in styles.values() for style in values), styles
 
+        for should_pass in (True, False):
+            result = 'Result::ok(())' if should_pass else r'Result::err("fixture \x1b[38:5:196mfailed")'
+            source.write_text(f'test fn test_palette() Void!Str {{ {result} }}\n')
+            label, slot = (b"PASS", b"2") if should_pass else (b"FAIL", b"1")
+            summary = b"1 passed" if should_pass else b"1 failed"
+            code, out, _ = terminal_run(watch, cwd, env, quit_after=summary)
+            assert code == (0 if should_pass else 1), out
+            assert re.search(rb"Test run 1: \x1b\[(?:3|38[:;]5[:;])" + slot + rb"m" + label +
+                             rb"\x1b\[(?:39|0)?m", out), out
+            assert summary in out, out
+            if not should_pass:
+                assert b"\x1b[38:5:196m" not in out and rb"fixture \x1b[38:5:196mfailed" in out, out
+        code, out, _ = terminal_run(watch, cwd, env, quit_after=b"1 failed", key=b"\x03")
+        assert code == 130, out
+        source.write_text('test fn test_palette() Void!Str { Result::ok(()) }\n')
+
         for override in ({"NO_COLOR": ""}, {"CI": "1"}, {"TERM": "dumb"}):
             code, out, queries = terminal_run(watch, cwd, env | override)
             assert code == 1 and WATCH_ERROR in out and b"\x1b" not in out and not queries, out

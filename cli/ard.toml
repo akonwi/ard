@@ -12,4 +12,4 @@ cobra = "github.com/spf13/cobra"
 term = "golang.org/x/term"
 
 [dependencies]
-cooper = { git = "https://github.com/akonwi/cooper.git", commit = "ede791e2b8ac44ab9e763bfa081b13149f7c768b" }
+cooper = { git = "https://github.com/akonwi/cooper.git", commit = "c9018ade7cffbeddd0b560376ca8df2685bf15ba" }
