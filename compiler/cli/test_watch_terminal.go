@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -60,6 +61,16 @@ func (t *TestWatchTerminal) timeout() (time.Time, string) {
 	return t.deadline, "startup"
 }
 
+// RunTestWatchUI runs the UI with terminal recovery. Report recovery errors
+// without losing an interrupt's exit status at the Ard Result boundary.
+func RunTestWatchUI(run func(*TestWatchTerminal) int) int {
+	code, err := runTerminalTestWatchUI(run)
+	if err != nil {
+		ReportError(os.Stderr, err)
+	}
+	return code
+}
+
 func runTestWatchUI(run func(*TestWatchTerminal) int, signals <-chan os.Signal, restore func() error) (int, error) {
 	guard := &TestWatchTerminal{
 		wake:     make(chan struct{}, 1),
@@ -67,6 +78,35 @@ func runTestWatchUI(run func(*TestWatchTerminal) int, signals <-chan os.Signal, 
 	}
 	result := make(chan int, 1)
 	go func() { result <- run(guard) }()
+
+	var signalCode int
+	handleSignal := func(sig os.Signal, ok bool) {
+		if !ok {
+			signals = nil
+			return
+		}
+		if signalCode == 0 {
+			switch sig {
+			case os.Interrupt:
+				signalCode = 130
+			case syscall.SIGTERM:
+				signalCode = 143
+			}
+		}
+		guard.Stop()
+	}
+	exitCode := func(code int) int {
+		// Cooper can finish before the watchdog selects its notification.
+		select {
+		case sig, ok := <-signals:
+			handleSignal(sig, ok)
+		default:
+		}
+		if signalCode != 0 {
+			return signalCode
+		}
+		return code
+	}
 
 	timer := time.NewTimer(testWatchStartupTimeout)
 	defer timer.Stop()
@@ -81,27 +121,23 @@ func runTestWatchUI(run func(*TestWatchTerminal) int, signals <-chan os.Signal, 
 		} else {
 			select {
 			case code := <-result:
-				return code, nil
+				return exitCode(code), nil
 			default:
 			}
 			err := fmt.Errorf("test watch terminal %s timed out", phase)
 			if restoreErr := restore(); restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("restore test watch terminal: %w", restoreErr))
 			}
-			return 1, err
+			return exitCode(1), err
 		}
 
 		select {
 		case code := <-result:
-			return code, nil
+			return exitCode(code), nil
 		case <-guard.wake:
 		case <-alarm:
-		case _, ok := <-signals:
-			if ok {
-				guard.Stop()
-			} else {
-				signals = nil
-			}
+		case sig, ok := <-signals:
+			handleSignal(sig, ok)
 		}
 	}
 }

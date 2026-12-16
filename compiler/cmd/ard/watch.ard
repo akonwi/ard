@@ -31,7 +31,7 @@ fn run(args: [Str]) Int {
 fn watch(args: [Str]) Int!Error {
   let session = try bootstrap::OpenTestWatch(args)
   defer session.Close()
-  bootstrap::RunTestWatchUI(fn(tty: &mut bootstrap::TestWatchTerminal) Int {
+  let code = bootstrap::RunTestWatchUI(fn(tty: &mut bootstrap::TestWatchTerminal) Int {
     match run_ui(session, tty) {
       ok(code) => code,
       err(error) => {
@@ -40,6 +40,7 @@ fn watch(args: [Str]) Int!Error {
       },
     }
   })
+  Result::ok(code)
 }
 
 fn run_ui(session: &mut bootstrap::TestWatch, tty: &mut bootstrap::TestWatchTerminal) Int!Error {

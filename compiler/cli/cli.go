@@ -600,15 +600,12 @@ func runUpdateCommand(args []string) error {
 	if err := checker.WriteDependencyLock(project.RootPath, lock); err != nil {
 		return err
 	}
-	if err := reportLockChanges(project.RootPath, before); err != nil {
-		return err
-	}
 	for _, alias := range updatedAliases {
 		if _, err := checker.FetchDependency(project.RootPath, alias); err != nil {
 			return err
 		}
 	}
-	return nil
+	return reportLockChanges(project.RootPath, before)
 }
 
 func shortCommit(commit string) string {

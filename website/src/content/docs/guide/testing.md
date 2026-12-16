@@ -115,11 +115,13 @@ Each test produces one of three results:
 - **PANIC** — the test crashed with an unexpected runtime error
 
 ```
-✓  math::test_add
-✗  math::test_subtract
-  Expected values to be equal
-!  math::test_divide
-  division by zero
+math
+  ✓  math::test_add (1.2µs)
+  ✓  math::test_multiply (900ns)
+  ✗  math::test_subtract (1.4µs)
+    Expected values to be equal
+  !  math::test_divide (2.1µs)
+    division by zero
 
 2 passed; 1 failed; 1 panicked
 ```

@@ -50,6 +50,7 @@ type TestWatch struct {
 	cwd        string
 	executable string
 	run        func(context.Context, string) (string, int)
+	snapshot   func(context.Context, string) map[string]testWatchStamp
 
 	mu          sync.Mutex
 	update      TestWatchUpdate
@@ -117,6 +118,7 @@ func OpenTestWatch(args []string) (*TestWatch, error) {
 		wake:   make(chan struct{}, 1), done: make(chan struct{}),
 	}
 	watch.run = watch.runChild
+	watch.snapshot = testWatchSnapshot
 	return watch, nil
 }
 
@@ -130,8 +132,8 @@ func (w *TestWatch) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
 	w.started = true
-	w.pending = true
 	go w.loop(ctx)
+	go w.poll(ctx)
 }
 
 // Rerun selects a new filter (empty clears it) and requests a run.
@@ -142,6 +144,10 @@ func (w *TestWatch) Rerun(filter string) {
 		return
 	}
 	w.update.Filter = filter
+	w.requestRunLocked()
+}
+
+func (w *TestWatch) requestRunLocked() {
 	w.pending = true
 	select {
 	case w.wake <- struct{}{}:
@@ -191,9 +197,6 @@ type testWatchResult struct {
 
 func (w *TestWatch) loop(ctx context.Context) {
 	defer close(w.done)
-	files := testWatchSnapshot(w.root)
-	ticker := time.NewTicker(testWatchInterval)
-	defer ticker.Stop()
 	var result <-chan testWatchResult
 	for {
 		if ctx.Err() != nil {
@@ -244,12 +247,41 @@ func (w *TestWatch) loop(ctx context.Context) {
 			}
 			w.mu.Unlock()
 			result = nil
+		}
+	}
+}
+
+// Keep filesystem calls out of the scheduler: a blocked walk must not delay
+// cancellation or reaping of the test process. Cancellation stops the walk
+// as soon as the current filesystem call returns.
+func (w *TestWatch) poll(ctx context.Context) {
+	files := w.snapshot(ctx, w.root)
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	// Capture the baseline before starting the initial run so an edit
+	// during that run cannot be swallowed by the baseline.
+	w.requestRunLocked()
+	w.mu.Unlock()
+	ticker := time.NewTicker(testWatchInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
 		case <-ticker.C:
-			current := testWatchSnapshot(w.root)
+			current := w.snapshot(ctx, w.root)
+			if ctx.Err() != nil {
+				return
+			}
 			if !maps.Equal(files, current) {
 				files = current
 				w.mu.Lock()
-				w.pending = true
+				if !w.closed {
+					w.requestRunLocked()
+				}
 				w.mu.Unlock()
 			}
 		}
@@ -292,9 +324,15 @@ type testWatchStamp struct {
 	mode    fs.FileMode
 }
 
-func testWatchSnapshot(root string) map[string]testWatchStamp {
+func testWatchSnapshot(ctx context.Context, root string) map[string]testWatchStamp {
 	files := make(map[string]testWatchStamp)
+	if ctx.Err() != nil {
+		return nil
+	}
 	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return nil
 		}

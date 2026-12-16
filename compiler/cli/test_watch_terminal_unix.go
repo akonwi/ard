@@ -11,10 +11,10 @@ import (
 	"golang.org/x/term"
 )
 
-// RunTestWatchUI runs the watch UI asynchronously with terminal recovery on
+// runTerminalTestWatchUI runs the watch UI asynchronously with terminal recovery on
 // timeout. Callers must own the CLI process: on timeout, the UI may remain
 // blocked, so finish outer cleanup and return to the process entry point.
-func RunTestWatchUI(run func(*TestWatchTerminal) int) (int, error) {
+func runTerminalTestWatchUI(run func(*TestWatchTerminal) int) (int, error) {
 	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err == nil {
 		defer f.Close()

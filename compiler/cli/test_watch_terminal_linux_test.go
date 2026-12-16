@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,17 +18,34 @@ import (
 
 func TestWatchTerminalRestoresPTY(t *testing.T) {
 	const helperEnv = "ARD_TEST_WATCH_TERMINAL_HELPER"
-	if os.Getenv(helperEnv) == "1" {
+	if mode := os.Getenv(helperEnv); mode != "" {
 		// stdin is not a tty; the guard must snapshot the controlling PTY.
 		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tty.Close()
+		if mode != "timeout" {
+			n, err := strconv.Atoi(mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := RunTestWatchUI(func(guard *TestWatchTerminal) int {
+				if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
+					panic(err)
+				}
+				guard.Ready()
+				if err := syscall.Kill(os.Getpid(), syscall.Signal(n)); err != nil {
+					panic(err)
+				}
+				select {} // Simulate a blocked terminal parser after the signal.
+			})
+			os.Exit(code)
+		}
 		enteredRaw := make(chan error, 1)
 		unblock := make(chan struct{})
 		defer close(unblock)
-		code, err := RunTestWatchUI(func(guard *TestWatchTerminal) int {
+		code, err := runTerminalTestWatchUI(func(guard *TestWatchTerminal) int {
 			_, err := term.MakeRaw(int(tty.Fd()))
 			enteredRaw <- err
 			guard.Ready()
@@ -66,22 +84,38 @@ func TestWatchTerminalRestoresPTY(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatchTerminalRestoresPTY$")
-	cmd.Env = append(os.Environ(), helperEnv+"=1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1}
-	cmd.Stdout = slave
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("PTY helper: %v\n%s", err, stderr.String())
-	}
-	current, err := term.GetState(int(slave.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(current, original) {
-		t.Fatal("terminal attributes were not restored after timeout")
+	for _, tt := range []struct {
+		name string
+		mode string
+		code int
+	}{
+		{"ordinary timeout", "timeout", 0},
+		{"SIGINT", strconv.Itoa(int(syscall.SIGINT)), 130},
+		{"SIGTERM", strconv.Itoa(int(syscall.SIGTERM)), 143},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatchTerminalRestoresPTY$")
+			cmd.Env = append(os.Environ(), helperEnv+"="+tt.mode)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1}
+			cmd.Stdout = slave
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tt.code || tt.code == 0 && err != nil {
+				t.Fatalf("PTY helper: want exit %d, got %v\n%s", tt.code, err, stderr.String())
+			}
+			if tt.code != 0 && !strings.Contains(stderr.String(), "shutdown timed out") {
+				t.Fatalf("missing timeout error: %s", stderr.String())
+			}
+			current, err := term.GetState(int(slave.Fd()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(current, original) {
+				t.Fatal("terminal attributes were not restored after timeout")
+			}
+		})
 	}
 }

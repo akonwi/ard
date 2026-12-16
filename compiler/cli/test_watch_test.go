@@ -67,7 +67,7 @@ func TestWatchSnapshot(t *testing.T) {
 	if err != nil || gotRoot != root {
 		t.Fatalf("watch root = %s, %v; want %s", gotRoot, err, root)
 	}
-	files := testWatchSnapshot(root)
+	files := testWatchSnapshot(t.Context(), root)
 	for _, name := range []string{"ard.toml", "ard.lock", "go.mod", "go.sum", "ui/one.ard", "ffi/helpers.go"} {
 		if _, ok := files[filepath.Join(root, name)]; !ok {
 			t.Errorf("missing %s", name)
@@ -79,8 +79,55 @@ func TestWatchSnapshot(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "ui", "one.ard")); err != nil {
 		t.Fatal(err)
 	}
-	if reflect.DeepEqual(files, testWatchSnapshot(root)) {
+	if reflect.DeepEqual(files, testWatchSnapshot(t.Context(), root)) {
 		t.Fatal("deletion did not change snapshot")
+	}
+}
+
+func TestWatchCloseReapsRunWhileSnapshotIsBlocked(t *testing.T) {
+	watch, err := OpenTestWatch([]string{"--watch", t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanning := make(chan struct{})
+	release := make(chan struct{})
+	defer func() { close(release); watch.Close() }()
+	scans := 0
+	watch.snapshot = func(context.Context, string) map[string]testWatchStamp {
+		scans++
+		if scans == 1 {
+			return nil
+		}
+		close(scanning)
+		<-release
+		return nil
+	}
+	running := make(chan struct{})
+	reaped := make(chan struct{})
+	watch.run = func(ctx context.Context, _ string) (string, int) {
+		close(running)
+		<-ctx.Done()
+		close(reaped)
+		return "", 1
+	}
+	wait := func(done <-chan struct{}, step string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s", step)
+		}
+	}
+	watch.Start()
+	closed := make(chan struct{})
+	wait(running, "test run to start after baseline")
+	wait(scanning, "poll snapshot to start during run")
+	go func() { watch.Close(); close(closed) }()
+	wait(closed, "watch to close during snapshot")
+	select {
+	case <-reaped:
+	default:
+		t.Fatal("close did not wait for child")
 	}
 }
 
