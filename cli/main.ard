@@ -1,0 +1,164 @@
+use ard_cli/commands
+use ard_cli/terminal
+use go:bootstrap
+use go:checker
+use go:diagnostics
+use go:fmt
+use go:frontend
+use go:os
+use go:path/filepath
+use go:platform
+use go:strings
+
+struct CheckArgs {
+  input: Str,
+  target: platform::Platform,
+  all_platforms: Bool,
+}
+
+fn parse_check_args(args: [Str]) CheckArgs!Error {
+  mut input = ""
+  mut target = platform::Platform{}
+  mut seen_platform = false
+  mut all_platforms = false
+  mut index = 0
+  while index < args.size() {
+    let arg = args.at(index).or("")
+    match arg {
+      "--platform" => {
+        let value = args.at(index + 1).or("")
+        let _ = try validate_platform_arg(seen_platform, value)
+        target = try platform::Parse(value)
+        seen_platform = true
+        index =+ 1
+      },
+      "--all-platforms" => { all_platforms = true },
+      _ => {
+        let _ = try validate_input(input, arg)
+        input = arg
+      },
+    }
+    index =+ 1
+  }
+  if seen_platform and all_platforms {
+    Result::err(Error::new("--platform and --all-platforms cannot be combined"))
+  } else if input == "" {
+    Result::err(Error::new("expected filepath argument"))
+  } else {
+    Result::ok(
+      CheckArgs{
+        input,
+        target,
+        all_platforms,
+      },
+    )
+  }
+}
+
+fn validate_platform_arg(seen: Bool, value: Str) Void!Error {
+  if seen {
+    Result::err(Error::new("--platform may be provided only once"))
+  } else if value == "" or strings::HasPrefix(value, "-") {
+    Result::err(Error::new("--platform requires <os>/<arch>"))
+  } else {
+    Result::ok(())
+  }
+}
+
+fn validate_input(input: Str, arg: Str) Void!Error {
+  if strings::HasPrefix(arg, "-") {
+    Result::err(Error::new("unknown flag: {arg}"))
+  } else if input != "" {
+    Result::err(Error::new("unexpected argument: {arg}"))
+  } else {
+    Result::ok(())
+  }
+}
+
+fn report_error(error: Error) {
+  bootstrap::ReportError(os::Stderr, error)
+}
+
+fn check(input: Str, target: platform::Platform) Bool {
+  let output = os::Stderr
+  let color = match terminal::color_enabled(output) {
+    true => diagnostics::ColorAlways,
+    false => diagnostics::ColorNever,
+  }
+  match frontend::LoadModuleWithOptions(
+    input,
+    frontend::LoadOptions{
+      Build: checker::BuildOptions{Platform: target},
+      DiagnosticWriter: output,
+      DiagnosticRenderOptions: diagnostics::RenderOptions{Color: color},
+    },
+  ) {
+    ok(_) => true,
+    err(error) => {
+      report_error(error)
+      false
+    },
+  }
+}
+
+fn check_all(input: Str) Int {
+  let host = platform::Detect(filepath::Dir(input))
+  match frontend::RepresentativePlatforms(input, host) {
+    ok(targets) => check_targets(input, targets),
+    err(error) => {
+      report_error(error)
+      1
+    },
+  }
+}
+
+fn check_targets(input: Str, targets: [platform::Platform]) Int {
+  mut failed = false
+  let names = &mut List::new<Str>()
+  for target in targets {
+    let name = target.String()
+    names.push(name)
+    if targets.size() > 1 {
+      fmt::Fprintln(os::Stderr, "Checking for {name}")
+    }
+    if not check(input, target) {
+      failed = true
+    }
+  }
+  if failed {
+    1
+  } else {
+    fmt::Println("✅ No errors found on {strings::Join(names, ", ")}")
+    0
+  }
+}
+
+fn run_check(args: [Str]) Int {
+  match parse_check_args(args) {
+    ok(options) => check_with_options(options),
+    err(error) => {
+      report_error(error)
+      fmt::Fprintln(os::Stderr, "\nhint: run `ard check --help` for usage and examples")
+      1
+    },
+  }
+}
+
+fn check_with_options(options: CheckArgs) Int {
+  if options.all_platforms {
+    check_all(options.input)
+  } else if check(options.input, options.target) {
+    fmt::Println("✅ No errors found")
+    0
+  } else {
+    1
+  }
+}
+
+fn main() {
+  os::Exit(
+    bootstrap::WithCPUProfile(fn() Int {
+      commands::run(os::Args, run_check)
+    }),
+  )
+}

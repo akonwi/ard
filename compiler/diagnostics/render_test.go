@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -344,5 +345,56 @@ func TestRenderSummarizesDependencyWarnings(t *testing.T) {
 	}
 	if strings.Contains(verbose.String(), "not shown") {
 		t.Fatalf("verbose output should not summarize:\n%s", verbose.String())
+	}
+}
+
+func TestRenderHighlightsSourceWithoutChangingCarets(t *testing.T) {
+	tests := []struct {
+		name, source string
+		row, col     int
+		styledLine   string
+	}{
+		{"tokens", "let x = 42 // note\n", 1, 9, "\x1b[35mlet\x1b[0m x = \x1b[34m42\x1b[0m \x1b[2m// note\x1b[0m"},
+		{"multiline string", "let text = `\n let π😀\n `\n", 2, 6, "\x1b[32m let π😀\x1b[0m"},
+		{"malformed line", "\tlet x = \"unfinished", 1, 10, "\t\x1b[35mlet\x1b[0m x = "},
+	}
+	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			at := parse.Point{Row: tt.row, Col: tt.col}
+			diagnostic := checker.NewDiagnostic(checker.Error, "Problem", "main.ard", parse.Location{Start: at, End: at})
+			provider := func(string) ([]byte, error) { return []byte(tt.source), nil }
+			var colored, plain bytes.Buffer
+			if err := diagnostics.RenderDiagnosticWithOptions(&colored, diagnostic, provider, diagnostics.RenderOptions{Color: diagnostics.ColorAlways}); err != nil {
+				t.Fatal(err)
+			}
+			if err := diagnostics.RenderDiagnosticWithOptions(&plain, diagnostic, provider, diagnostics.RenderOptions{Color: diagnostics.ColorNever}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(colored.String(), "|\x1b[0m "+tt.styledLine) {
+				t.Fatalf("missing highlighted line %q in %q", tt.styledLine, colored.String())
+			}
+			if got := ansi.ReplaceAllString(colored.String(), ""); got != plain.String() {
+				t.Fatalf("stripping color changed diagnostic: got %q, want %q", got, plain.String())
+			}
+		})
+	}
+}
+
+func TestRenderReusesHighlightedSource(t *testing.T) {
+	at := parse.Point{Row: 1, Col: 1}
+	diagnostic := checker.NewDiagnostic(checker.Error, "Problem", "main.ard", parse.Location{Start: at, End: at})
+	diagnostic.Secondary = []checker.DiagnosticLabel{diagnostic.Primary}
+	calls := 0
+	provider := func(string) ([]byte, error) {
+		calls++
+		return []byte("let x = 42\n"), nil
+	}
+	var output bytes.Buffer
+	if err := diagnostics.RenderWithOptions(&output, []checker.Diagnostic{diagnostic, diagnostic}, provider, diagnostics.RenderOptions{Color: diagnostics.ColorAlways}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || strings.Count(output.String(), "\x1b[35mlet\x1b[0m") != 4 {
+		t.Fatalf("want one source load and four highlighted lines, got %d loads and output %q", calls, output.String())
 	}
 }

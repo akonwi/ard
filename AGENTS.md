@@ -5,6 +5,7 @@ This is the source code for the Ard programming language.
 
 ### Repo structure
 This is a monorepo with the following top-level directories:
+- /cli: Ard release CLI, including the command catalog and test-watch UI
 - /compiler: The Ard language compiler, parser, type checker, and Go target
   - /compiler/parse: parser implementation
   - /compiler/checker: type checker and semantic analysis (including direct Go FFI resolution)
@@ -16,7 +17,8 @@ This is a monorepo with the following top-level directories:
   - /compiler/runtime: the minimal shared runtime (`Maybe`, `Result`) generated programs depend on
   - /compiler/std_lib: standard library definitions (intentionally minimal during the FFI reset, see ADR 0034)
   - /compiler/samples: runnable Ard program samples
-  - /compiler/main.go: compiler CLI entry point
+  - /compiler/cli: Go command handlers shared by the bootstrap and release CLI
+  - /compiler/main.go: Go bootstrap CLI entry point
   - /compiler/go.mod & go.sum: the Go module `github.com/akonwi/ard/compiler` and its dependencies. Other Go modules import compiler packages from it (e.g. `github.com/akonwi/ard/compiler/checker`); each release also tags `compiler/vX.Y.Z` so `go get github.com/akonwi/ard/compiler@vX.Y.Z` resolves
 - /docs: project-wide documentation; /docs/adrs holds the Architecture Decision Records
 - /examples: full example projects (vaxis-demo exercises the direct Go FFI against a real dependency)

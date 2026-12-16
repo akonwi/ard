@@ -1,0 +1,15 @@
+name = "ard_cli"
+ard = ">= 0.50.0"
+target = "go"
+
+[go.imports]
+bootstrap = "github.com/akonwi/ard/compiler/cli"
+frontend = "github.com/akonwi/ard/compiler/frontend"
+checker = "github.com/akonwi/ard/compiler/checker"
+platform = "github.com/akonwi/ard/compiler/platform"
+diagnostics = "github.com/akonwi/ard/compiler/diagnostics"
+cobra = "github.com/spf13/cobra"
+term = "golang.org/x/term"
+
+[dependencies]
+cooper = { git = "https://github.com/akonwi/cooper.git", commit = "ede791e2b8ac44ab9e763bfa081b13149f7c768b" }

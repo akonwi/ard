@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"errors"
@@ -67,7 +67,7 @@ func (e testCLIHintError) Hint() string  { return e.hint }
 func TestReportCLIError(t *testing.T) {
 	t.Run("plain error", func(t *testing.T) {
 		var output strings.Builder
-		reportCLIError(&output, testCLIHintError{message: "project not found", hint: "run this command inside an Ard project"})
+		ReportError(&output, testCLIHintError{message: "project not found", hint: "run this command inside an Ard project"})
 		want := "error: project not found\n\nhint: run this command inside an Ard project\n"
 		if got := output.String(); got != want {
 			t.Fatalf("output = %q, want %q", got, want)
@@ -76,7 +76,7 @@ func TestReportCLIError(t *testing.T) {
 
 	t.Run("already rendered", func(t *testing.T) {
 		var output strings.Builder
-		reportCLIError(&output, diagnostics.AlreadyReported(testCLIHintError{message: "type errors"}))
+		ReportError(&output, diagnostics.AlreadyReported(testCLIHintError{message: "type errors"}))
 		if got := output.String(); got != "" {
 			t.Fatalf("output = %q, want empty", got)
 		}
@@ -85,7 +85,7 @@ func TestReportCLIError(t *testing.T) {
 	t.Run("joined failure", func(t *testing.T) {
 		var output strings.Builder
 		err := errors.Join(diagnostics.AlreadyReported(errors.New("type errors")), errors.New("cleanup failed"))
-		reportCLIError(&output, err)
+		ReportError(&output, err)
 		if got, want := output.String(), "error: cleanup failed\n"; got != want {
 			t.Fatalf("output = %q, want %q", got, want)
 		}
@@ -97,7 +97,7 @@ func TestReportCLIError(t *testing.T) {
 			diagnostics.AlreadyReported(errors.New("type errors")),
 			testCLIHintError{message: "cleanup failed", hint: "remove the stale output"},
 		)
-		reportCLIError(&output, fmt.Errorf("load failed: %w", joined))
+		ReportError(&output, fmt.Errorf("load failed: %w", joined))
 		want := "error: load failed: cleanup failed\n\nhint: remove the stale output\n"
 		if got := output.String(); got != want {
 			t.Fatalf("output = %q, want %q", got, want)
@@ -127,7 +127,7 @@ func TestCheckDoesNotRepeatRenderedDiagnostics(t *testing.T) {
 		if err == nil {
 			t.Fatal("check succeeded; expected type error")
 		}
-		reportCLIError(os.Stderr, err)
+		ReportError(os.Stderr, err)
 	})
 	if strings.Count(output, "error:") != 1 || strings.Contains(output, "error: type errors") {
 		t.Fatalf("unexpected duplicate diagnostics:\n%s", output)
@@ -161,8 +161,8 @@ func TestCLIHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "missing CLI helper separator")
 		os.Exit(2)
 	}
-	os.Args = append([]string{"ard"}, os.Args[separator+1:]...)
-	main()
+	argv := append([]string{"ard"}, os.Args[separator+1:]...)
+	os.Exit(WithCPUProfile(func() int { return Run(argv) }))
 }
 
 func runCLIForTest(t *testing.T, args ...string) (string, string, error) {
@@ -358,8 +358,8 @@ helper = { git = "https://github.com/example/helper.git", commit = "deadbeef" }
 		if !strings.Contains(stdout, "0 passed; 1 failed; 0 panicked") {
 			t.Fatalf("stdout missing test summary:\n%s", stdout)
 		}
-		if !strings.Contains(stderr, "error: tests failed") {
-			t.Fatalf("stderr missing failure diagnostic:\n%s", stderr)
+		if stderr != "" {
+			t.Fatalf("unexpected stderr:\n%s", stderr)
 		}
 	})
 
@@ -403,6 +403,15 @@ helper = { git = "https://github.com/example/helper.git", commit = "deadbeef" }
 	})
 }
 
+func TestRunFailureDoesNotPrintPipelineProfile(t *testing.T) {
+	t.Setenv(pipelineProfileEnvVar, "1")
+	path := filepath.Join(t.TempDir(), "missing.ard")
+	stdout, stderr, err := runCLIForTest(t, "run", path)
+	if code := cliExitCode(t, err); code != 1 || stdout != "" || !strings.Contains(stderr, "error reading file") || strings.Contains(stderr, "pipeline profile") {
+		t.Fatalf("run exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
 func TestTestCommandReportsPipelineProfile(t *testing.T) {
 	projectDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(projectDir, "ard.toml"), []byte("name = \"profiletest\"\nard = \">= 0.27.0\"\n"), 0o644); err != nil {
@@ -441,9 +450,6 @@ test fn fails() Void!Str {
 		}
 		if !strings.Contains(stdout, "0 passed; 1 failed; 0 panicked") {
 			t.Fatalf("stdout missing test summary:\n%s", stdout)
-		}
-		if !strings.Contains(stderr, "error: tests failed") {
-			t.Fatalf("stderr missing test failure:\n%s", stderr)
 		}
 		assertTestPipelineProfile(t, stderr)
 	})
@@ -674,7 +680,7 @@ func TestRunGoProgram(t *testing.T) {
 	}
 }
 func TestRunGoTargetVariablesSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "variables.ard")
+	sourcePath := filepath.Join("..", "samples", "variables.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -688,7 +694,7 @@ func TestRunGoTargetVariablesSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetNullablesSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "nullables.ard")
+	sourcePath := filepath.Join("..", "samples", "nullables.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -702,7 +708,7 @@ func TestRunGoTargetNullablesSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetTraitsSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "traits.ard")
+	sourcePath := filepath.Join("..", "samples", "traits.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -716,7 +722,7 @@ func TestRunGoTargetTraitsSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetAsyncSample(t *testing.T) {
-	output := runGoSampleBinary(t, filepath.Join("samples", "async.ard"), "")
+	output := runGoSampleBinary(t, filepath.Join("..", "samples", "async.ard"), "")
 	// async::start fires a goroutine and the program coordinates completion over
 	// a channel, so both lines must be present and in order.
 	for _, want := range []string{"working in a goroutine", "done"} {
@@ -726,7 +732,7 @@ func TestRunGoTargetAsyncSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetTypeUnionsSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "type-unions.ard")
+	sourcePath := filepath.Join("..", "samples", "type-unions.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -740,7 +746,7 @@ func TestRunGoTargetTypeUnionsSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetTemperaturesSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "temperatures.ard")
+	sourcePath := filepath.Join("..", "samples", "temperatures.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -754,7 +760,7 @@ func TestRunGoTargetTemperaturesSample(t *testing.T) {
 	}
 }
 func TestRunGoTargetLightsSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "lights.ard")
+	sourcePath := filepath.Join("..", "samples", "lights.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -776,41 +782,41 @@ func TestRunGoTargetSampleStdoutConformance(t *testing.T) {
 	}{
 		{
 			name: "fizzbuzz",
-			path: filepath.Join("samples", "fizzbuzz.ard"),
+			path: filepath.Join("..", "samples", "fizzbuzz.ard"),
 			stdout: strings.Join([]string{
 				"1", "2", "Fizz", "4", "Buzz", "Fizz", "7", "8", "Fizz", "Buzz", "",
 			}, "\n"),
 		},
 		{
 			name: "loops",
-			path: filepath.Join("samples", "loops.ard"),
+			path: filepath.Join("..", "samples", "loops.ard"),
 			stdout: strings.Join([]string{
 				"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "counting from 1 to 3", "1", "2", "3", "",
 			}, "\n"),
 		},
 		{
 			name: "collections",
-			path: filepath.Join("samples", "collections.ard"),
+			path: filepath.Join("..", "samples", "collections.ard"),
 			stdout: strings.Join([]string{
 				"numbers.size = 0", "adding numbers from 0 to 10", "numbers.size = 11", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "7th element = 6", "",
 			}, "\n"),
 		},
 		{
 			name: "maps",
-			path: filepath.Join("samples", "maps.ard"),
+			path: filepath.Join("..", "samples", "maps.ard"),
 			stdout: strings.Join([]string{
 				"size is 1", "entries:", "1 = one", "2 = 2", "3 = 3", "4 = 4", "5 = 5", "there is an entry for 2", "2 is not found", "entries:", "1 = one", "3 = 3", "4 = 4", "5 = 5", "",
 			}, "\n"),
 		},
 		{
 			name:   "word_frequency",
-			path:   filepath.Join("samples", "word_frequency.ard"),
+			path:   filepath.Join("..", "samples", "word_frequency.ard"),
 			stdin:  "ard ard lang\n",
 			stdout: "Enter some text to analyze:\n\nWord Frequency Analysis:\n------------------------\nTotal words: 3\nUnique words: 2\n\nMost frequent words:\n1. ard: 2\n2. lang: 1\n",
 		},
 		{
 			name:  "guess_scripted_stdin",
-			path:  filepath.Join("samples", "guess.ard"),
+			path:  filepath.Join("..", "samples", "guess.ard"),
 			stdin: "50\n40\n47\n",
 			stdout: strings.Join([]string{
 				"Guess the number!",
@@ -828,7 +834,7 @@ func TestRunGoTargetSampleStdoutConformance(t *testing.T) {
 		},
 		{
 			name:  "todo_list_scripted_stdin",
-			path:  filepath.Join("samples", "todo-list.ard"),
+			path:  filepath.Join("..", "samples", "todo-list.ard"),
 			stdin: "Write tests\nShip\n\n",
 			stdout: strings.Join([]string{
 				"Todo List:",
@@ -911,7 +917,7 @@ func runGoSampleBinary(t *testing.T, sourcePath, stdin string) string {
 	return stdout.String()
 }
 func TestRunGoTargetModulesSample(t *testing.T) {
-	sourcePath := filepath.Join("samples", "modules.ard")
+	sourcePath := filepath.Join("..", "samples", "modules.ard")
 	module, err := loadModule(sourcePath)
 	if err != nil {
 		t.Fatalf("load module: %v", err)
@@ -1379,6 +1385,83 @@ func TestFormatPath(t *testing.T) {
 		}
 	})
 }
+func TestTestReportSummaryStyle(t *testing.T) {
+	outcomes := []testOutcome{{status: testPass}, {status: testFail}, {status: testPanic}}
+	for _, tc := range []struct {
+		name  string
+		boxed bool
+		want  string
+	}{
+		{"plain", false, "1 passed; 1 failed; 1 panicked"},
+		{"boxed", true, "[ 1 passed │ 1 failed │ 1 panicked ]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			reportTestResults(&out, outcomes, tc.boxed)
+			if _, got, _ := strings.Cut(strings.TrimSuffix(out.String(), "\n"), "\n\n"); got != tc.want {
+				t.Fatalf("summary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTestCommandGroupedReport(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "ard.toml"), []byte("name = \"report\"\nard = \">= 0.1.0\"\n"))
+	writeTestFile(t, filepath.Join(dir, "a.ard"), []byte(`use go:fmt
+use go:os
+use go:time
+
+test fn passes() Void!Str {
+  fmt::Println("child stdout")
+  fmt::Fprintln(os::Stderr, "child stderr")
+  time::Sleep(time::Millisecond * 10)
+  Result::ok(())
+}
+
+test fn fails() Void!Str {
+  time::Sleep(time::Millisecond)
+  Result::err("first line\nsecond line")
+}
+`))
+	writeTestFile(t, filepath.Join(dir, "b.ard"), []byte(`use go:time
+
+test fn panics() Void!Str {
+  time::Sleep(time::Millisecond)
+  panic("boom")
+}
+`))
+
+	stdout, stderr, err := runCLIForTest(t, "test", dir)
+	if code := cliExitCode(t, err); code != 1 || stderr != "child stderr\n" {
+		t.Fatalf("exit = %d; stderr = %q; stdout:\n%s", code, stderr, stdout)
+	}
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	lines := strings.Split(stdout, "\n")
+	if len(lines) != 13 || lines[0] != "child stdout" || lines[1] != a || lines[4] != "    first line" || lines[5] != "    second line" || lines[6] != "" || lines[7] != b || lines[9] != "    boom" || lines[10] != "" || lines[11] != "1 passed; 1 failed; 1 panicked" || strings.Contains(stdout, "\x1b") {
+		t.Fatalf("unexpected report:\n%s", stdout)
+	}
+	for _, tt := range []struct {
+		line    int
+		prefix  string
+		minimum time.Duration
+	}{
+		{2, "  ✓  " + a + "::passes (", 10 * time.Millisecond},
+		{3, "  ✗  " + a + "::fails (", time.Millisecond},
+		{8, "  !  " + b + "::panics (", time.Millisecond},
+	} {
+		line := lines[tt.line]
+		duration, ok := strings.CutPrefix(line, tt.prefix)
+		if !ok || !strings.HasSuffix(duration, ")") {
+			t.Fatalf("missing timed result on line %d: %q", tt.line, line)
+		}
+		elapsed, err := time.ParseDuration(strings.TrimSuffix(duration, ")"))
+		if err != nil || elapsed < tt.minimum {
+			t.Fatalf("invalid elapsed time on %q: %v", line, err)
+		}
+	}
+}
+
 func TestTestCommand(t *testing.T) {
 	dir := t.TempDir()
 	projectDir := filepath.Join(dir, "project")
@@ -1434,7 +1517,7 @@ test fn panics() Void!Str {
 		if ok {
 			t.Fatalf("expected failing test command behavior\n%s", output)
 		}
-		if !strings.Contains(output, "✗") || !strings.Contains(output, "💥") || !strings.Contains(output, "0 passed; 1 failed; 1 panicked") {
+		if !strings.Contains(output, "✗") || !strings.Contains(output, "  !  ") || !strings.Contains(output, "0 passed; 1 failed; 1 panicked") {
 			t.Fatalf("unexpected output:\n%s", output)
 		}
 	})
@@ -1447,7 +1530,7 @@ test fn panics() Void!Str {
 		if ok {
 			t.Fatalf("expected failing test command behavior\n%s", output)
 		}
-		if strings.Contains(output, "💥") || !strings.Contains(output, "0 passed; 1 failed; 0 panicked") {
+		if strings.Contains(output, "  !  ") || !strings.Contains(output, "0 passed; 1 failed; 0 panicked") {
 			t.Fatalf("unexpected output:\n%s", output)
 		}
 	})
@@ -1792,8 +1875,9 @@ func TestRunUpdateCommandUpdatesGitDependency(t *testing.T) {
 	}
 
 	t.Chdir(root)
-	if err := runUpdateCommand([]string{"helper"}); err != nil {
-		t.Fatalf("runUpdateCommand: %v", err)
+	stdout, stderr, err := runCLIForTest(t, "update", "helper")
+	if want := "~ helper  " + c1[:7] + " -> " + c2[:7] + "\n"; err != nil || stderr != "" || stdout != want {
+		t.Fatalf("update: stdout=%q stderr=%q err=%v; want %q", stdout, stderr, err, want)
 	}
 
 	data, _ := os.ReadFile(filepath.Join(root, "ard.toml"))
@@ -1809,8 +1893,9 @@ func TestRunUpdateCommandUpdatesGitDependency(t *testing.T) {
 	}
 
 	// Second run is a no-op: the dependency is already at the latest commit.
-	if err := runUpdateCommand([]string{"helper"}); err != nil {
-		t.Fatalf("runUpdateCommand (second): %v", err)
+	stdout, stderr, err = runCLIForTest(t, "update", "helper")
+	if err != nil || stderr != "" || stdout != "No lock changes\n" {
+		t.Fatalf("no-op update: stdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 	if data2, _ := os.ReadFile(filepath.Join(root, "ard.toml")); !strings.Contains(string(data2), c2) {
 		t.Fatalf("second update disturbed the manifest:\n%s", data2)

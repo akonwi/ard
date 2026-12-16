@@ -5528,16 +5528,17 @@ func TestLocalNameKeepsBareNameWhenShadowingUnusedOuter(t *testing.T) {
 	}
 }
 func TestRenderTestRunnerAliasesTestModuleAroundStandardImport(t *testing.T) {
-	program := &air.Program{
-		Modules:   []air.Module{{ID: 0, Path: "os.ard", Functions: []air.FunctionID{0}}},
-		Functions: []air.Function{{ID: 0, Module: 0, Name: "enum_test", IsTest: true}},
-	}
-	runner := renderTestRunner(program, []TestCase{{Function: 0}}, TestOptions{}, nil)
-	if !strings.Contains(runner, "os_1 \"generated/os\"") {
-		t.Fatalf("test runner did not alias a test module that conflicts with a standard import:\n%s", runner)
-	}
-	if !strings.Contains(runner, "os.Stderr") {
-		t.Fatalf("test runner did not preserve the standard import alias:\n%s", runner)
+	for _, tt := range []struct{ name, use string }{{"os", "os.Stderr"}, {"time", "time.Since(started)"}} {
+		t.Run(tt.name, func(t *testing.T) {
+			program := &air.Program{
+				Modules:   []air.Module{{ID: 0, Path: tt.name + ".ard", Functions: []air.FunctionID{0}}},
+				Functions: []air.Function{{ID: 0, Module: 0, Name: "enum_test", IsTest: true}},
+			}
+			runner := renderTestRunner(program, []TestCase{{Function: 0}}, TestOptions{}, nil)
+			if !strings.Contains(runner, tt.name+"_1 \"generated/"+tt.name+"\"") || !strings.Contains(runner, tt.use) {
+				t.Fatalf("test runner did not preserve the standard import alias:\n%s", runner)
+			}
+		})
 	}
 }
 

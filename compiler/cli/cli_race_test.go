@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -130,9 +130,7 @@ func TestRaceFlag(t *testing.T) {
 		if err != nil {
 			t.Fatalf("run failed: %v\nstderr:\n%s", err, stderr)
 		}
-		// The CLI helper process appends the test framework's PASS line when
-		// main returns normally.
-		if strings.TrimSpace(strings.TrimSuffix(stdout, "PASS\n")) != "2" || strings.Contains(stderr, raceReportHeader) {
+		if strings.TrimSpace(stdout) != "2" || strings.Contains(stderr, raceReportHeader) {
 			t.Fatalf("stdout = %q, stderr = %q; want plain output", stdout, stderr)
 		}
 	})
@@ -168,7 +166,8 @@ func TestRaceFlag(t *testing.T) {
 			t.Fatalf("test --race exit = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 		}
 		for _, want := range []string{
-			"racy_test::racy_counter\n  data race detected",
+			"racy_test::racy_counter (",
+			"\n    data race detected\n",
 			"racy_test::calm",
 			"1 passed; 1 failed; 0 panicked",
 		} {
@@ -176,10 +175,8 @@ func TestRaceFlag(t *testing.T) {
 				t.Fatalf("stdout missing %q:\n%s", want, stdout)
 			}
 		}
-		for _, want := range []string{raceReportHeader, "error: tests failed"} {
-			if !strings.Contains(stderr, want) {
-				t.Fatalf("stderr missing %q:\n%s", want, stderr)
-			}
+		if !strings.Contains(stderr, raceReportHeader) {
+			t.Fatalf("stderr missing race report:\n%s", stderr)
 		}
 	})
 
@@ -259,7 +256,7 @@ func TestUnattributedRace(t *testing.T) {
 		{name: "no race", outcomes: []gotarget.TestOutcome{failing}, want: false},
 		{name: "race attributed to a test", raceDetected: true, outcomes: []gotarget.TestOutcome{passing, raced}, want: false},
 		// An ordinary failure is not a race attribution: without this the race
-		// would be hidden behind "tests failed".
+		// would not be reported.
 		{name: "race beside an ordinary failure", raceDetected: true, outcomes: []gotarget.TestOutcome{passing, failing}, want: true},
 		{name: "race outside every passing test", raceDetected: true, outcomes: []gotarget.TestOutcome{passing}, want: true},
 	}
@@ -350,7 +347,7 @@ func TestNonMutMethodThroughPointerDoesNotRace(t *testing.T) {
 	if code := cliExitCode(t, err); code != 0 || strings.Contains(stderr, raceReportHeader) {
 		t.Fatalf("run --race exit = %d, want 0 with no race report\nstderr:\n%s", code, stderr)
 	}
-	if got := strings.TrimSpace(strings.TrimSuffix(stdout, "PASS\n")); got != "b 1" {
+	if got := strings.TrimSpace(stdout); got != "b 1" {
 		t.Fatalf("stdout = %q, want %q", got, "b 1")
 	}
 }

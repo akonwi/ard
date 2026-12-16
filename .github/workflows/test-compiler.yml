@@ -29,6 +29,23 @@ jobs:
         working-directory: compiler
         run: go run main.go test std_lib
 
+      - name: Build Ard bootstrap
+        working-directory: compiler
+        run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
+
+      - name: Fetch Ard CLI dependencies
+        working-directory: cli
+        run: "$RUNNER_TEMP/ard-bootstrap deps fetch"
+
+      - name: Build and check the Ard CLI
+        working-directory: compiler
+        env:
+          GOWORK: "off"
+        run: |
+          "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --out "$RUNNER_TEMP/ard-hybrid"
+          "$RUNNER_TEMP/ard-hybrid" check samples/fizzbuzz.ard
+          "$RUNNER_TEMP/ard-hybrid" test std_lib
+
   test-go-backend:
     runs-on: ubuntu-latest
 

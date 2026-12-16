@@ -41,10 +41,11 @@ type TestCase struct {
 }
 
 type TestOutcome struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"displayName"`
-	Status      string `json:"status"`
-	Message     string `json:"message,omitempty"`
+	Name        string        `json:"name"`
+	DisplayName string        `json:"displayName"`
+	Status      string        `json:"status"`
+	Message     string        `json:"message,omitempty"`
+	Duration    time.Duration `json:"durationNs"`
 	// Race is set under --race when the race detector reported a race while
 	// this test ran. Such a test never passes.
 	Race bool `json:"race,omitempty"`
@@ -456,9 +457,10 @@ func testRunnerImportAliases(program *air.Program, tests []TestCase, race bool) 
 		"path":           true,
 		"recover":        true,
 		"recovered":      true,
+		"started":        true,
 		"string":         true,
 	}
-	stdImports := []string{"json", "fmt", "os"}
+	stdImports := []string{"json", "fmt", "os", "time"}
 	if race {
 		used["racesBefore"] = true
 		stdImports = append(stdImports, "runtime")
@@ -505,6 +507,7 @@ func renderTestRunner(program *air.Program, tests []TestCase, options TestOption
 	writeImportSpec(&b, aliases["json"], "json", "encoding/json")
 	writeImportSpec(&b, aliases["fmt"], "fmt", "fmt")
 	writeImportSpec(&b, aliases["os"], "os", "os")
+	writeImportSpec(&b, aliases["time"], "time", "time")
 	if options.Race {
 		writeImportSpec(&b, aliases["runtime"], "runtime", "runtime")
 	}
@@ -527,6 +530,7 @@ func renderTestRunner(program *air.Program, tests []TestCase, options TestOption
 	b.WriteString("\tDisplayName string `json:\"displayName\"`\n")
 	b.WriteString("\tStatus string `json:\"status\"`\n")
 	b.WriteString("\tMessage string `json:\"message,omitempty\"`\n")
+	fmt.Fprintf(&b, "\tDuration %s.Duration `json:\"durationNs\"`\n", aliases["time"])
 	if options.Race {
 		b.WriteString("\tRace bool `json:\"race,omitempty\"`\n")
 	}
@@ -542,14 +546,18 @@ func renderTestRunner(program *air.Program, tests []TestCase, options TestOption
 		// that raced fails, and a failure or panic keeps its status and message
 		// with the race noted.
 		fmt.Fprintf(&b, "\tracesBefore := %s.RaceErrors()\n", aliases["runtime"])
-		fmt.Fprintf(&b, "\tdefer func() {\n\t\tif recovered := recover(); recovered != nil { out.Status = \"panic\"; out.Message = %s.Sprint(recovered) }\n", aliases["fmt"])
+	}
+	fmt.Fprintf(&b, "\tstarted := %s.Now()\n", aliases["time"])
+	b.WriteString("\tdefer func() {\n")
+	fmt.Fprintf(&b, "\t\tout.Duration = %s.Since(started)\n", aliases["time"])
+	fmt.Fprintf(&b, "\t\tif recovered := recover(); recovered != nil { out.Status = \"panic\"; out.Message = %s.Sprint(recovered) }\n", aliases["fmt"])
+	if options.Race {
 		fmt.Fprintf(&b, "\t\tif %s.RaceErrors() > racesBefore {\n", aliases["runtime"])
 		b.WriteString("\t\t\tout.Race = true\n")
 		b.WriteString("\t\t\tif out.Status == \"pass\" { out.Status = \"fail\"; out.Message = \"data race detected\" } else { out.Message += \" (data race detected)\" }\n")
-		b.WriteString("\t\t}\n\t}()\n")
-	} else {
-		fmt.Fprintf(&b, "\tdefer func() { if recovered := recover(); recovered != nil { out.Status = \"panic\"; out.Message = %s.Sprint(recovered) } }()\n", aliases["fmt"])
+		b.WriteString("\t\t}\n")
 	}
+	b.WriteString("\t}()\n")
 	b.WriteString("\terr := fn()\n")
 	b.WriteString("\tif err == nil { out.Status = \"pass\"; out.Message = \"\" } else { out.Status = \"fail\"; out.Message = err.Error() }\n")
 	b.WriteString("\treturn out\n")

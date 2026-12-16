@@ -135,18 +135,30 @@ jobs:
         working-directory: compiler
         run: go mod download
 
-      - name: Build binary
+      - name: Build Ard bootstrap
+        working-directory: compiler
+        run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
+
+      - name: Fetch Ard CLI dependencies
+        working-directory: cli
+        run: "$RUNNER_TEMP/ard-bootstrap deps fetch"
+
+      - name: Build hybrid binary
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
+          TARGET: ${{ matrix.goos }}/${{ matrix.goarch }}
+          GOWORK: "off"
+          # Keep Linux release binaries independent of the runner's glibc.
           CGO_ENABLED: 0
           VERSION: ${{ inputs.version }}
         working-directory: compiler
         run: |
-          go build \
-            -ldflags="-X github.com/akonwi/ard/compiler/version.Version=${VERSION}" \
-            -o ard \
-            .
+          set -euo pipefail
+          # GOFLAGS quotes the entire -ldflags argument, including its space.
+          export GOFLAGS="'-ldflags=-X github.com/akonwi/ard/compiler/version.Version=${VERSION}'"
+          "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --release --platform "$TARGET" --out ard
+          if [[ "$TARGET" == linux/amd64 ]]; then
+            [[ "$(./ard version)" == "$VERSION" ]]
+          fi
 
       - name: Package binary
         env:
