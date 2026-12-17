@@ -42,6 +42,7 @@ jobs:
         env:
           GOWORK: "off"
         run: |
+          "$RUNNER_TEMP/ard-bootstrap" test ../cli/watch.ard
           "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --out "$RUNNER_TEMP/ard-hybrid"
           "$RUNNER_TEMP/ard-hybrid" check samples/fizzbuzz.ard
           "$RUNNER_TEMP/ard-hybrid" test std_lib
