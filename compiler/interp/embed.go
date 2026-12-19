@@ -116,7 +116,7 @@ func callTyped[R any](ctx context.Context, p *Program, name string, args []refle
 	if err != nil {
 		return out, fmt.Errorf("%s result: %w", name, err)
 	}
-	vm := newVM(p.code, control, nil)
+	vm := newVMWithStack(p.code, control, nil, p.code.canStartCompact(id))
 	v, err := vm.CallByName(name, values...)
 	if err != nil {
 		return out, err

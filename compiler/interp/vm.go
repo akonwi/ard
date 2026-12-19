@@ -102,11 +102,26 @@ func NewVM(prog *BytecodeProgram) *VM {
 	return newVM(prog, nil, nil)
 }
 
+const initialCompactStack = 512
+const entryStackHeadroom = 256
+
+func (p *BytecodeProgram) canStartCompact(id air.FunctionID) bool {
+	// A leaf entry may still grow its operand stack, but it cannot grow
+	// the call stack. Globals and async use keep their original sizing.
+	entry := &p.Funcs[id]
+	return p.NumGlobals == 0 && !p.usesConcurrency && !entry.callsArd &&
+		entry.NumLocals <= initialCompactStack-entryStackHeadroom
+}
+
 func newVM(prog *BytecodeProgram, control *executionControl, parent *VM) *VM {
+	return newVMWithStack(prog, control, parent, false)
+}
+
+func newVMWithStack(prog *BytecodeProgram, control *executionControl, parent *VM, compact bool) *VM {
 	stackSize, frameCapacity := initialStackSize, initialFrameCapacity
-	if control != nil && control.memory != nil {
-		// Small calls should not consume the budget on unused VM capacity.
-		stackSize, frameCapacity = 512, 32
+	if compact || (control != nil && control.memory != nil) {
+		// Preserve the existing capacities and charges for memory limits.
+		stackSize, frameCapacity = initialCompactStack, 32
 	}
 	control.allocate(memoryObject)
 	control.allocateItems(uint64(frameCapacity), memoryFrame)
@@ -225,7 +240,7 @@ type cleanup struct {
 }
 
 func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, saved []Value, types []air.TypeID) Value {
-	vm.ensureStack(entry.NumLocals + 256)
+	vm.ensureStack(entry.NumLocals + entryStackHeadroom)
 	stack := vm.stack
 	frames := vm.frames[:0]
 	consts := vm.prog.Consts

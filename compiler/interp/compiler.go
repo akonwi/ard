@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"runtime"
+	"slices"
 	"strconv"
 
 	"github.com/akonwi/ard/compiler/air"
@@ -245,7 +246,11 @@ func (pc *progCompiler) compileFunction(fn *air.Function) (BytecodeFunc, error) 
 		}
 	}
 
+	callsArd := slices.ContainsFunc(fc.code, func(inst Inst) bool {
+		return inst.Op == OpCall || inst.Op == OpCallClosure || inst.Op == OpCallTrait
+	})
 	return BytecodeFunc{
+		callsArd:     callsArd,
 		ID:           fn.ID,
 		Name:         fn.Name,
 		NumParams:    len(fn.Signature.Params),

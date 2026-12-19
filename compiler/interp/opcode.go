@@ -237,6 +237,7 @@ type BytecodeFunc struct {
 	captureModes []air.CaptureMode
 	BoxedLocals  []bool
 	Code         []Inst
+	callsArd     bool // may push a frame on the current VM
 }
 
 type jsonCall struct {
