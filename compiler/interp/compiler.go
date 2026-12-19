@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"runtime"
+	"slices"
 	"strconv"
 
 	"github.com/akonwi/ard/compiler/air"
@@ -245,7 +246,11 @@ func (pc *progCompiler) compileFunction(fn *air.Function) (BytecodeFunc, error) 
 		}
 	}
 
+	callsArd := slices.ContainsFunc(fc.code, func(inst Inst) bool {
+		return inst.Op == OpCall || inst.Op == OpCallClosure || inst.Op == OpCallTrait
+	})
 	return BytecodeFunc{
+		callsArd:     callsArd,
 		ID:           fn.ID,
 		Name:         fn.Name,
 		NumParams:    len(fn.Signature.Params),
@@ -1480,10 +1485,45 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 	return nil
 }
 
+// canFuseMapFallback restricts the shortcut to raw, non-reference scalar
+// payloads of native maps. Nested Maybe, aggregates, and open types keep the
+// general lowering.
+func (c *funcCompiler) canFuseMapFallback(e *air.Expr) bool {
+	get := e.Target
+	if e.Kind != air.ExprMaybeOr || len(e.Args) != 1 || get == nil ||
+		get.Kind != air.ExprMapGet || get.Target == nil || len(get.Args) != 1 {
+		return false
+	}
+	if p := e.MaybeCallPayload(); p != nil && p.ReturnsReference {
+		return false
+	}
+	receiver, ok := c.typeInfo(get.Target.Type)
+	if ok && receiver.Kind == air.TypeReference {
+		receiver, ok = c.typeInfo(receiver.Elem)
+	}
+	if !ok || receiver.Kind != air.TypeMap || receiver.Value != e.Type {
+		return false
+	}
+	maybe, ok := c.typeInfo(get.Type)
+	if !ok || maybe.Kind != air.TypeMaybe || maybe.Elem != e.Type {
+		return false
+	}
+	value, ok := c.typeInfo(e.Type)
+	if !ok {
+		return false
+	}
+	switch value.Kind {
+	case air.TypeInt, air.TypeFloat64, air.TypeBool, air.TypeByte, air.TypeRune, air.TypeStr, air.TypeEnum:
+		return true
+	}
+	return false
+}
+
 func (c *funcCompiler) compileLazyFallback(e *air.Expr, test, unwrap Op, expect bool) error {
 	if err := c.compileExpr(e.Target); err != nil {
 		return err
 	}
+	lookup := len(c.code) - 1
 	c.emit(OpDup, 0, 0, 0)
 	c.emit(test, 0, 0, 0)
 	missing := c.emit(OpJumpIfFalse, 0, 0, 0)
@@ -1491,13 +1531,20 @@ func (c *funcCompiler) compileLazyFallback(e *air.Expr, test, unwrap Op, expect 
 	done := c.emit(OpJump, 0, 0, 0)
 	c.code[missing].A = int32(len(c.code))
 	c.emit(OpPop, 0, 0, 0)
+	fallback := len(c.code)
 	if err := c.compileExpr(&e.Args[0]); err != nil {
 		return err
 	}
 	if expect {
 		c.emit(OpPanic, 0, 0, 0)
 	}
-	c.code[done].A = int32(len(c.code))
+	join := len(c.code)
+	c.code[done].A = int32(join)
+	if c.canFuseMapFallback(e) && c.code[lookup].Op == OpMapGet {
+		// Replace only the lookup. An execution with limits or cancellation
+		// falls through to the original sequence at the original PCs.
+		c.code[lookup] = Inst{Op: OpMapGetOr, A: int32(join), B: int32(fallback)}
+	}
 	return nil
 }
 
