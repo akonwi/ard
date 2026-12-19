@@ -196,6 +196,11 @@ const (
 	OpBreak     // restore stack height saved in local B, then jump to A
 )
 
+// OpMapGetOr performs a map lookup; unrestricted runs jump to A on a raw
+// scalar hit, or drop the operands and jump to the fallback at B on a miss.
+// Restricted runs behave exactly like OpMapGet and fall through.
+const OpMapGetOr Op = OpBreak + 1
+
 // Inst is a compact 16-byte bytecode instruction.
 type Inst struct {
 	Op Op

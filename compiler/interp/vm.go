@@ -50,6 +50,13 @@ type executionControl struct {
 	memory *memoryBudget
 }
 
+// Use only the standard non-cancellable contexts for the shortcut. Probing
+// Done could allocate a channel or call host code even on the slow path.
+func (c *executionControl) allowsMapFallbackShortcut() bool {
+	return c == nil || (c.budget == nil && c.memory == nil &&
+		(c.ctx == context.Background() || c.ctx == context.TODO()))
+}
+
 func interrupted(r any) bool {
 	switch r {
 	case ErrStepLimit, ErrMemoryLimit, context.Canceled, context.DeadlineExceeded:
@@ -987,10 +994,21 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			sp = start
 			stack[sp] = Value{Kind: ValMap, Obj: m}
 			sp++
-		case OpMapGet:
+		case OpMapGet, OpMapGetOr:
 			sp--
 			m := stack[sp-1].Deref().Obj.(*MapVal)
-			if v, ok := m.Entries[makeMapKey(stack[sp])]; ok {
+			v, ok := m.Entries[makeMapKey(stack[sp])]
+			if inst.Op == OpMapGetOr && control.allowsMapFallbackShortcut() {
+				stack[sp] = Value{}
+				if ok {
+					stack[sp-1] = v
+					pc = int(inst.A)
+				} else {
+					sp--
+					stack[sp] = Value{}
+					pc = int(inst.B)
+				}
+			} else if ok {
 				stack[sp-1] = control.some(v)
 			} else {
 				stack[sp-1] = NoneVal()
