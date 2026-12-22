@@ -17,7 +17,7 @@ fn skipped_or() Bool {
 fn main() Bool {
   let and_result = skipped_and()
   let or_result = skipped_or()
-  not and_result and or_result
+  (not and_result) and or_result
 }
 `)
 	if got := runGoTargetParityJSON(t, program); got != "true" {
@@ -44,7 +44,27 @@ fn main() Bool {
   let skipped_and = mark("e", false) and prepared("x", true)
   let skipped_or = mark("f", true) or prepared("y", false)
   let nested = mark("g", true) and (mark("h", false) or prepared("i", true))
-  needed_and and needed_or and not skipped_and and skipped_or and nested and trace == "abcdefghi"
+  needed_and and needed_or and (not skipped_and) and skipped_or and nested and trace == "abcdefghi"
+}
+`)
+	if got := runGoTargetParityJSON(t, program); got != "true" {
+		t.Fatalf("got %s, want true", got)
+	}
+}
+
+func TestNotPrecedenceControlsShortCircuiting(t *testing.T) {
+	program := lowerParitySource(t, `
+fn fail() Bool {
+  panic("unexpected evaluation")
+  false
+}
+
+fn main() Bool {
+  let a = not false or fail()
+  let b = not true and fail()
+  let c = not 1 == 2 and not false
+  let d = not (false or true)
+  a and (b == false) and c and (d == false)
 }
 `)
 	if got := runGoTargetParityJSON(t, program); got != "true" {

@@ -28,10 +28,9 @@ func (pr ParseResult) PrintErrors() {
 }
 
 type parser struct {
-	tokens                 []token
-	index                  int
-	errors                 []ParseError
-	disallowStructInstance bool
+	tokens []token
+	index  int
+	errors []ParseError
 	// structOperandAllowed reports whether we are in a value position where a
 	// struct literal may appear (set while structInstance() descends). It lets
 	// the `mut <operand>` prefix recognize struct-literal operands in every
@@ -3495,9 +3494,6 @@ func (p *parser) structInstance() (Expression, error) {
 // structInstanceOr parses a struct literal when one starts here, and
 // otherwise parses the expression with fallback.
 func (p *parser) structInstanceOr(fallback func() (Expression, error)) (Expression, error) {
-	if p.disallowStructInstance {
-		return fallback()
-	}
 	// We are in a struct-allowing value position; let a nested `mut <operand>`
 	// pick up struct-literal operands in all forms. (#285)
 	prevAllowed := p.structOperandAllowed
@@ -3769,7 +3765,7 @@ func (p *parser) or() (Expression, error) {
 }
 
 func (p *parser) and() (Expression, error) {
-	left, err := p.comparison()
+	left, err := p.logicalNot()
 	if err != nil {
 		return nil, err
 	}
@@ -3789,6 +3785,23 @@ func (p *parser) and() (Expression, error) {
 		}, nil
 	}
 	return left, nil
+}
+
+// logicalNot sits between the boolean binary operators and comparisons.
+func (p *parser) logicalNot() (Expression, error) {
+	if p.match(not) {
+		// These forms are parsed above the operator ladder. In particular,
+		// do not silently reinterpret the contextual keyword `try` as a name.
+		operand := *p.peek()
+		if operand.kind == match || operand.kind == select_ {
+			operand.text = string(operand.kind)
+		}
+		if operand.kind == match || operand.kind == select_ || (operand.kind == identifier && operand.text == "try") {
+			return nil, p.makeError(&operand, fmt.Sprintf("Parenthesize the '%s' expression after 'not'", operand.text))
+		}
+		return p.finishPrefixOperator(Not, p.logicalNot)
+	}
+	return p.comparison()
 }
 
 func (p *parser) comparison() (Expression, error) {
@@ -4047,8 +4060,13 @@ func (p *parser) legacyMutRefOperand() (Expression, error) {
 }
 
 func (p *parser) unary() (Expression, error) {
+	if p.check(not) {
+		keyword := *p.peek()
+		keyword.text = string(not)
+		return nil, p.makeError(&keyword, "Parenthesize the 'not' expression here, as in '(not value)'")
+	}
 	if p.match(tilde) {
-		return p.finishPrefixOperator(BitNot)
+		return p.finishPrefixOperator(BitNot, p.unary)
 	}
 	if p.check(caret) || p.check(bang) || p.check(pipe) {
 		// Go spells bitwise not `^x`, C and Rust spell negation `!x`, and a
@@ -4079,7 +4097,7 @@ func (p *parser) unary() (Expression, error) {
 		if stray.kind == pipe {
 			return p.unary()
 		}
-		return p.finishPrefixOperator(operator)
+		return p.finishPrefixOperator(operator, p.unary)
 	}
 	if p.match(ampersand) {
 		ampersandToken := p.previous()
@@ -4112,47 +4130,16 @@ func (p *parser) unary() (Expression, error) {
 			Operand: operand,
 		}, nil
 	}
-	if p.match(minus, not) {
-		opToken := p.previous()
-		if opToken.kind == not {
-			previousDisallowStructInstance := p.disallowStructInstance
-			p.disallowStructInstance = true
-			operand, err := p.parseExpression()
-			p.disallowStructInstance = previousDisallowStructInstance
-			if err != nil {
-				return nil, err
-			}
-			return &UnaryExpression{
-				Location: Location{
-					Start: opToken.getLocation().Start,
-					End:   operand.GetLocation().End,
-				},
-				Operator: Not,
-				Operand:  operand,
-			}, nil
-		} else {
-			operand, err := p.unary()
-			if err != nil {
-				return nil, err
-			}
-			return &UnaryExpression{
-				Location: Location{
-					Start: opToken.getLocation().Start,
-					End:   operand.GetLocation().End,
-				},
-				Operator: Minus,
-				Operand:  operand,
-			}, nil
-		}
+	if p.match(minus) {
+		return p.finishPrefixOperator(Minus, p.unary)
 	}
 	return p.memberAccess()
 }
 
-// finishPrefixOperator parses the operand of the prefix operator just
-// consumed. It binds like unary minus.
-func (p *parser) finishPrefixOperator(operator Operator) (Expression, error) {
+// finishPrefixOperator uses the operand parser for the operator's precedence.
+func (p *parser) finishPrefixOperator(operator Operator, parseOperand func() (Expression, error)) (Expression, error) {
 	opToken := p.previous()
-	operand, err := p.unary()
+	operand, err := parseOperand()
 	if err != nil {
 		return nil, err
 	}

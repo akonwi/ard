@@ -15,7 +15,7 @@ func TestPostfixDerefExpressionPrecedence(t *testing.T) {
 		{name: "deref then field", source: "reference.*.field", want: "field(deref(reference),field)"},
 		{name: "field then deref", source: "reference.field.*", want: "deref(field(reference,field))"},
 		{name: "binary binds less tightly", source: "reference.* + value", want: "add(deref(reference),value)"},
-		{name: "not remains broad", source: "not reference.* == value", want: "not(equal(deref(reference),value))"},
+		{name: "comparison binds tighter than not", source: "not reference.* == value", want: "not(equal(deref(reference),value))"},
 		{name: "borrow then deref", source: "(&mut value).*", want: "deref(mut(value))"},
 		{name: "deref then borrow", source: "&mut reference.*", want: "mut(deref(reference))"},
 		{name: "repeated deref", source: "reference.*.*", want: "deref(deref(reference))"},

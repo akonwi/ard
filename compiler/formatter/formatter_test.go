@@ -770,19 +770,12 @@ func TestFormatKeepsParenthesesAroundBlockLikeOperands(t *testing.T) {
 `,
 		},
 		{
-			name: "not needs no parentheses around a match",
+			name: "not keeps parentheses around a match",
 			input: `fn missing(focus: Int?) Bool {
   not (match focus {
     id => id == 1,
     _ => false,
   })
-}
-`,
-			want: `fn missing(focus: Int?) Bool {
-  not match focus {
-    id => id == 1,
-    _ => false,
-  }
 }
 `,
 		},
