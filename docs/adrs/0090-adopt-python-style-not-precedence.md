@@ -24,10 +24,12 @@ and_expr := not_expr ('and' and_expr)?
 not_expr := 'not' not_expr | comparison
 ```
 
-For example, `not x == y and z` means `(not (x == y)) and z`. To negate a
-conjunction, write `not (a and b)`. To use a negation as a tighter operand,
-write parentheses, for example `x == (not y)`. Low-precedence expressions such
-as `match`, `select`, and `try` also need grouping when used as `not` operands.
+Write `x != y and z` for inequality. With a chained comparison,
+`not low < value < high and ready` means `(not (low < value < high)) and ready`.
+To negate a conjunction, write `not (a and b)`. To use a negation as a tighter
+operand, write parentheses, for example `x == (not y)`. Low-precedence
+expressions such as `match`, `select`, and `try` also need grouping when used
+as `not` operands.
 The formatter preserves grouping required by these rules. The type checker
 still requires a `Bool` operand; short-circuit semantics of `and` and `or` are
 unchanged.
