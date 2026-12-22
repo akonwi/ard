@@ -17,9 +17,11 @@ func runSexprCases(t *testing.T, cases []sexprCase) {
 	for _, tt := range cases {
 		t.Run(tt.input, func(t *testing.T) {
 			result := Parse([]byte(tt.input+"\n"), "test.ard")
-			got := make([]string, 0, len(result.Program.Statements))
-			for _, statement := range result.Program.Statements {
-				got = append(got, sexpr(statement))
+			var got []string
+			if result.Program != nil {
+				for _, statement := range result.Program.Statements {
+					got = append(got, sexpr(statement))
+				}
 			}
 			if joined := strings.Join(got, " ; "); joined != tt.want {
 				t.Errorf("parsed as\n  %s\nwant\n  %s", joined, tt.want)
@@ -111,7 +113,7 @@ func TestCallTypeArgumentLookaheadKeepsComparisonsAndShifts(t *testing.T) {
 		{input: "a<b<-c>>(d)", want: "(chain a < b < (>> (- c) d))"},
 		{input: "a<b<\"s\">>(d)", want: "(chain a < b < (>> \"s\" d))"},
 		{input: "a<b<true>>(d)", want: "(chain a < b < (>> true d))"},
-		{input: "a<b<not c>>(d)", want: "(chain a < b < (not (>> c d)))"},
+		{input: "a<b<(not c>>(d))", want: "(chain a < b < (not (>> c d)))"},
 		{input: "a<b<c + 1>>(d)", want: "(chain a < b < (+ c (>> 1 d)))"},
 		{input: "a<b<c.d>>(e)", want: "(chain a < b < (>> (. c d) e))"},
 		{input: "x.a<b<1>>(d)", want: "(chain (. x a) < b < (>> 1 d))"},

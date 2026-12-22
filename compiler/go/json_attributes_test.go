@@ -117,7 +117,7 @@ func TestRunProgramSupportsUnicodeJSONFieldNames(t *testing.T) {
 		fn main() {
 			let bytes = try json::Marshal(Labels{snow: 1, emoji: 2}) -> err { panic(err) }
 			let encoded = fmt::Sprintf("%s", bytes)
-			if not encoded.contains("\"snow☃\":1") or not encoded.contains("\"emoji💡\":2") {
+			if not (encoded.contains("\"snow☃\":1") and encoded.contains("\"emoji💡\":2")) {
 				panic("Unicode JSON names missing: {encoded}")
 			}
 		}

@@ -117,7 +117,7 @@ fn main() {
   board.draw()
 
   mut finished = false
-  while not board.is_full() or finished {
+  while not (board.is_full() or finished) {
     for player in players {
       fmt::Println("Player {player}: Your move")
       mut move = read_move(scanner)

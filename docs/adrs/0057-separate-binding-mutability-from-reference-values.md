@@ -288,8 +288,10 @@ Shallow dereferencing means:
 
 `.@` has the same precedence as calls and member access. Postfix operations
 compose from left to right, while arithmetic, comparison, and other binary
-operators bind less tightly. Existing `not` behavior remains broad and consumes
-the comparison expression. Therefore:
+operators bind less tightly. At the time of this ADR, `not` consumed the full
+expression to its right. [ADR 0090](0090-adopt-python-style-not-precedence.md)
+supersedes that broad rule; the comparison example below still groups the
+same way.
 
 ```ard
 reference.@.field        // select from the materialized value

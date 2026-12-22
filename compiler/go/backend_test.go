@@ -3371,7 +3371,7 @@ fn main() {
   let value = text::configured()
   let wrapped = generic::configured(1)
   let identity = generic::identity(1)
-  if not value.width == 1 or not wrapped.fallback.width == 1 or not identity == 1 {
+  if value.width != 1 or wrapped.fallback.width != 1 or identity != 1 {
     panic("unexpected")
   }
 }

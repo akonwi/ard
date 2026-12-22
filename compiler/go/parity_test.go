@@ -3764,7 +3764,7 @@ func TestGoTargetParityMaybeResultCombinators(t *testing.T) {
 			input: `
 				fn main() Bool {
 					let none: Int? = Maybe::new()
-					not Maybe::new(0) == none and none == Maybe::new()
+					(not (Maybe::new(0) == none)) and none == Maybe::new()
 				}
 			`,
 		},

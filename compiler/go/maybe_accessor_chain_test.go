@@ -139,7 +139,7 @@ fn main() {
     panic("projection evaluated its receiver more than once")
   }
 
-  if not present.is_some() or absent.is_some() {
+  if (not present.is_some()) or absent.is_some() {
     panic("native Maybe methods changed meaning")
   }
 }

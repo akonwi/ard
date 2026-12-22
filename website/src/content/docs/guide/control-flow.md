@@ -25,22 +25,24 @@ Conditions must be boolean expressions. There are no implicit truthy/falsy coerc
 
 ### Boolean Operator Grouping
 
-Comparisons bind more tightly than `and`, and `and` binds more tightly than `or`. Arithmetic and [bitwise operators](/guide/types/#bitwise-operators) bind more tightly than comparisons. Ard's prefix `not` is intentionally broad: it negates the complete expression to its right, including comparisons and `and` or `or` expressions.
+From tightest to loosest, the order is [arithmetic and bitwise operators](/guide/types/#bitwise-operators), comparisons, `not`, `and`, then `or`. `not not ready` means `not (not ready)`.
 
 ```ard
 not value == expected  // not (value == expected)
-not ready and enabled  // not (ready and enabled)
-not ready or enabled   // not (ready or enabled)
+not low < value < high // not (low < value < high)
+not ready and enabled // (not ready) and enabled
+not ready or enabled  // (not ready) or enabled
 ```
 
-To negate only one operand, group the `not` expression itself:
+Use parentheses to negate a whole boolean combination (`not (ready or enabled)`) or to use a negation as an operand of a comparison (`ready == (not disabled)`).
 
-```ard
-(not ready) and enabled
-(not ready) or enabled
-```
+#### Migrating from broad `not`
 
-The formatter may remove parentheses that only restate broad `not` grouping, so `not (ready or enabled)` can become `not ready or enabled` without changing its meaning. Parenthesize the `not` expression, as above, when you need narrow negation.
+This is a breaking change: earlier versions let `not` consume the whole expression to its right. For example, `not ready or enabled` used to mean `not (ready or enabled)`. Both versions accept the bare expression, but it can now produce a different result or evaluate different operands.
+
+Before upgrading or reformatting, review each `not` in the original source, including ones on the right of `and` or `or`. Put parentheses around its **whole old operand** to preserve behavior: change `ready and not busy or timed_out` to `ready and not (busy or timed_out)`. If an old `not` expression appears inside a higher-precedence operand, group the negation too: change `ready == not disabled` to `ready == (not disabled)`. Group a `match`, `select`, or `try` expression explicitly when negating it. Comparisons alone (`not value == expected`) need no change.
+
+An older formatter can remove parentheses needed by the new rules. Keep the migration edits intact until you can format and test with the upgraded compiler.
 
 ## Loops
 

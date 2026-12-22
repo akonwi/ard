@@ -1260,9 +1260,9 @@ func (p printer) renderExpressionDoc(expression parse.Expression, parentPreceden
 		}
 		return dText(text)
 	case *parse.RangeExpression:
-		return dConcat(p.renderExpressionDoc(node.Start, precedenceCompare), dText(".."), p.renderExpressionDoc(node.End, precedenceCompare))
+		return p.renderRangeDoc(*node, parentPrecedence)
 	case parse.RangeExpression:
-		return dConcat(p.renderExpressionDoc(node.Start, precedenceCompare), dText(".."), p.renderExpressionDoc(node.End, precedenceCompare))
+		return p.renderRangeDoc(node, parentPrecedence)
 	case *parse.ListLiteral:
 		return p.renderListLiteralDoc(node)
 	case parse.ListLiteral:
@@ -1276,10 +1276,10 @@ func (p printer) renderExpressionDoc(expression parse.Expression, parentPreceden
 		copy := node
 		return p.renderMapLiteralDoc(&copy)
 	case *parse.StructInstance:
-		return p.renderStructInstanceDoc(node)
+		// Not every struct literal parses inline as an operand.
+		return wrapLowestPrecedenceDoc(p.renderStructInstanceDoc(node), parentPrecedence)
 	case parse.StructInstance:
-		copy := node
-		return p.renderStructInstanceDoc(&copy)
+		return p.renderExpressionDoc(&node, parentPrecedence)
 	case *parse.FunctionCall:
 		return p.renderFunctionCallDoc(node)
 	case parse.FunctionCall:
@@ -1311,7 +1311,12 @@ func (p printer) renderExpressionDoc(expression parse.Expression, parentPreceden
 		copy := node
 		return p.renderExpressionDoc(&copy, parentPrecedence)
 	case *parse.StaticProperty:
-		return dConcat(p.renderExpressionDoc(node.Target, precedenceCall), dText("::"), p.renderExpressionDoc(node.Property, precedenceCall))
+		target := p.renderExpressionDoc(node.Target, precedenceCall)
+		if isStructLiteral(node.Property) {
+			// Group the entire qualified literal, not only the part after `::`.
+			return wrapLowestPrecedenceDoc(dConcat(target, dText("::"), p.renderExpressionDoc(node.Property, precedenceLowest)), parentPrecedence)
+		}
+		return dConcat(target, dText("::"), p.renderExpressionDoc(node.Property, precedenceCall))
 	case parse.StaticProperty:
 		copy := node
 		return p.renderExpressionDoc(&copy, parentPrecedence)
@@ -1984,6 +1989,7 @@ const (
 	precedenceLowest = iota
 	precedenceOr
 	precedenceAnd
+	precedenceNot
 	precedenceCompare
 	precedenceAdd
 	precedenceMul
@@ -1991,9 +1997,28 @@ const (
 	precedenceCall
 )
 
+func isStructLiteral(expression parse.Expression) bool {
+	switch node := expression.(type) {
+	case *parse.StructInstance, parse.StructInstance:
+		return true
+	case *parse.StaticProperty:
+		return isStructLiteral(node.Property)
+	case parse.StaticProperty:
+		return isStructLiteral(node.Property)
+	default:
+		return false
+	}
+}
+
 func (p printer) renderMutRefDoc(node parse.MutRef, parentPrecedence int) doc {
 	// Block-like operands parenthesize themselves (wrapLowestPrecedenceDoc).
-	operandDoc := p.renderExpressionValueDoc(node.Operand, precedenceUnary)
+	operandPrecedence := precedenceUnary
+	if parentPrecedence == precedenceLowest && isStructLiteral(node.Operand) {
+		// The borrow parser accepts bare literals in value positions,
+		// but not always in an operand (e.g. in an if condition).
+		operandPrecedence = precedenceLowest
+	}
+	operandDoc := p.renderExpressionValueDoc(node.Operand, operandPrecedence)
 	operator := "mut "
 	if node.Ampersand {
 		operator = "&mut "
@@ -2018,21 +2043,28 @@ func (p printer) renderDerefDoc(node parse.Deref, parentPrecedence int) doc {
 	return result
 }
 
+func (p printer) renderRangeDoc(node parse.RangeExpression, parentPrecedence int) doc {
+	// Range endpoints parse at the `or` level. A range itself needs grouping
+	// in an operand position (such as `not (a..b)`).
+	return wrapLowestPrecedenceDoc(dConcat(
+		p.renderExpressionDoc(node.Start, precedenceOr),
+		dText(".."),
+		p.renderExpressionDoc(node.End, precedenceOr),
+	), parentPrecedence)
+}
+
 func (p printer) renderUnary(node *parse.UnaryExpression, parentPrecedence int) string {
 	operator := p.operatorString(node.Operator)
 	if operator == "" {
 		operator = "-"
 	}
-	operandPrecedence := precedenceUnary
+	precedence := precedenceUnary
 	if node.Operator == parse.Not {
-		operandPrecedence = precedenceLowest
+		precedence = precedenceNot
+		operator += " "
 	}
-	operand := p.renderExpression(node.Operand, operandPrecedence)
-	text := operator + operand
-	if node.Operator == parse.Not {
-		text = "not " + operand
-	}
-	if precedenceUnary < parentPrecedence {
+	text := operator + p.renderExpression(node.Operand, precedence)
+	if precedence < parentPrecedence {
 		return "(" + text + ")"
 	}
 	return text
@@ -2053,12 +2085,6 @@ func (p printer) renderBinary(node *parse.BinaryExpression, parentPrecedence int
 		rightPrecedence = precedence
 	}
 	right := p.renderExpression(node.Right, rightPrecedence)
-	if isUnaryNotExpression(node.Left) {
-		left = "(" + left + ")"
-	}
-	if isUnaryNotExpression(node.Right) && parentPrecedence > precedenceLowest {
-		right = "(" + right + ")"
-	}
 	operator := p.operatorString(node.Operator)
 	separator := " "
 	if node.Operator == parse.Range {
@@ -2072,17 +2098,6 @@ func (p printer) renderBinary(node *parse.BinaryExpression, parentPrecedence int
 		return "(" + text + ")"
 	}
 	return text
-}
-
-func isUnaryNotExpression(expression parse.Expression) bool {
-	switch node := expression.(type) {
-	case *parse.UnaryExpression:
-		return node.Operator == parse.Not
-	case parse.UnaryExpression:
-		return node.Operator == parse.Not
-	default:
-		return false
-	}
 }
 
 func isComparisonOperator(operator parse.Operator) bool {
