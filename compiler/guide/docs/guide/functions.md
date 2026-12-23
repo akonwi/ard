@@ -218,7 +218,7 @@ fn apply(value: Int, transform: fn(Int) Int) Int {
 let squared = apply(3, fn(x: Int) Int { x * x })
 ```
 
-Anonymous functions may also use enclosing function or receiver generics as explicit call type arguments. See [Generics in anonymous functions](../advanced/generics/#generics-in-anonymous-functions).
+Anonymous functions may also use enclosing function or receiver generics as explicit call type arguments. See [Generics in anonymous functions](/advanced/generics/#generics-in-anonymous-functions).
 
 ## Nested Named Functions
 
@@ -258,7 +258,7 @@ let printer: fn(Str) = shout
 let generator: fn() Int = get_random_number
 ```
 
-A captured variadic Go callable uses `...T` for its final element type, such as `fn(Str, ...Str) Str`. This type-only syntax does not declare an Ard variadic function. Calls may forward a list or list reference as one final spread argument; see [Go interop](../advanced/go-interop/#variadic-calls).
+A captured variadic Go callable uses `...T` for its final element type, such as `fn(Str, ...Str) Str`. This type-only syntax does not declare an Ard variadic function. Calls may forward a list or list reference as one final spread argument; see [Go interop](/advanced/go-interop/#variadic-calls).
 
 Use `?` after the function type for nullable function values. If the function type has an explicit return type, wrap the whole type in parentheses so the `?` applies to the function instead of the return type:
 

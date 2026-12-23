@@ -1,3 +1,4 @@
+use ard_cli/guide
 use ard_cli/terminal
 use ard_cli/watch
 use go:bootstrap
@@ -211,6 +212,13 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
       Example: "  ard format --check main.ard",
     },
     &mut cobra::Command{
+      Use: "guide [--json] [--limit N] [query ...] | --open <page[#section]>",
+      GroupID: "tools",
+      Short: "Browse or search the embedded official docs",
+      Long: "Browse the embedded docs in a terminal or list pages when redirected. Use --json for machine-readable search results. Use double quotes for an exact phrase or a trailing * for a prefix. No matches is a successful search. Press ? for keyboard help in the viewer.",
+      Example: "  ard guide\n  ard guide pattern matching\n  ard guide --json '\"pattern matching\"'\n  ard guide --open '/guide/types/#tuples'",
+    },
+    &mut cobra::Command{
       Use: "lsp",
       GroupID: "tools",
       Short: "Start the language server",
@@ -232,6 +240,8 @@ fn run_handler(program: Str, path: [Str], args: [Str], check: fn([Str]) Int) Int
   let command = path.at(0).or("")
   if command == "check" {
     check(args)
+  } else if command == "guide" {
+    guide::run(args)
   } else if command == "test" and bootstrap::TestWatchRequested(args) {
     watch::run(args)
   } else {

@@ -5,12 +5,12 @@ template: splash
 pagefind: false
 ---
 
-import ardLogo from '../../assets/logo-bordered.png';
+import ardLogo from '../../../website/src/assets/logo-bordered.png';
 
 <div class="ard-home not-content">
   <section class="ard-hero">
     <div class="ard-hero-copy">
-      <h1>Easy to read,<br />write, and <em>rely on.</em></h1>
+      <h1 id="hero-title">Easy to read,<br />write, and <em>rely on.</em></h1>
       <p class="ard-hero-summary">Ard is a general-purpose programming language with static typing, errors as values, and explicit mutable data access.</p>
       <div class="ard-actions">
         <a class="ard-button ard-button-primary" href="/guide/overview/">Read the overview <span aria-hidden="true">→</span></a>
@@ -56,7 +56,7 @@ fn main() {
     <div class="ard-feature-grid">
       <article class="ard-feature">
         <div>
-          <h3>Optional values</h3>
+          <h3 id="optional-values">Optional values</h3>
           <p>Optional values use <code>T?</code> rather than nil, pointers, or zero values. The absent case must be handled before the value can be used.</p>
         </div>
         <pre aria-label="Optional value example"><code><b>let</b> user: User? = find_user(id)
@@ -66,7 +66,7 @@ fn main() {
       </article>
 
       <article class="ard-feature">
-        <h3>Errors as values</h3>
+        <h3 id="errors-as-values">Errors as values</h3>
         <p>Functions that can fail return Results (<code>Val!Err</code>). Callers can handle the error where recovery is possible or propagate it with <code>try</code>.</p>
         <pre aria-label="Explicit error example"><code><b>fn</b> divide(a: Int, b: Int) Int!Str &#123;
 {'  '}<b>match</b> b == 0 &#123;
@@ -77,7 +77,7 @@ fn main() {
       </article>
 
       <article class="ard-feature">
-        <h3>Mutable access</h3>
+        <h3 id="mutable-access">Mutable access</h3>
         <p><code>mut name = expression</code> declares a writable binding. Shared storage is explicit: <code>&amp;mut value</code> creates a <code>&amp;mut T</code> pointer, and <code>&amp;value</code> creates a read-only <code>&amp;T</code>.</p>
         <pre aria-label="Explicit mutability example"><code><b>impl</b> Board &#123;
 {'  '}<b>fn mut</b> play(player: Str, pos: Int) &#123;

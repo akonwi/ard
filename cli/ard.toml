@@ -4,6 +4,7 @@ target = "go"
 
 [go.imports]
 bootstrap = "github.com/akonwi/ard/compiler/cli"
+guide = "github.com/akonwi/ard/compiler/guide"
 frontend = "github.com/akonwi/ard/compiler/frontend"
 checker = "github.com/akonwi/ard/compiler/checker"
 platform = "github.com/akonwi/ard/compiler/platform"

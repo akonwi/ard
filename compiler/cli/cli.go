@@ -25,6 +25,7 @@ import (
 	"github.com/akonwi/ard/compiler/formatter"
 	"github.com/akonwi/ard/compiler/frontend"
 	gotarget "github.com/akonwi/ard/compiler/go"
+	"github.com/akonwi/ard/compiler/guide"
 	"github.com/akonwi/ard/compiler/lsp"
 	"github.com/akonwi/ard/compiler/manifest"
 	"github.com/akonwi/ard/compiler/parse"
@@ -60,6 +61,8 @@ func Run(argv []string) int {
 	case "help", "--help", "-h":
 		printUsage(os.Stdout)
 		return 0
+	case "guide":
+		return guide.Run(argv[2:])
 	case "version":
 		fmt.Println(version.Get())
 		return 0
@@ -333,6 +336,7 @@ Commands:
   deps verify                        Verify cached dependencies against ard.lock
   cache clean [--all]                Clear cached run binaries (--all clears entire cache)
   format [--check] <path>            Format Ard source
+  guide [query | --open <ref>]       Browse or search docs (search supports --json)
   lsp                                Start the language server
   version                            Print compiler version
 

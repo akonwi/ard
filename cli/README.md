@@ -43,6 +43,26 @@ slot; test details stay plain.
 To exercise watch mode's terminal behavior on Unix, run
 `python3 scripts/test-watch-pty.py /path/to/built/ard` from the repository root.
 
+`ard guide` opens the Cooper documentation viewer with an interactive stdin and
+stdout. Otherwise it prints a page index (including on `TERM=dumb`). The Go
+bootstrap supports this index, search, and `--open` without the Cooper UI.
+Use `ard guide --json --limit 3 '"pattern matching"'` for a ranked JSON array
+with `ref`, `page`, `section`, and `snippet` fields. Pass a result's `ref` to
+`ard guide --open`. No matches returns `[]` and exits successfully; invalid
+queries write diagnostics to stderr and exit nonzero.
+
+The viewer opens the overview, with a sidebar and on-page outline when there
+is room. Tab switches panes; `b`, `o`, and `l` open the page index, outline,
+and links at any width. `/` searches all docs. Click a page, heading, link, or
+search result to open it, and use the wheel to scroll the pane under the pointer.
+Code cards highlight Ard and Go and use a tinted background on truecolor
+terminals. With `NO_COLOR`, code cards keep their border and selection remains
+visible.
+Both entry points embed the same official Markdown/MDX used by the website, so
+ordinary builds and packaged binaries require no docs generation or runtime
+network. Run `python3 scripts/test-guide.py /path/to/ard` from the repository
+root to verify a standalone release binary and the Unix terminal flows.
+
 The entry points own process exit and both wrap dispatch in `ARD_CPU_PROFILE`,
 so profiling can finish before exit. Version metadata still comes from the
 Go linker (`dev` by default).

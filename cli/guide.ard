@@ -1,0 +1,435 @@
+use go:bootstrap
+use cooper
+use cooper/core/event_delivery
+use cooper/core/node
+use cooper/core/paint
+use cooper/screen
+use cooper/ui
+use cooper/ui/color
+use go:guide
+use go:math
+use go:os
+use go:term
+
+fn run(args: [Str]) Int {
+  if args.size() > 0 or os::Getenv("TERM") == "dumb" or (not term::IsTerminal(Int::fit(os::Stdin.Fd()))) or (not term::IsTerminal(Int::fit(os::Stdout.Fd()))) {
+    guide::Run(args)
+  } else {
+    match run_viewer() {
+      ok(code) => code,
+      err(error) => {
+        bootstrap::ReportError(os::Stderr, error)
+        1
+      },
+    }
+  }
+}
+
+private struct Frame {
+  width: Int,
+  height: Int,
+  dirty: Bool,
+  rows: [guide::PaintLine],
+}
+
+private struct Palette {
+  primary: color::Color?,
+  accent: color::Color?,
+  string_color: color::Color?,
+  number_color: color::Color?,
+  muted: color::Color?,
+}
+
+private fn emphasize(foreground: color::Color?) paint::CellStyle {
+  // On some terminals bold remaps the normal ANSI slot to a bright slot.
+  let indexed = match foreground {
+    value => value.index.is_some(),
+    _ => false,
+  }
+  paint::style(foreground: foreground, bold: not indexed)
+}
+
+impl Palette {
+  fn style(role: Str) paint::CellStyle {
+    match role {
+      "header" => emphasize(self.primary),
+      "footer" => paint::style(foreground: self.muted),
+      "selected" => paint::style(reverse: true, bold: true),
+      "muted" => paint::style(foreground: self.muted),
+      "inline-code" => paint::style(foreground: self.number_color),
+      "link" => paint::style(foreground: self.primary, underline: true),
+      "strong" => paint::style(bold: true),
+      "emphasis" => paint::style(italic: true),
+      "code-frame" => paint::style(foreground: self.muted),
+      "code-label" => emphasize(self.primary),
+      "heading" => emphasize(self.primary),
+      "subheading" => paint::style(bold: true),
+      "keyword" => emphasize(self.accent),
+      "string" => paint::style(foreground: self.string_color),
+      "number" => paint::style(foreground: self.number_color),
+      "comment" => paint::style(foreground: self.muted, italic: true),
+      "accent" => emphasize(self.accent),
+      // Code punctuation and ordinary prose use the terminal foreground.
+      _ => paint::style(),
+    }
+  }
+}
+
+private fn linear_channel(channel: Uint8) Float64 {
+  let value = Float64::fit(Int::from(Byte::from(channel))) / 255.0
+  if value <= 0.04045 {
+    value / 12.92
+  } else {
+    math::Pow((value + 0.055) / 1.055, 2.4)
+  }
+}
+
+private fn luminance(value: color::Color) Float64 {
+  0.2126 * linear_channel(value.red) + 0.7152 * linear_channel(value.green) + 0.0722 * linear_channel(value.blue)
+}
+
+private fn readable(value: color::Color, background: Float64) Bool {
+  let foreground = luminance(value)
+  (math::Max(foreground, background) + 0.05) / (math::Min(foreground, background) + 0.05) >= 4.5
+}
+
+private fn role_color(
+  candidate: color::Color,
+  fallback: color::Color,
+  colors: [color::Color?],
+  slot: Int,
+  background: Float64,
+  truecolor: Bool,
+) color::Color? {
+  if truecolor {
+    if readable(candidate, background) {
+      Maybe::new(candidate)
+    } else {
+      match readable(fallback, background) {
+        true => Maybe::new(fallback),
+        false => Maybe::new<color::Color>(),
+      }
+    }
+  } else {
+    match colors.at(slot).or(Maybe::new<color::Color>()) {
+      reported => {
+        match readable(reported, background) {
+          true => Maybe::new(color::indexed(slot)),
+          false => Maybe::new<color::Color>(),
+        }
+      },
+      _ => Maybe::new(color::indexed(slot)),
+    }
+  }
+}
+
+private fn fallback_tone(dark: Bool, lighter: Str, darker: Str) color::Color {
+  let hex = match dark {
+    true => lighter,
+    false => darker,
+  }
+  color::hex(hex)
+}
+
+private fn surface_palette(theme: cooper::Theme, background: color::Color, truecolor: Bool) Palette {
+  let lightness = luminance(background)
+  let dark = lightness < 0.18
+  let colors = theme.terminal_colors.palette
+  Palette{
+    primary: role_color(
+      theme.primary_text,
+      fallback_tone(dark, "8addf4", "00576b"),
+      colors,
+      6,
+      lightness,
+      truecolor,
+    ),
+    accent: role_color(
+      theme.accent_text,
+      fallback_tone(dark, "edb8ff", "803685"),
+      colors,
+      5,
+      lightness,
+      truecolor,
+    ),
+    string_color: role_color(
+      theme.success_text,
+      fallback_tone(dark, "9fe6ab", "26623c"),
+      colors,
+      2,
+      lightness,
+      truecolor,
+    ),
+    number_color: role_color(
+      theme.warning_text,
+      fallback_tone(dark, "f1d385", "74500a"),
+      colors,
+      3,
+      lightness,
+      truecolor,
+    ),
+    muted: match truecolor and readable(theme.muted_foreground, lightness) {
+      true => Maybe::new(theme.muted_foreground),
+      false => Maybe::new<color::Color>(),
+    },
+  }
+}
+
+private fn guide_palette(theme: cooper::Theme, truecolor: Bool) Palette {
+  match theme.terminal_colors.background {
+    background => surface_palette(theme, background, truecolor),
+    _ => {
+      Palette{
+        primary: Maybe::new(color::indexed(6)),
+        accent: Maybe::new(color::indexed(5)),
+        string_color: Maybe::new(color::indexed(2)),
+        number_color: Maybe::new(color::indexed(3)),
+      }
+    },
+  }
+}
+
+private struct CardPalette {
+  surface: color::Color?,
+  ink: color::Color?,
+  colors: Palette,
+}
+
+impl CardPalette {
+  fn style(role: Str) paint::CellStyle {
+    let styled = &mut self.colors.style(role)
+    styled.background = self.surface
+    if not styled.foreground.is_some() {
+      styled.foreground = self.ink
+    }
+    styled.*
+  }
+}
+
+private fn tint(base: Uint8, ink: Uint8) Int {
+  let background = Int::from(Byte::from(base))
+  let foreground = Int::from(Byte::from(ink))
+  (93 * background + 7 * foreground + 50) / 100
+}
+
+private fn guide_card_palette(theme: cooper::Theme, truecolor: Bool) CardPalette {
+  match (truecolor, theme.terminal_colors.background, theme.terminal_colors.foreground) {
+    (true, some(background), some(foreground)) => {
+      // Tint the terminal's paper toward its ink, without making plain code
+      // or the monochrome frame harder to read against the new surface.
+      let surface = color::rgb(
+        tint(background.red, foreground.red),
+        tint(background.green, foreground.green),
+        tint(background.blue, foreground.blue),
+      )
+      match readable(foreground, luminance(surface)) {
+        true => {
+          CardPalette{surface: Maybe::new(surface), colors: surface_palette(theme, surface, truecolor: true)}
+        },
+        false => CardPalette{colors: Palette{}},
+      }
+    },
+    (true, _, _) => {
+      // If the terminal cannot report its colors, use Cooper's matched
+      // foreground and surface together, never a surface against unknown ink.
+      let surface = theme.surface_raised
+      let ink = theme.foreground
+      match readable(ink, luminance(surface)) {
+        true => {
+          CardPalette{
+            surface: Maybe::new(surface),
+            ink: Maybe::new(ink),
+            colors: surface_palette(theme, surface, truecolor: true),
+          }
+        },
+        false => CardPalette{colors: Palette{}},
+      }
+    },
+    _ => CardPalette{colors: Palette{}},
+  }
+}
+
+private struct Viewport {
+  retained: &mut node::Node,
+  viewer: &mut guide::Viewer,
+  frame: &mut Frame,
+  palette: Palette,
+  card_palette: CardPalette,
+}
+
+impl node::Renderable for Viewport {
+  fn node() &mut node::Node {
+    self.retained
+  }
+
+  fn mount(ctx: node::MountContext) {}
+
+  fn paint(ctx: &mut paint::Context) {
+    let width = ctx.bounds.width
+    let height = ctx.bounds.height
+    if width > 0 and height > 0 {
+      let frame = self.frame
+      if frame.dirty or frame.width != width or frame.height != height {
+        frame.rows = self.viewer.PaintFrame(width, height)
+        frame.width = width
+        frame.height = height
+        frame.dirty = false
+      }
+      for row, y in frame.rows {
+        if y < height {
+          for run in row.Runs {
+            // Card padding is emitted as explicit runs of spaces. Paint every
+            // run as-is, so adjacent navigation on the same row stays unfilled.
+            let style = match run.Code {
+              true => self.card_palette.style(run.Role),
+              false => self.palette.style(run.Role),
+            }
+            ctx.write(run.X, y, run.Text, text_style: style)
+          }
+        }
+      }
+    }
+  }
+
+  fn event(ctx: &mut event_delivery::Context) event_delivery::Disposition {
+    match (ctx.mouse_event, ctx.local_x, ctx.local_y) {
+      (some(mouse), some(x), some(y)) => {
+        let action = mouse_action(mouse)
+        if action != "" and self.viewer.Mouse(x, y, action) {
+          self.frame.dirty = true
+          ctx.prevent_default()
+          ctx.stop_propagation()
+          ctx.request_redraw()
+          if self.viewer.Done() {
+            ctx.request_quit()
+          }
+          event_delivery::Disposition::handled
+        } else {
+          event_delivery::Disposition::ignored
+        }
+      },
+      _ => event_delivery::Disposition::ignored,
+    }
+  }
+}
+
+private fn mouse_action(mouse: &mut cooper::MouseEvent) Str {
+  // Dispatch on press only; release and synthesized drag events are ignored.
+  match mouse.event_type {
+    cooper::MouseEventType::down => {
+      match mouse.button {
+        cooper::MouseButton::left => "click",
+        _ => "",
+      }
+    },
+    cooper::MouseEventType::scroll => {
+      match (mouse.scroll_y < 0, mouse.scroll_y > 0) {
+        (true, _) => "wheel-up",
+        (_, true) => "wheel-down",
+        _ => "",
+      }
+    },
+    _ => "",
+  }
+}
+
+private fn run_viewer() Int!Error {
+  let viewer = try guide::NewViewer()
+  let app = try cooper::app(
+    exit_on_ctrl_c: false,
+    auto_focus: false,
+    use_mouse: true,
+    screen: screen::config(screen::Mode::alt),
+  )
+  defer app.destroy()
+
+  let retained = app.context.create_node(
+    ui::style(width: ui::percent(100.0), flex_grow: 1.0, overflow: ui::Overflow::hidden),
+  )
+  let frame = &mut Frame{
+    width: 0,
+    height: 0,
+    dirty: true,
+    rows: [],
+  }
+  let viewport = &mut Viewport{
+    retained,
+    viewer,
+    frame,
+    palette: Palette{},
+    card_palette: CardPalette{colors: Palette{}},
+  }
+  // Only code cards can tint the background. With NO_COLOR, the structural
+  // box glyphs and text attributes still distinguish cards without color.
+  if not os::LookupEnv("NO_COLOR").is_some() {
+    let colorterm = os::Getenv("COLORTERM")
+    let truecolor = colorterm == "truecolor" or colorterm == "24bit"
+    let theme = app.theme()
+    viewport.palette = guide_palette(theme, truecolor)
+    viewport.card_palette = guide_card_palette(theme, truecolor)
+    let _ = app.on_theme_changed(fn(theme: cooper::Theme) {
+      viewport.palette = guide_palette(theme, truecolor)
+      viewport.card_palette = guide_card_palette(theme, truecolor)
+      retained.request_redraw()
+    })
+  }
+  retained.bind(viewport)
+  app.root.add(viewport)
+
+  mut interrupted = false
+  let handle = fn(name: Str, text: Str) Bool {
+    let changed = viewer.Key(name, text)
+    if changed {
+      frame.dirty = true
+      retained.request_redraw()
+    }
+    if viewer.Done() {
+      app.destroy()
+    }
+    changed
+  }
+  let _ = app.on_key(fn(key: &mut cooper::KeyEvent) {
+    if key.event_type != cooper::KeyEventType::release {
+      if key.matches("c", ctrl: true) {
+        interrupted = true
+        key.stop_propagation()
+        let _ = viewer.Key("ctrl+c", "")
+        app.destroy()
+      } else if key.matches("tab", shift: true) {
+        if key.event_type == cooper::KeyEventType::press and handle("shift+tab", "") {
+          key.stop_propagation()
+        }
+      } else if key.event_type == cooper::KeyEventType::press or repeatable(key) {
+        // Cooper lowercases key names; the text distinguishes g from Shift+G.
+        let chord = key.modifiers.ctrl or key.modifiers.alt or key.modifiers.super
+        if (not chord) or key.text != "" {
+          let name = match (chord, key.modifiers.shift and key.text != "") {
+            (true, _) => "text",
+            (false, true) => key.text,
+            _ => key.name,
+          }
+          if handle(name, key.text) {
+            key.stop_propagation()
+          }
+        }
+      }
+    }
+  })
+  let _ = app.on_paste(fn(paste: &mut cooper::PasteEvent) {
+    if handle("paste", paste.text) {
+      paste.stop_propagation()
+    }
+  })
+
+  let _ = try app.run()
+  Result::ok(
+    match interrupted {
+      true => 130,
+      false => viewer.ExitCode(),
+    },
+  )
+}
+
+private fn repeatable(key: &mut cooper::KeyEvent) Bool {
+  key.matches("up") or key.matches("down") or key.matches("left") or key.matches("right") or key.matches("page_up") or key.matches("page_down") or key.matches("j") or key.matches("k")
+}
