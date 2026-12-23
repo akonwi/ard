@@ -46,6 +46,7 @@ type Section struct {
 	Level               int
 	Links               []Link
 	code                []codeBlock
+	inline              []inlineSpan
 }
 
 type Link struct {

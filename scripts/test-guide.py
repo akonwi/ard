@@ -276,7 +276,11 @@ def has_foreground_style(styles):
 def interactive_checks(binary, cwd, env):
     argv = [binary, "guide"]
     with Terminal(argv, cwd, env) as tty:
+        tty.see("overview landing", "/guide/overview/", "Documentation")
+        tty.send(b"b")
         tty.see("browse index", "Ard Guide / Browse", "Overview", "Types")
+        tty.send(b"g")
+        tty.see("first page selected", "Ard Guide / Browse", selected=" ·  /")
         # Derive the first two references from the list, not corpus ordering.
         refs = re.findall(r"^>? +[^\n]+ · +(\S+)$", tty.screen.text(), re.MULTILINE)
         require(len(refs) >= 2, f"PTY: expected at least two index entries; {tty.diagnostics()}")
@@ -305,6 +309,27 @@ def interactive_checks(binary, cwd, env):
         tty.send(ENTER)
         tty.see("opened matching section", TUPLES_REF, TUPLES_TEXT, "│ fn min_max")
         require(has_foreground_style(tty.screen.styles), "PTY: expected styled foreground in reader")
+        require(any(re.search(r"(?:^|;)48[;:]", style) for style in tty.screen.styles),
+                "PTY: expected a code card background")
+        tty.resize(30, 132)
+        tty.see("three-pane reader", TUPLES_REF, "Documentation", "On this page", "╭─ Ard", "╰─")
+        tty.send(b"\t")
+        tty.see("sidebar focus", TUPLES_REF, selected="Types")
+        tty.send(DOWN)
+        tty.see("sidebar selection", TUPLES_REF, selected="Variables")
+        tty.send(ENTER)
+        tty.see("open sidebar page", "/guide/variables/")
+        tty.send(ESC)
+        tty.see("back from sidebar", TUPLES_REF)
+        # Return to the article before cycling backwards to the outline.
+        tty.send(b"\x1b[Z")
+        tty.send(b"\x1b[Z")
+        tty.send(UP)
+        tty.send(ENTER)
+        tty.see("open outline heading", "/guide/types/#collections")
+        tty.send(ESC)
+        tty.see("back from outline rail", TUPLES_REF)
+        tty.resize(28, 96)
 
         tty.send(b"l")
         tty.see("links picker", "Ard Guide / Links", selected="Matching on Tuples")
@@ -344,6 +369,8 @@ def interactive_checks(binary, cwd, env):
         tty.finish(b"q", 0)
 
     with Terminal(argv, cwd, {**env, "NO_COLOR": "1"}) as tty:
+        tty.see("monochrome overview", "/guide/overview/")
+        tty.send(b"b")
         tty.see("monochrome browse", "Ard Guide / Browse")
         tty.send(b'/"tuple groups"')
         tty.send(ENTER)
@@ -351,6 +378,8 @@ def interactive_checks(binary, cwd, env):
         tty.send(ENTER)
         tty.see("monochrome reader", TUPLES_REF, "│ fn min_max")
         require(not has_foreground_style(tty.screen.styles), "PTY: NO_COLOR emitted a custom foreground")
+        require(not any(re.search(r"(?:^|;)48[;:]", style) for style in tty.screen.styles),
+                "PTY: NO_COLOR emitted a custom background")
         require(any("7" in style.split(";") for style in tty.screen.styles),
                 "PTY: NO_COLOR lost the reverse-video selection")
         tty.finish(b"\x03", 130)

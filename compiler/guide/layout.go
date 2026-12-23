@@ -1,0 +1,181 @@
+package guide
+
+import "strings"
+
+const (
+	focusArticle = iota
+	focusNav
+	focusOutline
+)
+
+type readerLayout struct{ nav, article, outline, inset int }
+
+func layoutReader(width int) readerLayout {
+	l := readerLayout{article: width}
+	if width >= 10 {
+		l.inset = 2
+	}
+	if width >= 76 {
+		l.nav = 24
+	}
+	if width >= 117 {
+		l.outline = 24
+	}
+	l.article = min(94, width-l.nav-l.outline-2*l.inset)
+	return l
+}
+
+func (v *Viewer) traverseReader(back bool) bool {
+	l := layoutReader(v.width)
+	if l.nav == 0 {
+		return false
+	}
+	s := &v.current
+	order := []int{focusArticle, focusNav}
+	if l.outline > 0 {
+		order = append(order, focusOutline)
+	}
+	for i, f := range order {
+		if s.focus == f {
+			delta := 1
+			if back {
+				delta = len(order) - 1
+			}
+			s.focus = order[(i+delta)%len(order)]
+			if s.focus == focusNav {
+				s.nav = v.pageIndex()
+			}
+			if s.focus == focusOutline {
+				s.toc = s.section
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (v *Viewer) pageIndex() int {
+	for i, p := range v.corpus.Pages {
+		if p == v.current.page {
+			return i
+		}
+	}
+	return 0
+}
+
+func navGroup(ref string) string {
+	switch strings.Split(strings.Trim(ref, "/"), "/")[0] {
+	case "guide":
+		return "Language guide"
+	case "advanced":
+		return "Advanced"
+	case "stdlib":
+		return "Standard library"
+	default:
+		return "Get started"
+	}
+}
+
+type railItem struct {
+	title string
+	index int
+}
+
+func (v *Viewer) navItems() []railItem {
+	var items []railItem
+	group := ""
+	for i, p := range v.corpus.Pages {
+		if g := navGroup(p.Ref); g != group {
+			items = append(items, railItem{g, -1})
+			group = g
+		}
+		items = append(items, railItem{p.Title, i})
+	}
+	return items
+}
+
+func outlineItems(page *Page) []railItem {
+	list := make([]railItem, len(page.Sections))
+	for i, s := range page.Sections {
+		list[i] = railItem{strings.Repeat("  ", max(0, s.Level-2)) + s.Title, i}
+	}
+	return list
+}
+
+func drawRail(title string, items []railItem, width, height, active, selection int, focused bool, top *int) []PaintLine {
+	if width == 0 || height < 2 {
+		return nil
+	}
+	labelRole := "muted"
+	if focused {
+		labelRole = "accent"
+	}
+	rows := []PaintLine{plainPaint(clip("  "+title, width), labelRole), {}}
+	capacity := max(1, height-len(rows))
+	target := active
+	if focused {
+		target = selection
+	}
+	for i, item := range items {
+		if item.index != target {
+			continue
+		}
+		*top = max(0, min(*top, max(0, len(items)-capacity)))
+		if i < *top {
+			*top = i
+		}
+		if i >= *top+capacity {
+			*top = i - capacity + 1
+		}
+		break
+	}
+	for _, item := range items[*top:min(len(items), *top+capacity)] {
+		prefix, role := "  ", ""
+		if item.index < 0 {
+			role = "subheading"
+		} else if item.index == active {
+			prefix, role = "▸ ", "accent"
+		}
+		if focused && item.index == selection {
+			prefix, role = "> ", "selected"
+		}
+		rows = append(rows, plainPaint(clip(prefix+item.title, width-2), role))
+	}
+	return rows
+}
+
+func mergePanels(dst *PaintLine, src PaintLine, x int) {
+	for _, run := range src.Runs {
+		run.X += x
+		dst.Runs = append(dst.Runs, run)
+	}
+}
+
+func (v *Viewer) readerBody(layout readerLayout, height int) ([]PaintLine, int, int) {
+	s := &v.current
+	rows, total := v.readerRows(s.page, layout.article)
+	off := rowIndex(rows, s.row, s.wrapOffset)
+	s.section = rows[off].section
+	body := make([]PaintLine, height)
+	left := drawRail("Documentation", v.navItems(), layout.nav, height, v.pageIndex(), s.nav, s.focus == focusNav, &s.navTop)
+	right := drawRail("On this page", outlineItems(s.page), layout.outline, height, s.section, s.toc, s.focus == focusOutline, &s.tocTop)
+	for i := range body {
+		if i < len(left) {
+			mergePanels(&body[i], left[i], 0)
+		}
+		if layout.nav > 0 {
+			mergePanels(&body[i], plainPaint("│", "muted"), layout.nav-1)
+		}
+		if off+i < len(rows) {
+			mergePanels(&body[i], rows[off+i].line, layout.nav+layout.inset)
+		}
+		if layout.outline > 0 {
+			x := layout.nav + layout.article + 2*layout.inset
+			mergePanels(&body[i], plainPaint("│", "muted"), x)
+			if i < len(right) {
+				mergePanels(&body[i], right[i], x+1)
+			}
+		}
+	}
+	return body, rows[off].logical, total
+}

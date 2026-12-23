@@ -56,11 +56,13 @@ func mdxBody(body []byte) []byte {
 }
 
 type textRenderer struct {
-	page    *Page
-	seen    map[string]bool
-	section Section
-	text    strings.Builder
-	pending string
+	page        *Page
+	seen        map[string]bool
+	section     Section
+	text        strings.Builder
+	pending     string
+	inlineRole  string
+	pendingRole string
 }
 
 func (r *textRenderer) flush() {
@@ -68,6 +70,7 @@ func (r *textRenderer) flush() {
 	r.page.Sections = append(r.page.Sections, r.section)
 	r.text.Reset()
 	r.pending = ""
+	r.pendingRole = ""
 }
 
 func attr(n *html.Node, key string) string {
@@ -104,12 +107,34 @@ func (r *textRenderer) write(s string) {
 		r.text.WriteString(r.pending)
 	}
 	r.pending = ""
+	r.pendingRole = ""
 	r.text.WriteString(s)
+}
+
+func (r *textRenderer) writeInline(s string) {
+	before := r.text.Len()
+	joinSpace := r.pending == " " && r.pendingRole == r.inlineRole
+	r.write(s)
+	if s == "" || r.inlineRole == "" {
+		return
+	}
+	end := r.text.Len()
+	start := end - len(s)
+	spans := r.section.inline
+	if len(spans) > 0 {
+		last := &spans[len(spans)-1]
+		if last.role == r.inlineRole && (last.end == start || (joinSpace && last.end == before)) {
+			last.end = end
+			return
+		}
+	}
+	r.section.inline = append(spans, inlineSpan{start, end, r.inlineRole})
 }
 
 func (r *textRenderer) space(s string) {
 	if r.pending == "" || (s != " " && len(s) >= len(r.pending)) {
 		r.pending = s
+		r.pendingRole = r.inlineRole
 	}
 }
 
@@ -124,7 +149,7 @@ func (r *textRenderer) render(n *html.Node) {
 		if strings.TrimLeft(s, " \t\n\r") != s {
 			r.space(" ")
 		}
-		r.write(strings.Join(fields, " "))
+		r.writeInline(strings.Join(fields, " "))
 		if strings.TrimRight(s, " \t\n\r") != s {
 			r.space(" ")
 		}
@@ -155,7 +180,7 @@ func (r *textRenderer) render(n *html.Node) {
 		r.section = Section{Anchor: anchor, Title: title, Level: int(n.Data[1] - '0')}
 		return
 	}
-	var end string
+	var end, role string
 	switch n.Data {
 	case "style", "script", "template", "img":
 		return
@@ -213,9 +238,15 @@ func (r *textRenderer) render(n *html.Node) {
 				break
 			}
 		}
-		r.section.code = append(r.section.code, codeBlock{r.text.Len() - len(display), r.text.Len(), highlightCode(display, language)})
+		r.section.code = append(r.section.code, codeBlock{start: r.text.Len() - len(display), end: r.text.Len(), tokens: highlightCode(display, language), language: language})
 		r.space("\n\n")
 		return
+	case "code":
+		role = "inline-code"
+	case "strong", "b":
+		role = "strong"
+	case "em", "i":
+		role = "emphasis"
 	case "a":
 		if dest := safeText(attr(n, "href")); dest != "" {
 			label := strings.Join(strings.Fields(nodeText(n)), " ")
@@ -223,11 +254,17 @@ func (r *textRenderer) render(n *html.Node) {
 				label = dest
 			}
 			r.section.Links = append(r.section.Links, Link{Label: label, Target: dest})
+			role = "link"
 		}
+	}
+	outer := r.inlineRole
+	if inlinePriority(role) > inlinePriority(outer) {
+		r.inlineRole = role
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		r.render(c)
 	}
+	r.inlineRole = outer
 	if end != "" {
 		r.space(end)
 	}

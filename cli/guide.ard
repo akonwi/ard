@@ -56,6 +56,12 @@ impl Palette {
       "footer" => paint::style(foreground: self.muted),
       "selected" => paint::style(reverse: true, bold: true),
       "muted" => paint::style(foreground: self.muted),
+      "inline-code" => paint::style(foreground: self.number_color),
+      "link" => paint::style(foreground: self.primary, underline: true),
+      "strong" => paint::style(bold: true),
+      "emphasis" => paint::style(italic: true),
+      "code-frame" => paint::style(foreground: self.muted),
+      "code-label" => emphasize(self.primary),
       "heading" => emphasize(self.primary),
       "subheading" => paint::style(bold: true),
       "keyword" => emphasize(self.accent),
@@ -125,51 +131,53 @@ private fn fallback_tone(dark: Bool, lighter: Str, darker: Str) color::Color {
   color::hex(hex)
 }
 
+private fn surface_palette(theme: cooper::Theme, background: color::Color, truecolor: Bool) Palette {
+  let lightness = luminance(background)
+  let dark = lightness < 0.18
+  let colors = theme.terminal_colors.palette
+  Palette{
+    primary: role_color(
+      theme.primary_text,
+      fallback_tone(dark, "8addf4", "00576b"),
+      colors,
+      6,
+      lightness,
+      truecolor,
+    ),
+    accent: role_color(
+      theme.accent_text,
+      fallback_tone(dark, "edb8ff", "803685"),
+      colors,
+      5,
+      lightness,
+      truecolor,
+    ),
+    string_color: role_color(
+      theme.success_text,
+      fallback_tone(dark, "9fe6ab", "26623c"),
+      colors,
+      2,
+      lightness,
+      truecolor,
+    ),
+    number_color: role_color(
+      theme.warning_text,
+      fallback_tone(dark, "f1d385", "74500a"),
+      colors,
+      3,
+      lightness,
+      truecolor,
+    ),
+    muted: match truecolor and readable(theme.muted_foreground, lightness) {
+      true => Maybe::new(theme.muted_foreground),
+      false => Maybe::new<color::Color>(),
+    },
+  }
+}
+
 private fn guide_palette(theme: cooper::Theme, truecolor: Bool) Palette {
   match theme.terminal_colors.background {
-    background => {
-      let lightness = luminance(background)
-      let dark = lightness < 0.18
-      let colors = theme.terminal_colors.palette
-      Palette{
-        primary: role_color(
-          theme.primary_text,
-          fallback_tone(dark, "8addf4", "00576b"),
-          colors,
-          6,
-          lightness,
-          truecolor,
-        ),
-        accent: role_color(
-          theme.accent_text,
-          fallback_tone(dark, "edb8ff", "803685"),
-          colors,
-          5,
-          lightness,
-          truecolor,
-        ),
-        string_color: role_color(
-          theme.success_text,
-          fallback_tone(dark, "9fe6ab", "26623c"),
-          colors,
-          2,
-          lightness,
-          truecolor,
-        ),
-        number_color: role_color(
-          theme.warning_text,
-          fallback_tone(dark, "f1d385", "74500a"),
-          colors,
-          3,
-          lightness,
-          truecolor,
-        ),
-        muted: match truecolor and readable(theme.muted_foreground, lightness) {
-          true => Maybe::new(theme.muted_foreground),
-          false => Maybe::new<color::Color>(),
-        },
-      }
-    },
+    background => surface_palette(theme, background, truecolor),
     _ => {
       Palette{
         primary: Maybe::new(color::indexed(6)),
@@ -181,11 +189,72 @@ private fn guide_palette(theme: cooper::Theme, truecolor: Bool) Palette {
   }
 }
 
+private struct CardPalette {
+  surface: color::Color?,
+  ink: color::Color?,
+  colors: Palette,
+}
+
+impl CardPalette {
+  fn style(role: Str) paint::CellStyle {
+    let styled = &mut self.colors.style(role)
+    styled.background = self.surface
+    if not styled.foreground.is_some() {
+      styled.foreground = self.ink
+    }
+    styled.*
+  }
+}
+
+private fn tint(base: Uint8, ink: Uint8) Int {
+  let background = Int::from(Byte::from(base))
+  let foreground = Int::from(Byte::from(ink))
+  (93 * background + 7 * foreground + 50) / 100
+}
+
+private fn guide_card_palette(theme: cooper::Theme, truecolor: Bool) CardPalette {
+  match (truecolor, theme.terminal_colors.background, theme.terminal_colors.foreground) {
+    (true, some(background), some(foreground)) => {
+      // Tint the terminal's paper toward its ink, without making plain code
+      // or the monochrome frame harder to read against the new surface.
+      let surface = color::rgb(
+        tint(background.red, foreground.red),
+        tint(background.green, foreground.green),
+        tint(background.blue, foreground.blue),
+      )
+      match readable(foreground, luminance(surface)) {
+        true => {
+          CardPalette{surface: Maybe::new(surface), colors: surface_palette(theme, surface, truecolor: true)}
+        },
+        false => CardPalette{colors: Palette{}},
+      }
+    },
+    (true, _, _) => {
+      // If the terminal cannot report its colors, use Cooper's matched
+      // foreground and surface together, never a surface against unknown ink.
+      let surface = theme.surface_raised
+      let ink = theme.foreground
+      match readable(ink, luminance(surface)) {
+        true => {
+          CardPalette{
+            surface: Maybe::new(surface),
+            ink: Maybe::new(ink),
+            colors: surface_palette(theme, surface, truecolor: true),
+          }
+        },
+        false => CardPalette{colors: Palette{}},
+      }
+    },
+    _ => CardPalette{colors: Palette{}},
+  }
+}
+
 private struct Viewport {
   retained: &mut node::Node,
   viewer: &mut guide::Viewer,
   frame: &mut Frame,
   palette: Palette,
+  card_palette: CardPalette,
 }
 
 impl node::Renderable for Viewport {
@@ -209,7 +278,13 @@ impl node::Renderable for Viewport {
       for row, y in frame.rows {
         if y < height {
           for run in row.Runs {
-            ctx.write(run.X, y, run.Text, text_style: self.palette.style(run.Role))
+            // Card padding is emitted as explicit runs of spaces. Paint every
+            // run as-is, so adjacent navigation on the same row stays unfilled.
+            let style = match run.Code {
+              true => self.card_palette.style(run.Role),
+              false => self.palette.style(run.Role),
+            }
+            ctx.write(run.X, y, run.Text, text_style: style)
           }
         }
       }
@@ -245,15 +320,19 @@ private fn run_viewer() Int!Error {
     viewer,
     frame,
     palette: Palette{},
+    card_palette: CardPalette{colors: Palette{}},
   }
-  // Keep the terminal's default background in every mode. With NO_COLOR even
-  // semantic foregrounds are omitted; bold and reverse still carry hierarchy.
+  // Only code cards can tint the background. With NO_COLOR, the structural
+  // box glyphs and text attributes still distinguish cards without color.
   if not os::LookupEnv("NO_COLOR").is_some() {
     let colorterm = os::Getenv("COLORTERM")
     let truecolor = colorterm == "truecolor" or colorterm == "24bit"
-    viewport.palette = guide_palette(app.theme(), truecolor)
+    let theme = app.theme()
+    viewport.palette = guide_palette(theme, truecolor)
+    viewport.card_palette = guide_card_palette(theme, truecolor)
     let _ = app.on_theme_changed(fn(theme: cooper::Theme) {
       viewport.palette = guide_palette(theme, truecolor)
+      viewport.card_palette = guide_card_palette(theme, truecolor)
       retained.request_redraw()
     })
   }
@@ -279,6 +358,10 @@ private fn run_viewer() Int!Error {
         key.stop_propagation()
         let _ = viewer.Key("ctrl+c", "")
         app.destroy()
+      } else if key.matches("tab", shift: true) {
+        if key.event_type == cooper::KeyEventType::press and handle("shift+tab", "") {
+          key.stop_propagation()
+        }
       } else if key.event_type == cooper::KeyEventType::press or repeatable(key) {
         // Cooper lowercases key names; the text distinguishes g from Shift+G.
         let chord = key.modifiers.ctrl or key.modifiers.alt or key.modifiers.super

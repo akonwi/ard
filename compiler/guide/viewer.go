@@ -20,13 +20,14 @@ const (
 )
 
 type view struct {
-	mode                     string
-	page                     *Page
-	query, message           string
-	hits                     []Hit
-	choices                  []choice
-	selected, top            int
-	section, row, wrapOffset int
+	mode                            string
+	page                            *Page
+	query, message                  string
+	hits                            []Hit
+	choices                         []choice
+	selected, top                   int
+	section, row, wrapOffset        int
+	focus, nav, toc, navTop, tocTop int
 }
 
 type choice struct {
@@ -51,7 +52,9 @@ func NewViewer() (*Viewer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Viewer{corpus: c, current: view{mode: browse}}, nil
+	v := &Viewer{corpus: c, current: view{mode: browse}}
+	v.open("/guide/overview/")
+	return v, nil
 }
 
 func (v *Viewer) Done() bool    { return v.end }
@@ -105,7 +108,15 @@ func (v *Viewer) move(delta int) {
 	s := &v.current
 	switch s.mode {
 	case reader:
-		rows, _ := v.readerRows(s.page, max(1, v.width))
+		if s.focus == focusNav {
+			s.nav = max(0, min(len(v.corpus.Pages)-1, s.nav+delta))
+			return
+		}
+		if s.focus == focusOutline {
+			s.toc = max(0, min(len(s.page.Sections)-1, s.toc+delta))
+			return
+		}
+		rows, _ := v.readerRows(s.page, layoutReader(max(1, v.width)).article)
 		idx := rowIndex(rows, s.row, s.wrapOffset)
 		// Anchor jumps can already sit beyond the last full viewport; scrolling
 		// down from one must not move backwards or land on a blank spacer.
@@ -199,6 +210,13 @@ func (v *Viewer) Key(key, text string) bool {
 			query = s.query
 		}
 		v.push(view{mode: search, query: query})
+	case "tab", "shift+tab":
+		return s.mode == reader && v.traverseReader(key == "shift+tab")
+	case "b":
+		if s.mode != reader {
+			return false
+		}
+		v.push(view{mode: browse, selected: v.pageIndex()})
 	case "up", "k":
 		v.move(-1)
 	case "down", "j":
@@ -222,6 +240,15 @@ func (v *Viewer) Key(key, text string) bool {
 		}
 	case "return":
 		switch s.mode {
+		case reader:
+			switch s.focus {
+			case focusNav:
+				v.open(v.corpus.Pages[s.nav].Ref)
+			case focusOutline:
+				v.open(s.page.sectionRef(s.toc))
+			default:
+				return false
+			}
 		case browse:
 			v.open(v.corpus.Pages[s.selected].Ref)
 		case results:
@@ -284,7 +311,21 @@ func (v *Viewer) readerRows(page *Page, width int) ([]wrappedRow, int) {
 				}
 				if blockIndex < len(s.code) && s.code[blockIndex].start <= offset {
 					block := s.code[blockIndex]
-					painted = wrapCode(line, offset-block.start, width, block.tokens)
+					if width < 10 {
+						painted = wrapCode(line, offset-block.start, width, block.tokens)
+					} else {
+						if offset == block.start {
+							painted = append(painted, cardEdge(width, block.language, false))
+						}
+						// Skip the four spaces used by the plain renderer. The card
+						// supplies its own padding without changing source offsets.
+						for _, row := range wrapCode(strings.TrimPrefix(line, "    "), offset-block.start+4, width-4, block.tokens) {
+							painted = append(painted, cardLine(row, width))
+						}
+						if offset+len(line) == block.end {
+							painted = append(painted, cardEdge(width, "", true))
+						}
+					}
 				}
 				offset += len(line) + 1
 			}
@@ -296,8 +337,12 @@ func (v *Viewer) readerRows(page *Page, width int) ([]wrappedRow, int) {
 						role = "subheading"
 					}
 				}
-				for _, text := range wrapLine(line, width) {
-					painted = append(painted, plainPaint(text, role))
+				if n >= bodyStart {
+					painted = paintProse(line, offset-len(line)-1, width, s.inline)
+				} else {
+					for _, text := range wrapLine(line, width) {
+						painted = append(painted, plainPaint(text, role))
+					}
 				}
 			}
 			for j, line := range painted {
@@ -341,10 +386,10 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	}
 	footer := "↑↓ Move   Enter Open   / Search   ? Help   q Quit"
 	if s.mode == reader {
-		footer = "↑↓ Scroll   o Outline   l Links   Esc Back   ? Help"
+		footer = "↑↓ Scroll   b Browse   o Outline   l Links   Esc Back   ? Help"
 	}
 	if s.mode == reader && width >= 65 {
-		footer = "↑↓ Scroll   o Outline   l Links   / Search   Esc Back   ? Help"
+		footer = "↑↓ Scroll   b Browse   o Outline   l Links   / Search   Esc Back   ? Help"
 	}
 	if s.mode == search {
 		footer = "Enter Search   Esc Back   Ctrl+C Quit"
@@ -356,7 +401,7 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 		footer = "Esc Back   q Quit"
 	}
 	if width < 54 {
-		footer = "? Help  Esc Back  q Quit"
+		footer = "b Browse   / Search   ? Help   Esc Back"
 		if s.mode == search {
 			footer = "Enter Search  Esc Back"
 		}
@@ -369,18 +414,21 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	var body []PaintLine
 	switch s.mode {
 	case reader:
-		rows, total := v.readerRows(s.page, width)
-		off := rowIndex(rows, s.row, s.wrapOffset)
-		s.section = rows[off].section
-		ref := s.page.sectionRef(s.section)
-		header = s.page.Title + "  " + ref
+		layout := layoutReader(width)
+		if layout.nav == 0 || (layout.outline == 0 && s.focus == focusOutline) {
+			s.focus = focusArticle
+		}
+		var logical, total int
+		body, logical, total = v.readerBody(layout, available)
+		header = s.page.Title + "  " + s.page.sectionRef(s.section)
 		if width >= uucode.StringWidth(header)+10 {
-			header += fmt.Sprintf("  %d%%", min(100, 100*(rows[off].logical+1)/max(1, total)))
+			header += fmt.Sprintf("  %d%%", min(100, 100*(logical+1)/max(1, total)))
 		}
 		frame[0] = paintChrome(header, width, "header")
-		for _, r := range rows[off:min(off+available, len(rows))] {
-			body = append(body, r.line)
+		if layout.nav > 0 {
+			footer = "Tab Switch pane   ↑↓ Move   Enter Open   / Search   l Links   Esc Back   ? Help"
 		}
+
 	case search:
 		body = append(body, PaintLine{}, plainPaint(clip("> "+tail(s.query, max(1, width-2)), width), "accent"))
 		if s.message != "" {
@@ -408,7 +456,7 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 func (v *Viewer) overlayRows(width int) []string {
 	var lines []string
 	if v.current.mode == help {
-		lines = []string{"", "↑ / ↓ or j / k     Move or scroll", "Page Up / Down     Move one screen", "Home / End, g / G  Start or end", "Enter              Open selected page, section, or link", "/                  Search the embedded docs", "o / l              Page outline / links", "Esc / Backspace    Back", "?                  Toggle this help", "q / Ctrl+C         Quit", "", "External links show their URL without going online."}
+		lines = []string{"", "↑ / ↓ or j / k     Move or scroll", "Page Up / Down     Move one screen", "Home / End, g / G  Start or end", "Enter              Open selected page, section, or link", "/                  Search the embedded docs", "Tab / Shift+Tab    Switch pane on wide terminals", "b / o / l          Page index / outline / links", "Esc / Backspace    Back", "?                  Toggle this help", "q / Ctrl+C         Quit", "", "External links show their URL without going online."}
 	} else {
 		lines = []string{"", "Open this URL in your browser:", v.current.message}
 	}

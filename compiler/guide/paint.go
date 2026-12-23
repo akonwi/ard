@@ -17,11 +17,13 @@ type PaintRun struct {
 	Text string
 	X    int
 	Role string
+	Code bool
 }
 
 type codeBlock struct {
 	start, end int // byte range in Section.Text, including the display indentation
 	tokens     []codeToken
+	language   string
 }
 type codeToken struct {
 	start, end int // byte range relative to the code block
@@ -88,7 +90,7 @@ func wrapCode(line string, start, width int, tokens []codeToken) []PaintLine {
 	role := ""
 	flush := func() {
 		if pending.Len() != 0 {
-			row = append(row, PaintRun{pending.String(), runX, role})
+			row = append(row, PaintRun{Text: pending.String(), X: runX, Role: role})
 			pending.Reset()
 		}
 	}
@@ -122,9 +124,7 @@ func wrapCode(line string, start, width int, tokens []codeToken) []PaintLine {
 		if len(tokens) > 0 && tokens[0].start <= offset {
 			style = tokens[0].role
 		}
-		if g.Start == 0 && width >= 8 {
-			text, style = "│", "muted"
-		}
+
 		if text == "\t" {
 			for range 4 {
 				emit(" ", style)
@@ -158,7 +158,7 @@ func paintChrome(text string, width int, role string) PaintLine {
 	x := 0
 	add := func(s, role string) {
 		if s != "" {
-			runs = append(runs, PaintRun{s, x, role})
+			runs = append(runs, PaintRun{Text: s, X: x, Role: role})
 			x += uucode.StringWidth(s)
 		}
 	}
@@ -191,4 +191,56 @@ func paintChrome(text string, width int, role string) PaintLine {
 		add(text, role)
 	}
 	return PaintLine{runs}
+}
+
+// cardLine makes the padding explicit so Cooper paints one continuous surface.
+func cardLine(source PaintLine, width int) PaintLine {
+	var line PaintLine
+	add := func(text string, x int, role string) {
+		if text != "" {
+			line.Runs = append(line.Runs, PaintRun{Text: text, X: x, Role: role, Code: true})
+		}
+	}
+	add("│ ", 0, "code-frame")
+	end := 2
+	for _, r := range source.Runs {
+		r.X += 2
+		r.Code = true
+		line.Runs = append(line.Runs, r)
+		end = r.X + uucode.StringWidth(r.Text)
+	}
+	add(strings.Repeat(" ", max(0, width-1-end)), end, "code")
+	add("│", width-1, "code-frame")
+	return line
+}
+
+func cardEdge(width int, language string, bottom bool) PaintLine {
+	if bottom {
+		return PaintLine{[]PaintRun{{Text: "╰" + strings.Repeat("─", width-2) + "╯", Role: "code-frame", Code: true}}}
+	}
+	label := clip(codeLabel(language), width-6)
+	prefix := "╭─ "
+	right := width - 4 - uucode.StringWidth(label)
+	return PaintLine{[]PaintRun{
+		{Text: prefix, Role: "code-frame", Code: true},
+		{Text: label, X: 3, Role: "code-label", Code: true},
+		{Text: " " + strings.Repeat("─", right-1) + "╮", X: 3 + uucode.StringWidth(label), Role: "code-frame", Code: true},
+	}}
+}
+
+func codeLabel(language string) string {
+	switch language {
+	case "ard":
+		return "Ard"
+	case "go":
+		return "Go"
+	case "sh", "bash":
+		return "Shell"
+	case "toml":
+		return "TOML"
+	case "text", "":
+		return "Text"
+	default:
+		return language
+	}
 }
