@@ -12,7 +12,10 @@ import (
 
 // PaintLine and PaintRun describe a cell-positioned row without terminal escape
 // sequences. Cooper supplies the color palette and paints each run.
-type PaintLine struct{ Runs []PaintRun }
+type PaintLine struct {
+	Runs []PaintRun
+	hits []mouseHit
+}
 type PaintRun struct {
 	Text string
 	X    int
@@ -101,7 +104,7 @@ func wrapCode(line string, start, width int, tokens []codeToken) []PaintLine {
 		}
 		if x+cells > width {
 			flush()
-			lines = append(lines, PaintLine{row})
+			lines = append(lines, PaintLine{Runs: row})
 			row = nil
 			x = 0
 			role = ""
@@ -134,14 +137,14 @@ func wrapCode(line string, start, width int, tokens []codeToken) []PaintLine {
 		}
 	}
 	flush()
-	return append(lines, PaintLine{row})
+	return append(lines, PaintLine{Runs: row})
 }
 
 func plainPaint(text, role string) PaintLine {
 	if text == "" {
 		return PaintLine{}
 	}
-	return PaintLine{[]PaintRun{{Text: text, Role: role}}}
+	return PaintLine{Runs: []PaintRun{{Text: text, Role: role}}}
 }
 
 func (line PaintLine) text() string {
@@ -155,6 +158,7 @@ func (line PaintLine) text() string {
 func paintChrome(text string, width int, role string) PaintLine {
 	text = clip(text, width)
 	var runs []PaintRun
+	var hits []mouseHit
 	x := 0
 	add := func(s, role string) {
 		if s != "" {
@@ -175,6 +179,17 @@ func paintChrome(text string, width int, role string) PaintLine {
 				add("   ", "footer")
 			}
 			key, label, ok := strings.Cut(item, " ")
+			binding := strings.ToLower(key)
+			if binding == "enter" {
+				binding = "return"
+			}
+			if binding == "esc" {
+				binding = "escape"
+			}
+			switch binding {
+			case "return", "escape", "tab", "?", "/", "b", "o", "l", "q":
+				hits = append(hits, mouseHit{left: x, right: x + uucode.StringWidth(item), kind: "key", key: binding})
+			}
 			add(key, "accent")
 			if ok {
 				add(" "+label, "footer")
@@ -185,12 +200,12 @@ func paintChrome(text string, width int, role string) PaintLine {
 			if label, ref, ok := strings.Cut(text, sep); ok {
 				add(label, role)
 				add(sep+ref, "muted")
-				return PaintLine{runs}
+				return PaintLine{Runs: runs}
 			}
 		}
 		add(text, role)
 	}
-	return PaintLine{runs}
+	return PaintLine{Runs: runs, hits: hits}
 }
 
 // cardLine makes the padding explicit so Cooper paints one continuous surface.
@@ -216,12 +231,12 @@ func cardLine(source PaintLine, width int) PaintLine {
 
 func cardEdge(width int, language string, bottom bool) PaintLine {
 	if bottom {
-		return PaintLine{[]PaintRun{{Text: "╰" + strings.Repeat("─", width-2) + "╯", Role: "code-frame", Code: true}}}
+		return PaintLine{Runs: []PaintRun{{Text: "╰" + strings.Repeat("─", width-2) + "╯", Role: "code-frame", Code: true}}}
 	}
 	label := clip(codeLabel(language), width-6)
 	prefix := "╭─ "
 	right := width - 4 - uucode.StringWidth(label)
-	return PaintLine{[]PaintRun{
+	return PaintLine{Runs: []PaintRun{
 		{Text: prefix, Role: "code-frame", Code: true},
 		{Text: label, X: 3, Role: "code-label", Code: true},
 		{Text: " " + strings.Repeat("─", right-1) + "╮", X: 3 + uucode.StringWidth(label), Role: "code-frame", Code: true},

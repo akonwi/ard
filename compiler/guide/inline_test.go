@@ -71,21 +71,21 @@ func TestPaintProseUsesSourceAndCellOffsets(t *testing.T) {
 	line := "α 青e\u0301 beta gamma"
 	start := len("First line.\n")
 	spans := []inlineSpan{
-		{0, 5, "strong"},
-		{start + len("α "), start + len("α 青e\u0301"), "inline-code"},
-		{start + len("α 青e\u0301 "), start + len(line), "link"},
+		{0, 5, "strong", inlineLinkRef{}},
+		{start + len("α "), start + len("α 青e\u0301"), "inline-code", inlineLinkRef{}},
+		{start + len("α 青e\u0301 "), start + len(line), "link", inlineLinkRef{}},
 	}
 	want := []PaintLine{
-		{[]PaintRun{{Text: "α ", X: 0, Role: ""}, {Text: "青e\u0301", X: 2, Role: "inline-code"}}},
-		{[]PaintRun{{Text: "beta", X: 0, Role: "link"}}},
-		{[]PaintRun{{Text: "gamma", X: 0, Role: "link"}}},
+		{Runs: []PaintRun{{Text: "α ", X: 0, Role: ""}, {Text: "青e\u0301", X: 2, Role: "inline-code"}}},
+		{Runs: []PaintRun{{Text: "beta", X: 0, Role: "link"}}},
+		{Runs: []PaintRun{{Text: "gamma", X: 0, Role: "link"}}},
 	}
 	if got := paintProse(line, start, 6, spans); !reflect.DeepEqual(got, want) {
 		t.Fatalf("paint = %+v, want %+v", got, want)
 	}
 	line = "A\t青Z"
-	spans = []inlineSpan{{len("A\t青"), len(line), "strong"}}
-	want = []PaintLine{{[]PaintRun{{Text: "A    青", X: 0, Role: ""}, {Text: "Z", X: 7, Role: "strong"}}}}
+	spans = []inlineSpan{{len("A\t青"), len(line), "strong", inlineLinkRef{}}}
+	want = []PaintLine{{Runs: []PaintRun{{Text: "A    青", X: 0, Role: ""}, {Text: "Z", X: 7, Role: "strong"}}}}
 	if got := paintProse(line, 0, 10, spans); !reflect.DeepEqual(got, want) {
 		t.Fatalf("paint after a tab = %+v, want %+v", got, want)
 	}
@@ -95,7 +95,7 @@ func TestPaintProseRetainsPlainWrap(t *testing.T) {
 	for _, line := range []string{"", "   ", "a   β c", "    code\tindent", "青 … then", "\t*word*", "a👩‍💻b", "青\tZ"} {
 		for _, width := range []int{1, 2, 4, 8, 30} {
 			var got []string
-			for _, painted := range paintProse(line, 0, width, []inlineSpan{{0, len(line), "emphasis"}}) {
+			for _, painted := range paintProse(line, 0, width, []inlineSpan{{0, len(line), "emphasis", inlineLinkRef{}}}) {
 				got = append(got, painted.text())
 			}
 			if want := wrapLine(line, width); !reflect.DeepEqual(got, want) {

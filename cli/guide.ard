@@ -292,7 +292,44 @@ impl node::Renderable for Viewport {
   }
 
   fn event(ctx: &mut event_delivery::Context) event_delivery::Disposition {
-    event_delivery::Disposition::ignored
+    match (ctx.mouse_event, ctx.local_x, ctx.local_y) {
+      (some(mouse), some(x), some(y)) => {
+        let action = mouse_action(mouse)
+        if action != "" and self.viewer.Mouse(x, y, action) {
+          self.frame.dirty = true
+          ctx.prevent_default()
+          ctx.stop_propagation()
+          ctx.request_redraw()
+          if self.viewer.Done() {
+            ctx.request_quit()
+          }
+          event_delivery::Disposition::handled
+        } else {
+          event_delivery::Disposition::ignored
+        }
+      },
+      _ => event_delivery::Disposition::ignored,
+    }
+  }
+}
+
+private fn mouse_action(mouse: &mut cooper::MouseEvent) Str {
+  // Dispatch on press only; release and synthesized drag events are ignored.
+  match mouse.event_type {
+    cooper::MouseEventType::down => {
+      match mouse.button {
+        cooper::MouseButton::left => "click",
+        _ => "",
+      }
+    },
+    cooper::MouseEventType::scroll => {
+      match (mouse.scroll_y < 0, mouse.scroll_y > 0) {
+        (true, _) => "wheel-up",
+        (_, true) => "wheel-down",
+        _ => "",
+      }
+    },
+    _ => "",
   }
 }
 
@@ -301,7 +338,7 @@ private fn run_viewer() Int!Error {
   let app = try cooper::app(
     exit_on_ctrl_c: false,
     auto_focus: false,
-    use_mouse: false,
+    use_mouse: true,
     screen: screen::config(screen::Mode::alt),
   )
   defer app.destroy()

@@ -56,13 +56,14 @@ func mdxBody(body []byte) []byte {
 }
 
 type textRenderer struct {
-	page        *Page
-	seen        map[string]bool
-	section     Section
-	text        strings.Builder
-	pending     string
-	inlineRole  string
-	pendingRole string
+	page                    *Page
+	seen                    map[string]bool
+	section                 Section
+	text                    strings.Builder
+	pending                 string
+	inlineRole              string
+	pendingRole             string
+	inlineLink, pendingLink inlineLinkRef
 }
 
 func (r *textRenderer) flush() {
@@ -71,6 +72,7 @@ func (r *textRenderer) flush() {
 	r.text.Reset()
 	r.pending = ""
 	r.pendingRole = ""
+	r.pendingLink = inlineLinkRef{}
 }
 
 func attr(n *html.Node, key string) string {
@@ -108,12 +110,13 @@ func (r *textRenderer) write(s string) {
 	}
 	r.pending = ""
 	r.pendingRole = ""
+	r.pendingLink = inlineLinkRef{}
 	r.text.WriteString(s)
 }
 
 func (r *textRenderer) writeInline(s string) {
 	before := r.text.Len()
-	joinSpace := r.pending == " " && r.pendingRole == r.inlineRole
+	joinSpace := r.pending == " " && r.pendingRole == r.inlineRole && r.pendingLink == r.inlineLink
 	r.write(s)
 	if s == "" || r.inlineRole == "" {
 		return
@@ -123,18 +126,19 @@ func (r *textRenderer) writeInline(s string) {
 	spans := r.section.inline
 	if len(spans) > 0 {
 		last := &spans[len(spans)-1]
-		if last.role == r.inlineRole && (last.end == start || (joinSpace && last.end == before)) {
+		if last.role == r.inlineRole && last.link == r.inlineLink && (last.end == start || (joinSpace && last.end == before)) {
 			last.end = end
 			return
 		}
 	}
-	r.section.inline = append(spans, inlineSpan{start, end, r.inlineRole})
+	r.section.inline = append(spans, inlineSpan{start, end, r.inlineRole, r.inlineLink})
 }
 
 func (r *textRenderer) space(s string) {
 	if r.pending == "" || (s != " " && len(s) >= len(r.pending)) {
 		r.pending = s
 		r.pendingRole = r.inlineRole
+		r.pendingLink = r.inlineLink
 	}
 }
 
@@ -181,6 +185,7 @@ func (r *textRenderer) render(n *html.Node) {
 		return
 	}
 	var end, role string
+	outerLink := r.inlineLink
 	switch n.Data {
 	case "style", "script", "template", "img":
 		return
@@ -255,6 +260,7 @@ func (r *textRenderer) render(n *html.Node) {
 			}
 			r.section.Links = append(r.section.Links, Link{Label: label, Target: dest})
 			role = "link"
+			r.inlineLink = inlineLinkRef{section: len(r.page.Sections), index: len(r.section.Links)}
 		}
 	}
 	outer := r.inlineRole
@@ -265,6 +271,7 @@ func (r *textRenderer) render(n *html.Node) {
 		r.render(c)
 	}
 	r.inlineRole = outer
+	r.inlineLink = outerLink
 	if end != "" {
 		r.space(end)
 	}

@@ -393,6 +393,50 @@ def interactive_checks(binary, cwd, env):
         tty.finish(b"\x03", 130)
 
 
+def mouse_checks(binary, cwd, env):
+    with Terminal([binary, "guide"], cwd, env) as tty:
+        tty.resize(44, 132)
+        tty.see("mouse-ready reader", "/guide/overview/", "Documentation", "On this page")
+
+        def mouse(x, y, button=0):
+            tty.send(f"\x1b[<{button};{x + 1};{y + 1}M".encode())
+            if button == 0:
+                tty.send(f"\x1b[<0;{x + 1};{y + 1}m".encode())
+
+        def click(label, start=0, end=None):
+            for y, line in enumerate(tty.screen.text().splitlines()):
+                x = line.find(label, start, end)
+                if x >= 0:
+                    mouse(x, y)
+                    return
+            raise AssertionError(f"mouse: missing {label!r}; {tty.diagnostics()}")
+
+        click("Types", end=19)
+        tty.see("clicked sidebar page", "/guide/types/", "On this page", "Tuples")
+        click("Tuples", start=112)
+        tty.see("clicked outline heading", TUPLES_REF, "A tuple groups")
+        mouse(50, 8, 65)
+        tty.wait("wheel down moves article", lambda: "A tuple groups" not in tty.screen.text())
+        mouse(50, 8, 64)
+        tty.see("wheel up returns to heading", TUPLES_REF, "A tuple groups")
+        click("Matching on Tuples", start=20, end=110)
+        tty.see("clicked inline docs link", "/guide/pattern-matching/#matching-on-tuples")
+        click("/ Search")
+        tty.see("clicked Search shortcut", "Ard Guide / Search")
+        tty.send(b'"tuple groups"')
+        tty.send(ENTER)
+        tty.see("search result ready for click", "Ard Guide / Results", "Tuples")
+        click("> Types")
+        tty.see("clicked search result", TUPLES_REF, "A tuple groups")
+        tty.resize(30, 68)
+        tty.see("narrow reader ready", TUPLES_REF, "b Browse")
+        click("b Browse")
+        tty.see("clicked Browse in narrow reader", "Ard Guide / Browse", "Overview")
+        click("Overview")
+        tty.see("clicked page in narrow index", "/guide/overview/")
+        tty.finish(b"q", 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", type=Path, help="path to the built Ard release executable")
@@ -416,6 +460,7 @@ def main():
                "http_proxy": proxy, "https_proxy": proxy, "all_proxy": proxy}
         plain_checks(binary, root / "cwd", env)
         interactive_checks(binary, root / "cwd", env)
+        mouse_checks(binary, root / "cwd", env)
     print("Guide standalone and Unix PTY checks passed")
 
 

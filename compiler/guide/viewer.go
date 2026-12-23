@@ -45,6 +45,7 @@ type Viewer struct {
 	cachedPage               *Page
 	cachedWidth, cachedTotal int
 	cachedRows               []wrappedRow
+	mouseHits                [][]mouseHit
 }
 
 func NewViewer() (*Viewer, error) {
@@ -61,6 +62,7 @@ func (v *Viewer) Done() bool    { return v.end }
 func (v *Viewer) ExitCode() int { return v.exitCode }
 
 func (v *Viewer) push(s view) {
+	v.mouseHits = nil
 	v.history = append(v.history, v.current)
 	v.current = s
 }
@@ -76,6 +78,14 @@ func (v *Viewer) open(ref string) {
 		row += len(sectionRows(p.Sections[n], n))
 	}
 	v.push(view{mode: reader, page: p, row: row, section: i})
+}
+
+func (v *Viewer) follow(link Link) {
+	if link.Local {
+		v.open(link.Target)
+	} else {
+		v.push(view{mode: external, message: link.Target})
+	}
 }
 
 func (v *Viewer) pick(mode string) {
@@ -149,6 +159,14 @@ func (v *Viewer) move(delta int) {
 // Key handles a normalized Cooper key (or pasted text), reporting whether the
 // viewport needs to repaint. An empty key with nonempty text is also accepted.
 func (v *Viewer) Key(key, text string) bool {
+	if !v.key(key, text) {
+		return false
+	}
+	v.mouseHits = nil
+	return true
+}
+
+func (v *Viewer) key(key, text string) bool {
 	s := &v.current
 	if key == "ctrl+c" {
 		v.end, v.exitCode = true, 130
@@ -258,11 +276,7 @@ func (v *Viewer) Key(key, text string) bool {
 		case outline, links:
 			if len(s.choices) > 0 {
 				c := s.choices[s.selected]
-				if c.local {
-					v.open(c.ref)
-				} else {
-					v.push(view{mode: external, message: c.ref})
-				}
+				v.follow(Link{Target: c.ref, Local: c.local})
 			}
 		default:
 			return false
@@ -373,6 +387,7 @@ func rowIndex(rows []wrappedRow, logical, wrap int) int {
 // Cooper owns rendering and terminal restoration.
 func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	if width <= 0 || height <= 0 {
+		v.mouseHits = nil
 		return nil
 	}
 	v.width, v.height = width, height
@@ -443,6 +458,10 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	}
 	if height >= 3 {
 		frame = append(frame, paintChrome(guideFooter(s.mode, width, showTabs, s.focus != focusArticle), width, "footer"))
+	}
+	v.mouseHits = make([][]mouseHit, len(frame))
+	for y, line := range frame {
+		v.mouseHits[y] = line.hits
 	}
 	return frame
 }
@@ -566,6 +585,7 @@ func (v *Viewer) listRows(width, available int) []PaintLine {
 		} else {
 			rows = append(rows, paintChrome(marker+items[i], width, ""))
 		}
+		rows[len(rows)-1].hits = []mouseHit{{right: width, kind: "list", index: i}}
 	}
 	if len(detail) > 0 {
 		rows = append(rows, PaintLine{})

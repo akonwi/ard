@@ -13,6 +13,13 @@ import (
 type inlineSpan struct {
 	start, end int
 	role       string
+	link       inlineLinkRef
+}
+
+// An HTML anchor may span a heading, so remember the section that owns it.
+type inlineLinkRef struct {
+	section int
+	index   int // one-based; zero means no link
 }
 
 func inlinePriority(role string) int {
@@ -60,7 +67,7 @@ func paintProse(line string, start, width int, spans []inlineSpan) []PaintLine {
 		}
 		line = expanded.String()
 	}
-	roleAt := func(offset int) string {
+	spanAt := func(offset int) inlineSpan {
 		if sourceOffsets != nil {
 			offset = sourceOffsets[offset]
 		}
@@ -69,9 +76,9 @@ func paintProse(line string, start, width int, spans []inlineSpan) []PaintLine {
 			spans = spans[1:]
 		}
 		if len(spans) != 0 && spans[0].start <= offset {
-			return spans[0].role
+			return spans[0]
 		}
-		return ""
+		return inlineSpan{}
 	}
 	paintRow := func(text string, offset int) PaintLine {
 		if text == "" {
@@ -79,17 +86,23 @@ func paintProse(line string, start, width int, spans []inlineSpan) []PaintLine {
 		}
 		var row PaintLine
 		var runStart, runX, x int
-		role := roleAt(offset)
+		span := spanAt(offset)
+		emit := func(from, to, x, end int, span inlineSpan) {
+			row.Runs = append(row.Runs, PaintRun{Text: text[from:to], X: x, Role: span.role})
+			if span.link.index > 0 {
+				row.hits = append(row.hits, mouseHit{left: x, right: end, kind: "link", link: span.link})
+			}
+		}
 		it := uucode.NewGraphemeWidthIterator(text)
 		for g, ok := it.Next(); ok; g, ok = it.Next() {
-			style := roleAt(offset + g.Start)
-			if style != role {
-				row.Runs = append(row.Runs, PaintRun{Text: text[runStart:g.Start], X: runX, Role: role})
-				runStart, runX, role = g.Start, x, style
+			next := spanAt(offset + g.Start)
+			if next.role != span.role || next.link != span.link {
+				emit(runStart, g.Start, runX, x, span)
+				runStart, runX, span = g.Start, x, next
 			}
 			x += g.Width
 		}
-		row.Runs = append(row.Runs, PaintRun{Text: text[runStart:], X: runX, Role: role})
+		emit(runStart, len(text), runX, x, span)
 		return row
 	}
 
@@ -101,7 +114,7 @@ func paintProse(line string, start, width int, spans []inlineSpan) []PaintLine {
 		n := fit(rest, width)
 		if n == 0 {
 			_, n = utf8.DecodeRuneInString(rest)
-			rows = append(rows, plainPaint("…", roleAt(pos)))
+			rows = append(rows, paintRow("…", pos))
 			pos += n
 			continue
 		}

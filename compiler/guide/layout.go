@@ -49,17 +49,25 @@ func (v *Viewer) traverseReader(back bool) bool {
 			if back {
 				delta = len(order) - 1
 			}
-			s.focus = order[(i+delta)%len(order)]
-			if s.focus == focusNav {
-				s.nav = v.pageIndex()
-			}
-			if s.focus == focusOutline {
-				s.toc = s.section
-			}
+			v.focusReader(order[(i+delta)%len(order)])
 			return true
 		}
 	}
 	return false
+}
+
+func (v *Viewer) focusReader(focus int) {
+	s := &v.current
+	if s.focus == focus {
+		return
+	}
+	s.focus = focus
+	if focus == focusNav {
+		s.nav = v.pageIndex()
+	}
+	if focus == focusOutline {
+		s.toc = s.section
+	}
 }
 
 func (v *Viewer) pageIndex() int {
@@ -110,7 +118,7 @@ func outlineItems(page *Page) []railItem {
 	return list
 }
 
-func drawRail(title string, items []railItem, width, height, active, selection int, focused bool, top *int) []PaintLine {
+func drawRail(title, kind string, items []railItem, width, height, active, selection int, focused bool, top *int) []PaintLine {
 	if width == 0 || height < 2 {
 		return nil
 	}
@@ -147,12 +155,21 @@ func drawRail(title string, items []railItem, width, height, active, selection i
 		if focused && item.index == selection {
 			prefix, role = "> ", "selected"
 		}
-		rows = append(rows, plainPaint(clip(prefix+item.title, width-2), role))
+		row := plainPaint(clip(prefix+item.title, width-2), role)
+		if item.index >= 0 {
+			row.hits = []mouseHit{{right: width - 1, kind: kind, index: item.index}}
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }
 
 func mergePanels(dst *PaintLine, src PaintLine, x int) {
+	for _, hit := range src.hits {
+		hit.left += x
+		hit.right += x
+		dst.hits = append(dst.hits, hit)
+	}
 	for _, run := range src.Runs {
 		run.X += x
 		dst.Runs = append(dst.Runs, run)
@@ -165,8 +182,8 @@ func (v *Viewer) readerBody(layout readerLayout, height int) ([]PaintLine, int, 
 	off := rowIndex(rows, s.row, s.wrapOffset)
 	s.section = rows[off].section
 	body := make([]PaintLine, height)
-	left := drawRail("Documentation", v.navItems(), layout.nav, height, v.pageIndex(), s.nav, s.focus == focusNav, &s.navTop)
-	right := drawRail("On this page", outlineItems(s.page), layout.outline, height, s.section, s.toc, s.focus == focusOutline, &s.tocTop)
+	left := drawRail("Documentation", "nav", v.navItems(), layout.nav, height, v.pageIndex(), s.nav, s.focus == focusNav, &s.navTop)
+	right := drawRail("On this page", "outline", outlineItems(s.page), layout.outline, height, s.section, s.toc, s.focus == focusOutline, &s.tocTop)
 	for i := range body {
 		if i < len(left) {
 			mergePanels(&body[i], left[i], 0)
