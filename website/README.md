@@ -22,15 +22,24 @@ Inside of your Astro + Starlight project, you'll see the following folders and f
 ├── public/
 ├── src/
 │   ├── assets/
-│   ├── content/
-│   │   └── docs/
 │   └── content.config.ts
 ├── astro.config.mjs
 ├── package.json
 └── tsconfig.json
 ```
 
-Starlight looks for `.md` or `.mdx` files in the `src/content/docs/` directory. Each file is exposed as a route based on its file name.
+Edit the official Markdown and MDX docs in [../compiler/guide/docs](../compiler/guide/docs).
+Astro loads that directory directly, and the Go compiler module embeds the same
+files for `ard guide`. Do not copy or regenerate prose for the terminal.
+Each file is exposed as a website route based on its filename. For documentation
+prose, prefer Markdown; MDX can use declarative HTML for layout, but arbitrary
+JSX component output is not executed by the offline guide.
+
+After building the site, run the route and heading parity check from `compiler/`:
+
+```sh
+ARD_GUIDE_SITE="$PWD/../website/dist" go test ./guide -run TestWebsiteParity
+```
 
 Images can be added to `src/assets/` and embedded in Markdown with a relative link.
 

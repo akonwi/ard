@@ -43,6 +43,14 @@ slot; test details stay plain.
 To exercise watch mode's terminal behavior on Unix, run
 `python3 scripts/test-watch-pty.py /path/to/built/ard` from the repository root.
 
+`ard guide` opens the Cooper documentation viewer with an interactive stdin and
+stdout. Otherwise it prints a page index (including on `TERM=dumb`). The Go
+bootstrap supports this index, search, and `--open` without the Cooper UI.
+Both entry points embed the same official Markdown/MDX used by the website, so
+ordinary builds and packaged binaries require no docs generation or runtime
+network. Run `python3 scripts/test-guide.py /path/to/ard` from the repository
+root to verify a standalone release binary and the Unix terminal flows.
+
 The entry points own process exit and both wrap dispatch in `ARD_CPU_PROFILE`,
 so profiling can finish before exit. Version metadata still comes from the
 Go linker (`dev` by default).

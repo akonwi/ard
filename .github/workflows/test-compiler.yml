@@ -46,6 +46,27 @@ jobs:
           "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --out "$RUNNER_TEMP/ard-hybrid"
           "$RUNNER_TEMP/ard-hybrid" check samples/fizzbuzz.ard
           "$RUNNER_TEMP/ard-hybrid" test std_lib
+          python3 ../scripts/test-guide.py "$RUNNER_TEMP/ard-hybrid"
+
+  guide-website-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v4
+        with:
+          go-version: "1.27"
+          cache-dependency-path: compiler/go.sum
+      - uses: oven-sh/setup-bun@v2
+      - name: Build the official website
+        working-directory: website
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Check embedded routes and heading anchors
+        working-directory: compiler
+        env:
+          ARD_GUIDE_SITE: ${{ github.workspace }}/website/dist
+        run: go test ./guide -run TestWebsiteParity
 
   test-go-backend:
     runs-on: ubuntu-latest

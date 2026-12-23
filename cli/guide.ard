@@ -1,0 +1,149 @@
+use go:bootstrap
+use cooper
+use cooper/core/event_delivery
+use cooper/core/node
+use cooper/core/paint
+use cooper/screen
+use cooper/ui
+use go:guide
+use go:os
+use go:term
+
+fn run(args: [Str]) Int {
+  if args.size() > 0 or os::Getenv("TERM") == "dumb" or (not term::IsTerminal(Int::fit(os::Stdin.Fd()))) or (not term::IsTerminal(Int::fit(os::Stdout.Fd()))) {
+    guide::Run(args)
+  } else {
+    match run_viewer() {
+      ok(code) => code,
+      err(error) => {
+        bootstrap::ReportError(os::Stderr, error)
+        1
+      },
+    }
+  }
+}
+
+private struct Frame {
+  width: Int,
+  height: Int,
+  dirty: Bool,
+  rows: [Str],
+}
+
+private struct Viewport {
+  retained: &mut node::Node,
+  viewer: &mut guide::Viewer,
+  frame: &mut Frame,
+}
+
+impl node::Renderable for Viewport {
+  fn node() &mut node::Node {
+    self.retained
+  }
+
+  fn mount(ctx: node::MountContext) {}
+
+  fn paint(ctx: &mut paint::Context) {
+    let width = ctx.bounds.width
+    let height = ctx.bounds.height
+    if width > 0 and height > 0 {
+      let frame = self.frame
+      if frame.dirty or frame.width != width or frame.height != height {
+        frame.rows = self.viewer.Frame(width, height)
+        frame.width = width
+        frame.height = height
+        frame.dirty = false
+      }
+      for row, y in frame.rows {
+        if y < height {
+          ctx.write(0, y, row)
+        }
+      }
+    }
+  }
+
+  fn event(ctx: &mut event_delivery::Context) event_delivery::Disposition {
+    event_delivery::Disposition::ignored
+  }
+}
+
+private fn run_viewer() Int!Error {
+  let viewer = try guide::NewViewer()
+  let app = try cooper::app(
+    exit_on_ctrl_c: false,
+    auto_focus: false,
+    use_mouse: false,
+    screen: screen::config(screen::Mode::alt),
+  )
+  defer app.destroy()
+
+  let retained = app.context.create_node(
+    ui::style(width: ui::percent(100.0), flex_grow: 1.0, overflow: ui::Overflow::hidden),
+  )
+  let frame = &mut Frame{
+    width: 0,
+    height: 0,
+    dirty: true,
+    rows: [],
+  }
+  let viewport = &mut Viewport{
+    retained,
+    viewer,
+    frame,
+  }
+  retained.bind(viewport)
+  app.root.add(viewport)
+
+  mut interrupted = false
+  let handle = fn(name: Str, text: Str) Bool {
+    let changed = viewer.Key(name, text)
+    if changed {
+      frame.dirty = true
+      retained.request_redraw()
+    }
+    if viewer.Done() {
+      app.destroy()
+    }
+    changed
+  }
+  let _ = app.on_key(fn(key: &mut cooper::KeyEvent) {
+    if key.event_type != cooper::KeyEventType::release {
+      if key.matches("c", ctrl: true) {
+        interrupted = true
+        key.stop_propagation()
+        let _ = viewer.Key("ctrl+c", "")
+        app.destroy()
+      } else if key.event_type == cooper::KeyEventType::press or repeatable(key) {
+        // Cooper lowercases key names; the text distinguishes g from Shift+G.
+        let chord = key.modifiers.ctrl or key.modifiers.alt or key.modifiers.super
+        if (not chord) or key.text != "" {
+          let name = match (chord, key.modifiers.shift and key.text != "") {
+            (true, _) => "text",
+            (false, true) => key.text,
+            _ => key.name,
+          }
+          if handle(name, key.text) {
+            key.stop_propagation()
+          }
+        }
+      }
+    }
+  })
+  let _ = app.on_paste(fn(paste: &mut cooper::PasteEvent) {
+    if handle("paste", paste.text) {
+      paste.stop_propagation()
+    }
+  })
+
+  let _ = try app.run()
+  Result::ok(
+    match interrupted {
+      true => 130,
+      false => viewer.ExitCode(),
+    },
+  )
+}
+
+private fn repeatable(key: &mut cooper::KeyEvent) Bool {
+  key.matches("up") or key.matches("down") or key.matches("left") or key.matches("right") or key.matches("page_up") or key.matches("page_down") or key.matches("j") or key.matches("k")
+}

@@ -170,6 +170,16 @@ jobs:
           TAR_NAME="ard_${VERSION}_${GOOS}_${GOARCH}.tar.gz"
           tar -czf "dist/${TAR_NAME}" -C compiler ard
 
+      - name: Verify packaged Guide offline (Linux x64)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          unpacked=$(mktemp -d)
+          tar -xzf "dist/ard_${VERSION}_linux_amd64.tar.gz" -C "$unpacked"
+          python3 scripts/test-guide.py "$unpacked/ard"
+
       - name: Upload build artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

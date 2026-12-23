@@ -19,16 +19,17 @@ Extract the binary and add it to your PATH, or move it to a directory already in
 
 ## Installing from Source
 
-Currently, Ard is available only from source. Clone the repository and build:
+Clone the repository, build the Go bootstrap, then use it to build the Ard CLI:
 
 ```bash
 git clone https://github.com/akonwi/ard.git
 cd ard/compiler
-go mod download
-go build -o ard .
+go build -o ard-bootstrap .
+(cd ../cli && ../compiler/ard-bootstrap deps fetch)
+GOWORK=off ./ard-bootstrap build ../cli/main.ard --release --out ard
 ```
 
-This creates an `ard` executable in the `compiler` directory.
+This creates the release-style `ard` executable in the `compiler` directory.
 
 ## Add to PATH
 
@@ -42,4 +43,14 @@ ard version
 
 ## Next Steps
 
-[Create your first program](/getting-started/first-program/).
+Read the [language overview](/guide/overview/) or browse these docs offline:
+
+```bash
+ard guide
+ard guide pattern matching
+ard guide --open '/guide/types/#tuples'
+```
+
+In the viewer, use `/` to search, `o` for the page outline, `l` for links,
+and `?` for keyboard help. When redirected, `ard guide` prints a page index.
+Search and `--open` always print plain text.
