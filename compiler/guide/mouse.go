@@ -49,7 +49,7 @@ func (v *Viewer) Mouse(x, y int, action string) bool {
 			return true
 		}
 	case "wheel-up", "wheel-down":
-		if v.height > 1 && y == 0 || v.height >= 3 && y == v.height-1 {
+		if first, end := bodyBounds(v.height); y < first || y >= end {
 			return false
 		}
 		s := &v.current

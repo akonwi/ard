@@ -155,6 +155,18 @@ func (line PaintLine) text() string {
 	return s.String()
 }
 
+func viewportRule(width int, layout readerLayout, junction rune) PaintLine {
+	var rule strings.Builder
+	for x := range width {
+		if x == layout.nav-1 || x == width-layout.outline {
+			rule.WriteRune(junction)
+		} else {
+			rule.WriteRune('─')
+		}
+	}
+	return plainPaint(rule.String(), "muted")
+}
+
 func paintChrome(text string, width int, role string) PaintLine {
 	text = clip(text, width)
 	var runs []PaintRun

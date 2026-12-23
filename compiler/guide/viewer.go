@@ -399,16 +399,14 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	if s.mode == results {
 		header += fmt.Sprintf("  (%d)", len(s.hits))
 	}
-	available := bodyRows(height)
-	var frame []PaintLine
-	if height > 1 {
-		frame = append(frame, paintChrome(header, width, "header"))
-	}
-	showTabs := false
+	first, end := bodyBounds(height)
+	available := end - first
+	frame := make([]PaintLine, height)
+	var layout readerLayout
 	var body []PaintLine
 	switch s.mode {
 	case reader:
-		layout := layoutReader(width, height)
+		layout = layoutReader(width, height)
 		if layout.nav == 0 || (layout.outline == 0 && s.focus == focusOutline) {
 			s.focus = focusArticle
 		}
@@ -418,10 +416,6 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 		if width >= uucode.StringWidth(header)+10 {
 			header += fmt.Sprintf("  %d%%", min(100, 100*(logical+1)/max(1, total)))
 		}
-		if len(frame) > 0 {
-			frame[0] = paintChrome(header, width, "header")
-		}
-		showTabs = layout.nav > 0
 
 	case search:
 		if available >= 4 {
@@ -449,15 +443,18 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	default:
 		body = v.listRows(width, available)
 	}
-	for i := 0; i < available; i++ {
-		if i < len(body) {
-			frame = append(frame, body[i])
-		} else {
-			frame = append(frame, PaintLine{})
-		}
+	copy(frame[first:end], body)
+	if first > 0 {
+		frame[0] = paintChrome(header, width, "header")
 	}
-	if height >= 3 {
-		frame = append(frame, paintChrome(guideFooter(s.mode, width, showTabs, s.focus != focusArticle), width, "footer"))
+	if first > 1 {
+		frame[1] = viewportRule(width, layout, '┬')
+	}
+	if end < height-1 {
+		frame[height-2] = viewportRule(width, layout, '┴')
+	}
+	if end < height {
+		frame[height-1] = paintChrome(guideFooter(s.mode, width, layout.nav > 0, s.focus != focusArticle), width, "footer")
 	}
 	v.mouseHits = make([][]mouseHit, len(frame))
 	for y, line := range frame {
@@ -466,7 +463,25 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	return frame
 }
 
-func bodyRows(height int) int { return max(1, height-2) }
+// bodyBounds returns the half-open rows shared by painting and mouse input.
+// Keep the dividers out of short viewports to leave room for content.
+func bodyBounds(height int) (first, end int) {
+	switch {
+	case height >= 12:
+		return 2, height - 2
+	case height >= 3:
+		return 1, height - 1
+	case height == 2:
+		return 1, 2
+	default:
+		return 0, 1
+	}
+}
+
+func bodyRows(height int) int {
+	first, end := bodyBounds(height)
+	return end - first
+}
 
 // Choose a complete set of hints, never a cut-off action at a breakpoint.
 func guideFooter(mode string, width int, tabs, railFocused bool) string {

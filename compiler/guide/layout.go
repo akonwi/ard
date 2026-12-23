@@ -97,11 +97,14 @@ type railItem struct {
 	index int
 }
 
-func (v *Viewer) navItems() []railItem {
+func (v *Viewer) navItems(spaced bool) []railItem {
 	var items []railItem
 	group := ""
 	for i, p := range v.corpus.Pages {
 		if g := navGroup(p.Ref); g != group {
+			if spaced && group != "" {
+				items = append(items, railItem{index: -1})
+			}
 			items = append(items, railItem{g, -1})
 			group = g
 		}
@@ -145,7 +148,19 @@ func drawRail(title, kind string, items []railItem, width, height, active, selec
 		}
 		break
 	}
-	for _, item := range items[*top:min(len(items), *top+capacity)] {
+	start := *top
+	if start < len(items) && items[start].title == "" && items[start].index < 0 {
+		start++ // Do not start a scrolled rail on a group spacer.
+	}
+	end := min(len(items), start+capacity)
+	for end > start && items[end-1].index < 0 {
+		end-- // Leave the group heading with its first page.
+	}
+	for _, item := range items[start:end] {
+		if item.title == "" && item.index < 0 {
+			rows = append(rows, PaintLine{})
+			continue
+		}
 		prefix, role := "  ", ""
 		if item.index < 0 {
 			role = "subheading"
@@ -182,7 +197,7 @@ func (v *Viewer) readerBody(layout readerLayout, height int) ([]PaintLine, int, 
 	off := rowIndex(rows, s.row, s.wrapOffset)
 	s.section = rows[off].section
 	body := make([]PaintLine, height)
-	left := drawRail("Documentation", "nav", v.navItems(), layout.nav, height, v.pageIndex(), s.nav, s.focus == focusNav, &s.navTop)
+	left := drawRail("Documentation", "nav", v.navItems(height >= 12), layout.nav, height, v.pageIndex(), s.nav, s.focus == focusNav, &s.navTop)
 	right := drawRail("On this page", "outline", outlineItems(s.page), layout.outline, height, s.section, s.toc, s.focus == focusOutline, &s.tocTop)
 	for i := range body {
 		if i < len(left) {

@@ -1,9 +1,10 @@
 package guide
 
 import (
-	"github.com/rockorager/go-uucode"
 	"strings"
 	"testing"
+
+	"github.com/rockorager/go-uucode"
 )
 
 func TestDocumentationLayout(t *testing.T) {
@@ -78,4 +79,38 @@ func TestResponsiveGuide(t *testing.T) {
 			t.Errorf("height %d hid query: %q", height, text)
 		}
 	}
+}
+
+func TestGuideChromeAndSidebarSpacing(t *testing.T) {
+	v, err := NewViewer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const width, height = 132, 44
+	frame := v.PaintFrame(width, height)
+	for i, junction := range map[int]string{1: "┬", height - 2: "┴"} {
+		line := frame[i].text()
+		if uucode.StringWidth(line) != width || strings.Count(line, junction) != 2 {
+			t.Errorf("row %d is not a full-width divider joined to the rails: %q", i, line)
+		}
+		if v.Mouse(42, i, "wheel-down") {
+			t.Errorf("wheel handled on divider at row %d", i)
+		}
+	}
+	l := layoutReader(width, height)
+	for i, line := range frame {
+		if strings.HasPrefix(line.text(), "  Language guide") {
+			gap := frame[i-1]
+			for _, run := range gap.Runs {
+				if run.X < l.nav-1 {
+					t.Errorf("sidebar gap is not empty: %q", run.Text)
+				}
+			}
+			if v.Mouse(3, i-1, "click") {
+				t.Error("sidebar gap accepted a click")
+			}
+			return
+		}
+	}
+	t.Fatal("sidebar group was not visible")
 }
