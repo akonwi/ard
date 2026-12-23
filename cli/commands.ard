@@ -219,6 +219,12 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
       Example: "  ard guide\n  ard guide pattern matching\n  ard guide --json '\"pattern matching\"'\n  ard guide --open '/guide/types/#tuples'",
     },
     &mut cobra::Command{
+      Use: "skill show [--path]",
+      GroupID: "tools",
+      Short: "Print the embedded Ard agent skill",
+      Example: "  ard skill show\n  ard skill show --path",
+    },
+    &mut cobra::Command{
       Use: "lsp",
       GroupID: "tools",
       Short: "Start the language server",

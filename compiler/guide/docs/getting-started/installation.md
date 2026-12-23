@@ -58,3 +58,6 @@ and `?` for keyboard help. When redirected, `ard guide` prints a page index.
 Search and `--open` print plain text by default. For scripts, run
 `ard guide --json pattern matching` to get a ranked array of results. Pass
 any result's `ref` to `ard guide --open`.
+
+`ard skill show` prints the Ard agent skill from this binary. `ard skill show --path`
+names the skill file in a source checkout, or its public URL otherwise.
