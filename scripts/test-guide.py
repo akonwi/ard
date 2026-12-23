@@ -6,6 +6,7 @@ import codecs
 from contextlib import suppress
 import errno
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
@@ -60,6 +61,16 @@ def plain_checks(binary, cwd, env):
     require(TUPLES_REF in phrase_hits and TUPLES_TEXT.lower() in phrase_hits.lower(),
             f"guide phrase search: missing the tuples reference or snippet\n{phrase_hits[:1200]}")
 
+    structured = run("--json", "--limit", "1", '"tuple groups"')
+    require(structured == run("--json", "--limit", "1", '"tuple groups"'),
+            "guide JSON search changed between identical runs")
+    parsed = json.loads(structured)
+    require(len(parsed) == 1 and set(parsed[0]) == {"ref", "page", "section", "snippet"}
+            and parsed[0]["ref"] == TUPLES_REF and parsed[0]["section"] == "Tuples",
+            f"guide JSON search: unexpected results {parsed!r}")
+    require(json.loads(run("--json", "zzzzguide-no-match-zzzz")) == [],
+            "guide JSON search: expected an empty array")
+
     section = run("--open", TUPLES_REF)
     require(TUPLES_TEXT in section and "fn min_max" in section,
             f"guide --open: missing tuples prose or example\n{section[:1200]}")
@@ -67,7 +78,7 @@ def plain_checks(binary, cwd, env):
             "guide --open: missing the embedded MDX section")
     require("No matching sections" in run("zzzzguide-no-match-zzzz"), "missing no-match output")
     help_text = run("--help")
-    require("guide" in help_text and "--open" in help_text, "guide --help: missing guide usage")
+    require(all(flag in help_text for flag in ("guide", "--open", "--json")), "guide --help: missing guide usage")
 
 
 class Screen:

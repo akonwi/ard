@@ -336,7 +336,7 @@ Commands:
   deps verify                        Verify cached dependencies against ard.lock
   cache clean [--all]                Clear cached run binaries (--all clears entire cache)
   format [--check] <path>            Format Ard source
-  guide [query | --open <ref>]       Browse or search the embedded official docs
+  guide [query | --open <ref>]       Browse or search docs (search supports --json)
   lsp                                Start the language server
   version                            Print compiler version
 

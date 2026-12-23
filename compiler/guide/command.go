@@ -1,6 +1,7 @@
 package guide
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -8,21 +9,21 @@ import (
 	"strings"
 )
 
-const Usage = `Usage: ard guide [--limit N] [query ...]
+const Usage = `Usage: ard guide [--json] [--limit N] [query ...]
        ard guide --open <page[#section]>
 
 Browse the embedded docs in a terminal or list pages when redirected.
 Search words together, put a phrase in double quotes, or use a trailing * for a prefix.
-Search and --open always write plain text. No matches is a successful search.
+Use --json for a ranked array of search hits (empty array when nothing matches).
 Use ? for keyboard help in the viewer.
 
 Examples:
   ard guide pattern matching
-  ard guide '"pattern matching"'
+  ard guide --json '"pattern matching"'
   ard guide --open '/guide/types/#tuples'
 `
 
-// Run is the plain-text handler shared by the bootstrap and release CLI.
+// Run is the non-interactive handler shared by the bootstrap and release CLI.
 func Run(args []string) int { return run(args, os.Stdout, os.Stderr) }
 
 func run(args []string, out, errOut io.Writer) int {
@@ -74,6 +75,7 @@ func run(args []string, out, errOut io.Writer) int {
 		}
 	default:
 		limit := DefaultLimit
+		asJSON := false
 		var query []string
 		for i := 0; i < len(args); i++ {
 			arg := args[i]
@@ -81,6 +83,8 @@ func run(args []string, out, errOut io.Writer) int {
 			case arg == "--":
 				query = append(query, args[i+1:]...)
 				i = len(args)
+			case arg == "--json":
+				asJSON = true
 			case arg == "--limit":
 				i++
 				if i == len(args) {
@@ -99,6 +103,14 @@ func run(args []string, out, errOut io.Writer) int {
 		hits, err := c.Search(strings.Join(query, " "), limit)
 		if err != nil {
 			return fail(err)
+		}
+		if asJSON {
+			encoder := json.NewEncoder(out)
+			encoder.SetEscapeHTML(false)
+			if err := encoder.Encode(hits); err != nil {
+				return fail(err)
+			}
+			return 0
 		}
 		if len(hits) == 0 {
 			fmt.Fprintln(&text, "No matching sections.")

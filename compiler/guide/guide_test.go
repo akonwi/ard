@@ -1,6 +1,7 @@
 package guide
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -112,6 +113,29 @@ func TestEmptyResultAndUsage(t *testing.T) {
 		if got != tt.exit || !strings.Contains(out.String()+stderr.String(), tt.want) || (got == 0 && stderr.Len() != 0) || (got != 0 && out.Len() != 0) {
 			t.Errorf("args %q: status %d; stdout %q; stderr %q", tt.args, got, &out, &stderr)
 		}
+	}
+}
+
+func TestSearchJSON(t *testing.T) {
+	var out, stderr strings.Builder
+	args := []string{"--json", "--limit", "1", `"tuple groups"`}
+	if code := run(args, &out, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("search exit %d: %s", code, &stderr)
+	}
+	var hits []map[string]string
+	if err := json.Unmarshal([]byte(out.String()), &hits); err != nil {
+		t.Fatalf("invalid JSON %q: %v", &out, err)
+	}
+	if len(hits) != 1 || len(hits[0]) != 4 || hits[0]["ref"] != "/guide/types/#tuples" || hits[0]["page"] != "Types" || hits[0]["section"] != "Tuples" || !strings.Contains(hits[0]["snippet"], "tuple groups") {
+		t.Fatalf("unexpected hits: %+v", hits)
+	}
+	out.Reset()
+	if code := run([]string{"--json", "zzguide-no-matches-zz"}, &out, &stderr); code != 0 || out.String() != "[]\n" || stderr.Len() != 0 {
+		t.Fatalf("empty search exit %d: stdout %q, stderr %q", code, &out, &stderr)
+	}
+	out.Reset()
+	if code := run([]string{"--json", `"tuple`}, &out, &stderr); code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), "unclosed quoted phrase") {
+		t.Fatalf("invalid search exit %d: stdout %q, stderr %q", code, &out, &stderr)
 	}
 }
 

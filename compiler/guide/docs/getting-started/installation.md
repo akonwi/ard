@@ -53,4 +53,6 @@ ard guide --open '/guide/types/#tuples'
 
 In the viewer, use `/` to search, `o` for the page outline, `l` for links,
 and `?` for keyboard help. When redirected, `ard guide` prints a page index.
-Search and `--open` always print plain text.
+Search and `--open` print plain text by default. For scripts, run
+`ard guide --json pattern matching` to get a ranked array of results. Pass
+any result's `ref` to `ard guide --open`.

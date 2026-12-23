@@ -11,7 +11,10 @@ import (
 const DefaultLimit = 8
 
 type Hit struct {
-	Ref, Page, Section, Snippet string
+	Ref     string `json:"ref"`
+	Page    string `json:"page"`
+	Section string `json:"section"`
+	Snippet string `json:"snippet"`
 }
 
 type word struct {
