@@ -8,25 +8,33 @@ const (
 	focusOutline
 )
 
-type readerLayout struct{ nav, article, outline, inset int }
+type readerLayout struct {
+	nav, article, outline int
+	inset, spare          int
+}
 
-func layoutReader(width int) readerLayout {
-	l := readerLayout{article: width}
-	if width >= 10 {
+func layoutReader(width, height int) readerLayout {
+	l := readerLayout{}
+	if width >= 24 {
+		l.inset = 1
+	}
+	if width >= 40 {
 		l.inset = 2
 	}
-	if width >= 76 {
-		l.nav = 24
+	if height >= 8 && width >= 76 {
+		l.nav = min(28, 18+(width-76)/5)
 	}
-	if width >= 117 {
-		l.outline = 24
+	if height >= 8 && width >= 117 {
+		l.outline = min(28, 18+(width-117)/4)
 	}
-	l.article = min(94, width-l.nav-l.outline-2*l.inset)
+	available := width - l.nav - l.outline - 2*l.inset
+	l.article = min(94, available)
+	l.spare = available - l.article
 	return l
 }
 
 func (v *Viewer) traverseReader(back bool) bool {
-	l := layoutReader(v.width)
+	l := layoutReader(v.width, v.height)
 	if l.nav == 0 {
 		return false
 	}
@@ -167,10 +175,10 @@ func (v *Viewer) readerBody(layout readerLayout, height int) ([]PaintLine, int, 
 			mergePanels(&body[i], plainPaint("│", "muted"), layout.nav-1)
 		}
 		if off+i < len(rows) {
-			mergePanels(&body[i], rows[off+i].line, layout.nav+layout.inset)
+			mergePanels(&body[i], rows[off+i].line, layout.nav+layout.inset+layout.spare/2)
 		}
 		if layout.outline > 0 {
-			x := layout.nav + layout.article + 2*layout.inset
+			x := layout.nav + layout.article + 2*layout.inset + layout.spare
 			mergePanels(&body[i], plainPaint("│", "muted"), x)
 			if i < len(right) {
 				mergePanels(&body[i], right[i], x+1)

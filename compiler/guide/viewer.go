@@ -116,7 +116,7 @@ func (v *Viewer) move(delta int) {
 			s.toc = max(0, min(len(s.page.Sections)-1, s.toc+delta))
 			return
 		}
-		rows, _ := v.readerRows(s.page, layoutReader(max(1, v.width)).article)
+		rows, _ := v.readerRows(s.page, layoutReader(max(1, v.width), v.height).article)
 		idx := rowIndex(rows, s.row, s.wrapOffset)
 		// Anchor jumps can already sit beyond the last full viewport; scrolling
 		// down from one must not move backwards or land on a blank spacer.
@@ -125,14 +125,14 @@ func (v *Viewer) move(delta int) {
 			last--
 		}
 		if delta == jumpEnd {
-			idx = max(0, last-max(0, v.height-3))
+			idx = max(0, last-(bodyRows(v.height)-1))
 		} else {
-			bottom := min(last, max(idx, last-max(0, v.height-3)))
+			bottom := min(last, max(idx, last-(bodyRows(v.height)-1)))
 			idx = max(0, min(bottom, idx+delta))
 		}
 		s.row, s.wrapOffset, s.section = rows[idx].logical, rows[idx].wrap, rows[idx].section
 	case help, external:
-		maxTop := max(0, len(v.overlayRows(max(1, v.width)))-max(1, v.height-2))
+		maxTop := max(0, len(v.overlayRows(max(1, v.width)))-bodyRows(v.height))
 		s.top = max(0, min(maxTop, s.top+delta))
 	default:
 		n := len(s.choices)
@@ -222,9 +222,9 @@ func (v *Viewer) Key(key, text string) bool {
 	case "down", "j":
 		v.move(1)
 	case "page_up":
-		v.move(-max(1, v.height-4))
+		v.move(-max(1, bodyRows(v.height)-2))
 	case "page_down":
-		v.move(max(1, v.height-4))
+		v.move(max(1, bodyRows(v.height)-2))
 	case "home", "g":
 		v.move(-1 << 30)
 	case "end", "G":
@@ -384,37 +384,16 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	if s.mode == results {
 		header += fmt.Sprintf("  (%d)", len(s.hits))
 	}
-	footer := "↑↓ Move   Enter Open   / Search   ? Help   q Quit"
-	if s.mode == reader {
-		footer = "↑↓ Scroll   b Browse   o Outline   l Links   Esc Back   ? Help"
+	available := bodyRows(height)
+	var frame []PaintLine
+	if height > 1 {
+		frame = append(frame, paintChrome(header, width, "header"))
 	}
-	if s.mode == reader && width >= 65 {
-		footer = "↑↓ Scroll   b Browse   o Outline   l Links   / Search   Esc Back   ? Help"
-	}
-	if s.mode == search {
-		footer = "Enter Search   Esc Back   Ctrl+C Quit"
-	}
-	if s.mode == outline || s.mode == links || s.mode == results {
-		footer = "↑↓ Move   Enter Open   Esc Back   / Search   ? Help"
-	}
-	if s.mode == help || s.mode == external {
-		footer = "Esc Back   q Quit"
-	}
-	if width < 54 {
-		footer = "b Browse   / Search   ? Help   Esc Back"
-		if s.mode == search {
-			footer = "Enter Search  Esc Back"
-		}
-	}
-	if height == 1 {
-		return []PaintLine{paintChrome(header, width, "header")}
-	}
-	available := height - 2
-	frame := []PaintLine{paintChrome(header, width, "header")}
+	showTabs := false
 	var body []PaintLine
 	switch s.mode {
 	case reader:
-		layout := layoutReader(width)
+		layout := layoutReader(width, height)
 		if layout.nav == 0 || (layout.outline == 0 && s.focus == focusOutline) {
 			s.focus = focusArticle
 		}
@@ -424,15 +403,27 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 		if width >= uucode.StringWidth(header)+10 {
 			header += fmt.Sprintf("  %d%%", min(100, 100*(logical+1)/max(1, total)))
 		}
-		frame[0] = paintChrome(header, width, "header")
-		if layout.nav > 0 {
-			footer = "Tab Switch pane   ↑↓ Move   Enter Open   / Search   l Links   Esc Back   ? Help"
+		if len(frame) > 0 {
+			frame[0] = paintChrome(header, width, "header")
 		}
+		showTabs = layout.nav > 0
 
 	case search:
-		body = append(body, PaintLine{}, plainPaint(clip("> "+tail(s.query, max(1, width-2)), width), "accent"))
-		if s.message != "" {
-			body = append(body, PaintLine{}, plainPaint(clip(s.message, width), "accent"))
+		if available >= 4 {
+			body = append(body, PaintLine{})
+		}
+		prompt := "> " + tail(s.query, max(1, width-2))
+		if width <= 2 && s.query != "" {
+			prompt = tail(s.query, width)
+		}
+		body = append(body, plainPaint(clip(prompt, width), "accent"))
+		if s.message != "" && len(body) < available {
+			if available >= 4 {
+				body = append(body, PaintLine{})
+			}
+			for _, line := range wrapLine(s.message, width) {
+				body = append(body, plainPaint(line, "accent"))
+			}
 		}
 	case help, external:
 		rows := v.overlayRows(width)
@@ -450,7 +441,44 @@ func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 			frame = append(frame, PaintLine{})
 		}
 	}
-	return append(frame, paintChrome(footer, width, "footer"))
+	if height >= 3 {
+		frame = append(frame, paintChrome(guideFooter(s.mode, width, showTabs, s.focus != focusArticle), width, "footer"))
+	}
+	return frame
+}
+
+func bodyRows(height int) int { return max(1, height-2) }
+
+// Choose a complete set of hints, never a cut-off action at a breakpoint.
+func guideFooter(mode string, width int, tabs, railFocused bool) string {
+	var hints []string
+	switch mode {
+	case reader:
+		if tabs && railFocused {
+			hints = []string{"Tab Switch pane   ↑↓ Move   Enter Open   / Search   Esc Back   ? Help", "Tab Pane   Enter Open   / Search   Esc Back   ? Help"}
+		} else if tabs {
+			hints = []string{"Tab Switch pane   ↑↓ Scroll   / Search   l Links   Esc Back   ? Help", "Tab Pane   ↑↓ Scroll   / Search   Esc Back   ? Help"}
+		} else {
+			hints = []string{"↑↓ Scroll   b Browse   o Outline   l Links   / Search   Esc Back   ? Help", "b Browse   o Outline   / Search   Esc Back   ? Help", "b Browse   / Search   Esc Back   ? Help", "b Browse   / Search   ? Help", "b   /   ?"}
+		}
+	case search:
+		hints = []string{"Enter Search   Esc Back   Ctrl+C Quit", "Enter Search   Esc Back", "Enter   Esc", "Esc Back", "Esc"}
+	case browse:
+		hints = []string{"↑↓ Move   Enter Open   / Search   ? Help   q Quit", "Enter   /   ?   q", "?   q"}
+	case help, external:
+		hints = []string{"Esc Back   q Quit", "Esc   q"}
+	default:
+		hints = []string{"↑↓ Move   Enter Open   / Search   Esc Back   ? Help", "Enter Open   / Search   ? Help", "Enter   /   ?"}
+	}
+	if mode != search {
+		hints = append(hints, "? Help", "?")
+	}
+	for _, hint := range hints {
+		if uucode.StringWidth(hint) <= width {
+			return hint
+		}
+	}
+	return ""
 }
 
 func (v *Viewer) overlayRows(width int) []string {
@@ -488,7 +516,7 @@ func (v *Viewer) listRows(width, available int) []PaintLine {
 			items = append(items, title)
 		}
 		if len(items) == 0 {
-			return []PaintLine{{}, plainPaint(clip("No matching sections.", width), "heading"), plainPaint(clip("Press / to edit the query.", width), "muted")}
+			return []PaintLine{plainPaint(clip("No matching sections.", width), "heading"), plainPaint(clip("Press / to edit the query.", width), "muted")}
 		}
 		if available >= 6 {
 			h := s.hits[s.selected]
@@ -503,7 +531,7 @@ func (v *Viewer) listRows(width, available int) []PaintLine {
 			items = append(items, label)
 		}
 		if len(items) == 0 {
-			return []PaintLine{{}, plainPaint(clip("No links on this page.", width), "muted")}
+			return []PaintLine{plainPaint(clip("No links on this page.", width), "muted")}
 		}
 	}
 	if available <= 0 {

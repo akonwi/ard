@@ -297,6 +297,9 @@ def interactive_checks(binary, cwd, env):
         tty.see("search prompt", "Ard Guide / Search")
         tty.send(b'"tuple groups"')
         tty.see("typed query", "Ard Guide / Search", '> "tuple groups"')
+        tty.resize(2, 40)
+        tty.see("query remains visible at two rows", "Ard Guide / Search", '> "tuple groups"')
+        tty.resize(28, 96)
         tty.send(ENTER)
         tty.see("tuples search results", "Ard Guide / Results", "Tuples", TUPLES_REF)
         tty.send(b"/")
@@ -329,7 +332,12 @@ def interactive_checks(binary, cwd, env):
         tty.see("open outline heading", "/guide/types/#collections")
         tty.send(ESC)
         tty.see("back from outline rail", TUPLES_REF)
+        tty.resize(6, 132)
+        tty.wait("short terminal hides rails without losing section", lambda:
+                 TUPLES_REF in tty.screen.text() and "Tuples" in tty.screen.text()
+                 and "Documentation" not in tty.screen.text() and "On this page" not in tty.screen.text())
         tty.resize(28, 96)
+        tty.see("sidebar restored", TUPLES_REF, "Documentation", TUPLES_TEXT)
 
         tty.send(b"l")
         tty.see("links picker", "Ard Guide / Links", selected="Matching on Tuples")
