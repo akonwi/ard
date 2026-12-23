@@ -45,6 +45,8 @@ ard version
 
 Read the [language overview](/guide/overview/) or browse these docs offline:
 
+Using a coding agent? Ask it to read the [Ard skill (`SKILL.md`)](https://github.com/akonwi/ard/blob/main/skills/ard/SKILL.md) before writing or editing Ard programs. If your agent discovers skills from a local directory, you can place the `ard` skill folder there instead.
+
 ```bash
 ard guide
 ard guide pattern matching
