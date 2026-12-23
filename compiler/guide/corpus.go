@@ -45,6 +45,7 @@ type Section struct {
 	Anchor, Title, Text string
 	Level               int
 	Links               []Link
+	code                []codeBlock
 }
 
 type Link struct {

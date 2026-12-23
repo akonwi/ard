@@ -66,7 +66,7 @@ func TestViewerSearchCancelAndBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.Frame(90, 24)
+	frameText(v, 90, 24)
 	for _, key := range []string{"/", "return"} {
 		if key == "return" {
 			v.Key("paste", `"tuple groups"`)
@@ -84,7 +84,7 @@ func TestViewerSearchCancelAndBack(t *testing.T) {
 	}
 	v.Key("return", "")
 	for _, size := range [][2]int{{90, 24}, {48, 10}, {90, 24}} {
-		frame := v.Frame(size[0], size[1])
+		frame := frameText(v, size[0], size[1])
 		if len(frame) != size[1] || !strings.Contains(frame[0], "/guide/types/#tuples") {
 			t.Fatalf("lost section on resize: %q", frame)
 		}
@@ -125,9 +125,17 @@ func TestReaderEndAndExactHeading(t *testing.T) {
 		t.Errorf("expected exact heading first, got %v, %v", hits, err)
 	}
 	v.open("/guide/types/")
-	v.Frame(90, 20)
+	frameText(v, 90, 20)
 	v.Key("end", "")
-	if frame := v.Frame(90, 20); strings.TrimSpace(strings.Join(frame[1:len(frame)-1], "")) == "" {
+	if frame := frameText(v, 90, 20); strings.TrimSpace(strings.Join(frame[1:len(frame)-1], "")) == "" {
 		t.Errorf("End hid all content: %q", frame)
 	}
+}
+
+func frameText(v *Viewer, width, height int) []string {
+	var out []string
+	for _, line := range v.PaintFrame(width, height) {
+		out = append(out, line.text())
+	}
+	return out
 }

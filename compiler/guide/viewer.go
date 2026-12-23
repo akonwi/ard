@@ -35,12 +35,15 @@ type choice struct {
 }
 
 type Viewer struct {
-	corpus        *Corpus
-	current       view
-	history       []view
-	height, width int
-	end           bool
-	exitCode      int
+	corpus                   *Corpus
+	current                  view
+	history                  []view
+	height, width            int
+	end                      bool
+	exitCode                 int
+	cachedPage               *Page
+	cachedWidth, cachedTotal int
+	cachedRows               []wrappedRow
 }
 
 func NewViewer() (*Viewer, error) {
@@ -102,12 +105,12 @@ func (v *Viewer) move(delta int) {
 	s := &v.current
 	switch s.mode {
 	case reader:
-		rows, _ := documentRows(s.page, max(1, v.width))
+		rows, _ := v.readerRows(s.page, max(1, v.width))
 		idx := rowIndex(rows, s.row, s.wrapOffset)
 		// Anchor jumps can already sit beyond the last full viewport; scrolling
 		// down from one must not move backwards or land on a blank spacer.
 		last := len(rows) - 1
-		for last > 0 && strings.TrimSpace(rows[last].text) == "" {
+		for last > 0 && strings.TrimSpace(rows[last].line.text()) == "" {
 			last--
 		}
 		if delta == jumpEnd {
@@ -245,7 +248,7 @@ func (v *Viewer) Key(key, text string) bool {
 
 type wrappedRow struct {
 	logical, wrap, section int
-	text                   string
+	line                   PaintLine
 }
 
 func sectionRows(s Section, i int) []string {
@@ -260,13 +263,45 @@ func sectionRows(s Section, i int) []string {
 	return rows
 }
 
-func documentRows(page *Page, width int) ([]wrappedRow, int) {
+func (v *Viewer) readerRows(page *Page, width int) ([]wrappedRow, int) {
+	if v.cachedPage == page && v.cachedWidth == width {
+		return v.cachedRows, v.cachedTotal
+	}
 	var rows []wrappedRow
 	logical := 0
 	for i, s := range page.Sections {
-		for _, line := range sectionRows(s, i) {
-			for j, text := range wrapLine(line, width) {
-				rows = append(rows, wrappedRow{logical, j, i, text})
+		lines := sectionRows(s, i)
+		bodyStart := 0
+		if i != 0 {
+			bodyStart = 2
+		}
+		offset, blockIndex := 0, 0
+		for n, line := range lines {
+			var painted []PaintLine
+			if n >= bodyStart {
+				for blockIndex < len(s.code) && s.code[blockIndex].end <= offset {
+					blockIndex++
+				}
+				if blockIndex < len(s.code) && s.code[blockIndex].start <= offset {
+					block := s.code[blockIndex]
+					painted = wrapCode(line, offset-block.start, width, block.tokens)
+				}
+				offset += len(line) + 1
+			}
+			if painted == nil {
+				role := ""
+				if n == 0 && i != 0 {
+					role = "heading"
+					if s.Level > 2 {
+						role = "subheading"
+					}
+				}
+				for _, text := range wrapLine(line, width) {
+					painted = append(painted, plainPaint(text, role))
+				}
+			}
+			for j, line := range painted {
+				rows = append(rows, wrappedRow{logical, j, i, line})
 			}
 			logical++
 		}
@@ -274,6 +309,7 @@ func documentRows(page *Page, width int) ([]wrappedRow, int) {
 	if len(rows) == 0 {
 		rows = append(rows, wrappedRow{})
 	}
+	v.cachedPage, v.cachedWidth, v.cachedRows, v.cachedTotal = page, width, rows, logical
 	return rows, logical
 }
 
@@ -288,9 +324,9 @@ func rowIndex(rows []wrappedRow, logical, wrap int) int {
 	return idx
 }
 
-// Frame returns the full viewport in cell-width-aware lines. No ANSI escapes:
+// PaintFrame returns the full viewport in cell-width-aware lines. No ANSI escapes:
 // Cooper owns rendering and terminal restoration.
-func (v *Viewer) Frame(width, height int) []string {
+func (v *Viewer) PaintFrame(width, height int) []PaintLine {
 	if width <= 0 || height <= 0 {
 		return nil
 	}
@@ -326,14 +362,14 @@ func (v *Viewer) Frame(width, height int) []string {
 		}
 	}
 	if height == 1 {
-		return []string{clip(header, width)}
+		return []PaintLine{paintChrome(header, width, "header")}
 	}
 	available := height - 2
-	frame := []string{clip(header, width)}
-	var body []string
+	frame := []PaintLine{paintChrome(header, width, "header")}
+	var body []PaintLine
 	switch s.mode {
 	case reader:
-		rows, total := documentRows(s.page, width)
+		rows, total := v.readerRows(s.page, width)
 		off := rowIndex(rows, s.row, s.wrapOffset)
 		s.section = rows[off].section
 		ref := s.page.sectionRef(s.section)
@@ -341,30 +377,32 @@ func (v *Viewer) Frame(width, height int) []string {
 		if width >= uucode.StringWidth(header)+10 {
 			header += fmt.Sprintf("  %d%%", min(100, 100*(rows[off].logical+1)/max(1, total)))
 		}
-		frame[0] = clip(header, width)
+		frame[0] = paintChrome(header, width, "header")
 		for _, r := range rows[off:min(off+available, len(rows))] {
-			body = append(body, r.text)
+			body = append(body, r.line)
 		}
 	case search:
-		body = append(body, "", "> "+tail(s.query, max(1, width-2)))
+		body = append(body, PaintLine{}, plainPaint(clip("> "+tail(s.query, max(1, width-2)), width), "accent"))
 		if s.message != "" {
-			body = append(body, "", s.message)
+			body = append(body, PaintLine{}, plainPaint(clip(s.message, width), "accent"))
 		}
 	case help, external:
 		rows := v.overlayRows(width)
 		s.top = min(s.top, max(0, len(rows)-available))
-		body = rows[s.top:]
+		for _, line := range rows[s.top:] {
+			body = append(body, plainPaint(line, ""))
+		}
 	default:
 		body = v.listRows(width, available)
 	}
 	for i := 0; i < available; i++ {
 		if i < len(body) {
-			frame = append(frame, clip(body[i], width))
+			frame = append(frame, body[i])
 		} else {
-			frame = append(frame, "")
+			frame = append(frame, PaintLine{})
 		}
 	}
-	return append(frame, clip(footer, width))
+	return append(frame, paintChrome(footer, width, "footer"))
 }
 
 func (v *Viewer) overlayRows(width int) []string {
@@ -381,7 +419,7 @@ func (v *Viewer) overlayRows(width int) []string {
 	return rows
 }
 
-func (v *Viewer) listRows(width, available int) []string {
+func (v *Viewer) listRows(width, available int) []PaintLine {
 	s := &v.current
 	var items []string
 	var detail []string
@@ -402,7 +440,7 @@ func (v *Viewer) listRows(width, available int) []string {
 			items = append(items, title)
 		}
 		if len(items) == 0 {
-			return []string{"", "No matching sections.", "Press / to edit the query."}
+			return []PaintLine{{}, plainPaint(clip("No matching sections.", width), "heading"), plainPaint(clip("Press / to edit the query.", width), "muted")}
 		}
 		if available >= 6 {
 			h := s.hits[s.selected]
@@ -417,18 +455,18 @@ func (v *Viewer) listRows(width, available int) []string {
 			items = append(items, label)
 		}
 		if len(items) == 0 {
-			return []string{"", "No links on this page."}
+			return []PaintLine{{}, plainPaint(clip("No links on this page.", width), "muted")}
 		}
 	}
 	if available <= 0 {
 		return nil
 	}
-	var rows []string
+	var rows []PaintLine
 	if s.message != "" && available > 2 {
-		rows = append(rows, s.message)
+		rows = append(rows, plainPaint(clip(s.message, width), "accent"))
 	}
 	if s.mode == results && available > 3 {
-		rows = append(rows, "Query: "+s.query)
+		rows = append(rows, plainPaint(clip("Query: "+s.query, width), "accent"))
 	}
 	remaining := available - len(rows)
 	if len(detail) > 0 && remaining >= 4 {
@@ -447,13 +485,21 @@ func (v *Viewer) listRows(width, available int) []string {
 	for i := s.top; i < min(s.top+remaining, len(items)); i++ {
 		marker := "  "
 		if i == s.selected {
-			marker = "> "
+			text := clip("> "+items[i], width)
+			rows = append(rows, plainPaint(text+strings.Repeat(" ", width-uucode.StringWidth(text)), "selected"))
+		} else {
+			rows = append(rows, paintChrome(marker+items[i], width, ""))
 		}
-		rows = append(rows, marker+items[i])
 	}
 	if len(detail) > 0 {
-		rows = append(rows, "")
-		rows = append(rows, detail...)
+		rows = append(rows, PaintLine{})
+		for i, line := range detail {
+			role := "muted"
+			if s.mode == results && i == 0 {
+				role = "accent"
+			}
+			rows = append(rows, plainPaint(clip(line, width), role))
+		}
 	}
 	return rows
 }

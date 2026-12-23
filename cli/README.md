@@ -46,6 +46,8 @@ To exercise watch mode's terminal behavior on Unix, run
 `ard guide` opens the Cooper documentation viewer with an interactive stdin and
 stdout. Otherwise it prints a page index (including on `TERM=dumb`). The Go
 bootstrap supports this index, search, and `--open` without the Cooper UI.
+The viewer highlights Ard and Go examples and respects `NO_COLOR`; selection
+and headings remain distinct without color.
 Both entry points embed the same official Markdown/MDX used by the website, so
 ordinary builds and packaged binaries require no docs generation or runtime
 network. Run `python3 scripts/test-guide.py /path/to/ard` from the repository

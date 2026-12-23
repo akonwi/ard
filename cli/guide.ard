@@ -5,7 +5,9 @@ use cooper/core/node
 use cooper/core/paint
 use cooper/screen
 use cooper/ui
+use cooper/ui/color
 use go:guide
+use go:math
 use go:os
 use go:term
 
@@ -27,13 +29,163 @@ private struct Frame {
   width: Int,
   height: Int,
   dirty: Bool,
-  rows: [Str],
+  rows: [guide::PaintLine],
+}
+
+private struct Palette {
+  primary: color::Color?,
+  accent: color::Color?,
+  string_color: color::Color?,
+  number_color: color::Color?,
+  muted: color::Color?,
+}
+
+private fn emphasize(foreground: color::Color?) paint::CellStyle {
+  // On some terminals bold remaps the normal ANSI slot to a bright slot.
+  let indexed = match foreground {
+    value => value.index.is_some(),
+    _ => false,
+  }
+  paint::style(foreground: foreground, bold: not indexed)
+}
+
+impl Palette {
+  fn style(role: Str) paint::CellStyle {
+    match role {
+      "header" => emphasize(self.primary),
+      "footer" => paint::style(foreground: self.muted),
+      "selected" => paint::style(reverse: true, bold: true),
+      "muted" => paint::style(foreground: self.muted),
+      "heading" => emphasize(self.primary),
+      "subheading" => paint::style(bold: true),
+      "keyword" => emphasize(self.accent),
+      "string" => paint::style(foreground: self.string_color),
+      "number" => paint::style(foreground: self.number_color),
+      "comment" => paint::style(foreground: self.muted, italic: true),
+      "accent" => emphasize(self.accent),
+      // Code punctuation and ordinary prose use the terminal foreground.
+      _ => paint::style(),
+    }
+  }
+}
+
+private fn linear_channel(channel: Uint8) Float64 {
+  let value = Float64::fit(Int::from(Byte::from(channel))) / 255.0
+  if value <= 0.04045 {
+    value / 12.92
+  } else {
+    math::Pow((value + 0.055) / 1.055, 2.4)
+  }
+}
+
+private fn luminance(value: color::Color) Float64 {
+  0.2126 * linear_channel(value.red) + 0.7152 * linear_channel(value.green) + 0.0722 * linear_channel(value.blue)
+}
+
+private fn readable(value: color::Color, background: Float64) Bool {
+  let foreground = luminance(value)
+  (math::Max(foreground, background) + 0.05) / (math::Min(foreground, background) + 0.05) >= 4.5
+}
+
+private fn role_color(
+  candidate: color::Color,
+  fallback: color::Color,
+  colors: [color::Color?],
+  slot: Int,
+  background: Float64,
+  truecolor: Bool,
+) color::Color? {
+  if truecolor {
+    if readable(candidate, background) {
+      Maybe::new(candidate)
+    } else {
+      match readable(fallback, background) {
+        true => Maybe::new(fallback),
+        false => Maybe::new<color::Color>(),
+      }
+    }
+  } else {
+    match colors.at(slot).or(Maybe::new<color::Color>()) {
+      reported => {
+        match readable(reported, background) {
+          true => Maybe::new(color::indexed(slot)),
+          false => Maybe::new<color::Color>(),
+        }
+      },
+      _ => Maybe::new(color::indexed(slot)),
+    }
+  }
+}
+
+private fn fallback_tone(dark: Bool, lighter: Str, darker: Str) color::Color {
+  let hex = match dark {
+    true => lighter,
+    false => darker,
+  }
+  color::hex(hex)
+}
+
+private fn guide_palette(theme: cooper::Theme, truecolor: Bool) Palette {
+  match theme.terminal_colors.background {
+    background => {
+      let lightness = luminance(background)
+      let dark = lightness < 0.18
+      let colors = theme.terminal_colors.palette
+      Palette{
+        primary: role_color(
+          theme.primary_text,
+          fallback_tone(dark, "8addf4", "00576b"),
+          colors,
+          6,
+          lightness,
+          truecolor,
+        ),
+        accent: role_color(
+          theme.accent_text,
+          fallback_tone(dark, "edb8ff", "803685"),
+          colors,
+          5,
+          lightness,
+          truecolor,
+        ),
+        string_color: role_color(
+          theme.success_text,
+          fallback_tone(dark, "9fe6ab", "26623c"),
+          colors,
+          2,
+          lightness,
+          truecolor,
+        ),
+        number_color: role_color(
+          theme.warning_text,
+          fallback_tone(dark, "f1d385", "74500a"),
+          colors,
+          3,
+          lightness,
+          truecolor,
+        ),
+        muted: match truecolor and readable(theme.muted_foreground, lightness) {
+          true => Maybe::new(theme.muted_foreground),
+          false => Maybe::new<color::Color>(),
+        },
+      }
+    },
+    _ => {
+      Palette{
+        primary: Maybe::new(color::indexed(6)),
+        accent: Maybe::new(color::indexed(5)),
+        string_color: Maybe::new(color::indexed(2)),
+        number_color: Maybe::new(color::indexed(3)),
+      }
+    },
+  }
 }
 
 private struct Viewport {
   retained: &mut node::Node,
   viewer: &mut guide::Viewer,
   frame: &mut Frame,
+  palette: Palette,
 }
 
 impl node::Renderable for Viewport {
@@ -49,14 +201,16 @@ impl node::Renderable for Viewport {
     if width > 0 and height > 0 {
       let frame = self.frame
       if frame.dirty or frame.width != width or frame.height != height {
-        frame.rows = self.viewer.Frame(width, height)
+        frame.rows = self.viewer.PaintFrame(width, height)
         frame.width = width
         frame.height = height
         frame.dirty = false
       }
       for row, y in frame.rows {
         if y < height {
-          ctx.write(0, y, row)
+          for run in row.Runs {
+            ctx.write(run.X, y, run.Text, text_style: self.palette.style(run.Role))
+          }
         }
       }
     }
@@ -90,6 +244,18 @@ private fn run_viewer() Int!Error {
     retained,
     viewer,
     frame,
+    palette: Palette{},
+  }
+  // Keep the terminal's default background in every mode. With NO_COLOR even
+  // semantic foregrounds are omitted; bold and reverse still carry hierarchy.
+  if not os::LookupEnv("NO_COLOR").is_some() {
+    let colorterm = os::Getenv("COLORTERM")
+    let truecolor = colorterm == "truecolor" or colorterm == "24bit"
+    viewport.palette = guide_palette(app.theme(), truecolor)
+    let _ = app.on_theme_changed(fn(theme: cooper::Theme) {
+      viewport.palette = guide_palette(theme, truecolor)
+      retained.request_redraw()
+    })
   }
   retained.bind(viewport)
   app.root.add(viewport)

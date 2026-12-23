@@ -71,13 +71,14 @@ def plain_checks(binary, cwd, env):
 
 
 class Screen:
-    """Small terminal stub: track visible text, not color or styling."""
+    """Small terminal stub for visible text and emitted style attributes."""
 
     def __init__(self, rows, cols):
         self.cells = []
         self.row = self.col = 0
         self.alternate = False
         self.cursor_hidden = False
+        self.styles = []
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.pending = ""
         self.resize(rows, cols)
@@ -102,12 +103,14 @@ class Screen:
             return f"\x1b[{self.row + 1};{min(self.col + 1, self.cols)}R".encode()
         color = re.fullmatch(r"\x1b\](10|11|4;\d+);\?(?:\x07|\x1b\\)", seq)
         if color:
-            rgb = "ea/ea/ea" if color[1] == "10" else "16/16/16"
+            rgb = {"10": "ea/ea/ea", "11": "16/16/16"}.get(color[1], "91/b5/ff")
             return f"\x1b]{color[1]};rgb:{rgb}\x1b\\".encode()
         if not seq.startswith("\x1b["):
             return b""
         params, op = seq[2:-1], seq[-1]
-        if op in "hl" and params.startswith("?"):
+        if op == "m":
+            self.styles.append(params)
+        elif op in "hl" and params.startswith("?"):
             modes = params[1:].split(";")
             if any(mode in modes for mode in ("47", "1047", "1049")):
                 self.alternate = op == "h"
@@ -265,6 +268,11 @@ class Terminal:
         require(termios.tcgetattr(self.slave) == self.original, "PTY: terminal attributes not restored")
 
 
+def has_foreground_style(styles):
+    return any(re.search(r"(?:^|;)(?:38[;:]|(?:3[0-7]|9[0-7])(?:;|$))", style)
+               for style in styles)
+
+
 def interactive_checks(binary, cwd, env):
     argv = [binary, "guide"]
     with Terminal(argv, cwd, env) as tty:
@@ -293,8 +301,10 @@ def interactive_checks(binary, cwd, env):
         tty.see("query edited", "Ard Guide / Search", '> "tuple groups')
         tty.send(ESC)
         tty.see("edit cancelled", "Ard Guide / Results", 'Query: "tuple groups"', TUPLES_REF)
+        tty.screen.styles.clear()
         tty.send(ENTER)
-        tty.see("opened matching section", TUPLES_REF, TUPLES_TEXT)
+        tty.see("opened matching section", TUPLES_REF, TUPLES_TEXT, "│ fn min_max")
+        require(has_foreground_style(tty.screen.styles), "PTY: expected styled foreground in reader")
 
         tty.send(b"l")
         tty.see("links picker", "Ard Guide / Links", selected="Matching on Tuples")
@@ -333,8 +343,16 @@ def interactive_checks(binary, cwd, env):
         tty.see("back to the same search after reading", "Ard Guide / Results", TUPLES_REF)
         tty.finish(b"q", 0)
 
-    with Terminal(argv, cwd, env) as tty:
-        tty.see("browse before interrupt", "Ard Guide / Browse")
+    with Terminal(argv, cwd, {**env, "NO_COLOR": "1"}) as tty:
+        tty.see("monochrome browse", "Ard Guide / Browse")
+        tty.send(b'/"tuple groups"')
+        tty.send(ENTER)
+        tty.see("monochrome search results", "Ard Guide / Results", TUPLES_REF)
+        tty.send(ENTER)
+        tty.see("monochrome reader", TUPLES_REF, "│ fn min_max")
+        require(not has_foreground_style(tty.screen.styles), "PTY: NO_COLOR emitted a custom foreground")
+        require(any("7" in style.split(";") for style in tty.screen.styles),
+                "PTY: NO_COLOR lost the reverse-video selection")
         tty.finish(b"\x03", 130)
 
 

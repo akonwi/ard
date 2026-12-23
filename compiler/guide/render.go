@@ -199,7 +199,21 @@ func (r *textRenderer) render(n *html.Node) {
 		r.space("\n\n")
 		code := strings.TrimSuffix(nodeText(n), "\n")
 		// Indent code rather than using fences, which may occur in examples.
-		r.write("    " + strings.ReplaceAll(code, "\n", "\n    "))
+		display := "    " + strings.ReplaceAll(code, "\n", "\n    ")
+		r.write(display)
+		language := ""
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			if child.Data == "code" {
+				for _, class := range strings.Fields(attr(child, "class")) {
+					if value, ok := strings.CutPrefix(class, "language-"); ok {
+						language = value
+						break
+					}
+				}
+				break
+			}
+		}
+		r.section.code = append(r.section.code, codeBlock{r.text.Len() - len(display), r.text.Len(), highlightCode(display, language)})
 		r.space("\n\n")
 		return
 	case "a":
