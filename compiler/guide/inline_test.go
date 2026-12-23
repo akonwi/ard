@@ -104,3 +104,34 @@ func TestPaintProseRetainsPlainWrap(t *testing.T) {
 		}
 	}
 }
+
+func TestLooseListKeepsMarkerOnFirstParagraph(t *testing.T) {
+	corpus, err := readCorpus(fstest.MapFS{"docs/a.md": {Data: []byte(`---
+title: Sample
+---
+- **First item.**
+
+  Another paragraph.
+
+  ` + "```ard\n  let n = 42\n  ```" + `
+
+- Second item.
+
+3. Third item.
+
+4. Fourth item.
+`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _, err := corpus.Resolve("/a/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := page.Sections[0]
+	want := "• First item.\n\nAnother paragraph.\n\n    let n = 42\n\n• Second item.\n\n3. Third item.\n\n4. Fourth item."
+	if section.Text != want {
+		t.Fatalf("loose list = %q, want %q", section.Text, want)
+	}
+	assertInlineSpans(t, section, [][2]string{{"strong", "First item."}})
+}

@@ -146,6 +146,18 @@ func isHeading(tag string) bool {
 	return len(tag) == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6'
 }
 
+func startsListItem(n *html.Node) bool {
+	if n.Parent == nil || n.Parent.Data != "li" {
+		return false
+	}
+	for prev := n.PrevSibling; prev != nil; prev = prev.PrevSibling {
+		if prev.Type != html.CommentNode && (prev.Type != html.TextNode || strings.TrimSpace(prev.Data) != "") {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *textRenderer) render(n *html.Node) {
 	if n.Type == html.TextNode {
 		s := safeText(n.Data)
@@ -192,7 +204,16 @@ func (r *textRenderer) render(n *html.Node) {
 	case "br":
 		r.space("\n")
 		return
-	case "p", "section", "div", "blockquote", "table", "ul", "ol", "dl", "article", "hr":
+	case "p":
+		if startsListItem(n) {
+			// A loose Markdown list wraps its first paragraph in <p>.
+			// Keep it next to the list marker, ignoring HTML whitespace.
+			r.pending = ""
+		} else {
+			r.space("\n\n")
+		}
+		end = "\n\n"
+	case "section", "div", "blockquote", "table", "ul", "ol", "dl", "article", "hr":
 		r.space("\n\n")
 		end = "\n\n"
 	case "li":
