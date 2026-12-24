@@ -73,9 +73,18 @@ let c = b.copy()   // b is still used below
 b.size()
 ```
 
-Passing a value to a function does not take it. Parameters are immutable
-bindings, so the compiler passes a read-only borrow and the callee cannot tell
-the difference.
+Passing a value to a by-value parameter follows the same rule: the argument
+moves at its last use and needs `.copy()` otherwise. The callee owns the
+parameter and may store or return it. A function that only reads takes `&T`,
+and the caller keeps the value.
+
+```ard
+fn total(xs: &[Int]) Int { ... }       // reads: caller keeps xs
+fn keep(mut self, xs: [Int]) { ... }   // stores: caller gives xs up
+```
+
+What a call does to its arguments is therefore read from the signature and
+never depends on the function's body.
 
 ### Borrows
 
@@ -107,8 +116,20 @@ with its holder. It changes where the bytes live, not who may keep them.
 A closure that is called before the function it was passed to returns may
 capture borrows and `mut` bindings as it does today.
 
-A closure that is stored, returned, or started as a fiber owns what it
-captures. A captured `mut` binding moves into it, so the creator and any other
+A function-typed parameter is assumed to stay within the call. This holds for
+declared functions, function types, and trait methods, so a callback passed to
+`map` or `each` needs no annotation. A parameter whose closure is kept past
+the call is written `own fn`, matching `own T`. The checker rejects a body
+that stores an unmarked closure parameter. A struct field of function type
+always owns its closure, so the marker appears only on parameters.
+
+```ard
+fn each(xs: &[Int], f: fn(Int)) { ... }               // f stays in the call
+fn on_click(mut self, handler: own fn(Event)) { ... } // handler is kept
+```
+
+A closure that is stored, returned, passed to an `own fn` parameter, or started
+as a fiber owns what it captures. A captured `mut` binding moves into it, so the creator and any other
 closure can no longer use that binding.
 
 Fibers share no memory. `async::start` moves its captures and channels move the
@@ -154,8 +175,14 @@ the non-test sources of five projects on 2026-12-24:
 | By-value parameter the callee stores or returns | 40 | 3 | 4 | 0 | 0 | 2 |
 | Function value read out of a field where it is taken | 8 | 9 | 9 | 0 | 0 | 0 |
 
-The first five rows have no direct equivalent under the model. The last four
-keep their meaning after a local edit.
+The first five rows have no direct equivalent under the model. The next two
+and the last keep their meaning after a local edit.
+
+The by-value parameter row counts functions that are already correct under the
+rule that a by-value parameter is owned by the callee. The edit that rule
+causes falls elsewhere: a function that takes a list or map by value and only
+reads it should take `&T`, or its callers give the value up. The report does
+not count those yet.
 
 Constructs the model accepts unchanged, in cooper's library: 1,098 pointer
 parameters, 45 closures that stay within the call, and 119 `&mut []` builders
@@ -192,12 +219,6 @@ Reading the counts:
 
 ## Open questions
 
-- **Outliving closure parameters.** Whether a function-typed parameter may
-  outlive the call can be inferred for a declared function, but not for a
-  function type or a trait method. Those need either a default or a spelling.
-- **Consuming parameters.** A function that stores a by-value parameter needs
-  ownership of it. Either the body decides, which makes a signature's meaning
-  depend on its implementation, or the parameter is marked.
 - **Private state.** Dram and cooper hide state by storing a pointer in an
   `Any` field. The replacement is a private field holding the state inline,
   which Ard does not have.
