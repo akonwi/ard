@@ -1,0 +1,31 @@
+use go:fmt
+
+// A large list of small structs: build, sort, and sum.
+struct Particle {
+  id: Int,
+  weight: Int,
+  label: Str,
+}
+
+fn main() {
+  let particles = &mut List::new<Particle>()
+  mut seed = 42
+  for i in 1000000 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    particles.push(
+      Particle{
+        id: i,
+        weight: seed % 1000,
+        label: "p",
+      },
+    )
+  }
+  particles.sort(fn(a: Particle, b: Particle) Bool {
+    a.weight < b.weight
+  })
+  mut total = 0
+  for p in particles.* {
+    total =+ p.weight + p.label.size()
+  }
+  fmt::Println(particles.size(), total, particles.at(0).expect("first").weight)
+}

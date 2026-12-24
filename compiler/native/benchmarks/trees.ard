@@ -1,0 +1,30 @@
+use go:fmt
+
+// Many small short-lived objects: builds and discards trees.
+struct Tree {
+  children: [Tree],
+}
+
+fn build(depth: Int) Tree {
+  match depth == 0 {
+    true => Tree{children: []},
+    false => Tree{children: [build(depth - 1), build(depth - 1)]},
+  }
+}
+
+fn count(tree: Tree) Int {
+  mut total = 1
+  for child in tree.children {
+    total =+ count(child)
+  }
+  total
+}
+
+fn main() {
+  let long_lived = build(20)
+  mut total = 0
+  for round in 300 {
+    total =+ count(build(16))
+  }
+  fmt::Println(total, count(long_lived))
+}

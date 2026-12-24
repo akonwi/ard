@@ -1,0 +1,27 @@
+use ard/async
+
+use go:fmt
+
+// One producer and one consumer exchanging messages over a channel.
+fn main() {
+  let numbers = Chan::new<Int>(64)
+  let done = Chan::new<Int>()
+  async::start(fn() {
+    for i in 2000000 {
+      numbers.send(i)
+    }
+    numbers.close()
+  })
+  async::start(fn() {
+    mut total = 0
+    mut open = true
+    while open {
+      match numbers.recv() {
+        n => { total =+ n },
+        _ => { open = false },
+      }
+    }
+    done.send(total)
+  })
+  fmt::Println(done.recv().or(0))
+}

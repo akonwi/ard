@@ -1,0 +1,17 @@
+use go:fmt
+
+// Builds many short strings and one long one.
+fn main() {
+  mut text = ""
+  mut hits = 0
+  for i in 3000000 {
+    let word = "item-{i}-{i * 7}"
+    if word.contains("77") {
+      hits =+ 1
+    }
+    if i % 1000 == 0 {
+      text = text + word
+    }
+  }
+  fmt::Println(hits, text.size())
+}

@@ -1,0 +1,13 @@
+use go:fmt
+
+// Function calls and integer arithmetic; no allocation.
+fn fib(n: Int) Int {
+  match n < 2 {
+    true => n,
+    false => fib(n - 1) + fib(n - 2),
+  }
+}
+
+fn main() {
+  fmt::Println(fib(40))
+}

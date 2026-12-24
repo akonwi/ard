@@ -1,0 +1,32 @@
+use go:fmt
+
+// Floating-point loops; no allocation.
+fn escape_time(cr: Float64, ci: Float64, limit: Int) Int {
+  mut zr = 0.0
+  mut zi = 0.0
+  mut steps = 0
+  while steps < limit and zr * zr + zi * zi <= 4.0 {
+    let next = zr * zr - zi * zi + cr
+    zi = 2.0 * zr * zi + ci
+    zr = next
+    steps =+ 1
+  }
+  steps
+}
+
+fn main() {
+  let size = 1200
+  let step_r = 3.0 / 1200.0
+  let step_i = 2.0 / 1200.0
+  mut total = 0
+  mut ci = -1.0
+  for y in size {
+    mut cr = -2.0
+    for x in size {
+      total =+ escape_time(cr, ci, 200)
+      cr = cr + step_r
+    }
+    ci = ci + step_i
+  }
+  fmt::Println(total)
+}

@@ -1,0 +1,33 @@
+use go:fmt
+
+// Short-lived allocation while a large set of objects stays alive, so every
+// collection has a big live heap to get through.
+struct Record {
+  id: Int,
+  name: Str,
+  tags: [Str],
+}
+
+fn make(i: Int) Record {
+  Record{
+    id: i,
+    name: "record-{i}",
+    tags: ["a-{i}", "b-{i % 10}"],
+  }
+}
+
+fn main() {
+  let live = &mut [0: make(0)]
+  for i in 400000 {
+    live.set(i, make(i))
+  }
+  mut total = 0
+  for i in 4000000 {
+    let scratch = make(i)
+    total =+ scratch.tags.size() + scratch.name.size()
+    if i % 8 == 0 {
+      live.set(i % 400000, scratch)
+    }
+  }
+  fmt::Println(live.size(), total)
+}

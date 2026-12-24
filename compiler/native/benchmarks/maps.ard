@@ -1,0 +1,15 @@
+use go:fmt
+
+// String keys built at run time, map inserts and lookups.
+fn main() {
+  let counts = &mut ["": 0]
+  for i in 2000000 {
+    let key = "key-{i % 200000}"
+    counts.set(key, counts.get(key).or(0) + 1)
+  }
+  mut total = 0
+  for i in 200000 {
+    total =+ counts.get("key-{i}").or(0)
+  }
+  fmt::Println(counts.size(), total)
+}

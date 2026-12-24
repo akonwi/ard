@@ -1,0 +1,24 @@
+use go:fmt
+
+// Reads and writes into one large list.
+fn main() {
+  let limit = 20000000
+  let composite = &mut List::new<Bool>()
+  for i in limit + 1 {
+    composite.push(false)
+  }
+  mut count = 0
+  mut n = 2
+  while n <= limit {
+    if not composite.at(n).or(true) {
+      count =+ 1
+      mut multiple = n * n
+      while multiple <= limit {
+        composite.set(multiple, true)
+        multiple =+ n
+      }
+    }
+    n =+ 1
+  }
+  fmt::Println(count)
+}

@@ -1,0 +1,19 @@
+use ard/async
+
+use go:fmt
+
+// Many fibers, each doing a little work and reporting once.
+fn main() {
+  let results = Chan::new<Int>(128)
+  let workers = 100000
+  for i in workers {
+    async::start(fn() {
+      results.send(i % 7)
+    })
+  }
+  mut total = 0
+  for i in workers {
+    total =+ results.recv().or(0)
+  }
+  fmt::Println(total)
+}
