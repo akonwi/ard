@@ -30,6 +30,7 @@ import (
 	"github.com/akonwi/ard/compiler/manifest"
 	"github.com/akonwi/ard/compiler/parse"
 	"github.com/akonwi/ard/compiler/platform"
+	"github.com/akonwi/ard/compiler/skill"
 	"github.com/akonwi/ard/compiler/version"
 )
 
@@ -63,6 +64,8 @@ func Run(argv []string) int {
 		return 0
 	case "guide":
 		return guide.Run(argv[2:])
+	case "skill":
+		return skill.Run(argv[2:])
 	case "version":
 		fmt.Println(version.Get())
 		return 0
@@ -337,6 +340,7 @@ Commands:
   cache clean [--all]                Clear cached run binaries (--all clears entire cache)
   format [--check] <path>            Format Ard source
   guide [query | --open <ref>]       Browse or search docs (search supports --json)
+  skill show [--path]               Print the embedded Ard agent skill
   lsp                                Start the language server
   version                            Print compiler version
 

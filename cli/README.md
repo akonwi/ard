@@ -63,6 +63,9 @@ ordinary builds and packaged binaries require no docs generation or runtime
 network. Run `python3 scripts/test-guide.py /path/to/ard` from the repository
 root to verify a standalone release binary and the Unix terminal flows.
 
+`ard skill show` prints the Ard agent skill embedded in the CLI, and
+`ard skill show --path` names the file in a source checkout or its public URL.
+
 The entry points own process exit and both wrap dispatch in `ARD_CPU_PROFILE`,
 so profiling can finish before exit. Version metadata still comes from the
 Go linker (`dev` by default).

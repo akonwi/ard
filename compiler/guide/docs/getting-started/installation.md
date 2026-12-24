@@ -45,6 +45,8 @@ ard version
 
 Read the [language overview](/guide/overview/) or browse these docs offline:
 
+Using a coding agent? Ask it to read the [Ard skill (`SKILL.md`)](https://github.com/akonwi/ard/blob/main/skills/ard/SKILL.md) before writing or editing Ard programs. If your agent discovers skills from a local directory, you can place the `ard` skill folder there instead.
+
 ```bash
 ard guide
 ard guide pattern matching
@@ -56,3 +58,6 @@ and `?` for keyboard help. When redirected, `ard guide` prints a page index.
 Search and `--open` print plain text by default. For scripts, run
 `ard guide --json pattern matching` to get a ranked array of results. Pass
 any result's `ref` to `ard guide --open`.
+
+`ard skill show` prints the Ard agent skill from this binary. `ard skill show --path`
+names the skill file in a source checkout, or its public URL otherwise.
