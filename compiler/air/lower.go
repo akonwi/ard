@@ -3993,6 +3993,10 @@ func (fl *functionLowerer) lowerNonProducingBlock(stmts []checker.Statement) (Bl
 		if err != nil {
 			return block, err
 		}
+		stmtPos := sourcePosFromLocation(stmt.Location)
+		for i := range lowered {
+			stampStmtPos(&lowered[i], stmtPos)
+		}
 		block.Stmts = append(block.Stmts, lowered...)
 	}
 	return block, nil
