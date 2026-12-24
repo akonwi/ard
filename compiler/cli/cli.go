@@ -97,6 +97,19 @@ func Run(argv []string) int {
 			fmt.Println("✅ No errors found")
 			return 0
 		}
+	case "ownership":
+		{
+			args, err := parseOwnershipArgs(argv[2:])
+			if err != nil {
+				ReportError(os.Stderr, err)
+				return 1
+			}
+			if err := reportOwnership(os.Stdout, args); err != nil {
+				ReportError(os.Stderr, err)
+				return 1
+			}
+			return 0
+		}
 	case "run":
 		{
 			args, err := parseRunArgs(argv[2:])
@@ -383,6 +396,8 @@ Commands:
   cache clean [--all]                Clear cached run binaries (--all clears entire cache)
   toolchain fetch                    Download the Go toolchain Ard compiles with
   format [--check] <path>            Format Ard source
+  ownership <file.ard>... [--list] [--rule <name>]
+                                      Experimental: report what a single-owner memory model would reject
   guide [query | --open <ref>]       Browse or search docs (search supports --json)
   skill show [--path]               Print the embedded Ard agent skill
   lsp                                Start the language server

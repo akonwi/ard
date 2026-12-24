@@ -1,0 +1,218 @@
+# 0090: Adopt single-owner values for the native target
+
+## Status
+
+Proposed. Nothing in this ADR is implemented in the checker. The native target
+(`compiler/native`) still runs on a tracing collector, and `ard ownership`
+measures existing code against the rules below without enforcing them.
+
+## Context
+
+The experimental native target compiles Ard without the Go toolchain or the Go
+runtime. Go's garbage collector goes with them, so the target needs its own
+answer for when memory is freed. Its first version uses a conservative
+mark-sweep collector as a stand-in.
+
+Ard's current semantics assume a collector:
+
+- A pointer can outlive the storage it was taken from. ADR 0073 states that Ard
+  has no borrow checker and that `&mut T` is not exclusive.
+- List and map copies share storage (ADR 0057), and slices are shared views
+  (ADR 0058).
+- Closures capture `mut` bindings as shared slots.
+- Pointers cross `async::start` freely (ADR 0033).
+- Values can form cycles.
+
+The goals for the native target are no tracing collector and, as far as
+possible, no runtime cost for memory management. Three models were compared:
+
+| Model | Language change | Runtime cost |
+| --- | --- | --- |
+| Tracing collector | None | Pauses, higher peak memory, stack scanning |
+| Reference counting everywhere | None; cycles leak | A count update on most pointer copies |
+| Single ownership with checked borrows | Large | None |
+
+Go interoperability is not a constraint on this decision. The native target
+excludes Go, so Go-returned pointers and Go callees that retain arguments are
+out of scope.
+
+## Decision
+
+On the native target, every value has exactly one owner and is freed when its
+owner goes out of scope. `&T` and `&mut T` become borrows that the checker
+proves cannot outlive the storage they point at. There are no lifetime
+annotations.
+
+### Values
+
+Structs, lists, maps, tuples, `Maybe`, `Result`, and unions are values owned by
+the binding, field, or element that holds them.
+
+Lists and maps stop sharing storage between copies. This is the "list and map
+value semantics" work ADR 0073 deferred, and it lifts that ADR's restriction:
+in-place operations such as `push` are allowed on a `mut` binding, and a
+`fn mut` method can be called on one.
+
+```ard
+mut names: [Str] = []
+names.push("ada")
+```
+
+`Str` is immutable, so a copy can never be observed to differ from its source.
+`Str` values copy implicitly.
+
+### Moves and copies
+
+Taking a value that owns storage moves it when that is the binding's last use.
+Any other use is an error until the program writes `.copy()`.
+
+```ard
+let a = [1, 2]
+let b = a          // last use of a: moved
+let c = b.copy()   // b is still used below
+b.size()
+```
+
+Passing a value to a function does not take it. Parameters are immutable
+bindings, so the compiler passes a read-only borrow and the callee cannot tell
+the difference.
+
+### Borrows
+
+A borrow may be a parameter or a local. A function may return a borrow derived
+from one of its parameters, and the result is then tied to that argument.
+
+A borrow may not be stored in a struct field, a union, a collection, a module
+binding, or `Any`, and a closure that outlives the call that created it may not
+capture one.
+
+While a `&mut` borrow is live, nothing else may read or write the storage it
+points at. This reverses ADR 0073's statement that `&mut T` is not exclusive.
+
+`&mut T{...}` remains legal as a borrow of a fresh local value. It can be
+passed down but not returned.
+
+### Heap placement
+
+There is no required spelling for an owning pointer. A function that creates a
+value returns the value. The compiler places a value on the heap where the type
+needs it: a field that makes a type contain itself, and a trait value.
+
+`own T` is available to place a value on the heap deliberately, for example a
+large struct that is moved often. An `own T` is still single-owner and is freed
+with its holder. It changes where the bytes live, not who may keep them.
+
+### Closures and fibers
+
+A closure that is called before the function it was passed to returns may
+capture borrows and `mut` bindings as it does today.
+
+A closure that is stored, returned, or started as a fiber owns what it
+captures. A captured `mut` binding moves into it, so the creator and any other
+closure can no longer use that binding.
+
+Fibers share no memory. `async::start` moves its captures and channels move the
+values sent through them.
+
+### Shared and graph-shaped data
+
+Two tools are provided, chosen per data structure:
+
+- **Handle tables.** One owner holds every element in a table and everything
+  else stores an id. A stale id reads as `none`.
+- **An opt-in counted type**, with a non-owning companion for back-links. The
+  names `Shared<T>` and `Weak<T>` are placeholders. Because a counted value can
+  have several holders, exclusivity cannot be proven for it at compile time:
+  writes go through a scoped access that panics if another access to the same
+  value is open. Counted values that hold each other are never freed. A counted
+  value stays on the fiber that created it.
+
+### Scope
+
+These rules apply to projects that target `native`. Projects that target `go`
+keep ADR 0057 and ADR 0073 unchanged.
+
+Building one source tree for both targets is not a goal. A project picks a
+target, so the native-only spellings (`own T`, `.copy()`, the counted type,
+lists and maps as plain values) do not need Go-target support.
+
+## Measurement
+
+`ard ownership <file.ard>...` reports the constructs these rules reject or
+require rewriting. It reads AIR and changes nothing about compilation. Run over
+the non-test sources of five projects on 2026-12-24:
+
+| Rule | cooper (34,340 lines) | cooper examples (11,405) | dram (1,409) | migrate (780) | sql (220) | decode (226) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pointer stored in a field, union, or module binding | 160 | 80 | 1 | 0 | 6 | 0 |
+| Collection of pointers in a signature or local | 34 | 56 | 0 | 0 | 0 | 0 |
+| Outliving closure captures a pointer | 174 | 289 | 6 | 0 | 0 | 0 |
+| Fiber captures a pointer | 8 | 25 | 0 | 0 | 0 | 0 |
+| Pointer converted to `Any` | 51 | 1 | 3 | 0 | 0 | 1 |
+| Returns a pointer to a value it creates | 54 | 25 | 0 | 0 | 0 | 0 |
+| List or map read out of a field or pointer where it is taken | 78 | 4 | 8 | 1 | 0 | 0 |
+| By-value parameter the callee stores or returns | 40 | 3 | 4 | 0 | 0 | 2 |
+| Function value read out of a field where it is taken | 8 | 9 | 9 | 0 | 0 | 0 |
+
+The first five rows have no direct equivalent under the model. The last four
+keep their meaning after a local edit.
+
+Constructs the model accepts unchanged, in cooper's library: 1,098 pointer
+parameters, 45 closures that stay within the call, and 119 `&mut []` builders
+that become plain bindings.
+
+Reading the counts:
+
+- Cooper accounts for almost everything rejected. Its retained node tree stores
+  `&mut Node` in parents, children, and widgets, and 62 of its 174 flagged
+  closures capture `self`.
+- 23 of cooper's stored pointers, and all 6 in sql, point at Go types such as
+  `sync::Mutex` and `sql::DB`, which a native target does not have.
+- 21 of cooper's 174 closure findings are assumed: the closure is handed to a
+  function value or trait method the analysis cannot see into.
+- The report is flow-insensitive. It does not check exclusivity, use after
+  move, or whether a returned borrow outlives its source, so it undercounts
+  what a full checker would reject.
+
+## Consequences
+
+- The native target needs no tracing collector and no stack scanning. Generated
+  code frees values at scope exit.
+- Fibers can later run on several cores without data races on Ard values.
+- List building gets shorter: the `&mut []` pattern becomes a `mut` binding.
+- Programs built from pointer graphs must be restructured around handle tables
+  or use the counted type. Cooper is the known case.
+- Every implicit copy of a list or map becomes visible as `.copy()`.
+- The checker gains move checking, borrow checking, and escape inference for
+  closures, with diagnostics for each.
+- A library is written for one target. Existing Go-target libraries have to be
+  ported, not just recompiled, to be used from a native project.
+- Until the checker enforces these rules, the native target keeps its
+  collector.
+
+## Open questions
+
+- **Outliving closure parameters.** Whether a function-typed parameter may
+  outlive the call can be inferred for a declared function, but not for a
+  function type or a trait method. Those need either a default or a spelling.
+- **Consuming parameters.** A function that stores a by-value parameter needs
+  ownership of it. Either the body decides, which makes a signature's meaning
+  depend on its implementation, or the parameter is marked.
+- **Private state.** Dram and cooper hide state by storing a pointer in an
+  `Any` field. The replacement is a private field holding the state inline,
+  which Ard does not have.
+- **Slices.** `Slice<T>` is a shared view today. Under these rules it is a
+  borrow and inherits their restrictions.
+- **`mut Trait` values.** They hold a hidden `&mut T`. They become either a
+  borrow or an owning value.
+- **Standard library shape** of the handle table and the counted type.
+- **Deferred work and panics.** Whether values are dropped when a panic
+  unwinds.
+
+## Related
+
+- `docs/adrs/0020-support-recursive-struct-fields-through-indirection.md`
+- `docs/adrs/0033-async-is-goroutines-and-channels.md`
+- `docs/adrs/0057-separate-binding-mutability-from-reference-values.md`
+- `docs/adrs/0058-represent-list-slices-as-fixed-length-shared-views.md`
+- `docs/adrs/0073-adopt-explicit-pointer-types.md`

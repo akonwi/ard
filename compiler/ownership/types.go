@@ -1,0 +1,237 @@
+package ownership
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+// typeFacts answers ownership questions about AIR types, memoized per type.
+type typeFacts struct {
+	program *air.Program
+	owning  map[air.TypeID]bool
+	visited map[air.TypeID]bool
+}
+
+func newTypeFacts(program *air.Program) *typeFacts {
+	return &typeFacts{program: program, owning: map[air.TypeID]bool{}, visited: map[air.TypeID]bool{}}
+}
+
+func (t *typeFacts) info(id air.TypeID) *air.TypeInfo {
+	if id <= 0 || int(id) > len(t.program.Types) {
+		return nil
+	}
+	return &t.program.Types[id-1]
+}
+
+// isPointer reports whether id is a pointer or a slice view, the two types
+// that refer to storage owned elsewhere.
+func (t *typeFacts) isPointer(id air.TypeID) bool {
+	info := t.info(id)
+	return info != nil && (info.Kind == air.TypeReference || info.Kind == air.TypeSlice || isForeignPointer(info))
+}
+
+// isForeignPointer reports whether info is a pointer to a Go type, which AIR
+// represents as a foreign type rather than a reference.
+func isForeignPointer(info *air.TypeInfo) bool {
+	return info.Kind == air.TypeForeignType && info.ForeignPointer
+}
+
+// holdsPointer reports whether a value of the type carries a pointer without
+// going through a struct field. Struct fields are reported where the struct
+// is declared, so descending into them would count one field many times.
+func (t *typeFacts) holdsPointer(id air.TypeID) bool {
+	info := t.info(id)
+	if info == nil {
+		return false
+	}
+	switch info.Kind {
+	case air.TypeReference, air.TypeSlice:
+		return true
+	case air.TypeForeignType:
+		return info.ForeignPointer
+	case air.TypeMaybe, air.TypeList, air.TypeFixedArray:
+		return t.holdsPointer(info.Elem)
+	case air.TypeMap:
+		return t.holdsPointer(info.Key) || t.holdsPointer(info.Value)
+	case air.TypeResult:
+		return t.holdsPointer(info.Value) || t.holdsPointer(info.Error)
+	case air.TypeTuple:
+		for _, elem := range info.Elems {
+			if t.holdsPointer(elem) {
+				return true
+			}
+		}
+	case air.TypeUnion:
+		for _, member := range info.Members {
+			if t.holdsPointer(member.Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isCollectionOfPointers reports whether id is a list, map, or fixed array
+// whose elements carry pointers, possibly wrapped in a Maybe.
+func (t *typeFacts) isCollectionOfPointers(id air.TypeID) bool {
+	info := t.info(id)
+	if info == nil {
+		return false
+	}
+	switch info.Kind {
+	case air.TypeMaybe:
+		return t.isCollectionOfPointers(info.Elem)
+	case air.TypeList, air.TypeFixedArray:
+		return t.holdsPointer(info.Elem)
+	case air.TypeMap:
+		return t.holdsPointer(info.Key) || t.holdsPointer(info.Value)
+	}
+	return false
+}
+
+// pointsAtForeign reports whether a pointer carried by the type refers to a
+// Go type, which a native target would not have.
+func (t *typeFacts) pointsAtForeign(id air.TypeID) bool {
+	info := t.info(id)
+	if info == nil {
+		return false
+	}
+	switch info.Kind {
+	case air.TypeForeignType:
+		return info.ForeignPointer
+	case air.TypeReference, air.TypeSlice:
+		elem := t.info(info.Elem)
+		return elem != nil && elem.Kind == air.TypeForeignType
+	case air.TypeMaybe, air.TypeList, air.TypeFixedArray:
+		return t.pointsAtForeign(info.Elem)
+	case air.TypeMap:
+		return t.pointsAtForeign(info.Key) || t.pointsAtForeign(info.Value)
+	case air.TypeResult:
+		return t.pointsAtForeign(info.Value) || t.pointsAtForeign(info.Error)
+	case air.TypeTuple:
+		for _, elem := range info.Elems {
+			if t.pointsAtForeign(elem) {
+				return true
+			}
+		}
+	case air.TypeUnion:
+		for _, member := range info.Members {
+			if t.pointsAtForeign(member.Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isFunction reports whether id is a function value, possibly optional.
+func (t *typeFacts) isFunction(id air.TypeID) bool {
+	info := t.info(id)
+	if info == nil {
+		return false
+	}
+	if info.Kind == air.TypeMaybe {
+		return t.isFunction(info.Elem)
+	}
+	return info.Kind == air.TypeFunction
+}
+
+// ownsStorage reports whether copying a value of the type would have to
+// duplicate heap storage: lists, maps, Any, trait values, and anything that
+// contains one by value. Str is immutable, so its copies can share storage
+// and are not counted. Pointers and channels refer to storage they do not
+// own.
+func (t *typeFacts) ownsStorage(id air.TypeID) bool {
+	if result, ok := t.owning[id]; ok {
+		return result
+	}
+	if t.visited[id] {
+		return false
+	}
+	t.visited[id] = true
+	result := t.computeOwnsStorage(id)
+	delete(t.visited, id)
+	t.owning[id] = result
+	return result
+}
+
+func (t *typeFacts) computeOwnsStorage(id air.TypeID) bool {
+	info := t.info(id)
+	if info == nil {
+		return false
+	}
+	switch info.Kind {
+	case air.TypeList, air.TypeMap, air.TypeAny, air.TypeTraitObject:
+		return true
+	case air.TypeMaybe, air.TypeFixedArray:
+		return t.ownsStorage(info.Elem)
+	case air.TypeResult:
+		return t.ownsStorage(info.Value) || t.ownsStorage(info.Error)
+	case air.TypeTuple:
+		for _, elem := range info.Elems {
+			if t.ownsStorage(elem) {
+				return true
+			}
+		}
+	case air.TypeUnion:
+		for _, member := range info.Members {
+			if t.ownsStorage(member.Type) {
+				return true
+			}
+		}
+	case air.TypeStruct:
+		for _, field := range info.Fields {
+			if t.ownsStorage(field.Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// name renders a type for a finding's detail.
+func (t *typeFacts) name(id air.TypeID) string {
+	return t.nameAt(id, 0)
+}
+
+func (t *typeFacts) nameAt(id air.TypeID, depth int) string {
+	info := t.info(id)
+	if info == nil {
+		return "?"
+	}
+	if depth > 4 {
+		return "..."
+	}
+	switch info.Kind {
+	case air.TypeReference:
+		prefix := "&"
+		if strings.HasPrefix(info.Name, "&mut ") || strings.HasPrefix(info.Name, "mut ") {
+			prefix = "&mut "
+		}
+		return prefix + t.nameAt(info.Elem, depth+1)
+	case air.TypeMaybe:
+		inner := t.nameAt(info.Elem, depth+1)
+		if strings.HasPrefix(inner, "&") || strings.HasPrefix(inner, "fn") {
+			return "(" + inner + ")?"
+		}
+		return inner + "?"
+	case air.TypeList:
+		return "[" + t.nameAt(info.Elem, depth+1) + "]"
+	case air.TypeFixedArray:
+		return fmt.Sprintf("[%s; %d]", t.nameAt(info.Elem, depth+1), info.Length)
+	case air.TypeMap:
+		return "[" + t.nameAt(info.Key, depth+1) + ": " + t.nameAt(info.Value, depth+1) + "]"
+	case air.TypeSlice:
+		return "Slice<" + t.nameAt(info.Elem, depth+1) + ">"
+	case air.TypeResult:
+		return t.nameAt(info.Value, depth+1) + "!" + t.nameAt(info.Error, depth+1)
+	case air.TypeFunction:
+		return "fn"
+	}
+	if info.Name != "" {
+		return info.Name
+	}
+	return fmt.Sprintf("type#%d", id)
+}
