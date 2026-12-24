@@ -1,0 +1,75 @@
+use ard/async
+
+use go:fmt
+
+struct Report {
+  id: Int,
+  depth: Int,
+  label: Str,
+}
+
+fn descend(n: Int) Int {
+  match n <= 0 {
+    true => 0,
+    false => 1 + descend(n - 1),
+  }
+}
+
+// Every worker holds a string across the point where it parks, so the only
+// reference to it while the worker waits is on the worker's own stack.
+fn work(id: Int, gate: Chan<Bool>, out: Chan<Report>) {
+  let label = "worker-{id}"
+  let depth = descend(200 + id % 50)
+  gate.recv()
+  out.send(
+    Report{
+      id: id,
+      depth: depth,
+      label: label,
+    },
+  )
+}
+
+fn main() {
+  let workers = 5000
+  let gate = Chan::new<Bool>(0)
+  let out = Chan::new<Report>(16)
+  for id in 1..workers {
+    async::start(fn() {
+      work(id, gate, out)
+    })
+  }
+
+  // Allocate enough to run the collector while every worker is parked.
+  mut junk: [Str] = []
+  for round in 1..40 {
+    junk = []
+    let list = &mut junk
+    for i in 1..2000 {
+      list.push("junk-{round}-{i}")
+    }
+  }
+
+  async::start(fn() {
+    for id in 1..workers {
+      gate.send(true)
+    }
+  })
+
+  mut ids = 0
+  mut depths = 0
+  mut mismatched = 0
+  for n in 1..workers {
+    match out.recv() {
+      report => {
+        ids =+ report.id
+        depths =+ report.depth
+        if not report.label == "worker-{report.id}" {
+          mismatched =+ 1
+        }
+      },
+      _ => { mismatched =+ 1 },
+    }
+  }
+  fmt::Println(ids, depths, mismatched, junk.size())
+}

@@ -12,7 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <ucontext.h>
 #include <unistd.h>
 
 // ---------------------------------------------------------------------------
@@ -961,14 +960,104 @@ uint8_t ard_map_next(void *map, int64_t *cursor, void **key, void **value) {
 #define FIBER_GUARD ((size_t)1 << 16)
 
 typedef struct fiber {
-  ucontext_t ctx;
-  uint8_t *stack;   // lowest usable address; NULL for the main fiber
+  // Lowest usable address. NULL for the main fiber and for a fiber that has
+  // not run yet.
+  uint8_t *stack;
   void *stack_base; // highest address of the stack
-  void *saved_sp;   // stack pointer when last switched out
+  void *saved_sp;   // stack pointer while switched out; see ard_switch
   void *fn, *env;
-  struct fiber *next;      // run queue link
-  struct fiber *all_next;  // list of live fibers, for the collector
+  struct fiber *next;                 // run queue link
+  struct fiber *all_prev, *all_next;  // list of live fibers, for the collector
 } fiber;
+
+// ard_switch saves the callee-saved registers on the running stack, stores
+// the resulting stack pointer in *save, then resumes the stack at load. The
+// registers are saved on the stack rather than in the fiber so that the
+// collector finds any heap pointer they hold when it scans a parked fiber.
+//
+// The switch is written by hand because makecontext and swapcontext cost far
+// more than a fiber can afford: they make a system call per switch to save
+// the signal mask, and on macOS makecontext clears the whole stack, which
+// touches every page of it.
+void ard_switch(void **save, void *load) __asm__("ard_switch");
+
+// fiber_frame lays out the saved registers of a fiber that has not run yet,
+// so that the first switch to it returns into entry with an aligned stack.
+static void *fiber_frame(void *stack_top, void (*entry)(void));
+
+#if defined(__aarch64__)
+// x19-x28, the frame pointer, the link register and d8-d15.
+#define SWITCH_FRAME 160
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    "ard_switch:\n"
+    "  sub sp, sp, #160\n"
+    "  stp x19, x20, [sp, #0]\n"
+    "  stp x21, x22, [sp, #16]\n"
+    "  stp x23, x24, [sp, #32]\n"
+    "  stp x25, x26, [sp, #48]\n"
+    "  stp x27, x28, [sp, #64]\n"
+    "  stp x29, x30, [sp, #80]\n"
+    "  stp d8, d9, [sp, #96]\n"
+    "  stp d10, d11, [sp, #112]\n"
+    "  stp d12, d13, [sp, #128]\n"
+    "  stp d14, d15, [sp, #144]\n"
+    "  mov x9, sp\n"
+    "  str x9, [x0]\n"
+    "  mov sp, x1\n"
+    "  ldp x19, x20, [sp, #0]\n"
+    "  ldp x21, x22, [sp, #16]\n"
+    "  ldp x23, x24, [sp, #32]\n"
+    "  ldp x25, x26, [sp, #48]\n"
+    "  ldp x27, x28, [sp, #64]\n"
+    "  ldp x29, x30, [sp, #80]\n"
+    "  ldp d8, d9, [sp, #96]\n"
+    "  ldp d10, d11, [sp, #112]\n"
+    "  ldp d12, d13, [sp, #128]\n"
+    "  ldp d14, d15, [sp, #144]\n"
+    "  add sp, sp, #160\n"
+    "  ret\n");
+
+static void *fiber_frame(void *stack_top, void (*entry)(void)) {
+  uintptr_t *frame = (uintptr_t *)((uint8_t *)stack_top - SWITCH_FRAME);
+  memset(frame, 0, SWITCH_FRAME);
+  frame[11] = (uintptr_t)entry; // the link register slot
+  return frame;
+}
+#elif defined(__x86_64__) && !defined(_WIN32)
+// rbp, rbx and r12-r15, below the return address.
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    "ard_switch:\n"
+    "  pushq %rbp\n"
+    "  pushq %rbx\n"
+    "  pushq %r12\n"
+    "  pushq %r13\n"
+    "  pushq %r14\n"
+    "  pushq %r15\n"
+    "  movq %rsp, (%rdi)\n"
+    "  movq %rsi, %rsp\n"
+    "  popq %r15\n"
+    "  popq %r14\n"
+    "  popq %r13\n"
+    "  popq %r12\n"
+    "  popq %rbx\n"
+    "  popq %rbp\n"
+    "  retq\n");
+
+static void *fiber_frame(void *stack_top, void (*entry)(void)) {
+  // Six registers, the address ard_switch returns to, then a null return
+  // address for entry, which leaves the stack where a call would.
+  uintptr_t *frame = (uintptr_t *)stack_top - 8;
+  memset(frame, 0, 8 * sizeof *frame);
+  frame[6] = (uintptr_t)entry;
+  return frame;
+}
+#else
+#error "the Ard native runtime has no fiber switch for this architecture"
+#endif
 
 typedef struct wait_state {
   uint8_t done;
@@ -1000,22 +1089,32 @@ static fiber *run_head, *run_tail;
 static fiber *all_fibers;
 static fiber *zombie;
 
+static void link_fiber(fiber *f) {
+  f->all_prev = NULL;
+  f->all_next = all_fibers;
+  if (all_fibers) all_fibers->all_prev = f;
+  all_fibers = f;
+}
+
+static void unlink_fiber(fiber *f) {
+  if (f->all_prev) f->all_prev->all_next = f->all_next;
+  else all_fibers = f->all_next;
+  if (f->all_next) f->all_next->all_prev = f->all_prev;
+}
+
 static void fibers_init(void *base) {
   main_fiber.stack_base = base;
-  all_fibers = &main_fiber;
+  link_fiber(&main_fiber);
 }
 
 static void mark_fibers(void) {
   for (fiber *f = all_fibers; f; f = f->all_next) {
     mark_word((uintptr_t)f->env);
     if (f == current) continue; // its stack is the one being scanned
-    mark_range(&f->ctx, sizeof f->ctx);
+    // Everything a parked fiber holds, saved registers included, lies
+    // between its saved stack pointer and the top of its stack.
     uintptr_t low = (uintptr_t)f->saved_sp;
     uintptr_t high = (uintptr_t)f->stack_base;
-    // Include the frames of the switch itself, which sit just below the
-    // recorded stack pointer.
-    uintptr_t floor = f->stack ? (uintptr_t)f->stack : low - 1024;
-    low = low - 1024 < floor ? floor : low - 1024;
     if (low < high) mark_range((void *)low, high - low);
   }
 }
@@ -1027,20 +1126,53 @@ static void ready(fiber *f) {
   run_tail = f;
 }
 
+// Stacks of finished fibers are kept for the next fibers to start, because
+// mapping a stack costs far more than everything else a short fiber does.
+// The pool is bounded so a burst of fibers does not hold its memory forever.
+#define STACK_POOL 1024
+static uint8_t *stack_pool[STACK_POOL];
+static size_t stack_pool_count;
+
+// stack_acquire returns the lowest usable address of a fiber stack.
+static uint8_t *stack_acquire(void) {
+  if (stack_pool_count > 0) return stack_pool[--stack_pool_count];
+  uint8_t *region = mmap(NULL, FIBER_STACK + FIBER_GUARD, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (region == MAP_FAILED) ard_panic_cstr("out of memory");
+  // The guard sits below the stack, so an overflow faults instead of
+  // corrupting whatever is mapped there.
+  mprotect(region, FIBER_GUARD, PROT_NONE);
+  return region + FIBER_GUARD;
+}
+
+static void stack_release(uint8_t *stack) {
+  if (stack_pool_count < STACK_POOL) {
+    stack_pool[stack_pool_count++] = stack;
+    return;
+  }
+  munmap(stack - FIBER_GUARD, FIBER_STACK + FIBER_GUARD);
+}
+
 static void reap(void) {
   if (!zombie) return;
-  munmap(zombie->stack - FIBER_GUARD, FIBER_STACK + FIBER_GUARD);
+  stack_release(zombie->stack);
   free(zombie);
   zombie = NULL;
 }
 
-__attribute__((noinline)) static void switch_to(fiber *next) {
+static void fiber_entry(void);
+
+static void switch_to(fiber *next) {
   fiber *prev = current;
-  volatile char marker = 0;
-  prev->saved_sp = (void *)&marker;
+  if (!next->stack_base) {
+    // A fiber gets its stack when it first runs, not when it is started, so
+    // fibers that are started together and finish quickly share a few stacks.
+    next->stack = stack_acquire();
+    next->stack_base = next->stack + FIBER_STACK;
+    next->saved_sp = fiber_frame(next->stack_base, fiber_entry);
+  }
   current = next;
   stack_base = next->stack_base;
-  swapcontext(&prev->ctx, &next->ctx);
+  ard_switch(&prev->saved_sp, next->saved_sp);
   reap();
 }
 
@@ -1057,13 +1189,8 @@ static void fiber_entry(void) {
   reap();
   fiber *f = current;
   ((uint8_t (*)(void *))f->fn)(f->env);
-  // Unlink from the live list; the stack is freed once another fiber runs.
-  for (fiber **link = &all_fibers; *link; link = &(*link)->all_next) {
-    if (*link == f) {
-      *link = f->all_next;
-      break;
-    }
-  }
+  // The stack is still in use here, so it is freed once another fiber runs.
+  unlink_fiber(f);
   zombie = f;
   park();
   abort(); // a finished fiber is never resumed
@@ -1072,23 +1199,9 @@ static void fiber_entry(void) {
 void ard_async_start(void *fn, void *env) {
   fiber *f = calloc(1, sizeof *f);
   if (!f) ard_panic_cstr("out of memory");
-  uint8_t *region = mmap(NULL, FIBER_STACK + FIBER_GUARD, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  if (region == MAP_FAILED) ard_panic_cstr("out of memory");
-  // The guard sits below the stack, so an overflow faults instead of
-  // corrupting whatever is mapped there.
-  mprotect(region, FIBER_GUARD, PROT_NONE);
-  f->stack = region + FIBER_GUARD;
-  f->stack_base = f->stack + FIBER_STACK;
-  f->saved_sp = f->stack_base;
   f->fn = fn;
   f->env = env;
-  getcontext(&f->ctx);
-  f->ctx.uc_stack.ss_sp = f->stack;
-  f->ctx.uc_stack.ss_size = FIBER_STACK;
-  f->ctx.uc_link = NULL;
-  makecontext(&f->ctx, fiber_entry, 0);
-  f->all_next = all_fibers;
-  all_fibers = f;
+  link_fiber(f);
   ready(f);
 }
 

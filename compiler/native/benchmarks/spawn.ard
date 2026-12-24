@@ -1,0 +1,23 @@
+use ard/async
+
+use go:fmt
+
+// Short-lived fibers in waves: each wave finishes before the next starts, so
+// few fibers are alive at once but many are created.
+fn main() {
+  let results = Chan::new<Int>(1000)
+  let waves = 500
+  let width = 1000
+  mut total = 0
+  for wave in waves {
+    for i in width {
+      async::start(fn() {
+        results.send(i % 7)
+      })
+    }
+    for i in width {
+      total =+ results.recv().or(0)
+    }
+  }
+  fmt::Println(total)
+}
