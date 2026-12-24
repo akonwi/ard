@@ -358,8 +358,8 @@ fn make() &mut Node {
 }
 fn main() {}`
 	collector := NewCollector(Options{})
-	collector.Add(lowerForTest(t, src), "demo")
-	collector.Add(lowerForTest(t, src), "demo")
+	collector.Add(lowerForTest(t, src), Project{Name: "demo"})
+	collector.Add(lowerForTest(t, src), Project{Name: "demo"})
 	report := collector.Report()
 	if got := report.Count(RuleReturnFresh); got != 1 {
 		t.Errorf("return-fresh findings = %d, want 1", got)

@@ -13,13 +13,24 @@ type Options struct {
 	// Include chooses the modules whose declarations are reported. A nil
 	// Include reports every module outside the standard library.
 	Include func(module air.Module) bool
+	// Root is the directory an entry file's recorded path is relative to: its
+	// project's root. An empty Root means the working directory.
+	Root string
+}
+
+// Project identifies the project a program's entry file belongs to.
+type Project struct {
+	// Name is the project's name. It may be empty.
+	Name string
+	// Root is the project's root directory. It may be empty.
+	Root string
 }
 
 // Analyze reports the constructs of program that a single-owner memory model
 // would reject or require rewriting.
 func Analyze(program *air.Program, options Options) *Report {
 	collector := NewCollector(options)
-	collector.Add(program, "")
+	collector.Add(program, Project{Root: options.Root})
 	return collector.Report()
 }
 
@@ -45,7 +56,7 @@ type functionKey struct {
 // NewCollector returns an empty Collector.
 func NewCollector(options Options) *Collector {
 	if options.Include == nil {
-		options.Include = func(module air.Module) bool { return !strings.HasPrefix(module.Path, "ard/") }
+		options.Include = includeOutsideStdLib
 	}
 	return &Collector{
 		options: options, report: &Report{}, seen: map[Finding]bool{},
@@ -53,45 +64,32 @@ func NewCollector(options Options) *Collector {
 	}
 }
 
-// Add analyzes one program. project names the project its entry file
-// belongs to; it may be empty.
-func (c *Collector) Add(program *air.Program, project string) {
+// Add analyzes one program whose entry file belongs to project.
+func (c *Collector) Add(program *air.Program, project Project) {
+	options := c.options
+	options.Root = project.Root
 	for i := range program.Modules {
 		module := &program.Modules[i]
 		name := module.Path
 		entry := strings.HasSuffix(name, ".ard")
-		if entry && project != "" {
-			name = project + "/" + strings.TrimSuffix(name, ".ard")
+		if entry && project.Name != "" {
+			name = project.Name + "/" + strings.TrimSuffix(name, ".ard")
 		}
-		if current, ok := c.modules[sourceFile(module)]; !ok || (strings.HasSuffix(current, ".ard") && !entry) {
-			c.modules[sourceFile(module)] = name
-		}
-	}
-	a := &analysis{
-		program:    program,
-		types:      newTypeFacts(program),
-		report:     c.report,
-		seen:       c.seen,
-		modules:    map[string]*air.Module{},
-		typeModule: map[air.TypeID]*air.Module{},
-		include:    c.options.Include,
-	}
-	for i := range program.Modules {
-		module := &program.Modules[i]
-		a.modules[module.Path] = module
-		for _, id := range module.Types {
-			a.typeModule[id] = module
+		file := sourceFile(module, project.Root)
+		if current, ok := c.modules[file]; !ok || (strings.HasSuffix(current, ".ard") && !entry) {
+			c.modules[file] = name
 		}
 	}
+	a := newAnalysis(program, options, c.report)
+	a.seen = c.seen
 	a.declarations()
-	a.escapes = computeEscapes(program)
 	for i := range program.Functions {
 		fn := &program.Functions[i]
 		module := a.moduleByID(fn.Module)
 		if module == nil || !a.include(*module) {
 			continue
 		}
-		key := functionKey{file: sourceFile(module), name: fn.Name, line: fn.Pos.Line}
+		key := functionKey{file: a.sourceFile(module), name: fn.Name, line: fn.Pos.Line}
 		if c.functions[key] {
 			continue
 		}
@@ -112,16 +110,56 @@ func (c *Collector) Report() *Report {
 }
 
 // sourceFile returns a module's source path in absolute form. An entry file
-// is recorded as it was named on the command line and an imported one by its
+// is recorded relative to its project's root and an imported one by its
 // absolute path, so one file would otherwise appear under two paths.
-func sourceFile(module *air.Module) string {
-	if module.SourceFile == "" {
+func sourceFile(module *air.Module, root string) string {
+	file := module.SourceFile
+	if file == "" {
 		return ""
 	}
-	if abs, err := filepath.Abs(module.SourceFile); err == nil {
+	if !filepath.IsAbs(file) && root != "" {
+		file = filepath.Join(root, file)
+	}
+	if abs, err := filepath.Abs(file); err == nil {
 		return abs
 	}
-	return module.SourceFile
+	return file
+}
+
+func (a *analysis) sourceFile(module *air.Module) string {
+	return sourceFile(module, a.root)
+}
+
+// newAnalysis prepares the facts every pass over program shares. report may
+// be nil for a pass that does not collect findings.
+func newAnalysis(program *air.Program, options Options, report *Report) *analysis {
+	include := options.Include
+	if include == nil {
+		include = includeOutsideStdLib
+	}
+	a := &analysis{
+		program:    program,
+		types:      newTypeFacts(program),
+		escapes:    computeEscapes(program),
+		report:     report,
+		seen:       map[Finding]bool{},
+		modules:    map[string]*air.Module{},
+		typeModule: map[air.TypeID]*air.Module{},
+		include:    include,
+		root:       options.Root,
+	}
+	for i := range program.Modules {
+		module := &program.Modules[i]
+		a.modules[module.Path] = module
+		for _, id := range module.Types {
+			a.typeModule[id] = module
+		}
+	}
+	return a
+}
+
+func includeOutsideStdLib(module air.Module) bool {
+	return !strings.HasPrefix(module.Path, "ard/")
 }
 
 type analysis struct {
@@ -134,6 +172,8 @@ type analysis struct {
 	// typeModule maps a declared type to the module that declares it.
 	typeModule map[air.TypeID]*air.Module
 	include    func(air.Module) bool
+	// root is the directory relative source paths are resolved against.
+	root string
 }
 
 func (a *analysis) moduleByID(id air.ModuleID) *air.Module {
@@ -180,7 +220,7 @@ func (a *analysis) declarations() {
 				a.add(Finding{
 					Rule:    RuleStoredBorrow,
 					Module:  module.Path,
-					File:    sourceFile(module),
+					File:    a.sourceFile(module),
 					Detail:  fmt.Sprintf("field %s.%s: %s", info.Name, field.Name, a.types.name(field.Type)),
 					Foreign: a.types.pointsAtForeign(field.Type),
 				})
@@ -196,7 +236,7 @@ func (a *analysis) declarations() {
 				a.add(Finding{
 					Rule:    RuleStoredBorrow,
 					Module:  module.Path,
-					File:    sourceFile(module),
+					File:    a.sourceFile(module),
 					Detail:  fmt.Sprintf("union %s member %s", info.Name, a.types.name(member.Type)),
 					Foreign: a.types.pointsAtForeign(member.Type),
 				})
@@ -212,7 +252,7 @@ func (a *analysis) declarations() {
 		a.add(Finding{
 			Rule:    RuleStoredBorrow,
 			Module:  module.Path,
-			File:    sourceFile(module),
+			File:    a.sourceFile(module),
 			Line:    int(global.Pos.Line),
 			Detail:  fmt.Sprintf("module binding %s: %s", global.Name, a.types.name(global.Type)),
 			Foreign: a.types.pointsAtForeign(global.Type),
@@ -264,7 +304,7 @@ func (a *analysis) function(fn *air.Function, module *air.Module) {
 
 func (w *walker) finding(rule Rule, line int, detail string) Finding {
 	return Finding{
-		Rule: rule, Module: w.module.Path, File: sourceFile(w.module),
+		Rule: rule, Module: w.module.Path, File: w.a.sourceFile(w.module),
 		Line: line, Function: w.fn.Name, Detail: detail,
 	}
 }
@@ -337,10 +377,14 @@ func (w *walker) block(b *air.Block, taken bool) {
 // Bindings the compiler invents, such as the list a `for` loop walks, read
 // their value in place.
 func (w *walker) sourceBinding(local air.LocalID) bool {
-	if local < 0 || int(local) >= len(w.fn.Locals) {
+	return isSourceBinding(w.fn, local)
+}
+
+func isSourceBinding(fn *air.Function, local air.LocalID) bool {
+	if local < 0 || int(local) >= len(fn.Locals) {
 		return false
 	}
-	name := w.fn.Locals[local].Name
+	name := fn.Locals[local].Name
 	return name != "" && !strings.ContainsAny(name, "$#.") && !strings.HasPrefix(name, "__")
 }
 
@@ -490,33 +534,38 @@ func (w *walker) builder(e *air.Expr) bool {
 
 // describe renders a place for a finding's detail.
 func (w *walker) describe(e *air.Expr) string {
+	return describePlace(w.a, w.fn, e)
+}
+
+// describePlace renders a place expression of fn as the program wrote it.
+func describePlace(a *analysis, fn *air.Function, e *air.Expr) string {
 	if e == nil {
 		return "?"
 	}
 	switch e.Kind {
 	case air.ExprLoadLocal:
-		if local, ok := localOf(e); ok {
-			return w.localName(local)
+		if local, ok := localOf(e); ok && local >= 0 && int(local) < len(fn.Locals) {
+			return fn.Locals[local].Name
 		}
 	case air.ExprLoadGlobal:
-		if p, _ := e.Payload.(*air.GlobalExprPayload); p != nil && p.Global >= 0 && int(p.Global) < len(w.a.program.Globals) {
-			return w.a.program.Globals[p.Global].Name
+		if p, _ := e.Payload.(*air.GlobalExprPayload); p != nil && p.Global >= 0 && int(p.Global) < len(a.program.Globals) {
+			return a.program.Globals[p.Global].Name
 		}
 	case air.ExprDeref:
-		return w.describe(e.Target) + ".*"
+		return describePlace(a, fn, e.Target) + ".*"
 	case air.ExprGetField:
 		if e.Target != nil {
-			info := w.a.types.info(e.Target.Type)
+			info := a.types.info(e.Target.Type)
 			if info != nil && info.Kind == air.TypeReference {
-				info = w.a.types.info(info.Elem)
+				info = a.types.info(info.Elem)
 			}
 			if p, _ := e.Payload.(*air.FieldExprPayload); p != nil && info != nil && p.Field >= 0 && p.Field < len(info.Fields) {
-				return w.describe(e.Target) + "." + info.Fields[p.Field].Name
+				return describePlace(a, fn, e.Target) + "." + info.Fields[p.Field].Name
 			}
 		}
-		return w.describe(e.Target) + ".<field>"
+		return describePlace(a, fn, e.Target) + ".<field>"
 	case air.ExprTupleElem:
-		return w.describe(e.Target) + ".<element>"
+		return describePlace(a, fn, e.Target) + ".<element>"
 	}
 	return "<value>"
 }

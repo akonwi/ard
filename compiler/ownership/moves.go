@@ -1,0 +1,817 @@
+package ownership
+
+import (
+	"fmt"
+	"sort"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+// Diagnostic is one violation of the ownership rules (ADR 0090).
+type Diagnostic struct {
+	File     string
+	Pos      air.SourcePos
+	Function string
+	Message  string
+	// Help says how the program can be changed to satisfy the rule.
+	Help string
+	// Related is an earlier position the message depends on, such as where a
+	// value was moved. Its Line is zero when there is none.
+	Related     air.SourcePos
+	RelatedNote string
+}
+
+// Check reports where program moves a value and then uses it again, and where
+// it moves a value out of storage it does not own.
+//
+// A value that owns storage moves when it is bound, stored, returned, passed
+// to a by-value parameter, or captured by a closure that outlives the call.
+// Positions are those of the enclosing statement.
+//
+// Check does not yet cover the rest of ADR 0090: it does not check that
+// borrows stay within the storage they point at or that `&mut` is exclusive,
+// it treats a function value as freely copyable, and it treats the result of
+// an element read such as `list.at(i)` as a new value.
+func Check(program *air.Program, options Options) []Diagnostic {
+	a := newAnalysis(program, options, nil)
+	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}}
+	for i := range program.Functions {
+		fn := &program.Functions[i]
+		module := a.moduleByID(fn.Module)
+		// A function without a position is synthesized by the compiler.
+		if module == nil || !a.include(*module) || fn.Pos.Line == 0 {
+			continue
+		}
+		c.function(fn, module)
+	}
+	sort.SliceStable(c.diagnostics, func(i, j int) bool {
+		x, y := c.diagnostics[i], c.diagnostics[j]
+		if x.File != y.File {
+			return x.File < y.File
+		}
+		if x.Pos.Line != y.Pos.Line {
+			return x.Pos.Line < y.Pos.Line
+		}
+		return x.Pos.Col < y.Pos.Col
+	})
+	return c.diagnostics
+}
+
+type moveCheck struct {
+	a           *analysis
+	diagnostics []Diagnostic
+	seen        map[Diagnostic]bool
+}
+
+func (c *moveCheck) add(d Diagnostic) {
+	// A generic function is lowered once per specialization.
+	if c.seen[d] {
+		return
+	}
+	c.seen[d] = true
+	c.diagnostics = append(c.diagnostics, d)
+}
+
+// moveSite records where a binding's value was moved and how.
+type moveSite struct {
+	pos air.SourcePos
+	how string
+	// carried marks a move that reaches the use around a loop's back edge.
+	carried bool
+}
+
+// moveState is what is known at one point of a function body.
+type moveState struct {
+	moved map[air.LocalID]moveSite
+	// deferred holds the bindings that deferred work will read when the
+	// function returns.
+	deferred map[air.LocalID]air.SourcePos
+	// dead marks a point control cannot reach.
+	dead bool
+}
+
+func newMoveState() *moveState {
+	return &moveState{moved: map[air.LocalID]moveSite{}, deferred: map[air.LocalID]air.SourcePos{}}
+}
+
+func (s *moveState) clone() *moveState {
+	c := &moveState{
+		moved:    make(map[air.LocalID]moveSite, len(s.moved)),
+		deferred: make(map[air.LocalID]air.SourcePos, len(s.deferred)),
+		dead:     s.dead,
+	}
+	for local, site := range s.moved {
+		c.moved[local] = site
+	}
+	for local, pos := range s.deferred {
+		c.deferred[local] = pos
+	}
+	return c
+}
+
+// join merges the state of another path that reaches the same point. A
+// binding moved on either path is moved afterwards.
+func (s *moveState) join(other *moveState) {
+	if other.dead {
+		return
+	}
+	if s.dead {
+		*s = *other.clone()
+		return
+	}
+	for local, site := range other.moved {
+		if _, ok := s.moved[local]; !ok {
+			s.moved[local] = site
+		}
+	}
+	for local, pos := range other.deferred {
+		if _, ok := s.deferred[local]; !ok {
+			s.deferred[local] = pos
+		}
+	}
+}
+
+// covers reports whether s already records everything other does.
+func (s *moveState) covers(other *moveState) bool {
+	if other.dead {
+		return true
+	}
+	if s.dead {
+		return false
+	}
+	for local := range other.moved {
+		if _, ok := s.moved[local]; !ok {
+			return false
+		}
+	}
+	for local := range other.deferred {
+		if _, ok := s.deferred[local]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// alias describes a binding that names storage held by something else: a
+// compiler temporary bound to another binding, or a name a pattern or a loop
+// binds to part of a value.
+type alias struct {
+	// root is the binding that owns the storage, when hasRoot is set. Moving
+	// the alias moves root.
+	root    air.LocalID
+	hasRoot bool
+	// from says where the storage lives when no binding can give it up.
+	from string
+}
+
+type loopFrame struct {
+	breaks []*moveState
+}
+
+// mover checks one function body.
+type mover struct {
+	c      *moveCheck
+	a      *analysis
+	fn     *air.Function
+	module *air.Module
+	flow   *fnFlow
+	pos    air.SourcePos
+	state  *moveState
+
+	aliases map[air.LocalID]alias
+	// borrowed names the bindings whose storage belongs to a caller for the
+	// whole body: a method's receiver and what a closure captures.
+	borrowed map[air.LocalID]string
+	defs     map[air.LocalID][]*air.Expr
+	fibers   map[*air.Expr]bool
+	loops    []*loopFrame
+	// reported holds the moves already named in a diagnostic, so one move is
+	// reported at its first later use only.
+	reported map[reportedMove]bool
+}
+
+type reportedMove struct {
+	local air.LocalID
+	pos   air.SourcePos
+}
+
+func (c *moveCheck) function(fn *air.Function, module *air.Module) {
+	m := &mover{
+		c: c, a: c.a, fn: fn, module: module, flow: c.a.escapes.analyze(fn), pos: fn.Pos,
+		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
+		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
+	}
+	if fn.Kind == air.FunctionMethod && len(fn.Signature.Params) > 0 {
+		m.borrowed[0] = "the method's receiver"
+	}
+	for _, capture := range fn.Captures {
+		m.borrowed[capture.Local] = "the enclosing function"
+	}
+	eachStmt(&fn.Body, func(st *air.Stmt) {
+		if st.Kind == air.StmtLet || st.Kind == air.StmtAssign {
+			m.defs[st.Local] = append(m.defs[st.Local], st.Value)
+		}
+	})
+	m.block(&fn.Body, "returned")
+}
+
+func (m *mover) report(message, help string, related air.SourcePos, note string) {
+	m.c.add(Diagnostic{
+		File: m.a.sourceFile(m.module), Pos: m.pos, Function: m.fn.Name,
+		Message: message, Help: help, Related: related, RelatedNote: note,
+	})
+}
+
+func (m *mover) localName(local air.LocalID) string {
+	if local >= 0 && int(local) < len(m.fn.Locals) {
+		return m.fn.Locals[local].Name
+	}
+	return "?"
+}
+
+// movable reports whether a value of the type is moved when it is taken.
+func (m *mover) movable(id air.TypeID) bool {
+	return m.a.types.ownsStorage(id) && !m.a.types.isPointer(id)
+}
+
+func (m *mover) setPos(pos air.SourcePos) {
+	if pos.Line > 0 {
+		m.pos = pos
+	}
+}
+
+// block walks b. how says what happens to the block's result: it is empty
+// when the result is read in place, and otherwise names what takes it.
+func (m *mover) block(b *air.Block, how string) {
+	for i := range b.Stmts {
+		m.stmt(&b.Stmts[i])
+	}
+	if b.Result != nil {
+		m.setPos(b.ResultPos)
+		m.expr(b.Result, how)
+	}
+}
+
+func (m *mover) stmt(st *air.Stmt) {
+	m.setPos(st.Pos)
+	switch st.Kind {
+	case air.StmtLet, air.StmtAssign:
+		how := ""
+		if isSourceBinding(m.fn, st.Local) {
+			how = fmt.Sprintf("bound to `%s`", m.localName(st.Local))
+			if st.Kind == air.StmtAssign {
+				how = fmt.Sprintf("assigned to `%s`", m.localName(st.Local))
+			}
+		}
+		m.expr(st.Value, how)
+		m.bind(st.Local, st.Value)
+	case air.StmtAssignGlobal:
+		m.expr(st.Value, "stored in a module binding")
+	case air.StmtSetField, air.StmtSetPointee:
+		m.expr(st.Target, "")
+		m.expr(st.Value, "stored in "+m.describe(st.Target))
+	case air.StmtWhile:
+		m.loop(st.Condition, &st.Body)
+	case air.StmtForMap:
+		m.expr(st.Target, "")
+		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
+			delete(m.state.moved, local)
+			m.aliases[local] = alias{from: "the map being iterated"}
+		}
+		m.loop(nil, &st.Body)
+	case air.StmtBreak:
+		if len(m.loops) > 0 {
+			frame := m.loops[len(m.loops)-1]
+			frame.breaks = append(frame.breaks, m.state.clone())
+		}
+		m.state.dead = true
+	case air.StmtDefer:
+		m.deferredWork(st)
+	default:
+		m.expr(st.Value, "")
+		m.expr(st.Target, "")
+		m.expr(st.Expr, "")
+		m.expr(st.Condition, "")
+		m.block(&st.Body, "")
+	}
+}
+
+// bind records that local now holds value.
+func (m *mover) bind(local air.LocalID, value *air.Expr) {
+	delete(m.state.moved, local)
+	delete(m.aliases, local)
+	if value == nil {
+		return
+	}
+	switch value.Kind {
+	case air.ExprListAt, air.ExprMapKeyAt, air.ExprMapValueAt:
+		// A `for` loop binds its variable to an element in place.
+		m.aliases[local] = alias{from: "the collection being iterated"}
+		return
+	}
+	if isSourceBinding(m.fn, local) {
+		return
+	}
+	if a, ok := m.aliasOf(value); ok {
+		m.aliases[local] = a
+	}
+}
+
+// aliasOf reports what a name bound to the value of e without taking it
+// refers to. It reports false when e produces a value of its own.
+func (m *mover) aliasOf(e *air.Expr) (alias, bool) {
+	if e == nil {
+		return alias{}, false
+	}
+	if local, ok := localOf(e); ok {
+		return alias{root: local, hasRoot: true}, true
+	}
+	switch e.Kind {
+	case air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+		root := placeRoot(e)
+		if root.Kind == air.ExprLoadGlobal {
+			return alias{from: "`" + m.describe(e) + "`"}, true
+		}
+		if local, ok := localOf(root); ok && m.named(local) {
+			return alias{from: "`" + m.describe(e) + "`"}, true
+		}
+	}
+	return alias{}, false
+}
+
+// named reports whether a local stands for storage the program can name: a
+// source binding, or a temporary that refers to one.
+func (m *mover) named(local air.LocalID) bool {
+	if isSourceBinding(m.fn, local) {
+		return true
+	}
+	if _, ok := m.aliases[local]; ok {
+		return true
+	}
+	_, ok := m.borrowed[local]
+	return ok
+}
+
+func (m *mover) loop(condition *air.Expr, body *air.Block) {
+	entry := m.state
+	frame := &loopFrame{}
+	m.loops = append(m.loops, frame)
+	var exit *moveState
+	// Each pass can only add moved bindings, so this ends within one pass per
+	// local.
+	for pass := 0; pass <= len(m.fn.Locals)+1; pass++ {
+		m.state = entry.clone()
+		frame.breaks = nil
+		m.expr(condition, "")
+		exit = m.state.clone()
+		m.block(body, "")
+		for _, state := range frame.breaks {
+			exit.join(state)
+		}
+		if entry.covers(m.state) {
+			break
+		}
+		back := m.state.clone()
+		for local, site := range back.moved {
+			if _, ok := entry.moved[local]; !ok {
+				site.carried = true
+				back.moved[local] = site
+			}
+		}
+		next := entry.clone()
+		next.join(back)
+		entry = next
+	}
+	m.loops = m.loops[:len(m.loops)-1]
+	m.state = exit
+}
+
+// deferredWork walks a `defer`. Its body runs when the function returns, so
+// what it reads has to stay in place until then.
+func (m *mover) deferredWork(st *air.Stmt) {
+	pos := m.pos
+	saved := m.state.clone()
+	m.expr(st.Value, "")
+	m.expr(st.Expr, "")
+	m.block(&st.Body, "")
+	m.state = saved
+	pin := func(local air.LocalID) {
+		if _, ok := m.state.deferred[local]; !ok {
+			m.state.deferred[local] = pos
+		}
+	}
+	visit := func(e *air.Expr) {
+		if local, ok := localOf(e); ok {
+			pin(local)
+		}
+		if e.Kind == air.ExprMakeClosure {
+			if payload, _ := e.Payload.(*air.CallExprPayload); payload != nil {
+				for _, local := range payload.CaptureLocals {
+					pin(local)
+				}
+			}
+		}
+	}
+	eachExprIn(st.Value, visit)
+	eachExprIn(st.Expr, visit)
+	eachExpr(&st.Body, visit)
+}
+
+// branch runs walk on a copy of the current state and returns the state it
+// ends in.
+func (m *mover) branch(walk func()) *moveState {
+	saved := m.state
+	m.state = saved.clone()
+	walk()
+	result := m.state
+	m.state = saved
+	return result
+}
+
+// merge replaces the current state with the join of the branches.
+func (m *mover) merge(branches []*moveState) {
+	if len(branches) == 0 {
+		return
+	}
+	result := branches[0]
+	for _, state := range branches[1:] {
+		result.join(state)
+	}
+	m.state = result
+}
+
+// expr walks e. how is empty when the value of e is read in place, and
+// otherwise names what takes the value.
+func (m *mover) expr(e *air.Expr, how string) {
+	if e == nil {
+		return
+	}
+	read := func(child *air.Expr) { m.expr(child, "") }
+	readBlock := func(b *air.Block) { m.block(b, "") }
+
+	switch e.Kind {
+	case air.ExprLoadLocal:
+		local, ok := localOf(e)
+		if !ok {
+			return
+		}
+		if how != "" && m.movable(e.Type) {
+			m.take(local, how)
+		} else {
+			m.read(local)
+		}
+		return
+	case air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+		if how != "" && m.movable(e.Type) && m.takePlace(e, how) {
+			return
+		}
+	case air.ExprMakeClosure:
+		m.closure(e)
+		return
+	case air.ExprAsyncStart:
+		for i := range e.Args {
+			if e.Args[i].Kind == air.ExprMakeClosure {
+				m.fibers[&e.Args[i]] = true
+			}
+		}
+	case air.ExprPanic:
+		eachChild(e, read, readBlock)
+		m.state.dead = true
+		return
+	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
+		m.call(e)
+		return
+	case air.ExprTryResult, air.ExprTryMaybe:
+		m.expr(e.Target, how)
+		for i := range e.Args {
+			read(&e.Args[i])
+		}
+		if payload, _ := e.Payload.(*air.TryExprPayload); payload != nil {
+			// The catch block's value is returned in place of the function's.
+			m.branch(func() {
+				delete(m.state.moved, payload.CatchLocal)
+				m.block(&payload.Catch, "returned")
+			})
+		}
+		return
+	case air.ExprAnd, air.ExprOr:
+		if payload, _ := e.Payload.(*air.BinaryExprPayload); payload != nil {
+			m.expr(payload.Left, "")
+			right := m.branch(func() { m.expr(payload.Right, "") })
+			m.state.join(right)
+			return
+		}
+	case air.ExprIf:
+		if payload, _ := e.Payload.(*air.IfExprPayload); payload != nil {
+			m.expr(payload.Condition, "")
+			m.merge([]*moveState{
+				m.branch(func() { m.block(&payload.Then, how) }),
+				m.branch(func() { m.block(&payload.Else, how) }),
+			})
+			return
+		}
+	case air.ExprMatch:
+		if payload, _ := e.Payload.(*air.MatchExprPayload); payload != nil {
+			m.match(e, payload, how)
+			return
+		}
+	case air.ExprMatchMaybe:
+		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
+			m.expr(e.Target, "")
+			for i := range e.Args {
+				read(&e.Args[i])
+			}
+			m.bindPattern(payload.SomeLocal, e.Target)
+			m.merge([]*moveState{
+				m.branch(func() { m.block(&payload.Some, how) }),
+				m.branch(func() { m.block(&payload.None, how) }),
+			})
+			return
+		}
+	case air.ExprSelect:
+		if payload, _ := e.Payload.(*air.SelectExprPayload); payload != nil {
+			branches := make([]*moveState, 0, len(payload.Cases))
+			for i := range payload.Cases {
+				arm := &payload.Cases[i]
+				branches = append(branches, m.branch(func() {
+					m.expr(arm.Channel, "")
+					m.expr(arm.Value, "sent on a channel")
+					if arm.HasBind {
+						delete(m.state.moved, arm.BindLocal)
+					}
+					m.block(&arm.Body, how)
+				}))
+			}
+			m.merge(branches)
+			return
+		}
+	case air.ExprBlock, air.ExprUnsafeBlock:
+		if payload, _ := e.Payload.(*air.BlockExprPayload); payload != nil {
+			m.block(&payload.Body, how)
+			return
+		}
+	}
+
+	switch {
+	case wraps(e.Kind) || unwraps(e.Kind):
+		eachChild(e, func(child *air.Expr) { m.expr(child, how) }, readBlock)
+	case stores(e.Kind):
+		m.expr(e.Target, "")
+		into := "stored in a new value"
+		if e.Target != nil {
+			into = "stored in " + m.describe(e.Target)
+		}
+		if e.Kind == air.ExprChannelSend {
+			into = "sent on a channel"
+		}
+		store := func(child *air.Expr) { m.expr(child, into) }
+		for i := range e.Args {
+			store(&e.Args[i])
+		}
+		switch payload := e.Payload.(type) {
+		case *air.AggregateExprPayload:
+			if payload != nil {
+				for i := range payload.Entries {
+					store(&payload.Entries[i].Key)
+					store(&payload.Entries[i].Value)
+				}
+				for i := range payload.Fields {
+					store(&payload.Fields[i].Value)
+				}
+			}
+		case *air.ForeignExprPayload:
+			if payload != nil {
+				for i := range payload.Fields {
+					store(&payload.Fields[i].Value)
+				}
+			}
+		}
+	default:
+		eachChild(e, read, readBlock)
+	}
+}
+
+// call walks a call. An argument for a by-value parameter is taken by the
+// callee; a method's receiver is borrowed.
+func (m *mover) call(e *air.Expr) {
+	m.expr(e.Target, "")
+	into := "passed to a function value"
+	receiver := -1
+	var order []int
+	switch payload := e.Payload.(type) {
+	case *air.CallExprPayload:
+		if payload != nil && e.Kind == air.ExprCall {
+			order = payload.ArgOrder
+			if callee := m.a.functionByID(payload.Function); callee != nil {
+				into = fmt.Sprintf("passed to `%s`", callee.Name)
+				if callee.Kind == air.FunctionMethod {
+					receiver = 0
+				}
+			}
+		}
+	case *air.TraitExprPayload:
+		if payload != nil {
+			order = payload.ArgOrder
+			into = "passed to a trait method"
+		}
+	}
+	arg := func(i int) {
+		if i == receiver {
+			m.expr(&e.Args[i], "")
+			return
+		}
+		m.expr(&e.Args[i], into)
+	}
+	if len(order) == len(e.Args) {
+		for _, i := range order {
+			if i >= 0 && i < len(e.Args) {
+				arg(i)
+			}
+		}
+		return
+	}
+	for i := range e.Args {
+		arg(i)
+	}
+}
+
+func (m *mover) match(e *air.Expr, payload *air.MatchExprPayload, how string) {
+	for i := range e.Args {
+		m.expr(&e.Args[i], "")
+	}
+	for i := range payload.Arms {
+		for _, binding := range payload.Arms[i].Bindings {
+			m.bindPattern(binding.Local, matchSubject(e, payload, binding.Var))
+		}
+	}
+	branches := make([]*moveState, 0, len(payload.Arms))
+	for i := range payload.Arms {
+		arm := &payload.Arms[i]
+		branches = append(branches, m.branch(func() { m.block(&arm.Body, how) }))
+	}
+	m.merge(branches)
+}
+
+// matchSubject returns the subject expression a match variable is read from.
+func matchSubject(e *air.Expr, payload *air.MatchExprPayload, id air.MatchVarID) *air.Expr {
+	for depth := 0; depth <= len(payload.Vars); depth++ {
+		if id < 0 || int(id) >= len(payload.Vars) {
+			return nil
+		}
+		v := payload.Vars[id]
+		if v.Source == air.MatchVarSubject {
+			if v.Index >= 0 && v.Index < len(e.Args) {
+				return &e.Args[v.Index]
+			}
+			return nil
+		}
+		id = v.Parent
+	}
+	return nil
+}
+
+// bindPattern records a name a pattern binds to the subject or part of it.
+func (m *mover) bindPattern(local air.LocalID, subject *air.Expr) {
+	delete(m.state.moved, local)
+	delete(m.aliases, local)
+	if a, ok := m.aliasOf(subject); ok {
+		m.aliases[local] = a
+	}
+}
+
+// closure walks the creation of a closure. One that outlives the call owns
+// what it captures.
+func (m *mover) closure(e *air.Expr) {
+	payload, _ := e.Payload.(*air.CallExprPayload)
+	if payload == nil {
+		return
+	}
+	child := m.a.functionByID(payload.Function)
+	owning := m.fibers[e] || m.flow.siteState(e) == stored
+	how := "captured by a closure that outlives this call"
+	if m.fibers[e] {
+		how = "captured by a fiber"
+	}
+	for i, local := range payload.CaptureLocals {
+		if owning && child != nil && i < len(child.Captures) {
+			capture := child.Captures[i]
+			if capture.Mode == air.CaptureSlot || m.movable(capture.Type) {
+				m.take(local, how)
+				continue
+			}
+		}
+		m.read(local)
+	}
+}
+
+// read checks that local still holds its value and reports whether it does.
+func (m *mover) read(local air.LocalID) bool {
+	owner := local
+	for depth := 0; depth <= len(m.fn.Locals); depth++ {
+		if site, ok := m.state.moved[owner]; ok {
+			m.usedAfterMove(owner, site)
+			return false
+		}
+		a, ok := m.aliases[owner]
+		if !ok || !a.hasRoot {
+			break
+		}
+		owner = a.root
+	}
+	return true
+}
+
+func (m *mover) usedAfterMove(local air.LocalID, site moveSite) {
+	key := reportedMove{local: local, pos: site.pos}
+	if m.reported[key] {
+		return
+	}
+	m.reported[key] = true
+	name := m.localName(local)
+	message := fmt.Sprintf("`%s` is used after it was moved", name)
+	if site.carried {
+		message = fmt.Sprintf("`%s` was moved in an earlier pass through this loop", name)
+	}
+	m.report(message,
+		fmt.Sprintf("write `%s.copy()` where it is moved, or pass `&%s` if the value is only read", name, name),
+		site.pos, "moved here: "+site.how)
+}
+
+// take moves the value out of local.
+func (m *mover) take(local air.LocalID, how string) {
+	if !m.read(local) {
+		return
+	}
+	name := m.localName(local)
+	if pos, ok := m.state.deferred[local]; ok {
+		m.report(fmt.Sprintf("`%s` is moved while deferred work still uses it", name),
+			fmt.Sprintf("write `%s.copy()`", name), pos, "deferred here")
+		return
+	}
+	if from, ok := m.borrowed[local]; ok {
+		m.report(fmt.Sprintf("`%s` cannot be moved: it belongs to %s", name, from),
+			fmt.Sprintf("write `%s.copy()`", name), air.SourcePos{}, "")
+		return
+	}
+	if a, ok := m.aliases[local]; ok {
+		if !a.hasRoot {
+			m.report(fmt.Sprintf("`%s` cannot be moved out of %s", name, a.from),
+				fmt.Sprintf("write `%s.copy()`", name), air.SourcePos{}, "")
+			return
+		}
+		m.take(a.root, how)
+	}
+	m.state.moved[local] = moveSite{pos: m.pos, how: how}
+}
+
+// takePlace handles a value taken out of a field, an element, a pointer, or a
+// module binding. It reports whether it walked e.
+func (m *mover) takePlace(e *air.Expr, how string) bool {
+	root := placeRoot(e)
+	if root == nil {
+		return false
+	}
+	switch root.Kind {
+	case air.ExprLoadGlobal:
+	case air.ExprLoadLocal:
+		local, _ := localOf(root)
+		if e.Kind == air.ExprDeref && m.builder(e.Target) {
+			// `let xs = &mut []` read back with `xs.*` gives the value up.
+			m.take(local, how)
+			return true
+		}
+		if !m.named(local) {
+			// Part of a temporary can be moved out of it.
+			return false
+		}
+	default:
+		return false
+	}
+	m.expr(e.Target, "")
+	place := m.describe(e)
+	m.report(fmt.Sprintf("`%s` cannot be moved out of `%s`", place, m.describe(root)),
+		fmt.Sprintf("write `%s.copy()`, or borrow it with `&%s`", place, place), air.SourcePos{}, "")
+	return true
+}
+
+// builder reports whether e reads a local the function bound once to a
+// pointer to a value it created.
+func (m *mover) builder(e *air.Expr) bool {
+	local, ok := localOf(e)
+	if !ok || len(m.defs[local]) != 1 {
+		return false
+	}
+	if _, ok := m.borrowed[local]; ok || int(local) < len(m.fn.Signature.Params) {
+		return false
+	}
+	def := m.defs[local][0]
+	if def == nil || def.Kind != air.ExprMutRef {
+		return false
+	}
+	payload, _ := def.Payload.(*air.ReferenceExprPayload)
+	return payload != nil && payload.Mode == air.FreshValue
+}
+
+func (m *mover) describe(e *air.Expr) string {
+	return describePlace(m.a, m.fn, e)
+}

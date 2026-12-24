@@ -5,8 +5,11 @@ import (
 	"io"
 
 	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/diagnostics"
 	"github.com/akonwi/ard/compiler/frontend"
 	"github.com/akonwi/ard/compiler/ownership"
+	"github.com/akonwi/ard/compiler/parse"
 )
 
 type ownershipArgs struct {
@@ -17,6 +20,8 @@ type ownershipArgs struct {
 	List bool
 	// Rule limits the listed findings to one rule.
 	Rule ownership.Rule
+	// Check reports the move rules as errors instead of printing the summary.
+	Check bool
 }
 
 func parseOwnershipArgs(args []string) (ownershipArgs, error) {
@@ -25,6 +30,8 @@ func parseOwnershipArgs(args []string) (ownershipArgs, error) {
 		switch arg := args[i]; arg {
 		case "--list":
 			result.List = true
+		case "--check":
+			result.Check = true
 		case "--rule":
 			if i+1 >= len(args) {
 				return ownershipArgs{}, fmt.Errorf("--rule requires a rule name")
@@ -41,6 +48,9 @@ func parseOwnershipArgs(args []string) (ownershipArgs, error) {
 	}
 	if len(result.Inputs) == 0 {
 		return ownershipArgs{}, fmt.Errorf("expected filepath argument")
+	}
+	if result.Check && result.List {
+		return ownershipArgs{}, fmt.Errorf("--check cannot be combined with --list or --rule")
 	}
 	return result, nil
 }
@@ -59,11 +69,7 @@ func reportOwnership(out io.Writer, args ownershipArgs) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", input, err)
 		}
-		project := ""
-		if loaded.ProjectInfo != nil {
-			project = loaded.ProjectInfo.ProjectName
-		}
-		collector.Add(program, project)
+		collector.Add(program, ownershipProject(loaded))
 	}
 	report := collector.Report()
 	report.WriteSummary(out)
@@ -72,4 +78,72 @@ func reportOwnership(out io.Writer, args ownershipArgs) error {
 		report.WriteFindings(out, args.Rule)
 	}
 	return nil
+}
+
+func ownershipProject(loaded *frontend.LoadResult) ownership.Project {
+	if loaded.ProjectInfo == nil {
+		return ownership.Project{}
+	}
+	return ownership.Project{Name: loaded.ProjectInfo.ProjectName, Root: loaded.ProjectInfo.RootPath}
+}
+
+// checkOwnership prints the places the programs rooted at args.Inputs break
+// the move rules of ADR 0090 and returns how many there are.
+func checkOwnership(out io.Writer, args ownershipArgs) (int, error) {
+	seen := map[ownership.Diagnostic]bool{}
+	var found []ownership.Diagnostic
+	for _, input := range args.Inputs {
+		loaded, err := frontend.LoadModule(input)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", input, err)
+		}
+		program, err := air.Lower(loaded.Module)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", input, err)
+		}
+		for _, d := range ownership.Check(program, ownership.Options{Root: ownershipProject(loaded).Root}) {
+			// Entry files of one project share modules.
+			if !seen[d] {
+				seen[d] = true
+				found = append(found, d)
+			}
+		}
+	}
+	if err := diagnostics.Render(out, ownershipDiagnostics(found), diagnostics.FileSourceProvider()); err != nil {
+		return len(found), err
+	}
+	return len(found), nil
+}
+
+// ownershipDiagnostics converts ownership diagnostics to the compiler's
+// diagnostic form. A position names a statement, so each label runs from
+// there to the end of its line.
+func ownershipDiagnostics(found []ownership.Diagnostic) []checker.Diagnostic {
+	span := func(file string, pos air.SourcePos) checker.SourceSpan {
+		row, col := int(pos.Line), int(pos.Col)
+		if col < 1 {
+			col = 1
+		}
+		return checker.SourceSpan{FilePath: file, Location: parse.Location{
+			Start: parse.Point{Row: row, Col: col},
+			End:   parse.Point{Row: row + 1, Col: 1},
+		}}
+	}
+	result := make([]checker.Diagnostic, 0, len(found))
+	for _, d := range found {
+		diagnostic := checker.Diagnostic{
+			Kind:    checker.Error,
+			Message: d.Message,
+			Title:   d.Message,
+			Primary: checker.DiagnosticLabel{Span: span(d.File, d.Pos)},
+		}
+		if d.Help != "" {
+			diagnostic.Text = "help: " + d.Help
+		}
+		if d.Related.Line > 0 {
+			diagnostic.Secondary = []checker.DiagnosticLabel{{Span: span(d.File, d.Related), Message: d.RelatedNote}}
+		}
+		result = append(result, diagnostic)
+	}
+	return result
 }

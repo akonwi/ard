@@ -187,3 +187,62 @@ func placeRoot(e *air.Expr) *air.Expr {
 	}
 	return e
 }
+
+// unwraps reports whether the expression takes its operand apart, so that
+// taking the expression's value takes the operand's.
+func unwraps(kind air.ExprKind) bool {
+	switch kind {
+	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr:
+		return true
+	}
+	return false
+}
+
+// eachStmt calls visit for every statement in b, including those nested in
+// expressions and in other statements.
+func eachStmt(b *air.Block, visit func(*air.Stmt)) {
+	if b == nil {
+		return
+	}
+	var inExpr func(e *air.Expr)
+	inExpr = func(e *air.Expr) {
+		eachChild(e, inExpr, func(nested *air.Block) { eachStmt(nested, visit) })
+	}
+	for i := range b.Stmts {
+		st := &b.Stmts[i]
+		visit(st)
+		for _, e := range []*air.Expr{st.Value, st.Expr, st.Target, st.Condition} {
+			if e != nil {
+				inExpr(e)
+			}
+		}
+		eachStmt(&st.Body, visit)
+	}
+	if b.Result != nil {
+		inExpr(b.Result)
+	}
+}
+
+// eachExpr calls visit for every expression in b, at any depth.
+func eachExpr(b *air.Block, visit func(*air.Expr)) {
+	if b == nil {
+		return
+	}
+	for i := range b.Stmts {
+		st := &b.Stmts[i]
+		for _, e := range []*air.Expr{st.Value, st.Expr, st.Target, st.Condition} {
+			eachExprIn(e, visit)
+		}
+		eachExpr(&st.Body, visit)
+	}
+	eachExprIn(b.Result, visit)
+}
+
+// eachExprIn calls visit for e and every expression nested in it.
+func eachExprIn(e *air.Expr, visit func(*air.Expr)) {
+	if e == nil {
+		return
+	}
+	visit(e)
+	eachChild(e, func(child *air.Expr) { eachExprIn(child, visit) }, func(b *air.Block) { eachExpr(b, visit) })
+}

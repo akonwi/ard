@@ -86,6 +86,15 @@ fn keep(mut self, xs: [Int]) { ... }   // stores: caller gives xs up
 What a call does to its arguments is therefore read from the signature and
 never depends on the function's body.
 
+A method borrows its receiver: `fn` reads it and `fn mut` writes it. A method
+cannot move `self` or a field out of it.
+
+A value cannot be moved out of storage the binding does not own outright: a
+field of another binding, the target of a pointer, a module binding, the
+element a `for` loop is visiting, or a closure's capture. Those need `.copy()`.
+A name bound by a pattern is part of the matched value, so moving it moves
+the matched binding.
+
 ### Borrows
 
 A borrow may be a parameter or a local. A function may return a borrow derived
@@ -201,6 +210,12 @@ Reading the counts:
   move, or whether a returned borrow outlives its source, so it undercounts
   what a full checker would reject.
 
+Move checking is implemented as `ard ownership <file.ard>... --check`. It
+reports use after move and moves out of storage the binding does not own, and
+is not part of a build. Over the same sources it reports 419 errors in
+cooper's library, 34 in dram, and 10 in migrate. Most are a list or map
+passed by value and used again, or read out of a field into a binding.
+
 ## Consequences
 
 - The native target needs no tracing collector and no stack scanning. Generated
@@ -219,6 +234,13 @@ Reading the counts:
 
 ## Open questions
 
+- **`.copy()`.** Ard has no copy method on lists, maps, or the structs that
+  hold them. The checker's fix cannot be written until it exists.
+- **Element access.** `list.at(i)` and `map.get(k)` return a new value today.
+  For an element that owns storage that is a hidden copy; it becomes either a
+  borrow or an explicit copy.
+- **Function values.** A closure that owns its captures is itself a value
+  with one owner. The checker treats function values as freely copyable.
 - **Private state.** Dram and cooper hide state by storing a pointer in an
   `Any` field. The replacement is a private field holding the state inline,
   which Ard does not have.
