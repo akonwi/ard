@@ -1,0 +1,41 @@
+use go:fmt
+
+fn make_counter() fn() Int {
+  mut count = 0
+  fn() Int {
+    count =+ 1
+    count
+  }
+}
+
+fn apply(f: fn(Int) Int, n: Int) Int {
+  f(n)
+}
+
+fn double(n: Int) Int {
+  n * 2
+}
+
+fn main() {
+  let next = make_counter()
+  next()
+  next()
+  fmt::Println(next())
+
+  let other = make_counter()
+  fmt::Println(other())
+
+  let base = 10
+  let add = fn(n: Int) Int { n + base }
+  fmt::Println(apply(add, 5))
+  fmt::Println(apply(double, 21))
+
+  mut fns: [fn() Int] = []
+  let list = &mut fns
+  for i in 3 {
+    list.push(fn() Int { i * i })
+  }
+  for f in fns {
+    fmt::Println(f())
+  }
+}

@@ -1,0 +1,132 @@
+package native
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// runNative compiles Ard source with the native target and returns what the
+// program writes to stdout.
+func runNative(t *testing.T, source string) string {
+	t.Helper()
+	stdout, stderr, err := runNativeProcess(t, source)
+	if err != nil {
+		t.Fatalf("native program failed: %v\nstderr:\n%s", err, stderr)
+	}
+	return stdout
+}
+
+func runNativeProcess(t *testing.T, source string) (string, string, error) {
+	t.Helper()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	program, err := frontendForTest("main.ard", source)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "program")
+	options := BuildOptions{Output: binary, WorkDir: os.Getenv("ARD_NATIVE_KEEP")}
+	if err := Build(program, options); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	cmd := exec.Command(binary)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+func expectOutput(t *testing.T, source, want string) {
+	t.Helper()
+	got := runNative(t, source)
+	if got != want {
+		t.Fatalf("stdout mismatch\n got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSamples(t *testing.T) {
+	for _, name := range []string{"fibonacci", "traits", "type-unions", "collections", "nullables", "escape-sequences", "fizzbuzz", "maps", "loops", "variables", "grades", "temperatures", "lights", "async"} {
+		t.Run(name, func(t *testing.T) {
+			source, err := os.ReadFile(filepath.Join("..", "samples", name+".ard"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(filepath.Join("testdata", name+".out"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := runNative(t, string(source)); got != string(want) {
+				t.Fatalf("stdout mismatch\n got:\n%s\nwant:\n%s", got, strings.TrimSpace(string(want)))
+			}
+		})
+	}
+}
+
+// TestCases runs each program under testdata/cases and compares its output
+// with the recorded output of the Go target for the same source.
+func TestCases(t *testing.T) {
+	sources, err := filepath.Glob(filepath.Join("testdata", "cases", "*.ard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range sources {
+		name := strings.TrimSuffix(filepath.Base(path), ".ard")
+		t.Run(name, func(t *testing.T) {
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(strings.TrimSuffix(path, ".ard") + ".out")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := runNative(t, string(source)); got != string(want) {
+				t.Fatalf("stdout mismatch\n got:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
+func TestPanicExitsWithMessage(t *testing.T) {
+	_, stderr, err := runNativeProcess(t, `
+use go:fmt
+
+fn main() {
+  let items: [Int] = []
+  fmt::Println(items.at(3).expect("no fourth item"))
+}
+`)
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 2 {
+		t.Fatalf("want exit status 2, got %v", err)
+	}
+	if want := "panic: no fourth item\n"; stderr != want {
+		t.Fatalf("stderr = %q, want %q", stderr, want)
+	}
+}
+
+func TestDeadlockIsReported(t *testing.T) {
+	_, stderr, err := runNativeProcess(t, `
+fn main() {
+  let never = Chan::new<Int>()
+  let _ = never.recv()
+}
+`)
+	if err == nil || !strings.Contains(stderr, "all fibers are asleep - deadlock!") {
+		t.Fatalf("want a deadlock panic, got err=%v stderr=%q", err, stderr)
+	}
+}
+
+func TestGoPackagesAreRejected(t *testing.T) {
+	_, err := frontendForTest("main.ard", "use go:os\n\nfn main() {\n  os::Exit(1)\n}\n")
+	if err == nil || !strings.Contains(err.Error(), "os") {
+		t.Fatalf("want an unavailable-package diagnostic, got %v", err)
+	}
+}

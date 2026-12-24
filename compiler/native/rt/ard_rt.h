@@ -1,0 +1,117 @@
+// Ard native runtime: the C ABI generated programs call into.
+//
+// Everything a native Ard program needs beyond its own code lives here: the
+// garbage collector, strings, list growth, maps, panics, and process I/O.
+// The runtime depends on libc only.
+#ifndef ARD_RT_H
+#define ARD_RT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct ard_str {
+  const uint8_t *ptr;
+  int64_t len;
+} ard_str;
+
+// A list is a Go-style slice descriptor: copies share element storage.
+typedef struct ard_list {
+  void *ptr;
+  int64_t len;
+  int64_t cap;
+} ard_list;
+
+typedef uint64_t (*ard_hash_fn)(const void *key);
+typedef uint8_t (*ard_eq_fn)(const void *a, const void *b);
+typedef uint8_t (*ard_less_fn)(void *env, const void *a, const void *b);
+
+// ---- process ----
+void ard_rt_init(void *stack_base);
+void ard_rt_add_roots(void *start, size_t size);
+_Noreturn void ard_panic(ard_str message);
+_Noreturn void ard_panic_cstr(const char *message);
+
+// ---- memory ----
+// ard_alloc returns zeroed, collector-managed memory. Pointers into the
+// middle of an allocation keep it alive.
+void *ard_alloc(size_t size);
+void ard_gc_collect(void);
+int64_t ard_gc_live_bytes(void);
+int64_t ard_gc_cycles(void);
+
+// ---- integers ----
+int64_t ard_int_div(int64_t a, int64_t b);
+int64_t ard_int_mod(int64_t a, int64_t b);
+
+// ---- strings ----
+ard_str ard_str_concat(ard_str a, ard_str b);
+uint8_t ard_str_eq(ard_str a, ard_str b);
+int64_t ard_str_cmp(ard_str a, ard_str b);
+uint64_t ard_str_hash(ard_str s);
+ard_str ard_str_from_int(int64_t v);
+ard_str ard_str_from_uint(uint64_t v);
+ard_str ard_str_from_float(double v);       // Ard to_str: two decimals
+ard_str ard_str_from_float_short(double v); // shortest round-trip form
+ard_str ard_str_from_bool(uint8_t v);
+ard_str ard_str_from_rune(int32_t r);
+ard_str ard_str_from_byte(uint8_t b);
+uint8_t ard_str_contains(ard_str s, ard_str sub);
+uint8_t ard_str_starts_with(ard_str s, ard_str prefix);
+uint8_t ard_str_ends_with(ard_str s, ard_str suffix);
+ard_str ard_str_replace(ard_str s, ard_str old, ard_str with, int64_t limit);
+ard_str ard_str_trim(ard_str s);
+ard_str ard_str_slice(ard_str s, int64_t start, int64_t end);
+// ard_str_at reads the rune at a rune index; it returns 0 when out of range
+// and otherwise 1 with the rune in *out.
+uint8_t ard_str_at(ard_str s, int64_t index, int32_t *out);
+ard_list ard_str_bytes(ard_str s);
+ard_list ard_str_runes(ard_str s);
+ard_str ard_str_from_bytes(ard_list bytes);
+ard_str ard_str_from_runes(ard_list runes);
+uint8_t ard_str_to_int(ard_str s, int64_t *out);
+uint8_t ard_str_to_float(ard_str s, double *out);
+
+// ---- lists ----
+ard_list ard_list_make(int64_t len, int64_t cap, size_t elem_size);
+// ard_list_push appends one element in place, growing storage as Go does.
+void ard_list_push(ard_list *list, const void *elem, size_t elem_size);
+void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size);
+ard_list ard_list_copy(ard_list list, size_t elem_size);
+void ard_list_swap(ard_list list, int64_t i, int64_t j, size_t elem_size);
+void ard_list_sort(ard_list list, size_t elem_size, ard_less_fn less, void *env);
+_Noreturn void ard_index_panic(int64_t index, int64_t len);
+
+// ---- maps ----
+// Maps keep insertion order. A NULL map reads as empty.
+void *ard_map_new(size_t key_size, size_t value_size, ard_hash_fn hash, ard_eq_fn eq);
+int64_t ard_map_len(void *map);
+void *ard_map_get(void *map, const void *key); // value slot or NULL
+void ard_map_set(void *map, const void *key, const void *value);
+uint8_t ard_map_delete(void *map, const void *key);
+// ard_map_next advances *cursor to the next live entry. It returns 0 at the
+// end, otherwise 1 with the entry's key and value slots.
+uint8_t ard_map_next(void *map, int64_t *cursor, void **key, void **value);
+
+// ---- fibers and channels ----
+// Fibers are cooperative: one runs at a time, and control changes hands only
+// when a fiber blocks on a channel or finishes.
+typedef struct ard_select_arm {
+  void *chan;
+  void *value;  // receive: where the value is stored; send: the value to send
+  uint8_t kind; // 0 = receive, 1 = send
+  uint8_t ok;   // receive: 0 when the channel was closed and drained
+} ard_select_arm;
+
+void ard_async_start(void *fn, void *env); // fn is uint8_t (*)(void *env)
+void *ard_chan_new(int64_t capacity, size_t elem_size);
+void ard_chan_send(void *chan, const void *value);
+uint8_t ard_chan_recv(void *chan, void *out);
+void ard_chan_close(void *chan);
+// ard_select performs the first ready arm, or blocks until one is ready. It
+// returns the arm's index, or -1 when no arm is ready and has_default is set.
+int64_t ard_select(ard_select_arm *arms, int64_t count, uint8_t has_default);
+
+// ---- I/O ----
+void ard_write(int fd, ard_str s);
+
+#endif

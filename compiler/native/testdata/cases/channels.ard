@@ -1,0 +1,62 @@
+use ard/async
+use go:fmt
+
+struct Job { id: Int, label: Str }
+
+fn worker(jobs: Chan<Job>, results: Chan<Str>) {
+  mut running = true
+  while running {
+    match jobs.recv() {
+      job => results.send("{job.label}#{job.id * job.id}"),
+      _ => {
+        running = false
+      },
+    }
+  }
+  results.close()
+}
+
+fn main() {
+  let jobs = Chan::new<Job>(2)
+  let results = Chan::new<Str>()
+  async::start(fn() {
+    worker(jobs, results)
+  })
+  async::start(fn() {
+    for i in 1..5 {
+      jobs.send(Job{id: i, label: "job"})
+    }
+    jobs.close()
+  })
+  mut open = true
+  while open {
+    match results.recv() {
+      text => fmt::Println(text),
+      _ => {
+        open = false
+      },
+    }
+  }
+
+  let ticks = Chan::new<Int>()
+  let quit = Chan::new<Bool>()
+  async::start(fn() {
+    for i in 1..3 {
+      ticks.send(i * 10)
+    }
+    quit.send(true)
+  })
+  mut total = 0
+  mut waiting = true
+  while waiting {
+    select {
+      let n = ticks.recv() => {
+        total =+ n.or(0)
+      },
+      quit.recv() => {
+        waiting = false
+      },
+    }
+  }
+  fmt::Println("total", total)
+}

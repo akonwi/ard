@@ -1,0 +1,64 @@
+use go:fmt
+
+fn log(label: Str) {
+  fmt::Println("log", label)
+}
+
+fn ordered() Int {
+  defer log("first")
+  defer log("second")
+  fmt::Println("body")
+  7
+}
+
+fn looped() {
+  for i in 1..3 {
+    defer fmt::Println("item", i)
+  }
+  fmt::Println("loop done")
+}
+
+fn late() {
+  mut label = "before"
+  defer log(label)
+  label = "after"
+}
+
+fn guarded(fail: Bool) Int!Str {
+  defer fmt::Println("cleanup", fail)
+  let value = try check(fail)
+  fmt::Println("continued")
+  Result::ok(value + 1)
+}
+
+fn check(fail: Bool) Int!Str {
+  match fail {
+    true => Result::err("failed"),
+    false => Result::ok(1),
+  }
+}
+
+fn conditional(run: Bool) {
+  if run {
+    defer {
+      fmt::Println("block one")
+      fmt::Println("block two")
+    }
+  }
+  fmt::Println("conditional", run)
+}
+
+fn main() {
+  fmt::Println(ordered())
+  looped()
+  late()
+  fmt::Println(guarded(false).or(-1))
+  fmt::Println(guarded(true).or(-1))
+  conditional(true)
+  conditional(false)
+  let closure = fn() {
+    defer fmt::Println("closure exit")
+    fmt::Println("closure body")
+  }
+  closure()
+}

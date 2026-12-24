@@ -1,0 +1,187 @@
+package native
+
+import (
+	"fmt"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+// channelElem returns the element type of a channel-typed expression,
+// looking through a reference.
+func (c *fnCtx) channelElem(e *air.Expr) (*Type, error) {
+	elem, _, err := c.referent(e.Type)
+	if err != nil {
+		return nil, err
+	}
+	info, err := c.l.tt.info(elem)
+	if err != nil {
+		return nil, err
+	}
+	switch info.Kind {
+	case air.TypeChannel, air.TypeReceiver, air.TypeSender:
+		return c.l.nt(info.Elem)
+	}
+	return nil, fmt.Errorf("native: %s is not a channel", info.Name)
+}
+
+func (c *fnCtx) concurrency(e *air.Expr) (Temp, error) {
+	switch e.Kind {
+	case air.ExprAsyncStart:
+		task, _, err := c.through(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		c.rt("ard_async_start", c.getField(task, closureFn), c.getField(task, closureEnv))
+		return c.zeroOf(e.Type)
+	case air.ExprMakeChannel:
+		info, err := c.info(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		capacity, err := c.optionalBound(&e.Args[0], c.constInt(c.l.i64, 0))
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_chan_new", capacity, c.sizeOf(elemT)), nil
+	case air.ExprChannelNarrow:
+		channel, _, err := c.through(&e.Args[0])
+		return channel, err
+	case air.ExprChannelClose:
+		channel, _, err := c.through(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		c.rt("ard_chan_close", channel)
+		return c.zeroOf(e.Type)
+	case air.ExprChannelSend:
+		elemT, err := c.channelElem(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		channel, _, err := c.through(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		value, err := c.expr(&e.Args[1])
+		if err != nil {
+			return NoTemp, err
+		}
+		if c.typeOf(value) != elemT {
+			return NoTemp, fmt.Errorf("native: channel element is %s, want %s", c.typeOf(value), elemT)
+		}
+		c.rt("ard_chan_send", channel, c.addrOf(c.copyOf(value)))
+		return c.zeroOf(e.Type)
+	case air.ExprChannelRecv:
+		elemT, err := c.channelElem(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		channel, _, err := c.through(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		out := c.zero(elemT)
+		received := c.rt("ard_chan_recv", channel, c.addrOf(out))
+		result := c.zero(t)
+		c.setField(result, maybeSome, received)
+		c.setField(result, maybeValue, out)
+		return result, nil
+	}
+	return NoTemp, fmt.Errorf("native: unsupported concurrency expression %d", e.Kind)
+}
+
+// selectExpr lowers `select` (ADR 0032): operands are evaluated in source
+// order, the runtime picks an arm, and that arm's body runs.
+func (c *fnCtx) selectExpr(e *air.Expr) (Temp, error) {
+	p := e.Payload.(*air.SelectExprPayload)
+	result, err := c.zeroOf(e.Type)
+	if err != nil {
+		return NoTemp, err
+	}
+	armT := c.l.selectArmT
+	var channelArms []int
+	hasDefault := false
+	for i := range p.Cases {
+		if p.Cases[i].Kind == air.SelectArmDefault {
+			hasDefault = true
+			continue
+		}
+		channelArms = append(channelArms, i)
+	}
+	count := c.constInt(c.l.u64, int64(len(channelArms)+1))
+	arms := c.rt("ard_alloc", c.bin(BinMul, c.sizeOf(armT), count))
+	slots := map[int]Temp{}
+	for n, i := range channelArms {
+		arm := &p.Cases[i]
+		elemT, err := c.channelElem(arm.Channel)
+		if err != nil {
+			return NoTemp, err
+		}
+		channel, _, err := c.through(arm.Channel)
+		if err != nil {
+			return NoTemp, err
+		}
+		var value Temp
+		kind := int64(0)
+		if arm.Kind == air.SelectArmSend {
+			kind = 1
+			if value, err = c.expr(arm.Value); err != nil {
+				return NoTemp, err
+			}
+			value = c.copyOf(value)
+		} else {
+			value = c.zero(elemT)
+			slots[i] = value
+		}
+		entry := c.elemAddr(arms, armT, c.constInt(c.l.i64, int64(n)))
+		c.store(c.fieldAddr(entry, armT, 0), channel)
+		c.store(c.fieldAddr(entry, armT, 1), c.addrOf(value))
+		c.store(c.fieldAddr(entry, armT, 2), c.constInt(c.l.u8, kind))
+	}
+	var defaultFlag int64
+	if hasDefault {
+		defaultFlag = 1
+	}
+	chosen := c.rt("ard_select", arms, c.constInt(c.l.i64, int64(len(channelArms))), c.constInt(c.l.u8, defaultFlag))
+	for n, i := range channelArms {
+		arm := &p.Cases[i]
+		index := c.constInt(c.l.i64, int64(n))
+		if err := c.ifThen(c.cmp(CmpEq, chosen, index), func() error {
+			if arm.HasBind {
+				v, err := c.local(arm.BindLocal)
+				if err != nil {
+					return err
+				}
+				bound := c.zero(v.typ)
+				entry := c.elemAddr(arms, armT, index)
+				c.setField(bound, maybeSome, c.load(c.fieldAddr(entry, armT, 3), c.l.u8))
+				c.setField(bound, maybeValue, slots[i])
+				if err := c.bindLocal(arm.BindLocal, bound); err != nil {
+					return err
+				}
+			}
+			return c.blockInto(&arm.Body, result)
+		}); err != nil {
+			return NoTemp, err
+		}
+	}
+	for i := range p.Cases {
+		if p.Cases[i].Kind != air.SelectArmDefault {
+			continue
+		}
+		if err := c.ifThen(c.cmp(CmpLt, chosen, c.constInt(c.l.i64, 0)), func() error {
+			return c.blockInto(&p.Cases[i].Body, result)
+		}); err != nil {
+			return NoTemp, err
+		}
+	}
+	return result, nil
+}

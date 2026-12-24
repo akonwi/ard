@@ -1,0 +1,27 @@
+use go:fmt
+
+struct Node { label: Str, weight: Int }
+
+fn build(n: Int) [Node] {
+  mut nodes: [Node] = []
+  let out = &mut nodes
+  for i in n {
+    out.push(Node{label: "node-{i}", weight: i})
+  }
+  nodes
+}
+
+fn main() {
+  mut total = 0
+  let keep = build(1000)
+  for round in 200 {
+    let garbage = build(2000)
+    total =+ garbage.at(round).expect("in range").weight
+  }
+  let counts = &mut ["": 0]
+  for i in 20000 {
+    let key = "k{i % 100}"
+    counts.set(key, counts.get(key).or(0) + 1)
+  }
+  fmt::Println(total, keep.size(), keep.at(999).expect("kept").label, counts.get("k7").or(0))
+}

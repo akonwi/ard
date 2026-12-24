@@ -1,0 +1,37 @@
+use go:fmt
+use ard/list
+
+struct Box { item: $T }
+
+fn first(items: [$T]) $T? {
+  items.at(0)
+}
+
+fn wrap(item: $T) Box<$T> {
+  Box{item: item}
+}
+
+fn pair_up(a: $A, b: $B) [$A] {
+  [a]
+}
+
+fn main() {
+  let nums = [1, 2, 3, 4, 5, 6]
+  let evens = list::keep(nums, fn(n: Int) Bool { n % 2 == 0 })
+  let labels: [Str] = list::map(evens, fn(n: Int) Str { "#{n}" })
+  for label in labels {
+    fmt::Println(label)
+  }
+  fmt::Println(first(labels).or("none"))
+  let empty: [Str] = []
+  fmt::Println(first(empty).or("none"))
+  fmt::Println(wrap(7).item, wrap("seven").item)
+  let parts = list::partition(nums, fn(n: Int) Bool { n > 4 })
+  fmt::Println(parts.selected.size(), parts.others.size())
+  fmt::Println(list::concat([1.5], [2.5]).size())
+  fmt::Println(pair_up("a", 1).size())
+  match list::find(nums, fn(n: Int) Bool { n == 3 }) {
+    n => fmt::Println("found", n),
+    _ => fmt::Println("missing"),
+  }
+}

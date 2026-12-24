@@ -1,0 +1,33 @@
+use go:fmt
+
+struct Point { x: Int, y: Int }
+
+fn main() {
+  let names = &mut ["delta", "al", "charlie", "bra"]
+  names.sort(fn(a: Str, b: Str) Bool { a.size() < b.size() })
+  for name, i in names.* {
+    fmt::Println(i, name)
+  }
+  names.swap(0, 3)
+  fmt::Println(names.at(0).or(""), names.at(9).or("none"))
+
+  let nums = [10, 20, 30, 40, 50]
+  let view = nums.slice(start: 1, end: 4).expect("valid")
+  fmt::Println(view.size(), view.at(0).or(0), view.at(2).or(0))
+  fmt::Println(nums.slice(start: 4, end: 2).is_none())
+
+  let seen = &mut [Point{x: 1, y: 2}: "a"]
+  seen.set(Point{x: 3, y: 4}, "b")
+  seen.set(Point{x: 1, y: 2}, "c")
+  fmt::Println(seen.size(), seen.get(Point{x: 1, y: 2}).or("?"), seen.get(Point{x: 9, y: 9}).or("?"))
+  for point, label in seen.* {
+    fmt::Println(point.x, point.y, label)
+  }
+
+  let text = "héllo, wörld"
+  fmt::Println(text.size(), text.contains("wör"), text.starts_with("hé"), text.ends_with("x"))
+  fmt::Println(text.replace("l", "L"), text.replace_all("l", "L"))
+  fmt::Println(text.at(1).expect("rune").to_str(), text.at(99).is_none(), text.slice(start: 7).or("?"), "  pad  ".trim())
+  fmt::Println(text.runes().size(), text.bytes().size())
+  fmt::Println(1.5.to_str(), 42.to_str(), true.to_str(), 7 / 2, 7 % 3, -7 / 2)
+}

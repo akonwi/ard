@@ -1,0 +1,923 @@
+package native
+
+import (
+	"fmt"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+// localVar is the storage of one AIR local. A boxed local lives in a
+// collector-managed cell so a closure or pointer can outlive the frame; temp
+// then holds the cell's address instead of the value.
+type localVar struct {
+	typ     *Type
+	air     air.TypeID
+	temp    Temp
+	boxed   bool
+	mutable bool
+}
+
+// fnCtx lowers one function body.
+type fnCtx struct {
+	l      *lowerer
+	inst   *instance
+	fn     *air.Function
+	f      *Func
+	cur    *[]Instr
+	locals []localVar
+	line   int32
+
+	// defers lists the function's defer statements; a statement's index is
+	// its site ID. deferList is the run-time stack of registered defers.
+	defers    []*air.Stmt
+	deferList Temp
+	inDefer   bool
+}
+
+func newFnCtx(l *lowerer, inst *instance, f *Func) *fnCtx {
+	return &fnCtx{l: l, inst: inst, fn: inst.fn, f: f, cur: &f.Body}
+}
+
+// ---- builder ----
+
+func (c *fnCtx) temp(t *Type) Temp {
+	c.f.Temps = append(c.f.Temps, t)
+	return Temp(len(c.f.Temps) - 1)
+}
+
+func (c *fnCtx) typeOf(t Temp) *Type { return c.f.Temps[t] }
+
+func (c *fnCtx) emit(in Instr) {
+	in.Line = c.line
+	*c.cur = append(*c.cur, in)
+}
+
+// nested runs body with a fresh instruction list and returns what it emitted.
+func (c *fnCtx) nested(body func() error) ([]Instr, error) {
+	saved := c.cur
+	var list []Instr
+	c.cur = &list
+	err := body()
+	c.cur = saved
+	return list, err
+}
+
+func (c *fnCtx) constInt(t *Type, v int64) Temp {
+	dst := c.temp(t)
+	c.emit(Instr{Op: OpConstInt, Dst: dst, Int: v})
+	return dst
+}
+
+func (c *fnCtx) constStr(s string) Temp {
+	dst := c.temp(c.l.strT)
+	c.emit(Instr{Op: OpConstStr, Dst: dst, Str: s})
+	return dst
+}
+
+func (c *fnCtx) null() Temp { return c.constInt(c.l.ptr, 0) }
+
+func (c *fnCtx) zero(t *Type) Temp {
+	dst := c.temp(t)
+	c.emit(Instr{Op: OpZero, Dst: dst})
+	return dst
+}
+
+func (c *fnCtx) copyOf(v Temp) Temp {
+	dst := c.temp(c.typeOf(v))
+	c.emit(Instr{Op: OpCopy, Dst: dst, A: v})
+	return dst
+}
+
+func (c *fnCtx) assign(dst, v Temp) error {
+	if c.typeOf(dst) != c.typeOf(v) {
+		return fmt.Errorf("native: internal type mismatch: cannot assign %s to %s", c.typeOf(v), c.typeOf(dst))
+	}
+	c.emit(Instr{Op: OpCopy, Dst: dst, A: v})
+	return nil
+}
+
+func (c *fnCtx) bin(op BinOp, a, b Temp) Temp {
+	dst := c.temp(c.typeOf(a))
+	c.emit(Instr{Op: OpBin, Dst: dst, A: a, B: b, Bin: op})
+	return dst
+}
+
+func (c *fnCtx) cmp(op CmpOp, a, b Temp) Temp {
+	dst := c.temp(c.l.u8)
+	c.emit(Instr{Op: OpCmp, Dst: dst, A: a, B: b, Cmp: op})
+	return dst
+}
+
+func (c *fnCtx) not(a Temp) Temp {
+	dst := c.temp(c.l.u8)
+	c.emit(Instr{Op: OpNot, Dst: dst, A: a})
+	return dst
+}
+
+func (c *fnCtx) conv(v Temp, to *Type) Temp {
+	if c.typeOf(v) == to {
+		return v
+	}
+	dst := c.temp(to)
+	c.emit(Instr{Op: OpConv, Dst: dst, A: v})
+	return dst
+}
+
+func (c *fnCtx) getField(v Temp, index int) Temp {
+	dst := c.temp(c.typeOf(v).Fields[index].Type)
+	c.emit(Instr{Op: OpGetField, Dst: dst, A: v, Index: index})
+	return dst
+}
+
+func (c *fnCtx) setField(dst Temp, index int, v Temp) {
+	c.emit(Instr{Op: OpSetField, Dst: dst, A: v, Index: index})
+}
+
+func (c *fnCtx) load(p Temp, t *Type) Temp {
+	dst := c.temp(t)
+	c.emit(Instr{Op: OpLoad, Dst: dst, A: p})
+	return dst
+}
+
+func (c *fnCtx) store(p, v Temp) {
+	c.emit(Instr{Op: OpStore, A: p, B: v})
+}
+
+func (c *fnCtx) fieldAddr(p Temp, t *Type, index int) Temp {
+	dst := c.temp(c.l.ptr)
+	c.emit(Instr{Op: OpFieldAddr, Dst: dst, A: p, Type: t, Index: index})
+	return dst
+}
+
+func (c *fnCtx) elemAddr(p Temp, t *Type, index Temp) Temp {
+	dst := c.temp(c.l.ptr)
+	c.emit(Instr{Op: OpElemAddr, Dst: dst, A: p, B: index, Type: t})
+	return dst
+}
+
+func (c *fnCtx) addrOf(v Temp) Temp {
+	dst := c.temp(c.l.ptr)
+	c.emit(Instr{Op: OpAddrOf, Dst: dst, A: v})
+	return dst
+}
+
+func (c *fnCtx) funcAddr(sym string) Temp {
+	dst := c.temp(c.l.ptr)
+	c.emit(Instr{Op: OpFuncAddr, Dst: dst, Sym: sym})
+	return dst
+}
+
+func (c *fnCtx) sizeOf(t *Type) Temp {
+	dst := c.temp(c.l.u64)
+	c.emit(Instr{Op: OpSizeOf, Dst: dst, Type: t})
+	return dst
+}
+
+func (c *fnCtx) call(sym string, ret *Type, args ...Temp) Temp {
+	dst := NoTemp
+	if ret != nil {
+		dst = c.temp(ret)
+	}
+	c.emit(Instr{Op: OpCall, Dst: dst, Sym: sym, Args: args})
+	return dst
+}
+
+func (c *fnCtx) callPtr(fn Temp, sig *Sig, args ...Temp) Temp {
+	dst := NoTemp
+	if sig.Ret != nil {
+		dst = c.temp(sig.Ret)
+	}
+	c.emit(Instr{Op: OpCallPtr, Dst: dst, A: fn, Sig: sig, Args: args})
+	return dst
+}
+
+// rt calls a runtime function, checking the call against its signature.
+func (c *fnCtx) rt(name string, args ...Temp) Temp {
+	sig, ok := runtimeFuncs[name]
+	if !ok {
+		panic("native: unknown runtime function " + name)
+	}
+	if len(args) != len(sig.params) {
+		panic(fmt.Sprintf("native: %s takes %d arguments, got %d", name, len(sig.params), len(args)))
+	}
+	for i, arg := range args {
+		if want := c.l.rtType(sig.params[i]); c.typeOf(arg) != want {
+			panic(fmt.Sprintf("native: %s argument %d is %s, want %s", name, i, c.typeOf(arg), want))
+		}
+	}
+	return c.call(name, c.l.rtType(sig.ret), args...)
+}
+
+func (c *fnCtx) ifThen(cond Temp, then func() error) error {
+	return c.ifElse(cond, then, nil)
+}
+
+func (c *fnCtx) ifElse(cond Temp, then, otherwise func() error) error {
+	thenInstrs, err := c.nested(then)
+	if err != nil {
+		return err
+	}
+	var elseInstrs []Instr
+	if otherwise != nil {
+		if elseInstrs, err = c.nested(otherwise); err != nil {
+			return err
+		}
+	}
+	c.emit(Instr{Op: OpIf, A: cond, Then: thenInstrs, Else: elseInstrs})
+	return nil
+}
+
+func (c *fnCtx) loop(body func() error) error {
+	instrs, err := c.nested(body)
+	if err != nil {
+		return err
+	}
+	c.emit(Instr{Op: OpLoop, Then: instrs})
+	return nil
+}
+
+func (c *fnCtx) alloc(t *Type) Temp {
+	return c.rt("ard_alloc", c.sizeOf(t))
+}
+
+// box copies v into fresh collector-managed storage and returns its address.
+func (c *fnCtx) box(v Temp) Temp {
+	p := c.alloc(c.typeOf(v))
+	c.store(p, v)
+	return p
+}
+
+func (c *fnCtx) panicStr(message string) {
+	c.rt("ard_panic", c.constStr(message))
+}
+
+// ---- types ----
+
+// cty resolves an AIR type under this instance's type arguments.
+func (c *fnCtx) cty(id air.TypeID) (air.TypeID, error) {
+	return c.l.tt.subst(id, c.inst.env)
+}
+
+func (c *fnCtx) info(id air.TypeID) (*air.TypeInfo, error) {
+	concrete, err := c.cty(id)
+	if err != nil {
+		return nil, err
+	}
+	return c.l.tt.info(concrete)
+}
+
+func (c *fnCtx) ty(id air.TypeID) (*Type, error) {
+	concrete, err := c.cty(id)
+	if err != nil {
+		return nil, err
+	}
+	return c.l.nt(concrete)
+}
+
+// referent returns the type a reference points at, or the type itself and
+// false when id is not a reference.
+func (c *fnCtx) referent(id air.TypeID) (air.TypeID, bool, error) {
+	concrete, err := c.cty(id)
+	if err != nil {
+		return air.NoType, false, err
+	}
+	info, err := c.l.tt.info(concrete)
+	if err != nil {
+		return air.NoType, false, err
+	}
+	if info.Kind == air.TypeReference {
+		return info.Elem, true, nil
+	}
+	return concrete, false, nil
+}
+
+// ---- locals ----
+
+func (c *fnCtx) declareLocals() error {
+	c.locals = make([]localVar, len(c.fn.Locals))
+	boxed := c.boxedLocals()
+	for i, local := range c.fn.Locals {
+		id, err := c.cty(local.Type)
+		if err != nil {
+			return fmt.Errorf("local %s: %w", local.Name, err)
+		}
+		t, err := c.l.nt(id)
+		if err != nil {
+			return fmt.Errorf("local %s: %w", local.Name, err)
+		}
+		v := localVar{typ: t, air: id, boxed: boxed[i], mutable: local.Mutable}
+		if v.boxed {
+			v.temp = c.temp(c.l.ptr)
+		} else {
+			v.temp = c.temp(t)
+		}
+		c.locals[i] = v
+	}
+	if len(c.defers) > 0 {
+		// Registering a defer snapshots every local's cell, so each cell
+		// pointer must hold a defined value from the start.
+		for i := range c.locals {
+			c.emit(Instr{Op: OpConstInt, Dst: c.locals[i].temp, Int: 0})
+		}
+		c.deferList = c.zero(c.l.listT)
+	}
+	return nil
+}
+
+// registerDefer schedules a defer statement to run when the function exits.
+//
+// A deferred body is a closure over the bindings in scope (ADR 0046). Every
+// local of a function with defers lives in its own heap cell, so the closure
+// is the set of current cells: the record pushed here holds the statement's
+// site ID followed by each local's cell pointer.
+func (c *fnCtx) registerDefer(st *air.Stmt) error {
+	if c.inDefer {
+		return fmt.Errorf("native: defer inside deferred work is not supported yet")
+	}
+	site := -1
+	for i, candidate := range c.defers {
+		if candidate == st {
+			site = i
+		}
+	}
+	if site < 0 {
+		return fmt.Errorf("native: unregistered defer statement")
+	}
+	words := c.constInt(c.l.u64, int64(len(c.locals)+1))
+	record := c.rt("ard_alloc", c.bin(BinMul, c.sizeOf(c.l.ptr), words))
+	c.store(record, c.constInt(c.l.ptr, int64(site)))
+	for i := range c.locals {
+		c.store(c.elemAddr(record, c.l.ptr, c.constInt(c.l.i64, int64(i+1))), c.locals[i].temp)
+	}
+	c.rt("ard_list_push", c.addrOf(c.deferList), c.addrOf(record), c.sizeOf(c.l.ptr))
+	return nil
+}
+
+// leave returns from the function, first running registered defers in
+// last-in-first-out order. The return value is already computed, so deferred
+// work cannot change it.
+func (c *fnCtx) leave(value Temp) error {
+	if len(c.defers) > 0 && !c.inDefer {
+		c.inDefer = true
+		err := c.loop(func() error {
+			remaining := c.getField(c.deferList, listLen)
+			if err := c.ifThen(c.cmp(CmpEq, remaining, c.constInt(c.l.i64, 0)), func() error {
+				c.emit(Instr{Op: OpBreak})
+				return nil
+			}); err != nil {
+				return err
+			}
+			top := c.bin(BinSub, remaining, c.constInt(c.l.i64, 1))
+			record := c.load(c.elemAddr(c.getField(c.deferList, listPtr), c.l.ptr, top), c.l.ptr)
+			c.setField(c.deferList, listLen, top)
+			// The function is exiting, so its locals can be pointed back at
+			// the cells the deferred body captured.
+			for i := range c.locals {
+				cell := c.load(c.elemAddr(record, c.l.ptr, c.constInt(c.l.i64, int64(i+1))), c.l.ptr)
+				c.emit(Instr{Op: OpCopy, Dst: c.locals[i].temp, A: cell})
+			}
+			site := c.load(record, c.l.ptr)
+			for i, st := range c.defers {
+				if err := c.ifThen(c.cmp(CmpEq, site, c.constInt(c.l.ptr, int64(i))), func() error {
+					if st.Expr != nil {
+						_, err := c.expr(st.Expr)
+						return err
+					}
+					_, _, err := c.block(&st.Body)
+					return err
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		c.inDefer = false
+		if err != nil {
+			return err
+		}
+	}
+	c.emit(Instr{Op: OpReturn, A: value})
+	return nil
+}
+
+func (c *fnCtx) local(id air.LocalID) (*localVar, error) {
+	if id < 0 || int(id) >= len(c.locals) {
+		return nil, fmt.Errorf("native: invalid local %d", id)
+	}
+	return &c.locals[id], nil
+}
+
+func (c *fnCtx) loadLocal(id air.LocalID) (Temp, error) {
+	v, err := c.local(id)
+	if err != nil {
+		return NoTemp, err
+	}
+	if v.boxed {
+		return c.load(v.temp, v.typ), nil
+	}
+	// A later operand of the same expression may rebind a mutable local, so
+	// its current value is snapshotted (ADR 0078).
+	if v.mutable {
+		return c.copyOf(v.temp), nil
+	}
+	return v.temp, nil
+}
+
+// bindLocal starts a new binding of a local, with fresh storage when boxed so
+// closures from an earlier iteration keep their own cell.
+func (c *fnCtx) bindLocal(id air.LocalID, value Temp) error {
+	v, err := c.local(id)
+	if err != nil {
+		return err
+	}
+	if c.typeOf(value) != v.typ {
+		return fmt.Errorf("native: internal type mismatch binding %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
+	}
+	if v.boxed {
+		p := c.alloc(v.typ)
+		c.store(p, value)
+		c.emit(Instr{Op: OpCopy, Dst: v.temp, A: p})
+		return nil
+	}
+	c.emit(Instr{Op: OpCopy, Dst: v.temp, A: value})
+	return nil
+}
+
+func (c *fnCtx) storeLocal(id air.LocalID, value Temp) error {
+	v, err := c.local(id)
+	if err != nil {
+		return err
+	}
+	if c.typeOf(value) != v.typ {
+		return fmt.Errorf("native: internal type mismatch assigning %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
+	}
+	if v.boxed {
+		c.store(v.temp, value)
+		return nil
+	}
+	c.emit(Instr{Op: OpCopy, Dst: v.temp, A: value})
+	return nil
+}
+
+func (c *fnCtx) bindParams() error {
+	offset := 0
+	if takesEnv(c.fn) {
+		offset = 1
+	}
+	for i := range c.fn.Signature.Params {
+		if err := c.bindLocal(air.LocalID(i), c.f.Params[offset+i]); err != nil {
+			return err
+		}
+	}
+	if len(c.fn.Captures) == 0 {
+		return nil
+	}
+	envT, err := c.l.envType(c.inst)
+	if err != nil {
+		return err
+	}
+	env := c.f.Params[0]
+	for i, capture := range c.fn.Captures {
+		value := c.load(c.fieldAddr(env, envT, i), envT.Fields[i].Type)
+		v, err := c.local(capture.Local)
+		if err != nil {
+			return err
+		}
+		if capture.Mode == air.CaptureSlot {
+			// The closure shares the creator's cell.
+			c.emit(Instr{Op: OpCopy, Dst: v.temp, A: value})
+			continue
+		}
+		if err := c.bindLocal(capture.Local, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *fnCtx) globalAddr(id air.GlobalID) Temp {
+	base := c.temp(c.l.ptr)
+	c.emit(Instr{Op: OpGlobalAddr, Dst: base, Sym: "ard_g"})
+	return c.fieldAddr(base, c.l.globalsT, int(id))
+}
+
+// envType is the layout of a closure's environment: one field per capture.
+func (l *lowerer) envType(inst *instance) (*Type, error) {
+	if inst.envT != nil {
+		return inst.envT, nil
+	}
+	fields := make([]Field, len(inst.fn.Captures))
+	for i, capture := range inst.fn.Captures {
+		ft := l.ptr
+		if capture.Mode != air.CaptureSlot {
+			id, err := l.tt.subst(capture.Type, inst.env)
+			if err != nil {
+				return nil, err
+			}
+			if ft, err = l.nt(id); err != nil {
+				return nil, err
+			}
+		}
+		fields[i] = Field{Name: fmt.Sprintf("c%d_%s", i, cIdent(capture.Name)), Type: ft}
+	}
+	inst.envT = l.declare(&Type{Kind: KindStruct, Name: l.symbol("ard_env", inst.fn.Name), Fields: fields})
+	return inst.envT, nil
+}
+
+// ---- blocks and statements ----
+
+// block lowers a block and returns its result value, if it has one.
+func (c *fnCtx) block(b *air.Block) (Temp, bool, error) {
+	for i := range b.Stmts {
+		if err := c.stmt(&b.Stmts[i]); err != nil {
+			return NoTemp, false, err
+		}
+	}
+	if b.Result == nil {
+		return NoTemp, false, nil
+	}
+	if b.ResultPos.Line != 0 {
+		c.line = b.ResultPos.Line
+	}
+	v, err := c.expr(b.Result)
+	return v, err == nil, err
+}
+
+// blockInto lowers a block as one arm of a value-producing construct,
+// storing its result in dst. An arm whose result has another type diverges
+// (it panics or returns) and leaves dst alone.
+func (c *fnCtx) blockInto(b *air.Block, dst Temp) error {
+	v, has, err := c.block(b)
+	if err != nil {
+		return err
+	}
+	if has && c.typeOf(v) == c.typeOf(dst) {
+		c.emit(Instr{Op: OpCopy, Dst: dst, A: v})
+	}
+	return nil
+}
+
+func (c *fnCtx) stmt(st *air.Stmt) error {
+	if st.Pos.Line != 0 {
+		c.line = st.Pos.Line
+	}
+	switch st.Kind {
+	case air.StmtLet:
+		v, err := c.local(st.Local)
+		if err != nil {
+			return err
+		}
+		if st.Value == nil {
+			return c.bindLocal(st.Local, c.zero(v.typ))
+		}
+		if st.Predeclare && v.boxed {
+			// The initializer captures this binding's cell, so the cell must
+			// exist before the initializer runs.
+			c.emit(Instr{Op: OpCopy, Dst: v.temp, A: c.alloc(v.typ)})
+			value, err := c.expr(st.Value)
+			if err != nil {
+				return err
+			}
+			return c.storeLocal(st.Local, value)
+		}
+		value, err := c.expr(st.Value)
+		if err != nil {
+			return err
+		}
+		return c.bindLocal(st.Local, value)
+	case air.StmtAssign:
+		value, err := c.expr(st.Value)
+		if err != nil {
+			return err
+		}
+		return c.storeLocal(st.Local, value)
+	case air.StmtAssignGlobal:
+		value, err := c.expr(st.Value)
+		if err != nil {
+			return err
+		}
+		c.store(c.globalAddr(st.Global), value)
+		return nil
+	case air.StmtSetField:
+		elem, isRef, err := c.referent(st.Target.Type)
+		if err != nil {
+			return err
+		}
+		var base Temp
+		if isRef {
+			if base, err = c.expr(st.Target); err != nil {
+				return err
+			}
+		} else if base, err = c.addressOf(st.Target); err != nil {
+			return err
+		}
+		structT, err := c.l.nt(elem)
+		if err != nil {
+			return err
+		}
+		value, err := c.expr(st.Value)
+		if err != nil {
+			return err
+		}
+		if st.Field < 0 || st.Field >= len(structT.Fields) || structT.Fields[st.Field].Type != c.typeOf(value) {
+			return fmt.Errorf("native: invalid field assignment %s", st.FieldName)
+		}
+		c.store(c.fieldAddr(base, structT, st.Field), value)
+		return nil
+	case air.StmtSetPointee:
+		target, err := c.expr(st.Target)
+		if err != nil {
+			return err
+		}
+		value, err := c.expr(st.Value)
+		if err != nil {
+			return err
+		}
+		if c.typeOf(target) != c.l.ptr {
+			return fmt.Errorf("native: assignment through a trait reference is not supported yet")
+		}
+		c.store(target, value)
+		return nil
+	case air.StmtExpr:
+		_, err := c.expr(st.Expr)
+		return err
+	case air.StmtWhile:
+		return c.loop(func() error {
+			cond, err := c.expr(st.Condition)
+			if err != nil {
+				return err
+			}
+			if err := c.ifThen(c.not(cond), func() error {
+				c.emit(Instr{Op: OpBreak})
+				return nil
+			}); err != nil {
+				return err
+			}
+			_, _, err = c.block(&st.Body)
+			return err
+		})
+	case air.StmtForMap:
+		return c.forMap(st)
+	case air.StmtBreak:
+		c.emit(Instr{Op: OpBreak})
+		return nil
+	case air.StmtDefer:
+		return c.registerDefer(st)
+	case air.StmtSetForeignField, air.StmtSetForeignValue:
+		return fmt.Errorf("native: Go values are not available on the native target")
+	}
+	return fmt.Errorf("native: unsupported statement kind %d", st.Kind)
+}
+
+// ---- places ----
+
+// place returns the address of the storage an expression denotes. ok is
+// false when the expression is a value rather than a place.
+func (c *fnCtx) place(e *air.Expr) (addr Temp, ok bool, err error) {
+	switch e.Kind {
+	case air.ExprLoadLocal:
+		v, err := c.local(e.Payload.(*air.LocalExprPayload).Local)
+		if err != nil {
+			return NoTemp, false, err
+		}
+		if v.boxed {
+			return v.temp, true, nil
+		}
+		return c.addrOf(v.temp), true, nil
+	case air.ExprLoadGlobal:
+		return c.globalAddr(e.Payload.(*air.GlobalExprPayload).Global), true, nil
+	case air.ExprDeref:
+		p, err := c.expr(e.Target)
+		if err != nil {
+			return NoTemp, false, err
+		}
+		return p, c.typeOf(p) == c.l.ptr, nil
+	case air.ExprGetField, air.ExprTupleElem:
+		elem, isRef, err := c.referent(e.Target.Type)
+		if err != nil {
+			return NoTemp, false, err
+		}
+		var base Temp
+		if isRef {
+			if base, err = c.expr(e.Target); err != nil {
+				return NoTemp, false, err
+			}
+		} else {
+			base, ok, err = c.place(e.Target)
+			if err != nil || !ok {
+				return NoTemp, false, err
+			}
+		}
+		t, err := c.l.nt(elem)
+		if err != nil {
+			return NoTemp, false, err
+		}
+		return c.fieldAddr(base, t, e.Payload.(*air.FieldExprPayload).Field), true, nil
+	}
+	return NoTemp, false, nil
+}
+
+// addressOf returns an address for an expression's value: the place itself,
+// or a temporary holding the value when the expression is not a place.
+func (c *fnCtx) addressOf(e *air.Expr) (Temp, error) {
+	addr, ok, err := c.place(e)
+	if err != nil {
+		return NoTemp, err
+	}
+	if ok {
+		return addr, nil
+	}
+	v, err := c.expr(e)
+	if err != nil {
+		return NoTemp, err
+	}
+	return c.addrOf(c.copyOf(v)), nil
+}
+
+// through evaluates an expression whose type may be a reference and returns
+// the referent value and its concrete AIR type.
+func (c *fnCtx) through(e *air.Expr) (Temp, *air.TypeInfo, error) {
+	elem, isRef, err := c.referent(e.Type)
+	if err != nil {
+		return NoTemp, nil, err
+	}
+	info, err := c.l.tt.info(elem)
+	if err != nil {
+		return NoTemp, nil, err
+	}
+	v, err := c.expr(e)
+	if err != nil {
+		return NoTemp, nil, err
+	}
+	if !isRef || c.typeOf(v) != c.l.ptr {
+		return v, info, nil
+	}
+	t, err := c.l.nt(elem)
+	if err != nil {
+		return NoTemp, nil, err
+	}
+	return c.load(v, t), info, nil
+}
+
+// pointerTo returns the address of the storage holding an expression's
+// value, reading through a reference when the expression is one. Mutating
+// operations use it to update the storage in place.
+func (c *fnCtx) pointerTo(e *air.Expr) (Temp, *air.TypeInfo, error) {
+	elem, isRef, err := c.referent(e.Type)
+	if err != nil {
+		return NoTemp, nil, err
+	}
+	info, err := c.l.tt.info(elem)
+	if err != nil {
+		return NoTemp, nil, err
+	}
+	if isRef {
+		p, err := c.expr(e)
+		return p, info, err
+	}
+	p, err := c.addressOf(e)
+	return p, info, err
+}
+
+// ---- boxing analysis ----
+
+// boxedLocals finds the locals whose storage can outlive or be shared beyond
+// this frame: those whose slot a closure captures, and those whose address an
+// explicit pointer expression takes. Ard has no borrow checker (ADR 0073), so
+// every address-taken local is conservatively heap-allocated.
+func (c *fnCtx) boxedLocals() []bool {
+	boxed := make([]bool, len(c.fn.Locals))
+	mark := func(id air.LocalID) {
+		if id >= 0 && int(id) < len(boxed) {
+			boxed[id] = true
+		}
+	}
+	for _, capture := range c.fn.Captures {
+		if capture.Mode == air.CaptureSlot {
+			mark(capture.Local)
+		}
+	}
+	var scanBlock func(b *air.Block)
+	var scanExpr func(e *air.Expr)
+	scanBlock = func(b *air.Block) {
+		for i := range b.Stmts {
+			st := &b.Stmts[i]
+			if st.Kind == air.StmtDefer {
+				c.defers = append(c.defers, st)
+			}
+			scanExpr(st.Value)
+			scanExpr(st.Expr)
+			scanExpr(st.Target)
+			scanExpr(st.Condition)
+			scanBlock(&st.Body)
+		}
+		scanExpr(b.Result)
+	}
+	scanExpr = func(e *air.Expr) {
+		if e == nil {
+			return
+		}
+		switch e.Kind {
+		case air.ExprMutRef:
+			if p, ok := e.Payload.(*air.ReferenceExprPayload); ok && p != nil && p.Mode == air.AddressablePlace {
+				if root, ok := c.placeRoot(e.Target); ok {
+					mark(root)
+				}
+			}
+		case air.ExprMakeClosure:
+			p := e.Payload.(*air.CallExprPayload)
+			if p.Function >= 0 && int(p.Function) < len(c.l.air.Functions) {
+				child := &c.l.air.Functions[p.Function]
+				for i, capture := range child.Captures {
+					if capture.Mode == air.CaptureSlot && i < len(p.CaptureLocals) {
+						mark(p.CaptureLocals[i])
+					}
+				}
+			}
+		}
+		scanExpr(e.Target)
+		for i := range e.Args {
+			scanExpr(&e.Args[i])
+		}
+		switch p := e.Payload.(type) {
+		case *air.BinaryExprPayload:
+			if p != nil {
+				scanExpr(p.Left)
+				scanExpr(p.Right)
+			}
+		case *air.BlockExprPayload:
+			if p != nil {
+				scanBlock(&p.Body)
+			}
+		case *air.IfExprPayload:
+			if p != nil {
+				scanExpr(p.Condition)
+				scanBlock(&p.Then)
+				scanBlock(&p.Else)
+			}
+		case *air.MatchExprPayload:
+			if p != nil {
+				for i := range p.Arms {
+					scanBlock(&p.Arms[i].Body)
+				}
+			}
+		case *air.MaybeMatchExprPayload:
+			if p != nil {
+				scanBlock(&p.Some)
+				scanBlock(&p.None)
+			}
+		case *air.TryExprPayload:
+			if p != nil {
+				scanBlock(&p.Catch)
+			}
+		case *air.AggregateExprPayload:
+			if p != nil {
+				for i := range p.Entries {
+					scanExpr(&p.Entries[i].Key)
+					scanExpr(&p.Entries[i].Value)
+				}
+				for i := range p.Fields {
+					scanExpr(&p.Fields[i].Value)
+				}
+			}
+		case *air.SelectExprPayload:
+			if p != nil {
+				for i := range p.Cases {
+					scanExpr(p.Cases[i].Channel)
+					scanExpr(p.Cases[i].Value)
+					scanBlock(&p.Cases[i].Body)
+				}
+			}
+		}
+	}
+	scanBlock(&c.fn.Body)
+	if len(c.defers) > 0 {
+		// A deferred body may read any binding in scope when it finally runs.
+		for i := range boxed {
+			boxed[i] = true
+		}
+	}
+	return boxed
+}
+
+// placeRoot finds the local that holds a place expression's storage inline.
+// A place reached through a reference has no such local.
+func (c *fnCtx) placeRoot(e *air.Expr) (air.LocalID, bool) {
+	for e != nil {
+		switch e.Kind {
+		case air.ExprLoadLocal:
+			return e.Payload.(*air.LocalExprPayload).Local, true
+		case air.ExprGetField, air.ExprTupleElem:
+			if e.Target == nil {
+				return 0, false
+			}
+			if _, isRef, err := c.referent(e.Target.Type); err != nil || isRef {
+				return 0, false
+			}
+			e = e.Target
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
+}

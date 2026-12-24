@@ -1,0 +1,73 @@
+use go:fmt
+
+let greeting = "hello"
+let limits = [1, 2, 3]
+
+trait Counter {
+  fn mut bump()
+  fn value() Int
+}
+
+struct Tally { count: Int }
+
+impl Counter for Tally {
+  fn mut bump() {
+    self.count = self.count + 1
+  }
+
+  fn value() Int {
+    self.count
+  }
+}
+
+struct Tree { label: Str, children: [Tree] }
+
+fn depth(tree: Tree) Int {
+  mut deepest = 0
+  for child in tree.children {
+    let d = depth(child)
+    if d > deepest {
+      deepest = d
+    }
+  }
+  deepest + 1
+}
+
+fn bump_twice(counter: mut Counter) {
+  counter.bump()
+  counter.bump()
+}
+
+fn main() {
+  fmt::Println(greeting, limits.size())
+
+  let tally = &mut Tally{count: 0}
+  bump_twice(tally)
+  fmt::Println(tally.count, tally.value())
+
+  fn fact(n: Int) Int {
+    match n <= 1 {
+      true => 1,
+      false => n * fact(n - 1),
+    }
+  }
+  fmt::Println(fact(10))
+
+  let tree = Tree{label: "root", children: [Tree{label: "a", children: [Tree{label: "b", children: []}]}, Tree{label: "c", children: []}]}
+  fmt::Println(depth(tree))
+
+  let grid: [Int; 3] = [7, 8, 9]
+  mut sum = 0
+  for cell in grid {
+    sum =+ cell
+  }
+  fmt::Println(sum, grid.size(), grid.at(1).or(0))
+
+  let bits = 10
+  fmt::Println(bits & 6, bits | 5, bits ^ 15, 1 << 10, -16 >> 2)
+  fmt::Println(3.0 / 2.0, 10.0 - 0.5, 2.5 * 2.0)
+  mut name: Str? = Maybe::new<Str>()
+  fmt::Println(name.is_none())
+  name = Maybe::new("set")
+  fmt::Println(name.or("unset"))
+}

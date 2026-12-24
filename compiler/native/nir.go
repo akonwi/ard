@@ -1,0 +1,269 @@
+// Package native is the Ard native target: it lowers AIR to machine code
+// without the Go toolchain or runtime.
+//
+// The pipeline is AIR → NIR → emitter. NIR (this file) is a small, low-level
+// IR in which everything Ard leaves to its host is explicit: data layouts,
+// heap allocation, closure environments, dispatch tables, and runtime calls.
+// It has typed temporaries, flat three-address instructions, and structured
+// control flow. An emitter only has to spell NIR in its output language, so
+// the choice of code generator stays independent of Ard's semantics.
+package native
+
+// Kind classifies a NIR type.
+type Kind uint8
+
+const (
+	KindI8 Kind = iota
+	KindI16
+	KindI32
+	KindI64
+	KindU8
+	KindU16
+	KindU32
+	KindU64
+	KindF32
+	KindF64
+	// KindPtr is an untyped address. Loads and stores name the pointee type.
+	KindPtr
+	// KindStruct is a product type with named fields laid out in order.
+	KindStruct
+	// KindUnion overlays its fields at offset zero.
+	KindUnion
+	// KindArray is Len inline elements of Elem. Array types are named.
+	KindArray
+)
+
+// Type is a NIR type. Types are interned by the lowerer: two types are the
+// same type exactly when their pointers are equal.
+type Type struct {
+	Kind   Kind
+	Name   string // aggregate types only; unique within a program
+	Fields []Field
+	Elem   *Type
+	Len    int
+	// Runtime marks a struct declared by the runtime header rather than the
+	// generated program.
+	Runtime bool
+}
+
+type Field struct {
+	Name string
+	Type *Type
+}
+
+func (t *Type) IsInt() bool { return t.Kind <= KindU64 }
+
+func (t *Type) IsSigned() bool { return t.Kind <= KindI64 }
+
+func (t *Type) IsFloat() bool { return t.Kind == KindF32 || t.Kind == KindF64 }
+
+func (t *Type) IsAggregate() bool {
+	return t.Kind == KindStruct || t.Kind == KindUnion || t.Kind == KindArray
+}
+
+// Bits is the width of an integer or float type.
+func (t *Type) Bits() int {
+	switch t.Kind {
+	case KindI8, KindU8:
+		return 8
+	case KindI16, KindU16:
+		return 16
+	case KindI32, KindU32, KindF32:
+		return 32
+	default:
+		return 64
+	}
+}
+
+func (t *Type) String() string {
+	switch t.Kind {
+	case KindI8:
+		return "i8"
+	case KindI16:
+		return "i16"
+	case KindI32:
+		return "i32"
+	case KindI64:
+		return "i64"
+	case KindU8:
+		return "u8"
+	case KindU16:
+		return "u16"
+	case KindU32:
+		return "u32"
+	case KindU64:
+		return "u64"
+	case KindF32:
+		return "f32"
+	case KindF64:
+		return "f64"
+	case KindPtr:
+		return "ptr"
+	default:
+		return t.Name
+	}
+}
+
+// Temp names a function-local variable. Temps are mutable, not SSA: an
+// instruction may write a temp that already holds a value.
+type Temp int
+
+const NoTemp Temp = -1
+
+// Op is a NIR instruction opcode.
+type Op uint8
+
+const (
+	// OpConstInt: Dst = Int (of Dst's integer or pointer type).
+	OpConstInt Op = iota
+	// OpConstFloat: Dst = Float.
+	OpConstFloat
+	// OpConstStr: Dst (an ard_str) = the static bytes Str.
+	OpConstStr
+	// OpZero: Dst = the all-zero value of its type.
+	OpZero
+	// OpCopy: Dst = A.
+	OpCopy
+	// OpBin: Dst = A <Bin> B. Operands share a type.
+	OpBin
+	// OpCmp: Dst (u8) = A <Cmp> B.
+	OpCmp
+	// OpNeg: Dst = -A. OpNot: Dst = !A (u8). OpBitNot: Dst = ^A.
+	OpNeg
+	OpNot
+	OpBitNot
+	// OpConv: Dst = A converted to Dst's scalar type, as C converts.
+	OpConv
+	// OpGetField: Dst = A.Fields[Index] where A is a struct or union temp.
+	OpGetField
+	// OpSetField: Dst.Fields[Index] = A where Dst is a struct or union temp.
+	OpSetField
+	// OpLoad: Dst = *(Dst's type *)A.
+	OpLoad
+	// OpStore: *(B's type *)A = B.
+	OpStore
+	// OpFieldAddr: Dst = &((Type *)A)->Fields[Index].
+	OpFieldAddr
+	// OpElemAddr: Dst = (Type *)A + B.
+	OpElemAddr
+	// OpAddrOf: Dst = the address of temp A. The address must not outlive
+	// the function; escaping storage is heap-allocated by the lowerer.
+	OpAddrOf
+	// OpFuncAddr: Dst = the address of function Sym.
+	OpFuncAddr
+	// OpGlobalAddr: Dst = the address of global Sym.
+	OpGlobalAddr
+	// OpCall: Dst = Sym(Args...). Dst is NoTemp for a void call.
+	OpCall
+	// OpCallPtr: Dst = ((Sig)A)(Args...).
+	OpCallPtr
+	// OpSizeOf: Dst = sizeof(Type).
+	OpSizeOf
+	// OpIf runs Then when A is non-zero, otherwise Else.
+	OpIf
+	// OpLoop runs Then forever; OpBreak leaves the nearest enclosing loop.
+	OpLoop
+	OpBreak
+	// OpReturn returns A, or nothing when A is NoTemp.
+	OpReturn
+	// OpUnreachable marks a point control never reaches.
+	OpUnreachable
+)
+
+type BinOp uint8
+
+const (
+	BinAdd BinOp = iota
+	BinSub
+	BinMul
+	// BinDiv and BinRem have C semantics. The lowerer routes signed integer
+	// division through the runtime and guards unsigned division by zero.
+	BinDiv
+	BinRem
+	BinAnd
+	BinOr
+	BinXor
+	BinShl
+	BinShr
+)
+
+type CmpOp uint8
+
+const (
+	CmpEq CmpOp = iota
+	CmpNe
+	CmpLt
+	CmpLe
+	CmpGt
+	CmpGe
+)
+
+// Sig is a function signature. Ret is nil for a function returning nothing.
+type Sig struct {
+	Params []*Type
+	Ret    *Type
+}
+
+type Instr struct {
+	Op    Op
+	Dst   Temp
+	A, B  Temp
+	Args  []Temp
+	Int   int64
+	Float float64
+	Str   string
+	Sym   string
+	Index int
+	Bin   BinOp
+	Cmp   CmpOp
+	Type  *Type
+	Sig   *Sig
+	Then  []Instr
+	Else  []Instr
+	// Line is the 1-based Ard source line, or 0 when unknown.
+	Line int32
+}
+
+type Func struct {
+	Name   string
+	Sig    Sig
+	Params []Temp
+	Temps  []*Type
+	Body   []Instr
+	// SourceFile is the Ard file the function was lowered from, if any.
+	SourceFile string
+	// Comment names the Ard declaration for readers of emitted code.
+	Comment string
+}
+
+type Global struct {
+	Name string
+	Type *Type
+	// Data initializes a read-only global made of pointers to functions, as
+	// dispatch tables are. Zero-initialized when empty.
+	Funcs []string
+}
+
+// Extern declares a runtime function generated code may call.
+type Extern struct {
+	Name string
+	Sig  Sig
+	// NoReturn marks functions that never return.
+	NoReturn bool
+}
+
+type Program struct {
+	// Types lists every struct and union type in dependency order: a type
+	// appears after each type it holds by value.
+	Types   []*Type
+	Globals []Global
+	Funcs   []*Func
+	Externs []Extern
+	// Init runs once before Entry to initialize globals.
+	Init string
+	// Entry is the function called for the program's main.
+	Entry string
+	// RootsGlobal names the global holding every Ard module-level binding;
+	// the collector scans it.
+	RootsGlobal string
+}

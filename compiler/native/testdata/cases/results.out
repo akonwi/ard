@@ -1,0 +1,9 @@
+ok 10
+err bad: strconv.Atoi: parsing "x": invalid syntax
+2 -1 -1
+9
+true
+green true false
+int 1 str two bool true
+B
+5

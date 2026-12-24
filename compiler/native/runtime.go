@@ -1,0 +1,126 @@
+package native
+
+import (
+	"embed"
+	"sort"
+)
+
+// The C sources of the native runtime. They are compiled and linked into
+// every native program.
+//
+//go:embed rt/ard_rt.h rt/ard_rt.c
+var runtimeFS embed.FS
+
+// RuntimeSources returns the runtime's files by name.
+func RuntimeSources() (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for _, name := range []string{"ard_rt.h", "ard_rt.c"} {
+		data, err := runtimeFS.ReadFile("rt/" + name)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = data
+	}
+	return out, nil
+}
+
+// rtSig describes a runtime function with single-letter type codes:
+// i=i64 u=u64 b=u8 r=i32 f=f64 p=ptr s=ard_str l=ard_list z=size (u64),
+// and v or empty for no result.
+type rtSig struct {
+	params   string
+	ret      byte
+	noReturn bool
+}
+
+var runtimeFuncs = map[string]rtSig{
+	"ard_panic":                {"s", 'v', true},
+	"ard_index_panic":          {"ii", 'v', true},
+	"ard_alloc":                {"z", 'p', false},
+	"ard_int_div":              {"ii", 'i', false},
+	"ard_int_mod":              {"ii", 'i', false},
+	"ard_str_concat":           {"ss", 's', false},
+	"ard_str_eq":               {"ss", 'b', false},
+	"ard_str_cmp":              {"ss", 'i', false},
+	"ard_str_hash":             {"s", 'u', false},
+	"ard_str_from_int":         {"i", 's', false},
+	"ard_str_from_uint":        {"u", 's', false},
+	"ard_str_from_float":       {"f", 's', false},
+	"ard_str_from_float_short": {"f", 's', false},
+	"ard_str_from_bool":        {"b", 's', false},
+	"ard_str_from_rune":        {"r", 's', false},
+	"ard_str_from_byte":        {"b", 's', false},
+	"ard_str_contains":         {"ss", 'b', false},
+	"ard_str_starts_with":      {"ss", 'b', false},
+	"ard_str_ends_with":        {"ss", 'b', false},
+	"ard_str_replace":          {"sssi", 's', false},
+	"ard_str_trim":             {"s", 's', false},
+	"ard_str_slice":            {"sii", 's', false},
+	"ard_str_at":               {"sip", 'b', false},
+	"ard_str_bytes":            {"s", 'l', false},
+	"ard_str_runes":            {"s", 'l', false},
+	"ard_str_from_bytes":       {"l", 's', false},
+	"ard_str_from_runes":       {"l", 's', false},
+	"ard_str_to_int":           {"sp", 'b', false},
+	"ard_str_to_float":         {"sp", 'b', false},
+	"ard_list_make":            {"iiz", 'l', false},
+	"ard_list_push":            {"ppz", 'v', false},
+	"ard_list_prepend":         {"ppz", 'v', false},
+	"ard_list_copy":            {"lz", 'l', false},
+	"ard_list_swap":            {"liiz", 'v', false},
+	"ard_list_sort":            {"lzpp", 'v', false},
+	"ard_map_new":              {"zzpp", 'p', false},
+	"ard_map_len":              {"p", 'i', false},
+	"ard_map_get":              {"pp", 'p', false},
+	"ard_map_set":              {"ppp", 'v', false},
+	"ard_map_delete":           {"pp", 'b', false},
+	"ard_map_next":             {"pppp", 'b', false},
+	"ard_write":                {"rs", 'v', false},
+	"ard_async_start":          {"pp", 'v', false},
+	"ard_chan_new":             {"iz", 'p', false},
+	"ard_chan_send":            {"pp", 'v', false},
+	"ard_chan_recv":            {"pp", 'b', false},
+	"ard_chan_close":           {"p", 'v', false},
+	"ard_select":               {"pib", 'i', false},
+}
+
+func (l *lowerer) rtType(code byte) *Type {
+	switch code {
+	case 'i':
+		return l.i64
+	case 'u', 'z':
+		return l.u64
+	case 'b':
+		return l.u8
+	case 'r':
+		return l.i32
+	case 'f':
+		return l.f64
+	case 'p':
+		return l.ptr
+	case 's':
+		return l.strT
+	case 'l':
+		return l.listT
+	}
+	return nil
+}
+
+func (l *lowerer) runtimeExterns() []Extern {
+	names := make([]string, 0, len(runtimeFuncs))
+	for name := range runtimeFuncs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]Extern, 0, len(names))
+	for _, name := range names {
+		sig := runtimeFuncs[name]
+		ext := Extern{Name: name, NoReturn: sig.noReturn}
+		for i := 0; i < len(sig.params); i++ {
+			ext.Sig.Params = append(ext.Sig.Params, l.rtType(sig.params[i]))
+		}
+		ext.Sig.Ret = l.rtType(sig.ret)
+		out = append(out, ext)
+	}
+	return out
+}

@@ -22,6 +22,10 @@ type LoadOptions struct {
 	DiagnosticWriter io.Writer
 	// DiagnosticRenderOptions configures diagnostic rendering. The zero value uses automatic color and summarizes dependency warnings.
 	DiagnosticRenderOptions diagnostics.RenderOptions
+	// GoResolver answers `use go:` imports. A nil resolver loads Go packages
+	// with the Go toolchain; a target that has no Go toolchain supplies its
+	// own.
+	GoResolver checker.GoPackageResolver
 }
 
 func LoadModule(inputPath string) (*LoadResult, error) {
@@ -68,10 +72,14 @@ func LoadModuleWithOptions(inputPath string, options LoadOptions) (*LoadResult, 
 	// The checker primes the resolver with the program's whole Go import
 	// closure before binding imports, so all Go types share a single
 	// go/types universe (ADR 0044).
-	goResolver := checker.NewGoPackagesResolver(projectInfo.RootPath, projectInfo.Go.BuildTags)
-	goResolver.DependencyModuleRoots = checker.DependencyGoModuleRoots(projectInfo)
-	goResolver.Platform = projectInfo.Platform
-	goResolver.UseProjectCToolchain(projectInfo)
+	goResolver := options.GoResolver
+	if goResolver == nil {
+		packages := checker.NewGoPackagesResolver(projectInfo.RootPath, projectInfo.Go.BuildTags)
+		packages.DependencyModuleRoots = checker.DependencyGoModuleRoots(projectInfo)
+		packages.Platform = projectInfo.Platform
+		packages.UseProjectCToolchain(projectInfo)
+		goResolver = packages
+	}
 	c := checker.New(relPath, program, moduleResolver, checker.CheckOptions{GoResolver: goResolver})
 	c.Check()
 	if len(c.Diagnostics()) > 0 {

@@ -1,0 +1,38 @@
+use ard/async
+use go:fmt
+
+struct Batch { id: Int, items: [Str] }
+
+fn produce(out: Chan<Batch>, count: Int) {
+  for id in 1..count {
+    mut items: [Str] = []
+    let list = &mut items
+    for i in 1..200 {
+      list.push("item-{id}-{i}")
+    }
+    out.send(Batch{id: id, items: items})
+  }
+  out.close()
+}
+
+fn main() {
+  let batches = Chan::new<Batch>(4)
+  async::start(fn() {
+    produce(batches, 400)
+  })
+  mut total = 0
+  mut last = ""
+  mut open = true
+  while open {
+    match batches.recv() {
+      batch => {
+        total =+ batch.items.size()
+        last = batch.items.at(199).expect("full batch")
+      },
+      _ => {
+        open = false
+      },
+    }
+  }
+  fmt::Println(total, last)
+}

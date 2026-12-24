@@ -104,6 +104,18 @@ func Run(argv []string) int {
 				ReportError(os.Stderr, err)
 				return 1
 			}
+			if args.Target == targetNative {
+				if args.Race {
+					ReportError(os.Stderr, fmt.Errorf("--race requires the go target"))
+					return 1
+				}
+				code, err := runNativeProgram(args.Input, args.ProgramArgs)
+				if err != nil {
+					ReportError(os.Stderr, err)
+					return 1
+				}
+				return code
+			}
 			inputPath := args.Input
 			if err := checkRaceFirst(args.Race, inputPath, platform.Platform{}); err != nil {
 				ReportError(os.Stderr, err)
@@ -151,6 +163,17 @@ func Run(argv []string) int {
 			if err != nil {
 				ReportError(os.Stderr, err)
 				return 1
+			}
+			if args.Target == targetNative {
+				if args.Race {
+					ReportError(os.Stderr, fmt.Errorf("--race requires the go target"))
+					return 1
+				}
+				if err := buildNativeBinary(args.Input, args.Output, checker.BuildOptions{Release: args.Release, Overrides: args.Overrides, Platform: args.Platform}); err != nil {
+					ReportError(os.Stderr, err)
+					return 1
+				}
+				return 0
 			}
 			if _, err := buildGoBinaryWithOptions(args.Input, args.Output, checker.BuildOptions{Release: args.Release, Overrides: args.Overrides, Platform: args.Platform, CC: args.CC, CXX: args.CXX}, args.Race, args.NoSourceMap); err != nil {
 				ReportError(os.Stderr, err)
@@ -344,10 +367,11 @@ func printUsage(w io.Writer) {
 Commands:
   check [--platform <os>/<arch> | --all-platforms] [--cc <command>] <file.ard>
                                       Type-check a program for one or every platform
-  run [--race] [--no-source-map] [--cc <command>] <file.ard> [args...]
-                                      Run a program
+  run [--race] [--no-source-map] [--cc <command>] [--target <go|native>]
+      <file.ard> [args...]            Run a program
   build <file.ard> [--out <path>] [--release] [--race] [--no-source-map]
         [--define <name=value>] [--platform <os>/<arch>] [--cc <command>]
+        [--target <go|native>]
                                       Build a program (--release keeps Go debug sections)
   test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]
        [--cc <command>]               Run Ard tests
@@ -369,6 +393,7 @@ Flags:
   --no-source-map                    Report generated Go positions instead of Ard source (run, build, test)
   --cc <command>, --cxx <command>    C and C++ compilers for cgo, such as "zig cc -target x86_64-linux-gnu"
                                       (check, run, build, test)
+  --target native                    Experimental: compile without the Go toolchain (run, build)
 `)
 }
 
@@ -1165,6 +1190,7 @@ func loadModule(inputPath string) (checker.Module, error) {
 
 type runArgs struct {
 	Input       string
+	Target      string
 	Race        bool
 	NoSourceMap bool
 	CC, CXX     string
@@ -1192,6 +1218,16 @@ func parseRunArgs(args []string) (runArgs, error) {
 			}
 			*current = value
 			args = args[2:]
+		case "--target":
+			if len(args) < 2 {
+				return runArgs{}, fmt.Errorf("--target requires go or native")
+			}
+			target, err := parseTargetName(args[1])
+			if err != nil {
+				return runArgs{}, err
+			}
+			result.Target = target
+			args = args[2:]
 		default:
 			goto doneFlags
 		}
@@ -1215,6 +1251,7 @@ doneFlags:
 type buildArgs struct {
 	Input       string
 	Output      string
+	Target      string
 	Release     bool
 	Race        bool
 	NoSourceMap bool
@@ -1250,6 +1287,16 @@ func parseBuildArgs(args []string) (buildArgs, error) {
 			}
 			seenOutput = true
 			result.Output = args[i+1]
+			i++
+		case "--target":
+			if i+1 >= len(args) {
+				return buildArgs{}, fmt.Errorf("--target requires go or native")
+			}
+			target, err := parseTargetName(args[i+1])
+			if err != nil {
+				return buildArgs{}, err
+			}
+			result.Target = target
 			i++
 		case "--release":
 			if seenRelease {

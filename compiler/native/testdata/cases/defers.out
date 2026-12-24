@@ -1,0 +1,20 @@
+body
+log second
+log first
+7
+loop done
+item 3
+item 2
+item 1
+log after
+continued
+cleanup false
+2
+cleanup true
+-1
+conditional true
+block one
+block two
+conditional false
+closure body
+closure exit

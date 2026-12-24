@@ -1,0 +1,44 @@
+use go:fmt
+
+struct Profile { age: Int }
+struct User { name: Str, profile: Profile }
+
+fn birthday(p: &mut Profile) {
+  p.age = p.age + 1
+}
+
+fn rename(u: &mut User, name: Str) {
+  u.name = name
+}
+
+fn make() &mut User {
+  mut local = User{name: "Escaped", profile: Profile{age: 1}}
+  &mut local
+}
+
+fn main() {
+  mut user = User{name: "Ada", profile: Profile{age: 36}}
+  let copy = user
+  rename(&mut user, "Grace")
+  birthday(&mut user.profile)
+  fmt::Println(user.name, user.profile.age)
+  fmt::Println(copy.name, copy.profile.age)
+
+  let escaped = make()
+  escaped.profile.age = 99
+  fmt::Println(escaped.name, escaped.profile.age)
+
+  let fresh = &mut Profile{age: 5}
+  let alias = fresh
+  birthday(alias)
+  fmt::Println(fresh.age)
+  let value = fresh.*
+  birthday(fresh)
+  fmt::Println(value.age, fresh.age)
+
+  mut n = 1
+  let p = &mut n
+  p.* = 41
+  n =+ 1
+  fmt::Println(n, p.*)
+}

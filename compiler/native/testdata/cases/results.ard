@@ -1,0 +1,69 @@
+use go:fmt
+use go:strconv
+
+enum Color { red, green, blue }
+
+type Shape = Int | Str | Bool
+
+fn parse(text: Str) Int!Str {
+  let n = try strconv::Atoi(text) -> err { Result::err("bad: {err.error()}") }
+  Result::ok(n * 2)
+}
+
+fn sum(a: Str, b: Str) Int!Str {
+  let x = try parse(a)
+  let y = try parse(b)
+  Result::ok(x + y)
+}
+
+fn half(n: Int) Int? {
+  match n % 2 == 0 {
+    true => Maybe::new(n / 2),
+    false => Maybe::new<Int>(),
+  }
+}
+
+fn quarter(n: Int) Int? {
+  let h = try half(n)
+  half(h)
+}
+
+fn name(c: Color) Str {
+  match c {
+    Color::red => "red",
+    Color::green => "green",
+    Color::blue => "blue",
+  }
+}
+
+fn describe(s: Shape) Str {
+  match s {
+    Int(n) => "int {n}",
+    Str(text) => "str {text}",
+    Bool(b) => "bool {b}",
+  }
+}
+
+fn main() {
+  match sum("2", "3") {
+    ok(v) => fmt::Println("ok", v),
+    err(e) => fmt::Println("err", e),
+  }
+  match sum("2", "x") {
+    ok(v) => fmt::Println("ok", v),
+    err(e) => fmt::Println("err", e),
+  }
+  fmt::Println(quarter(8).or(-1), quarter(6).or(-1), quarter(3).or(-1))
+  fmt::Println(parse("4").map(fn(n: Int) Int { n + 1 }).or(0))
+  fmt::Println(parse("?").is_err())
+  fmt::Println(name(Color::green), Color::blue == Color::blue, Color::red == Color::blue)
+  fmt::Println(describe(1), describe("two"), describe(true))
+  let grade = 87
+  let letter = match grade {
+    90..100 => "A",
+    80..89 => "B",
+    _ => "C",
+  }
+  fmt::Println(letter)
+  fmt::Println(half(10).expect("even"))
+}

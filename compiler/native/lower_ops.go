@@ -1,0 +1,837 @@
+package native
+
+import (
+	"fmt"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+// some wraps a value in a present Maybe of type t.
+func (c *fnCtx) some(t *Type, value Temp) Temp {
+	result := c.zero(t)
+	c.setField(result, maybeSome, c.constInt(c.l.u8, 1))
+	c.setField(result, maybeValue, value)
+	return result
+}
+
+// statusValue shapes the outcome of a mutating builtin as the type the
+// checker gave the call: a count for Int, a success flag for Bool, or unit.
+func (c *fnCtx) statusValue(id air.TypeID, count, flag Temp) (Temp, error) {
+	t, err := c.ty(id)
+	if err != nil {
+		return NoTemp, err
+	}
+	if t == c.l.i64 && count != NoTemp {
+		return count, nil
+	}
+	if t == c.l.u8 && flag != NoTemp {
+		return flag, nil
+	}
+	return c.zero(t), nil
+}
+
+// elements returns the storage of a list, slice, or fixed array: the address
+// of its first element, its length, and its element type.
+func (c *fnCtx) elements(e *air.Expr) (ptr, length Temp, elemT *Type, err error) {
+	elem, _, err := c.referent(e.Type)
+	if err != nil {
+		return NoTemp, NoTemp, nil, err
+	}
+	info, err := c.l.tt.info(elem)
+	if err != nil {
+		return NoTemp, NoTemp, nil, err
+	}
+	if elemT, err = c.l.nt(info.Elem); err != nil {
+		return NoTemp, NoTemp, nil, err
+	}
+	switch info.Kind {
+	case air.TypeList, air.TypeSlice:
+		list, _, err := c.through(e)
+		if err != nil {
+			return NoTemp, NoTemp, nil, err
+		}
+		return c.getField(list, listPtr), c.getField(list, listLen), elemT, nil
+	case air.TypeFixedArray:
+		addr, _, err := c.pointerTo(e)
+		if err != nil {
+			return NoTemp, NoTemp, nil, err
+		}
+		return addr, c.constInt(c.l.i64, int64(info.Length)), elemT, nil
+	}
+	return NoTemp, NoTemp, nil, fmt.Errorf("native: %s is not a list", info.Name)
+}
+
+func (c *fnCtx) inBounds(index, length Temp) Temp {
+	// One unsigned comparison covers both a negative index and one past
+	// the end.
+	return c.cmp(CmpLt, c.conv(index, c.l.u64), c.conv(length, c.l.u64))
+}
+
+// optionalBound reads a Maybe<Int> slice bound, using fallback when absent.
+func (c *fnCtx) optionalBound(e *air.Expr, fallback Temp) (Temp, error) {
+	bound, err := c.expr(e)
+	if err != nil {
+		return NoTemp, err
+	}
+	if c.typeOf(bound) == c.l.i64 {
+		return bound, nil
+	}
+	result := c.copyOf(fallback)
+	err = c.ifThen(c.getField(bound, maybeSome), func() error {
+		return c.assign(result, c.getField(bound, maybeValue))
+	})
+	return result, err
+}
+
+// sliceBounds evaluates the bounds of a slice call and whether they are
+// valid: 0 <= start <= end <= length.
+func (c *fnCtx) sliceBounds(args []air.Expr, length Temp) (start, end, valid Temp, err error) {
+	if len(args) != 2 {
+		return NoTemp, NoTemp, NoTemp, fmt.Errorf("native: slice expects two bounds")
+	}
+	if start, err = c.optionalBound(&args[0], c.constInt(c.l.i64, 0)); err != nil {
+		return
+	}
+	if end, err = c.optionalBound(&args[1], length); err != nil {
+		return
+	}
+	valid = c.cmp(CmpGe, start, c.constInt(c.l.i64, 0))
+	valid = c.bin(BinAnd, valid, c.cmp(CmpLe, start, end))
+	valid = c.bin(BinAnd, valid, c.cmp(CmpLe, end, length))
+	return
+}
+
+func (c *fnCtx) collectionExpr(e *air.Expr) (Temp, bool, error) {
+	v, err := c.collection(e)
+	if err == errNotHandled {
+		return NoTemp, false, nil
+	}
+	return v, true, err
+}
+
+var errNotHandled = fmt.Errorf("not handled")
+
+func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
+	switch e.Kind {
+	// ---- strings ----
+	case air.ExprStrConcat:
+		p := e.Payload.(*air.BinaryExprPayload)
+		left, err := c.expr(p.Left)
+		if err != nil {
+			return NoTemp, err
+		}
+		right, err := c.expr(p.Right)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_str_concat", left, right), nil
+	case air.ExprToStr:
+		v, err := c.expr(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		info, err := c.info(e.Target.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.toStr(info, v)
+	case air.ExprStrSize, air.ExprStrIsEmpty:
+		s, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if e.Kind == air.ExprStrSize {
+			return c.getField(s, strLen), nil
+		}
+		return c.cmp(CmpEq, c.getField(s, strLen), c.constInt(c.l.i64, 0)), nil
+	case air.ExprStrContains, air.ExprStrStartsWith, air.ExprStrEndsWith:
+		s, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		arg, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		name := map[air.ExprKind]string{
+			air.ExprStrContains:   "ard_str_contains",
+			air.ExprStrStartsWith: "ard_str_starts_with",
+			air.ExprStrEndsWith:   "ard_str_ends_with",
+		}[e.Kind]
+		return c.rt(name, s, arg), nil
+	case air.ExprStrReplace, air.ExprStrReplaceAll:
+		s, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		args, err := c.exprs(e.Args, nil)
+		if err != nil {
+			return NoTemp, err
+		}
+		limit := int64(1)
+		if e.Kind == air.ExprStrReplaceAll {
+			limit = -1
+		}
+		return c.rt("ard_str_replace", s, args[0], args[1], c.constInt(c.l.i64, limit)), nil
+	case air.ExprStrTrim:
+		s, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_str_trim", s), nil
+	case air.ExprStrBytes:
+		s, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_str_bytes", s), nil
+	case air.ExprStrRunes:
+		s, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_str_runes", s), nil
+	case air.ExprStrAt:
+		s, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		index, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		out := c.zero(t.Fields[maybeValue].Type)
+		found := c.rt("ard_str_at", s, index, c.addrOf(out))
+		result := c.zero(t)
+		c.setField(result, maybeSome, found)
+		c.setField(result, maybeValue, out)
+		return result, nil
+	case air.ExprStrSlice:
+		s, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		start, end, valid, err := c.sliceBounds(e.Args, c.getField(s, strLen))
+		if err != nil {
+			return NoTemp, err
+		}
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		result := c.zero(t)
+		err = c.ifThen(valid, func() error {
+			return c.assign(result, c.some(t, c.rt("ard_str_slice", s, start, end)))
+		})
+		return result, err
+
+	// ---- lists ----
+	case air.ExprMakeList:
+		info, err := c.info(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		values, err := c.exprs(e.Args, nil)
+		if err != nil {
+			return NoTemp, err
+		}
+		n := c.constInt(c.l.i64, int64(len(values)))
+		list := c.rt("ard_list_make", n, n, c.sizeOf(elemT))
+		if len(values) > 0 {
+			base := c.getField(list, listPtr)
+			for i, v := range values {
+				if c.typeOf(v) != elemT {
+					return NoTemp, fmt.Errorf("native: list element is %s, want %s", c.typeOf(v), elemT)
+				}
+				c.store(c.elemAddr(base, elemT, c.constInt(c.l.i64, int64(i))), v)
+			}
+		}
+		return list, nil
+	case air.ExprMakeListSized:
+		info, err := c.info(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		// The size is optional; an absent size makes an empty list.
+		n, err := c.optionalBound(&e.Args[0], c.constInt(c.l.i64, 0))
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_list_make", n, n, c.sizeOf(elemT)), nil
+	case air.ExprMakeFixedArray:
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		values, err := c.exprs(e.Args, nil)
+		if err != nil {
+			return NoTemp, err
+		}
+		result := c.zero(t)
+		base := c.addrOf(result)
+		for i, v := range values {
+			c.store(c.elemAddr(base, t.Elem, c.constInt(c.l.i64, int64(i))), v)
+		}
+		return result, nil
+	case air.ExprListSize, air.ExprListIsEmpty:
+		_, length, _, err := c.elements(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if e.Kind == air.ExprListSize {
+			return length, nil
+		}
+		return c.cmp(CmpEq, length, c.constInt(c.l.i64, 0)), nil
+	case air.ExprListAt:
+		ptr, length, elemT, err := c.elements(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		index, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		if err := c.ifThen(c.not(c.inBounds(index, length)), func() error {
+			c.rt("ard_index_panic", index, length)
+			return nil
+		}); err != nil {
+			return NoTemp, err
+		}
+		return c.load(c.elemAddr(ptr, elemT, index), elemT), nil
+	case air.ExprListAtChecked:
+		ptr, length, elemT, err := c.elements(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		index, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		result := c.zero(t)
+		err = c.ifThen(c.inBounds(index, length), func() error {
+			return c.assign(result, c.some(t, c.load(c.elemAddr(ptr, elemT, index), elemT)))
+		})
+		return result, err
+	case air.ExprListSet:
+		ptr, length, elemT, err := c.elements(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		args, err := c.exprs(e.Args, nil)
+		if err != nil {
+			return NoTemp, err
+		}
+		ok := c.inBounds(args[0], length)
+		if err := c.ifThen(ok, func() error {
+			c.store(c.elemAddr(ptr, elemT, args[0]), args[1])
+			return nil
+		}); err != nil {
+			return NoTemp, err
+		}
+		return c.statusValue(e.Type, NoTemp, ok)
+	case air.ExprListPush, air.ExprListPrepend:
+		addr, info, err := c.pointerTo(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if info.Kind != air.TypeList {
+			return NoTemp, fmt.Errorf("native: cannot grow %s", info.Name)
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		value, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		if c.typeOf(value) != elemT {
+			return NoTemp, fmt.Errorf("native: list element is %s, want %s", c.typeOf(value), elemT)
+		}
+		name := "ard_list_push"
+		if e.Kind == air.ExprListPrepend {
+			name = "ard_list_prepend"
+		}
+		c.rt(name, addr, c.addrOf(c.copyOf(value)), c.sizeOf(elemT))
+		return c.statusValue(e.Type, c.load(c.fieldAddr(addr, c.l.listT, listLen), c.l.i64), NoTemp)
+	case air.ExprListSwap:
+		list, info, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if info.Kind != air.TypeList && info.Kind != air.TypeSlice {
+			return NoTemp, fmt.Errorf("native: swap on %s is not supported yet", info.Name)
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		args, err := c.exprs(e.Args, nil)
+		if err != nil {
+			return NoTemp, err
+		}
+		c.rt("ard_list_swap", list, args[0], args[1], c.sizeOf(elemT))
+		return c.zeroOf(e.Type)
+	case air.ExprListSort:
+		list, info, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if info.Kind != air.TypeList && info.Kind != air.TypeSlice {
+			return NoTemp, fmt.Errorf("native: sort on %s is not supported yet", info.Name)
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		less, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		adapter, err := c.l.sortAdapter(info.Elem, elemT)
+		if err != nil {
+			return NoTemp, err
+		}
+		c.rt("ard_list_sort", list, c.sizeOf(elemT), c.funcAddr(adapter), c.addrOf(c.copyOf(less)))
+		return c.zeroOf(e.Type)
+	case air.ExprListSlice:
+		ptr, length, elemT, err := c.elements(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		start, end, valid, err := c.sliceBounds(e.Args, length)
+		if err != nil {
+			return NoTemp, err
+		}
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		result := c.zero(t)
+		err = c.ifThen(valid, func() error {
+			view := c.zero(c.l.listT)
+			size := c.bin(BinSub, end, start)
+			c.setField(view, listPtr, c.elemAddr(ptr, elemT, start))
+			c.setField(view, listLen, size)
+			// A slice is a fixed-length view (ADR 0058): no spare capacity.
+			c.setField(view, listCap, size)
+			return c.assign(result, c.some(t, view))
+		})
+		return result, err
+	case air.ExprListToList:
+		ptr, length, elemT, err := c.elements(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		view := c.zero(c.l.listT)
+		c.setField(view, listPtr, ptr)
+		c.setField(view, listLen, length)
+		c.setField(view, listCap, length)
+		return c.rt("ard_list_copy", view, c.sizeOf(elemT)), nil
+
+	// ---- maps ----
+	case air.ExprMakeMap:
+		info, err := c.info(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		m, err := c.newMap(info)
+		if err != nil {
+			return NoTemp, err
+		}
+		if p, _ := e.Payload.(*air.AggregateExprPayload); p != nil {
+			for i := range p.Entries {
+				key, err := c.expr(&p.Entries[i].Key)
+				if err != nil {
+					return NoTemp, err
+				}
+				value, err := c.expr(&p.Entries[i].Value)
+				if err != nil {
+					return NoTemp, err
+				}
+				c.rt("ard_map_set", m, c.addrOf(c.copyOf(key)), c.addrOf(c.copyOf(value)))
+			}
+		}
+		return m, nil
+	case air.ExprMapSize:
+		m, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_map_len", m), nil
+	case air.ExprMapGet, air.ExprMapHas:
+		m, info, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		key, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		slot := c.rt("ard_map_get", m, c.addrOf(c.copyOf(key)))
+		found := c.cmp(CmpNe, slot, c.null())
+		if e.Kind == air.ExprMapHas {
+			return found, nil
+		}
+		valueT, err := c.l.nt(info.Value)
+		if err != nil {
+			return NoTemp, err
+		}
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		result := c.zero(t)
+		err = c.ifThen(found, func() error {
+			return c.assign(result, c.some(t, c.load(slot, valueT)))
+		})
+		return result, err
+	case air.ExprMapSet:
+		m, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		args, err := c.exprs(e.Args, nil)
+		if err != nil {
+			return NoTemp, err
+		}
+		c.rt("ard_map_set", m, c.addrOf(c.copyOf(args[0])), c.addrOf(c.copyOf(args[1])))
+		return c.statusValue(e.Type, NoTemp, c.constInt(c.l.u8, 1))
+	case air.ExprMapDelete:
+		m, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		key, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.statusValue(e.Type, NoTemp, c.rt("ard_map_delete", m, c.addrOf(c.copyOf(key))))
+	case air.ExprMapKeys:
+		m, info, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		keyT, err := c.l.nt(info.Key)
+		if err != nil {
+			return NoTemp, err
+		}
+		keys := c.rt("ard_list_make", c.constInt(c.l.i64, 0), c.rt("ard_map_len", m), c.sizeOf(keyT))
+		err = c.eachEntry(m, func(key, _ Temp) error {
+			c.rt("ard_list_push", c.addrOf(keys), key, c.sizeOf(keyT))
+			return nil
+		})
+		return keys, err
+	}
+	return NoTemp, errNotHandled
+}
+
+func (c *fnCtx) newMap(info *air.TypeInfo) (Temp, error) {
+	if info.Kind != air.TypeMap {
+		return NoTemp, fmt.Errorf("native: %s is not a map", info.Name)
+	}
+	keyT, err := c.l.nt(info.Key)
+	if err != nil {
+		return NoTemp, err
+	}
+	valueT, err := c.l.nt(info.Value)
+	if err != nil {
+		return NoTemp, err
+	}
+	hash, err := c.l.hashFn(info.Key)
+	if err != nil {
+		return NoTemp, err
+	}
+	eq, err := c.l.eqFn(info.Key)
+	if err != nil {
+		return NoTemp, err
+	}
+	return c.rt("ard_map_new", c.sizeOf(keyT), c.sizeOf(valueT), c.funcAddr(hash), c.funcAddr(eq)), nil
+}
+
+// eachEntry runs body for every map entry in insertion order, passing the
+// addresses of the entry's key and value.
+func (c *fnCtx) eachEntry(m Temp, body func(key, value Temp) error) error {
+	cursor := c.constInt(c.l.i64, 0)
+	key := c.null()
+	value := c.null()
+	return c.loop(func() error {
+		more := c.rt("ard_map_next", m, c.addrOf(cursor), c.addrOf(key), c.addrOf(value))
+		if err := c.ifThen(c.not(more), func() error {
+			c.emit(Instr{Op: OpBreak})
+			return nil
+		}); err != nil {
+			return err
+		}
+		return body(key, value)
+	})
+}
+
+func (c *fnCtx) forMap(st *air.Stmt) error {
+	m, info, err := c.through(st.Target)
+	if err != nil {
+		return err
+	}
+	if info.Kind != air.TypeMap {
+		return fmt.Errorf("native: for-in over %s is not supported", info.Name)
+	}
+	keyT, err := c.l.nt(info.Key)
+	if err != nil {
+		return err
+	}
+	valueT, err := c.l.nt(info.Value)
+	if err != nil {
+		return err
+	}
+	return c.eachEntry(m, func(key, value Temp) error {
+		if st.Local >= 0 {
+			if err := c.bindLocal(st.Local, c.load(key, keyT)); err != nil {
+				return err
+			}
+		}
+		if st.ValueLocal >= 0 {
+			if err := c.bindLocal(st.ValueLocal, c.load(value, valueT)); err != nil {
+				return err
+			}
+		}
+		_, _, err := c.block(&st.Body)
+		return err
+	})
+}
+
+// sortAdapter bridges the runtime's comparison callback, which passes element
+// addresses, to an Ard `fn(a, b) Bool` closure.
+func (l *lowerer) sortAdapter(elem air.TypeID, elemT *Type) (string, error) {
+	if name, ok := l.sortThunks[elem]; ok {
+		return name, nil
+	}
+	name := l.symbol("ard_sort_less", elemT.String())
+	l.sortThunks[elem] = name
+	f := &Func{Name: name, Sig: Sig{Params: []*Type{l.ptr, l.ptr, l.ptr}, Ret: l.u8}, Comment: "sort comparison adapter"}
+	c := newFnCtx(l, &instance{fn: &air.Function{}}, f)
+	for _, t := range f.Sig.Params {
+		f.Params = append(f.Params, c.temp(t))
+	}
+	closure := c.load(f.Params[0], l.closureT)
+	sig := &Sig{Params: []*Type{l.ptr, elemT, elemT}, Ret: l.u8}
+	result, err := c.invoke(closure, sig, []Temp{c.load(f.Params[1], elemT), c.load(f.Params[2], elemT)})
+	if err != nil {
+		return "", err
+	}
+	c.emit(Instr{Op: OpReturn, A: result})
+	l.out.Funcs = append(l.out.Funcs, f)
+	return name, nil
+}
+
+// toStr converts a primitive to its Ard string form.
+func (c *fnCtx) toStr(info *air.TypeInfo, v Temp) (Temp, error) {
+	t := c.typeOf(v)
+	switch info.Kind {
+	case air.TypeStr:
+		return v, nil
+	case air.TypeFloat64:
+		return c.rt("ard_str_from_float", v), nil
+	case air.TypeBool:
+		return c.rt("ard_str_from_bool", v), nil
+	case air.TypeRune:
+		return c.rt("ard_str_from_rune", v), nil
+	case air.TypeInt, air.TypeByte, air.TypeScalar, air.TypeEnum:
+		switch {
+		case t == c.l.f32:
+			return c.rt("ard_str_from_float_short", c.conv(v, c.l.f64)), nil
+		case t.IsInt() && t.IsSigned():
+			return c.rt("ard_str_from_int", c.conv(v, c.l.i64)), nil
+		case t.IsInt():
+			return c.rt("ard_str_from_uint", c.conv(v, c.l.u64)), nil
+		}
+	}
+	return NoTemp, fmt.Errorf("native: to_str of %s is not supported", info.Name)
+}
+
+// ---- Maybe and Result ----
+
+func (c *fnCtx) optionalExpr(e *air.Expr) (Temp, bool, error) {
+	v, err := c.optional(e)
+	if err == errNotHandled {
+		return NoTemp, false, nil
+	}
+	return v, true, err
+}
+
+func (c *fnCtx) optional(e *air.Expr) (Temp, error) {
+	switch e.Kind {
+	case air.ExprMakeMaybeSome:
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		value, err := c.expr(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.some(t, value), nil
+	case air.ExprMakeMaybeNone, air.ExprMakeMaybeNew:
+		return c.zeroOf(e.Type)
+	case air.ExprMaybeIsSome, air.ExprMaybeIsNone, air.ExprResultIsOk, air.ExprResultIsErr:
+		subject, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		present := c.getField(subject, 0)
+		if e.Kind == air.ExprMaybeIsNone || e.Kind == air.ExprResultIsErr {
+			return c.not(present), nil
+		}
+		return present, nil
+	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr:
+		subject, _, err := c.through(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		result := c.copyOf(c.getField(subject, 1))
+		expect := e.Kind == air.ExprMaybeExpect || e.Kind == air.ExprResultExpect
+		// The fallback or message is evaluated only when the value is
+		// absent (ADR 0079).
+		err = c.ifThen(c.not(c.getField(subject, 0)), func() error {
+			fallback, err := c.expr(&e.Args[0])
+			if err != nil {
+				return err
+			}
+			if expect {
+				c.rt("ard_panic", fallback)
+				return nil
+			}
+			return c.assign(result, fallback)
+		})
+		return result, err
+	case air.ExprMaybeMap, air.ExprMaybeAndThen, air.ExprResultMap, air.ExprResultAndThen, air.ExprResultMapErr:
+		return c.adapt(e)
+	case air.ExprMaybeSet, air.ExprMaybeClear:
+		addr, _, err := c.pointerTo(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		elem, _, err := c.referent(e.Target.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		t, err := c.l.nt(elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		if e.Kind == air.ExprMaybeClear {
+			c.store(addr, c.zero(t))
+			return c.zeroOf(e.Type)
+		}
+		value, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		c.store(addr, c.some(t, value))
+		return c.zeroOf(e.Type)
+	case air.ExprMakeResultOk, air.ExprMakeResultErr:
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		value, err := c.expr(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		result := c.zero(t)
+		field := resultError
+		if e.Kind == air.ExprMakeResultOk {
+			c.setField(result, resultOk, c.constInt(c.l.u8, 1))
+			field = resultValue
+		}
+		if t.Fields[field].Type != c.typeOf(value) {
+			return NoTemp, fmt.Errorf("native: result payload is %s, want %s", c.typeOf(value), t.Fields[field].Type)
+		}
+		c.setField(result, field, value)
+		return result, nil
+	case air.ExprMakeError:
+		message, err := c.expr(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.errorValue(message), nil
+	}
+	return NoTemp, errNotHandled
+}
+
+// adapt lowers map, and_then, and map_err: run a callback on one side of a
+// Maybe or Result and rebuild the container in the expression's type.
+func (c *fnCtx) adapt(e *air.Expr) (Temp, error) {
+	subject, _, err := c.through(e.Target)
+	if err != nil {
+		return NoTemp, err
+	}
+	callback, info, err := c.through(&e.Args[0])
+	if err != nil {
+		return NoTemp, err
+	}
+	sig, err := c.closureSig(info)
+	if err != nil {
+		return NoTemp, err
+	}
+	t, err := c.ty(e.Type)
+	if err != nil {
+		return NoTemp, err
+	}
+	result := c.zero(t)
+	present := c.getField(subject, 0)
+	isResult := len(c.typeOf(subject).Fields) == 3
+	onError := e.Kind == air.ExprResultMapErr
+	cond := present
+	if onError {
+		cond = c.not(present)
+	}
+	err = c.ifElse(cond, func() error {
+		input := resultValue
+		if onError {
+			input = resultError
+		}
+		out, err := c.invoke(callback, sig, []Temp{c.getField(subject, input)})
+		if err != nil {
+			return err
+		}
+		switch e.Kind {
+		case air.ExprMaybeAndThen, air.ExprResultAndThen:
+			return c.assign(result, out)
+		case air.ExprResultMapErr:
+			c.setField(result, resultError, out)
+		default:
+			c.setField(result, 0, c.constInt(c.l.u8, 1))
+			c.setField(result, 1, out)
+		}
+		return nil
+	}, func() error {
+		// The untouched side carries over unchanged.
+		if !isResult {
+			return nil
+		}
+		if onError {
+			c.setField(result, resultOk, c.constInt(c.l.u8, 1))
+			c.setField(result, resultValue, c.getField(subject, resultValue))
+			return nil
+		}
+		c.setField(result, resultError, c.getField(subject, resultError))
+		return nil
+	})
+	return result, err
+}

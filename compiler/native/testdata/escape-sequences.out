@@ -1,0 +1,9 @@
+Testing escape sequences:
+line 1
+line 2
+Tabbed	text	shows	alignment
+Quotes: "This is in quotes"
+Backslash: This is a backslash -> \ <- see?
+Bell, form-feed, and vertical-tab characters
+Hello, World!
+Welcome to 	Ard!
