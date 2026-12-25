@@ -101,7 +101,8 @@ func Build(program *air.Program, options BuildOptions) error {
 	if err != nil {
 		return err
 	}
-	args = append(args, "-o", output, "main.c", "ard_rt.c")
+	// The runtime runs fibers on several threads.
+	args = append(args, "-pthread", "-o", output, "main.c", "ard_rt.c")
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer

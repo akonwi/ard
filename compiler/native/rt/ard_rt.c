@@ -7,10 +7,14 @@
 #include <alloca.h>
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -51,6 +55,150 @@ _Noreturn void ard_index_panic(int64_t index, int64_t len) {
 }
 
 // ---------------------------------------------------------------------------
+// Workers
+//
+// A program runs its fibers on several OS threads. Each thread is a worker:
+// it owns a queue of fibers that are ready to run, a cache of heap blocks to
+// allocate from, and the state the collector needs to stop it. A fiber may
+// run on a different worker every time it is resumed, so nothing may keep a
+// worker pointer across a switch; self() is asked again instead.
+// ---------------------------------------------------------------------------
+
+#define SMALL_MAX 2048
+#define NUM_CLASSES 24
+#define STACK_POOL 256
+#define MAX_WORKERS 256
+#define RUN_RING 256
+
+typedef struct spinlock {
+  _Atomic uint8_t held;
+} spinlock;
+
+static inline void cpu_relax(void) {
+#if defined(__x86_64__)
+  __builtin_ia32_pause();
+#elif defined(__aarch64__)
+  __asm__ volatile("yield");
+#endif
+}
+
+// A spinlock guards a few instructions, so a waiter is better off spinning
+// than sleeping. It yields the processor once the holder has plainly been
+// descheduled.
+static void spin_lock(spinlock *l) {
+  // Each failed try waits twice as long as the last, so that many waiters
+  // do not keep pulling the lock's cache line away from its holder.
+  for (int tries = 0, wait = 1;; tries++) {
+    if (!atomic_load_explicit(&l->held, memory_order_relaxed) &&
+        !atomic_exchange_explicit(&l->held, 1, memory_order_acquire))
+      return;
+    if (tries < 64) {
+      for (int i = 0; i < wait; i++) cpu_relax();
+      if (wait < 64) wait *= 2;
+    } else {
+      sched_yield();
+    }
+  }
+}
+
+static void spin_unlock(spinlock *l) { atomic_store_explicit(&l->held, 0, memory_order_release); }
+
+typedef struct block block;
+typedef struct worker worker;
+
+typedef struct fiber {
+  // Lowest usable address. NULL for the main fiber and for a fiber that has
+  // not run yet.
+  uint8_t *stack;
+  void *stack_base; // highest address of the stack
+  void *saved_sp;   // stack pointer while switched out; see ard_switch
+  void *fn, *env;
+  struct fiber *next;                // run queue link
+  struct fiber *all_prev, *all_next; // its home worker's list of fibers
+  worker *home;                      // the worker whose list holds the fiber
+  struct fiber *dead_next;           // its home worker's list of finished fibers
+  uint8_t finished;                  // the fiber has returned; its stack is gone
+  uint8_t running;                   // set by the collector while it scans
+} fiber;
+
+struct worker {
+  int id;
+  pthread_t thread;
+  // The fiber running on this thread, or NULL while the thread is in its
+  // scheduler.
+  fiber *current;
+  // The scheduler's stack pointer while a fiber runs.
+  void *sched_sp;
+  // Work that the context a switch arrives in does for the one that left:
+  // the fiber that left is only safe to resume once its stack is no longer
+  // in use, so what would let another worker resume it waits until then.
+  void (*after)(void *);
+  void *after_arg;
+  // The stack of a fiber that finished on this worker, given back once it
+  // is no longer in use, and somewhere for the switch away from it to save
+  // a stack pointer nothing will read.
+  uint8_t *zombie_stack;
+  void *discarded_sp;
+
+  // The fibers ready to run here: a ring that this worker adds to at the
+  // tail and everyone takes from at the head, so a worker looking for work
+  // never holds up the one it takes from. This is the queue Go's scheduler
+  // uses. A ring that is full spills half of itself into the shared queue.
+  _Atomic uint32_t run_head, run_tail;
+  _Atomic(fiber *) run_ring[RUN_RING];
+  // tick counts the switches this worker has made. A worker looking for
+  // work reads it to tell a busy worker that will run its own queue soon
+  // from one whose queue is going nowhere.
+  _Atomic uint64_t tick;
+  // The tick last read from each other worker, and when it was first read.
+  uint64_t *seen_tick;
+  uint64_t *seen_at;
+
+  // The fibers this worker started. Only this worker's thread changes the
+  // list, so it needs no lock; the collector reads it with the world
+  // stopped. A fiber that finishes on another worker is put on dead, and
+  // this worker takes it off the list when it next comes by.
+  fiber *fibers;
+  _Atomic(fiber *) dead;
+
+  // Stacks of finished fibers are kept for the next fibers to start, because
+  // mapping a stack costs far more than everything else a short fiber does.
+  // The pool is bounded so a burst of fibers does not hold its memory
+  // forever.
+  uint8_t *stack_pool[STACK_POOL];
+  size_t stack_pool_count;
+
+  // Blocks this worker allocates from, indexed by whether the block holds
+  // leaf objects, then by size class. No other worker touches them.
+  block *classes[2][NUM_CLASSES];
+  // Blocks of this worker's in which another worker freed an object.
+  _Atomic(block *) revive;
+  size_t alloc_bytes; // allocated since this worker last told the collector
+  // Objects this worker allocated, less the ones it freed. Only the sum
+  // over all workers means anything.
+  _Atomic int64_t objects;
+
+  // safe is set while the collector may run: the thread is in its
+  // scheduler, or waiting at a safepoint with safe_sp marking how far down
+  // its fiber's stack is in use.
+  _Atomic int safe;
+  void *safe_sp;
+} __attribute__((aligned(128)));
+
+static worker *workers;
+static int nworkers = 1;
+
+static _Thread_local worker *tls_worker;
+
+// self returns the worker of the calling thread. It is not inlined so that a
+// caller cannot hold on to a thread-local address across a switch that
+// resumes it on another thread.
+__attribute__((noinline)) static worker *self(void) {
+  __asm__ volatile("");
+  return tls_worker;
+}
+
+// ---------------------------------------------------------------------------
 // Garbage collector
 //
 // A non-moving, conservative mark-sweep collector. The heap is carved into
@@ -59,30 +207,42 @@ _Noreturn void ard_index_panic(int64_t index, int64_t len) {
 // registered root range, or inside a live object that points anywhere into an
 // allocation keeps that allocation alive, so interior pointers (a field
 // address, a slice of a list) need no bookkeeping in generated code.
+//
+// A small block belongs to one worker at a time, which allocates from it
+// without a lock. Everything shared between workers (the table of blocks,
+// the pool of blocks with room, large objects) is guarded by heap_lock. A
+// collection stops every other worker first, so marking and sweeping run
+// alone; see "Stopping the world" below.
 // ---------------------------------------------------------------------------
 
 #define BLOCK_SHIFT 16
 #define BLOCK_SIZE ((size_t)1 << BLOCK_SHIFT)
 #define BLOCK_MASK (BLOCK_SIZE - 1)
 #define GRANULE 16
-#define SMALL_MAX 2048
-#define NUM_CLASSES 24
 
-typedef struct block {
+struct block {
   uint32_t magic;
   uint16_t kind;        // 0 = small, 1 = large head
   uint16_t leaf;        // 1 when the objects hold no pointers and are never scanned
   size_t obj_size;      // small: slot size; large: payload size
   size_t num_objs;      // small: slot count
   size_t span;          // large: number of 64 KiB units
-  struct block *next;   // small: next block of this class with free slots chain
+  struct block *next;   // small: next block in its owner's list, or in the pool
   void *free_list;      // small: free slots
   uint8_t *mark;        // small: one byte per slot; large: one byte
-  uint8_t *alloc;       // small: one byte per slot, 1 when allocated
-  size_t live;          // small: allocated slot count
-  uint8_t listed;       // small: reachable from its class's list of blocks to allocate from
+  _Atomic uint8_t *alloc; // small: one byte per slot, 1 when allocated
+  size_t live;          // small: allocated slot count, as its owner knows it
+  uint8_t listed;       // small: in its owner's list of blocks to allocate from, or in the pool
   uint8_t *data;
-} block;
+  // The worker that allocates from the block. NULL for a block in the pool.
+  _Atomic(worker *) owner;
+  // Slots freed by workers other than the owner, which takes them back when
+  // it runs out of its own.
+  _Atomic(void *) remote;
+  // Set while the block is on its owner's revive list.
+  _Atomic uint8_t revive_pending;
+  struct block *revive_next;
+};
 
 #define BLOCK_MAGIC 0xA4D0B10Cu
 
@@ -90,19 +250,31 @@ static const size_t class_sizes[NUM_CLASSES] = {
     16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256,
     320, 384, 448, 512, 640, 768, 896, 1024, 1280, 1536, 1792, 2048};
 
-// Indexed by whether the block holds leaf objects, then by size class.
-static block *class_blocks[2][NUM_CLASSES];
+static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// Blocks with free slots that no worker owns: what a collection leaves
+// behind. Guarded by heap_lock.
+static block *pool[2][NUM_CLASSES];
 
 // Open-addressed table from block-unit address to its owning block header.
-static uintptr_t *unit_keys;
-static block **unit_vals;
-static size_t unit_cap, unit_count;
+// It is written under heap_lock. A program that frees its own memory reads
+// it on every free, from any worker, so reads take no lock: a reader checks
+// unit_seq before and after, and looks again if a writer got in between.
+// A table that has been outgrown is kept, because a reader may still be
+// looking through it.
+typedef struct unit_table {
+  _Atomic uintptr_t *keys;
+  _Atomic(block *) *vals;
+  size_t cap;
+} unit_table;
+static _Atomic(unit_table *) units;
+static size_t unit_count;
+static _Atomic uint64_t unit_seq;
 
 static block **all_blocks;
 static size_t all_count, all_cap;
 
 static uintptr_t heap_lo = UINTPTR_MAX, heap_hi;
-static void *stack_base;
 
 typedef struct root_range {
   void *start;
@@ -115,9 +287,11 @@ static size_t roots_count, roots_cap;
 // live after the last collection, so the heap peaks near twice the live data.
 // This is the rule Go uses by default, including the 4 MiB floor.
 #define GC_MIN_THRESHOLD ((size_t)4 << 20)
-static size_t bytes_since_gc, gc_threshold = GC_MIN_THRESHOLD, live_bytes;
-// live_objects counts the objects allocated and not yet freed or swept.
-static int64_t live_objects;
+// A worker adds what it allocated to the shared count this many bytes at a
+// time, so that allocating does not write to memory every worker reads.
+#define ALLOC_FLUSH ((size_t)32 << 10)
+static _Atomic size_t bytes_since_gc, gc_threshold = GC_MIN_THRESHOLD;
+static size_t live_bytes;
 static int64_t gc_cycles;
 
 static void **mark_stack;
@@ -139,62 +313,88 @@ static size_t unit_slot(uintptr_t key, size_t cap) {
   return (size_t)((key >> BLOCK_SHIFT) * 0x9E3779B97F4A7C15ull) & (cap - 1);
 }
 
-static void unit_insert_raw(uintptr_t *keys, block **vals, size_t cap, uintptr_t key, block *b) {
-  size_t i = unit_slot(key, cap);
-  while (keys[i]) i = (i + 1) & (cap - 1);
-  keys[i] = key;
-  vals[i] = b;
+static void unit_insert_raw(unit_table *t, uintptr_t key, block *b) {
+  size_t i = unit_slot(key, t->cap);
+  while (atomic_load_explicit(&t->keys[i], memory_order_relaxed)) i = (i + 1) & (t->cap - 1);
+  atomic_store_explicit(&t->vals[i], b, memory_order_relaxed);
+  atomic_store_explicit(&t->keys[i], key, memory_order_relaxed);
 }
 
+// The writers below run under heap_lock, or while the world is stopped.
+static void unit_write_begin(void) { atomic_fetch_add(&unit_seq, 1); }
+static void unit_write_end(void) { atomic_fetch_add(&unit_seq, 1); }
+
 static void unit_insert(uintptr_t key, block *b) {
-  if ((unit_count + 1) * 2 > unit_cap) {
-    size_t cap = unit_cap ? unit_cap * 2 : 1024;
-    uintptr_t *keys = xcalloc(cap, sizeof *keys);
-    block **vals = xcalloc(cap, sizeof *vals);
-    for (size_t i = 0; i < unit_cap; i++)
-      if (unit_keys[i]) unit_insert_raw(keys, vals, cap, unit_keys[i], unit_vals[i]);
-    free(unit_keys);
-    free(unit_vals);
-    unit_keys = keys;
-    unit_vals = vals;
-    unit_cap = cap;
+  unit_table *t = atomic_load(&units);
+  if (!t || (unit_count + 1) * 2 > t->cap) {
+    unit_table *grown = xmalloc(sizeof *grown);
+    grown->cap = t ? t->cap * 2 : 1024;
+    grown->keys = xcalloc(grown->cap, sizeof *grown->keys);
+    grown->vals = xcalloc(grown->cap, sizeof *grown->vals);
+    for (size_t i = 0; t && i < t->cap; i++) {
+      uintptr_t k = atomic_load_explicit(&t->keys[i], memory_order_relaxed);
+      if (k) unit_insert_raw(grown, k, atomic_load_explicit(&t->vals[i], memory_order_relaxed));
+    }
+    atomic_store(&units, grown);
+    t = grown;
   }
-  unit_insert_raw(unit_keys, unit_vals, unit_cap, key, b);
+  unit_insert_raw(t, key, b);
   unit_count++;
 }
 
 static void unit_remove(uintptr_t key) {
-  size_t i = unit_slot(key, unit_cap);
-  while (unit_keys[i] != key) {
-    if (!unit_keys[i]) return;
-    i = (i + 1) & (unit_cap - 1);
+  unit_table *t = atomic_load(&units);
+  size_t mask = t->cap - 1;
+  size_t i = unit_slot(key, t->cap);
+  for (;;) {
+    uintptr_t k = atomic_load_explicit(&t->keys[i], memory_order_relaxed);
+    if (k == key) break;
+    if (!k) return;
+    i = (i + 1) & mask;
   }
-  unit_keys[i] = 0;
+  atomic_store_explicit(&t->keys[i], 0, memory_order_relaxed);
   unit_count--;
   // Re-insert the rest of the probe run so lookups still find it.
-  for (i = (i + 1) & (unit_cap - 1); unit_keys[i]; i = (i + 1) & (unit_cap - 1)) {
-    uintptr_t k = unit_keys[i];
-    block *v = unit_vals[i];
-    unit_keys[i] = 0;
-    unit_insert_raw(unit_keys, unit_vals, unit_cap, k, v);
+  for (i = (i + 1) & mask;; i = (i + 1) & mask) {
+    uintptr_t k = atomic_load_explicit(&t->keys[i], memory_order_relaxed);
+    if (!k) break;
+    block *v = atomic_load_explicit(&t->vals[i], memory_order_relaxed);
+    atomic_store_explicit(&t->keys[i], 0, memory_order_relaxed);
+    unit_insert_raw(t, k, v);
   }
 }
 
-static block *unit_lookup(uintptr_t addr) {
-  if (!unit_cap) return NULL;
-  uintptr_t key = addr & ~(uintptr_t)BLOCK_MASK;
-  size_t i = unit_slot(key, unit_cap);
-  while (unit_keys[i]) {
-    if (unit_keys[i] == key) return unit_vals[i];
-    i = (i + 1) & (unit_cap - 1);
+static block *unit_probe(uintptr_t key) {
+  unit_table *t = atomic_load_explicit(&units, memory_order_acquire);
+  if (!t) return NULL;
+  size_t mask = t->cap - 1;
+  // A writer can leave a probe run without its end for a moment; the bound
+  // keeps a reader that sees that from going round forever.
+  for (size_t i = unit_slot(key, t->cap), n = 0; n < t->cap; i = (i + 1) & mask, n++) {
+    uintptr_t k = atomic_load_explicit(&t->keys[i], memory_order_relaxed);
+    if (!k) return NULL;
+    if (k == key) return atomic_load_explicit(&t->vals[i], memory_order_relaxed);
   }
   return NULL;
 }
 
-static void *block_memory(size_t units) {
+static block *unit_lookup(uintptr_t addr) {
+  uintptr_t key = addr & ~(uintptr_t)BLOCK_MASK;
+  for (;;) {
+    uint64_t before = atomic_load(&unit_seq);
+    if (before & 1) {
+      cpu_relax();
+      continue;
+    }
+    block *b = unit_probe(key);
+    if (atomic_load(&unit_seq) == before) return b;
+  }
+}
+
+static void *block_memory(size_t units_wanted) {
   void *mem = NULL;
-  if (posix_memalign(&mem, BLOCK_SIZE, units * BLOCK_SIZE) != 0 || !mem) ard_panic_cstr("out of memory");
-  uintptr_t lo = (uintptr_t)mem, hi = lo + units * BLOCK_SIZE;
+  if (posix_memalign(&mem, BLOCK_SIZE, units_wanted * BLOCK_SIZE) != 0 || !mem) ard_panic_cstr("out of memory");
+  uintptr_t lo = (uintptr_t)mem, hi = lo + units_wanted * BLOCK_SIZE;
   if (lo < heap_lo) heap_lo = lo;
   if (hi > heap_hi) heap_hi = hi;
   return mem;
@@ -209,6 +409,7 @@ static void track_block(block *b) {
   all_blocks[all_count++] = b;
 }
 
+// new_small_block is called with heap_lock held.
 static block *new_small_block(int cls, int leaf) {
   size_t size = class_sizes[cls];
   block *b = xcalloc(1, sizeof *b);
@@ -225,7 +426,9 @@ static block *new_small_block(int cls, int leaf) {
     *slot = b->free_list;
     b->free_list = slot;
   }
+  unit_write_begin();
   unit_insert((uintptr_t)b->data, b);
+  unit_write_end();
   track_block(b);
   return b;
 }
@@ -236,15 +439,88 @@ static int size_class(size_t size) {
   return -1;
 }
 
+static void list_block(worker *w, block *b) {
+  int cls = size_class(b->obj_size);
+  b->next = w->classes[b->leaf][cls];
+  b->listed = 1;
+  w->classes[b->leaf][cls] = b;
+}
+
+// take_remote moves the slots other workers freed in b onto its free list,
+// and reports whether there were any. Only b's owner calls it.
+static int take_remote(block *b) {
+  if (!atomic_load_explicit(&b->remote, memory_order_relaxed)) return 0;
+  void **slot = atomic_exchange(&b->remote, NULL);
+  while (slot) {
+    void **next = *slot;
+    *slot = b->free_list;
+    b->free_list = slot;
+    b->live--;
+    slot = next;
+  }
+  return 1;
+}
+
+// refill finds a block with room for w to allocate from in a size class.
+static block *refill(worker *w, int leaf, int cls) {
+  // First the blocks of its own that other workers freed objects in.
+  block *revived = atomic_exchange(&w->revive, NULL);
+  while (revived) {
+    block *next = revived->revive_next;
+    // Cleared before the slots are taken, so a free that comes after this
+    // puts the block back on the list.
+    atomic_store(&revived->revive_pending, 0);
+    take_remote(revived);
+    if (!revived->listed && revived->free_list) list_block(w, revived);
+    revived = next;
+  }
+  block *b = w->classes[leaf][cls];
+  if (b) return b;
+
+  // Then blocks no worker owns, a few at a time so that workers neither
+  // meet at the lock for every block nor hoard the pool. Failing that, a
+  // new block.
+  pthread_mutex_lock(&heap_lock);
+  size_t slots = 0;
+  for (int taken = 0; pool[leaf][cls] && taken < 8 && slots < 256; taken++) {
+    b = pool[leaf][cls];
+    pool[leaf][cls] = b->next;
+    slots += b->num_objs - b->live;
+    atomic_store(&b->owner, w);
+    b->next = w->classes[leaf][cls];
+    w->classes[leaf][cls] = b;
+  }
+  if (!w->classes[leaf][cls]) {
+    b = new_small_block(cls, leaf);
+    atomic_store(&b->owner, w);
+    b->listed = 1;
+    w->classes[leaf][cls] = b;
+  }
+  pthread_mutex_unlock(&heap_lock);
+  return w->classes[leaf][cls];
+}
+
+_Atomic int ard_poll;
+
 // A program built with ARD_NO_COLLECTOR never collects: its project turned
 // the collector off, so nothing it allocates is reclaimed by tracing.
-static void gc_maybe_collect(size_t size) {
+static void gc_maybe_collect(worker *w, size_t size) {
 #ifndef ARD_NO_COLLECTOR
-  bytes_since_gc += size;
-  if (bytes_since_gc >= gc_threshold) ard_gc_collect();
+  if (atomic_load_explicit(&ard_poll, memory_order_relaxed)) ard_safepoint();
+  w->alloc_bytes += size;
+  if (w->alloc_bytes < ALLOC_FLUSH) return;
+  size_t total = atomic_fetch_add(&bytes_since_gc, w->alloc_bytes) + w->alloc_bytes;
+  w->alloc_bytes = 0;
+  if (total >= atomic_load(&gc_threshold)) ard_gc_collect();
 #else
+  (void)w;
   (void)size;
 #endif
+}
+
+static void count_object(worker *w, int64_t by) {
+  // Only w writes the count, so it needs no atomic add.
+  atomic_store_explicit(&w->objects, atomic_load_explicit(&w->objects, memory_order_relaxed) + by, memory_order_relaxed);
 }
 
 // allocate returns memory for one object. A leaf object holds no pointers and
@@ -252,42 +528,47 @@ static void gc_maybe_collect(size_t size) {
 // may ask for: the collector reads every word of everything else.
 static void *allocate(size_t size, int leaf, int raw) {
   if (size == 0) size = 1;
-  gc_maybe_collect(size);
+  // Nothing here switches fibers, so the thread's worker is read directly.
+  worker *w = tls_worker;
+  gc_maybe_collect(w, size);
+  count_object(w, 1);
   if (size <= SMALL_MAX) {
     int cls = size_class(size);
-    block *b = class_blocks[leaf][cls];
-    while (b && !b->free_list) {
-      b->listed = 0;
-      class_blocks[leaf][cls] = b = b->next;
-    }
-    if (!b) {
-      b = new_small_block(cls, leaf);
-      b->next = NULL;
-      b->listed = 1;
-      class_blocks[leaf][cls] = b;
+    block *b = w->classes[leaf][cls];
+    for (;;) {
+      while (b && !b->free_list && !take_remote(b)) {
+        b->listed = 0;
+        w->classes[leaf][cls] = b = b->next;
+      }
+      if (b) break;
+      b = refill(w, leaf, cls);
     }
     void **slot = b->free_list;
     b->free_list = *slot;
     size_t index = (size_t)((uint8_t *)slot - b->data) / b->obj_size;
-    b->alloc[index] = 1;
+    atomic_store_explicit(&b->alloc[index], 1, memory_order_relaxed);
     b->live++;
-    live_objects++;
     if (!raw) memset(slot, 0, b->obj_size);
     return slot;
   }
-  size_t units = (size + BLOCK_MASK) >> BLOCK_SHIFT;
+  size_t span = (size + BLOCK_MASK) >> BLOCK_SHIFT;
   block *b = xcalloc(1, sizeof *b);
   b->magic = BLOCK_MAGIC;
   b->kind = 1;
   b->leaf = (uint16_t)leaf;
   b->obj_size = size;
-  b->span = units;
-  b->data = block_memory(units);
+  b->span = span;
   b->mark = xcalloc(1, 1);
-  if (!raw) memset(b->data, 0, units * BLOCK_SIZE);
-  for (size_t i = 0; i < units; i++) unit_insert((uintptr_t)b->data + i * BLOCK_SIZE, b);
+  pthread_mutex_lock(&heap_lock);
+  b->data = block_memory(span);
+  unit_write_begin();
+  for (size_t i = 0; i < span; i++) unit_insert((uintptr_t)b->data + i * BLOCK_SIZE, b);
+  unit_write_end();
   track_block(b);
-  live_objects++;
+  pthread_mutex_unlock(&heap_lock);
+  // No collection can start before this fiber reaches a safepoint, so the
+  // object is cleared in time, and without holding up other workers.
+  if (!raw) memset(b->data, 0, span * BLOCK_SIZE);
   return b->data;
 }
 
@@ -299,43 +580,57 @@ void ard_free(void *p) {
   if (!p) return;
   block *b = unit_lookup((uintptr_t)p);
   if (!b) ard_panic_cstr("internal error: freed memory that was not allocated");
+  worker *w = tls_worker;
   if (b->kind == 1) {
     if (p != (void *)b->data) ard_panic_cstr("internal error: freed the middle of an object");
+    pthread_mutex_lock(&heap_lock);
     for (size_t i = 0; i < all_count; i++) {
       if (all_blocks[i] == b) {
         all_blocks[i] = all_blocks[--all_count];
         break;
       }
     }
+    unit_write_begin();
     for (size_t u = 0; u < b->span; u++) unit_remove((uintptr_t)b->data + u * BLOCK_SIZE);
+    unit_write_end();
+    pthread_mutex_unlock(&heap_lock);
     free(b->data);
     free(b->mark);
     free(b);
-    live_objects--;
+    count_object(w, -1);
     return;
   }
   size_t offset = (size_t)((uint8_t *)p - b->data);
   size_t index = offset / b->obj_size;
   if (offset % b->obj_size != 0) ard_panic_cstr("internal error: freed the middle of an object");
-  if (!b->alloc[index]) ard_panic_cstr("internal error: freed an object twice");
-  b->alloc[index] = 0;
-  b->live--;
-  live_objects--;
+  if (!atomic_exchange(&b->alloc[index], 0)) ard_panic_cstr("internal error: freed an object twice");
+  count_object(w, -1);
 #ifdef ARD_POISON_FREED
   // Debug builds overwrite freed memory, so a read of it gives values that
   // are plainly wrong instead of the ones that happened to be left there.
   memset(p, 0xDD, b->obj_size);
 #endif
   void **slot = p;
-  *slot = b->free_list;
-  b->free_list = slot;
-  if (!b->listed) {
-    // The block was full, so allocation had stopped looking at it.
-    int cls = size_class(b->obj_size);
-    b->next = class_blocks[b->leaf][cls];
-    b->listed = 1;
-    class_blocks[b->leaf][cls] = b;
+  worker *owner = atomic_load_explicit(&b->owner, memory_order_relaxed);
+  if (owner == w) {
+    b->live--;
+    *slot = b->free_list;
+    b->free_list = slot;
+    // A full block is one allocation had stopped looking at.
+    if (!b->listed) list_block(w, b);
+    return;
   }
+  // The block is another worker's to allocate from. The slot is left where
+  // its owner will find it, and the owner is told the block has room.
+  void *head = atomic_load_explicit(&b->remote, memory_order_relaxed);
+  do {
+    *slot = head;
+  } while (!atomic_compare_exchange_weak(&b->remote, &head, slot));
+  if (!owner || atomic_exchange(&b->revive_pending, 1)) return;
+  block *first = atomic_load_explicit(&owner->revive, memory_order_relaxed);
+  do {
+    b->revive_next = first;
+  } while (!atomic_compare_exchange_weak(&owner->revive, &first, b));
 }
 
 void ard_env_free(void *env) {
@@ -380,7 +675,7 @@ static void mark_push(void *start, size_t size) {
 
 static void mark_word(uintptr_t word) {
   if (word < heap_lo || word >= heap_hi) return;
-  block *b = unit_lookup(word);
+  block *b = unit_probe(word & ~(uintptr_t)BLOCK_MASK);
   if (!b) return;
   if (b->kind == 1) {
     if (b->mark[0]) return;
@@ -389,15 +684,24 @@ static void mark_word(uintptr_t word) {
     return;
   }
   size_t index = (size_t)(word - (uintptr_t)b->data) / b->obj_size;
-  if (index >= b->num_objs || !b->alloc[index] || b->mark[index]) return;
+  if (index >= b->num_objs || !atomic_load_explicit(&b->alloc[index], memory_order_relaxed) || b->mark[index]) return;
   b->mark[index] = 1;
   if (!b->leaf) mark_push(b->data + index * b->obj_size, b->obj_size);
 }
 
+// Scanning reads stack words the compiler never initialized; that is the
+// point, so sanitizers must leave it alone.
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((no_sanitize("address")))
+#endif
 static void mark_range(void *start, size_t size) {
   uintptr_t p = ((uintptr_t)start + sizeof(void *) - 1) & ~(uintptr_t)(sizeof(void *) - 1);
   uintptr_t end = (uintptr_t)start + size;
   for (; p + sizeof(void *) <= end; p += sizeof(void *)) mark_word(*(uintptr_t *)p);
+}
+
+static void mark_between(void *low, void *high) {
+  if ((uintptr_t)low < (uintptr_t)high) mark_range(low, (uintptr_t)high - (uintptr_t)low);
 }
 
 static void mark_drain(void) {
@@ -408,23 +712,18 @@ static void mark_drain(void) {
   }
 }
 
-// Scanning reads stack words the compiler never initialized; that is the
-// point, so sanitizers must leave it alone.
-__attribute__((noinline))
-#if defined(__clang__) || defined(__GNUC__)
-__attribute__((no_sanitize("address")))
-#endif
-static void mark_stack_roots(void) {
-  volatile uintptr_t marker = 0;
-  uintptr_t top = (uintptr_t)&marker;
-  uintptr_t base = (uintptr_t)stack_base;
-  if (top < base) mark_range((void *)top, base - top);
-  else mark_range((void *)base, top - base);
-}
-
+// sweep frees what was not marked. Every small block that is left with room
+// goes to the pool, and no worker owns a block afterwards: the world is
+// stopped, so the workers' lists can be taken from them.
 static void sweep(void) {
   size_t live = 0, kept = 0;
-  memset(class_blocks, 0, sizeof class_blocks);
+  int64_t freed = 0;
+  memset(pool, 0, sizeof pool);
+  for (int i = 0; i < nworkers; i++) {
+    memset(workers[i].classes, 0, sizeof workers[i].classes);
+    atomic_store(&workers[i].revive, NULL);
+  }
+  unit_write_begin();
   for (size_t i = 0; i < all_count; i++) {
     block *b = all_blocks[i];
     if (b->kind == 1) {
@@ -438,19 +737,24 @@ static void sweep(void) {
       free(b->data);
       free(b->mark);
       free(b);
-      live_objects--;
+      freed++;
       continue;
     }
     b->free_list = NULL;
     b->live = 0;
+    b->listed = 0;
+    atomic_store(&b->owner, NULL);
+    atomic_store(&b->remote, NULL);
+    atomic_store(&b->revive_pending, 0);
     for (size_t s = b->num_objs; s-- > 0;) {
-      if (b->alloc[s] && b->mark[s]) {
+      uint8_t allocated = atomic_load_explicit(&b->alloc[s], memory_order_relaxed);
+      if (allocated && b->mark[s]) {
         b->mark[s] = 0;
         b->live++;
         continue;
       }
-      if (b->alloc[s]) live_objects--;
-      b->alloc[s] = 0;
+      if (allocated) freed++;
+      atomic_store_explicit(&b->alloc[s], 0, memory_order_relaxed);
       void **slot = (void **)(b->data + s * b->obj_size);
       *slot = b->free_list;
       b->free_list = slot;
@@ -464,48 +768,167 @@ static void sweep(void) {
       continue;
     }
     live += b->live * b->obj_size;
-    int cls = size_class(b->obj_size);
-    b->next = class_blocks[b->leaf][cls];
-    b->listed = 1;
-    class_blocks[b->leaf][cls] = b;
+    if (b->free_list) {
+      int cls = size_class(b->obj_size);
+      b->next = pool[b->leaf][cls];
+      b->listed = 1;
+      pool[b->leaf][cls] = b;
+    }
     all_blocks[kept++] = b;
   }
+  unit_write_end();
   all_count = kept;
   live_bytes = live;
+  count_object(self(), -freed);
 }
 
-static void mark_fibers(void);
+// ---------------------------------------------------------------------------
+// Stopping the world
+//
+// The collector reads every stack and every object, so nothing else may run
+// while it does. It raises ard_poll and waits until every other worker is
+// safe. A worker is safe while it is in its scheduler, which touches no
+// object, and while it waits at a safepoint. A running fiber reaches a
+// safepoint when it allocates and at the end of every pass of a loop, where
+// generated code reads ard_poll; that read is all a loop pays when no
+// collection is wanted.
+//
+// A worker becomes unsafe again by clearing its flag and then reading
+// ard_poll; the collector raises ard_poll and then reads the flag. Whichever
+// order the two run in, one of them sees the other.
+// ---------------------------------------------------------------------------
 
-void ard_gc_collect(void) {
+static pthread_mutex_t gc_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// leave_safe returns once no collection is running, with the worker marked
+// as running.
+static void leave_safe(worker *w) {
+  for (;;) {
+    atomic_store(&w->safe, 0);
+    if (!atomic_load(&ard_poll)) return;
+    atomic_store(&w->safe, 1);
+    // The collector holds the lock for as long as it runs.
+    pthread_mutex_lock(&gc_lock);
+    pthread_mutex_unlock(&gc_lock);
+  }
+}
+
+__attribute__((noinline)) static void wait_at_safepoint(void) {
+  worker *w = self();
+  volatile uintptr_t marker = 0;
+  w->safe_sp = (void *)&marker;
+  atomic_store(&w->safe, 1);
+  pthread_mutex_lock(&gc_lock);
+  pthread_mutex_unlock(&gc_lock);
+  leave_safe(w);
+}
+
+// spill_and_wait puts the registers a pointer may live in onto the stack,
+// where the collector looks, before the fiber waits.
+__attribute__((noinline)) static void spill_and_wait(void) {
+  jmp_buf registers;
+  setjmp(registers);
+  __builtin_unwind_init();
+  wait_at_safepoint();
+  // Keeps the buffer alive across the call, and the call from becoming a
+  // jump that would discard this frame.
+  __asm__ volatile("" : : "r"(&registers) : "memory");
+}
+
+void ard_safepoint(void) {
+  if (atomic_load(&ard_poll)) spill_and_wait();
+}
+
+// mark_stacks marks from every fiber's stack but the collector's own. A
+// fiber that is switched out holds everything, saved registers included,
+// between its saved stack pointer and the top of its stack. One that was
+// running when its worker stopped holds it above the point where it waits.
+static void mark_stacks(worker *collector) {
+  for (int i = 0; i < nworkers; i++) {
+    worker *w = &workers[i];
+    fiber *f = w->current;
+    if (!f) continue;
+    f->running = 1;
+    mark_word((uintptr_t)f->env);
+    if (w != collector) mark_between(w->safe_sp, f->stack_base);
+  }
+  for (int i = 0; i < nworkers; i++) {
+    for (fiber *f = workers[i].fibers; f; f = f->all_next) {
+      // A finished fiber has given its stack back and has no more use for
+      // what it ran.
+      if (f->finished) continue;
+      mark_word((uintptr_t)f->env);
+      if (!f->running) mark_between(f->saved_sp, f->stack_base);
+    }
+  }
+  for (int i = 0; i < nworkers; i++) {
+    if (workers[i].current) workers[i].current->running = 0;
+  }
+}
+
+__attribute__((noinline))
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((no_sanitize("address")))
+#endif
+static void collect(worker *w) {
   // setjmp spills callee-saved registers into a buffer on this frame so the
   // stack scan sees pointers that live only in registers.
   jmp_buf registers;
   setjmp(registers);
+  __builtin_unwind_init();
+  volatile uintptr_t marker = 0;
+  mark_between((void *)&marker, w->current->stack_base);
   mark_range(&registers, sizeof registers);
-  mark_stack_roots();
   for (size_t i = 0; i < roots_count; i++) mark_range(roots[i].start, roots[i].size);
-  mark_fibers();
+  mark_stacks(w);
   mark_drain();
   sweep();
   gc_cycles++;
-  bytes_since_gc = 0;
-  gc_threshold = live_bytes < GC_MIN_THRESHOLD ? GC_MIN_THRESHOLD : live_bytes;
+  atomic_store(&bytes_since_gc, 0);
+  atomic_store(&gc_threshold, live_bytes < GC_MIN_THRESHOLD ? GC_MIN_THRESHOLD : live_bytes);
+}
+
+void ard_gc_collect(void) {
+  worker *w = self();
+  if (pthread_mutex_trylock(&gc_lock) != 0) {
+    // Another worker is collecting. This one waits for it like any other,
+    // and has no need to collect again straight after.
+    spill_and_wait();
+    return;
+  }
+  atomic_store(&ard_poll, 1);
+  for (int i = 0; i < nworkers; i++) {
+    worker *other = &workers[i];
+    if (other == w) continue;
+    for (int spins = 0; !atomic_load(&other->safe); spins++) {
+      if (spins < 1024) cpu_relax();
+      else sched_yield();
+    }
+  }
+  collect(w);
+  atomic_store(&ard_poll, 0);
+  pthread_mutex_unlock(&gc_lock);
 }
 
 int64_t ard_gc_live_bytes(void) { return (int64_t)live_bytes; }
 int64_t ard_gc_cycles(void) { return gc_cycles; }
 
-static void fibers_init(void *base);
+static void workers_init(void *base);
+static void wait_for_quiet(void);
 
 // With ARD_GC_TRACE set in the environment, a program reports how many
 // collections it ran when it exits.
 static void gc_report(void) {
-  fprintf(stderr, "ard: %lld collections, %lld objects live\n", (long long)gc_cycles, (long long)live_objects);
+  // A fiber that was still finishing when the program ended has not freed
+  // everything yet, so it is given a moment first.
+  wait_for_quiet();
+  int64_t objects = 0;
+  for (int i = 0; i < nworkers; i++) objects += atomic_load(&workers[i].objects);
+  fprintf(stderr, "ard: %lld collections, %lld objects live\n", (long long)gc_cycles, (long long)objects);
 }
 
 void ard_rt_init(void *base) {
-  stack_base = base;
-  fibers_init(base);
+  workers_init(base);
   if (getenv("ARD_GC_TRACE")) atexit(gc_report);
 }
 
@@ -1130,27 +1553,16 @@ uint8_t ard_map_next(void *map, int64_t *cursor, void **key, void **value) {
 }
 
 // ---------------------------------------------------------------------------
-// Fibers and channels
+// Fibers
 //
 // Every fiber has its own stack and runs until it blocks on a channel or
-// returns. The scheduler is a FIFO run queue on one OS thread, so fibers
-// never run in parallel and need no locks. A fiber that never blocks is
-// never preempted.
+// returns. Fibers run in parallel: each worker thread runs the fibers in its
+// own queue, and a worker with nothing to do takes fibers from another's.
+// A fiber that never blocks is never preempted.
 // ---------------------------------------------------------------------------
 
 #define FIBER_STACK ((size_t)1 << 20)
 #define FIBER_GUARD ((size_t)1 << 16)
-
-typedef struct fiber {
-  // Lowest usable address. NULL for the main fiber and for a fiber that has
-  // not run yet.
-  uint8_t *stack;
-  void *stack_base; // highest address of the stack
-  void *saved_sp;   // stack pointer while switched out; see ard_switch
-  void *fn, *env;
-  struct fiber *next;                 // run queue link
-  struct fiber *all_prev, *all_next;  // list of live fibers, for the collector
-} fiber;
 
 // ard_switch saves the callee-saved registers on the running stack, stores
 // the resulting stack pointer in *save, then resumes the stack at load. The
@@ -1163,8 +1575,9 @@ typedef struct fiber {
 // touches every page of it.
 void ard_switch(void **save, void *load) __asm__("ard_switch");
 
-// fiber_frame lays out the saved registers of a fiber that has not run yet,
-// so that the first switch to it returns into entry with an aligned stack.
+// fiber_frame lays out the saved registers of a context that has not run
+// yet, so that the first switch to it returns into entry with an aligned
+// stack.
 static void *fiber_frame(void *stack_top, void (*entry)(void));
 
 #if defined(__aarch64__)
@@ -1241,8 +1654,521 @@ static void *fiber_frame(void *stack_top, void (*entry)(void)) {
 #error "the Ard native runtime has no fiber switch for this architecture"
 #endif
 
+static fiber main_fiber;
+static int threads_started;
+// The number of workers whose threads exist, and how many of those are
+// asleep with nothing to run.
+static _Atomic int nstarted = 1, nidle, nspinning;
+static pthread_mutex_t sched_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sched_wake = PTHREAD_COND_INITIALIZER;
+
+// bury takes the fibers that have finished off the list of the worker that
+// started them. It runs on that worker's thread, in a fiber, so the
+// collector is never reading the list at the same time.
+static void bury(worker *w) {
+  if (!atomic_load_explicit(&w->dead, memory_order_relaxed)) return;
+  fiber *f = atomic_exchange(&w->dead, NULL);
+  while (f) {
+    fiber *next = f->dead_next;
+    if (f->all_prev) f->all_prev->all_next = f->all_next;
+    else w->fibers = f->all_next;
+    if (f->all_next) f->all_next->all_prev = f->all_prev;
+    free(f);
+    f = next;
+  }
+}
+
+static void link_fiber(worker *w, fiber *f) {
+  bury(w);
+  f->home = w;
+  f->all_prev = NULL;
+  f->all_next = w->fibers;
+  if (w->fibers) w->fibers->all_prev = f;
+  w->fibers = f;
+}
+
+// stack_acquire returns the lowest usable address of a fiber stack.
+static uint8_t *stack_acquire(worker *w) {
+  if (w->stack_pool_count > 0) return w->stack_pool[--w->stack_pool_count];
+  uint8_t *region = mmap(NULL, FIBER_STACK + FIBER_GUARD, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (region == MAP_FAILED) ard_panic_cstr("out of memory");
+  // The guard sits below the stack, so an overflow faults instead of
+  // corrupting whatever is mapped there.
+  mprotect(region, FIBER_GUARD, PROT_NONE);
+  return region + FIBER_GUARD;
+}
+
+static void stack_release(worker *w, uint8_t *stack) {
+  if (w->stack_pool_count < STACK_POOL) {
+    w->stack_pool[w->stack_pool_count++] = stack;
+    return;
+  }
+  munmap(stack - FIBER_GUARD, FIBER_STACK + FIBER_GUARD);
+}
+
+// finish_switch runs in the context a switch arrives in, on behalf of the
+// one that left.
+static void finish_switch(void) {
+  worker *w = self();
+  if (w->after) {
+    void (*after)(void *) = w->after;
+    w->after = NULL;
+    after(w->after_arg);
+  }
+  if (w->zombie_stack) {
+    stack_release(w, w->zombie_stack);
+    w->zombie_stack = NULL;
+  }
+}
+
+// wake_one wakes a sleeping worker to look for work, unless one is looking
+// already. The worker is counted as looking from this moment, not from when
+// its thread gets going, so that the fibers made ready in between do not
+// each wake another. wake_pending tells the woken worker it has been
+// counted; it is guarded by sched_lock.
+static int wake_pending;
+
+static void wake_one(void) {
+  if (atomic_load(&nidle) == 0) return;
+  int looking = 0;
+  if (!atomic_compare_exchange_strong(&nspinning, &looking, 1)) return;
+  pthread_mutex_lock(&sched_lock);
+  if (atomic_load(&nidle) == 0) {
+    // Every worker woke up on its own in the meantime.
+    atomic_fetch_sub(&nspinning, 1);
+  } else {
+    wake_pending++;
+    pthread_cond_signal(&sched_wake);
+  }
+  pthread_mutex_unlock(&sched_lock);
+}
+
+// The shared queue takes what does not fit in a worker's ring. Workers take
+// from it when their own ring is empty, and now and then when it is not, so
+// that nothing waits in it forever.
+static spinlock shared_lock;
+static fiber *shared_head, *shared_tail;
+static _Atomic int64_t shared_len;
+
+// shared_put adds a chain of count fibers, linked through next.
+static void shared_put(fiber *first, fiber *last, int64_t count) {
+  last->next = NULL;
+  spin_lock(&shared_lock);
+  if (shared_tail) shared_tail->next = first;
+  else shared_head = first;
+  shared_tail = last;
+  atomic_fetch_add(&shared_len, count);
+  spin_unlock(&shared_lock);
+}
+
+static uint32_t run_len(worker *w) {
+  uint32_t head = atomic_load_explicit(&w->run_head, memory_order_acquire);
+  uint32_t tail = atomic_load_explicit(&w->run_tail, memory_order_acquire);
+  return tail - head;
+}
+
+static void run_put(worker *w, fiber *f) {
+  for (;;) {
+    uint32_t head = atomic_load_explicit(&w->run_head, memory_order_acquire);
+    uint32_t tail = atomic_load_explicit(&w->run_tail, memory_order_relaxed);
+    if (tail - head < RUN_RING) {
+      atomic_store_explicit(&w->run_ring[tail % RUN_RING], f, memory_order_relaxed);
+      atomic_store_explicit(&w->run_tail, tail + 1, memory_order_release);
+      return;
+    }
+    // Full: the older half moves to the shared queue, along with f.
+    uint32_t count = (tail - head) / 2;
+    fiber *moved[RUN_RING / 2];
+    for (uint32_t i = 0; i < count; i++) {
+      moved[i] = atomic_load_explicit(&w->run_ring[(head + i) % RUN_RING], memory_order_relaxed);
+    }
+    // Another worker may have taken some of them in the meantime.
+    if (!atomic_compare_exchange_strong(&w->run_head, &head, head + count)) continue;
+    for (uint32_t i = 0; i + 1 < count; i++) moved[i]->next = moved[i + 1];
+    moved[count - 1]->next = f;
+    shared_put(moved[0], f, count + 1);
+    return;
+  }
+}
+
+static fiber *run_get(worker *w) {
+  for (;;) {
+    uint32_t head = atomic_load_explicit(&w->run_head, memory_order_acquire);
+    uint32_t tail = atomic_load_explicit(&w->run_tail, memory_order_relaxed);
+    if (tail == head) return NULL;
+    fiber *f = atomic_load_explicit(&w->run_ring[head % RUN_RING], memory_order_relaxed);
+    if (atomic_compare_exchange_strong(&w->run_head, &head, head + 1)) return f;
+  }
+}
+
+// run_take moves half of victim's queue into w's, which is empty, and
+// returns one of the fibers to run now.
+static fiber *run_take(worker *w, worker *victim) {
+  uint32_t mine = atomic_load_explicit(&w->run_tail, memory_order_relaxed);
+  for (;;) {
+    uint32_t head = atomic_load_explicit(&victim->run_head, memory_order_acquire);
+    uint32_t tail = atomic_load_explicit(&victim->run_tail, memory_order_acquire);
+    uint32_t count = tail - head;
+    count -= count / 2;
+    if (count == 0) return NULL;
+    // The two reads were not taken together and can disagree.
+    if (count > RUN_RING / 2) continue;
+    for (uint32_t i = 0; i < count; i++) {
+      fiber *f = atomic_load_explicit(&victim->run_ring[(head + i) % RUN_RING], memory_order_relaxed);
+      atomic_store_explicit(&w->run_ring[(mine + i) % RUN_RING], f, memory_order_relaxed);
+    }
+    if (!atomic_compare_exchange_strong(&victim->run_head, &head, head + count)) continue;
+    count--;
+    fiber *f = atomic_load_explicit(&w->run_ring[(mine + count) % RUN_RING], memory_order_relaxed);
+    if (count > 0) atomic_store_explicit(&w->run_tail, mine + count, memory_order_release);
+    return f;
+  }
+}
+
+// shared_take moves this worker's share of the shared queue into its ring,
+// which is empty, and returns one of the fibers to run now.
+static fiber *shared_take(worker *w) {
+  if (atomic_load_explicit(&shared_len, memory_order_relaxed) == 0) return NULL;
+  spin_lock(&shared_lock);
+  int64_t len = atomic_load(&shared_len);
+  int64_t count = len / atomic_load(&nstarted) + 1;
+  if (count > len) count = len;
+  if (count > RUN_RING / 2) count = RUN_RING / 2;
+  fiber *first = shared_head;
+  for (int64_t i = 0; i < count; i++) shared_head = shared_head->next;
+  if (!shared_head) shared_tail = NULL;
+  atomic_fetch_sub(&shared_len, count);
+  spin_unlock(&shared_lock);
+  if (!first) return NULL;
+  fiber *rest = first->next;
+  for (int64_t i = 1; i < count; i++) {
+    fiber *next = rest->next;
+    run_put(w, rest);
+    rest = next;
+  }
+  return first;
+}
+
+// ready puts a parked fiber on the calling worker's queue. A sleeping worker
+// is woken to take it unless one is already looking for work.
+static void ready(fiber *f) {
+  run_put(self(), f);
+  wake_one();
+}
+
+static uint64_t now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+// How long a worker must have gone without switching before the only fiber
+// in its queue is taken from it.
+#define LONE_FIBER_NS 3000
+// How long a worker looks for work before it sleeps. Waking a sleeping
+// thread costs far more than this, and work that comes in bursts usually
+// arrives sooner.
+#define SPIN_NS 100000
+// How long a worker sleeps while a fiber it may not take yet is queued.
+#define NAP_NS 50000
+
+// stealable reports whether a worker looking for work may take from victim's
+// queue. A queue of one is left alone while its worker keeps switching: that
+// worker is about to run the fiber itself, as when two fibers hand a value
+// back and forth, and moving the fiber to another thread would only slow
+// them down. Once the worker has gone a while without switching, the fiber
+// is waiting behind one that is busy, and is taken.
+static int stealable(worker *w, worker *victim, uint64_t now) {
+  uint32_t len = run_len(victim);
+  if (len == 0) return 0;
+  if (len > 1) return 1;
+  uint64_t tick = atomic_load(&victim->tick);
+  if (w->seen_tick[victim->id] == tick) return now - w->seen_at[victim->id] >= LONE_FIBER_NS;
+  w->seen_tick[victim->id] = tick;
+  w->seen_at[victim->id] = now;
+  return 0;
+}
+
+// steal takes half of another worker's queue, runs one fiber of it and
+// keeps the rest.
+static fiber *steal(worker *w, uint64_t now) {
+  int started = atomic_load(&nstarted);
+  for (int i = 1; i < started; i++) {
+    worker *victim = &workers[(w->id + i) % started];
+    if (!stealable(w, victim, now)) continue;
+    fiber *f = run_take(w, victim);
+    if (f) return f;
+  }
+  return NULL;
+}
+
+static int any_stealable(worker *w, uint64_t now) {
+  int started = atomic_load(&nstarted);
+  for (int i = 1; i < started; i++) {
+    if (stealable(w, &workers[(w->id + i) % started], now)) return 1;
+  }
+  return 0;
+}
+
+static int any_queued(void) {
+  if (atomic_load(&shared_len) > 0) return 1;
+  int started = atomic_load(&nstarted);
+  for (int i = 0; i < started; i++) {
+    if (run_len(&workers[i]) > 0) return 1;
+  }
+  return 0;
+}
+
+// stop_looking ends a worker's turn at looking for work because it found
+// some. If nobody else is looking, another worker is woken in case there is
+// more than this one can run.
+static void stop_looking(void) {
+  if (atomic_fetch_sub(&nspinning, 1) == 1 && any_queued()) wake_one();
+}
+
+// find_work returns the next fiber for w to run. With none in its own queue
+// it looks through the other workers' for a while, since work usually turns
+// up sooner than a sleeping thread can be woken, and then sleeps until a
+// fiber is made ready.
+//
+// Workers that look for work slow down the ones that have some, whose
+// queues they keep reading. So only about half as many look as are busy,
+// and the rest sleep. This is the limit Go's scheduler uses.
+static fiber *find_work(worker *w) {
+  fiber *f;
+  if ((f = run_get(w)) || (f = shared_take(w))) return f;
+  int looking = 0;
+  for (;;) {
+    if (!looking && 2 * atomic_load(&nspinning) < atomic_load(&nstarted) - atomic_load(&nidle)) {
+      looking = 1;
+      atomic_fetch_add(&nspinning, 1);
+    }
+    if (looking) {
+      uint64_t now = now_ns(), until = now + SPIN_NS;
+      // The pause between looks grows, so that a worker that has looked
+      // for a while reads the others' queues less often.
+      for (int pause = 16; now < until; now = now_ns()) {
+        if ((f = run_get(w)) || (f = shared_take(w)) || (f = steal(w, now))) {
+          stop_looking();
+          return f;
+        }
+        for (int i = 0; i < pause; i++) cpu_relax();
+        if (pause < 2048) pause *= 2;
+      }
+      looking = 0;
+      atomic_fetch_sub(&nspinning, 1);
+    }
+
+    pthread_mutex_lock(&sched_lock);
+    atomic_fetch_add(&nidle, 1);
+    // Looked at again now that this worker counts as asleep: a fiber made
+    // ready before the count went up woke nobody.
+    uint64_t now = now_ns();
+    int found = run_len(w) > 0 || atomic_load(&shared_len) > 0 || any_stealable(w, now);
+    if (!found && atomic_load(&nidle) == atomic_load(&nstarted)) {
+      // Nothing is running, so no fiber can be made ready any more.
+      if (!any_queued()) ard_panic_cstr("all fibers are asleep - deadlock!");
+      found = 1;
+    }
+    if (!found && any_queued()) {
+      // A fiber is queued that may not be taken yet. If its worker stays
+      // busy nothing will wake this one for it, so the sleep is a short one.
+      struct timespec nap;
+      clock_gettime(CLOCK_REALTIME, &nap);
+      nap.tv_nsec += NAP_NS;
+      if (nap.tv_nsec >= 1000000000) {
+        nap.tv_nsec -= 1000000000;
+        nap.tv_sec++;
+      }
+      pthread_cond_timedwait(&sched_wake, &sched_lock, &nap);
+    } else if (!found) {
+      pthread_cond_wait(&sched_wake, &sched_lock);
+    }
+    atomic_fetch_sub(&nidle, 1);
+    if (wake_pending > 0) {
+      // Woken to look for work, and already counted as looking.
+      wake_pending--;
+      looking = 1;
+    } else if (found) {
+      looking = 1;
+      atomic_fetch_add(&nspinning, 1);
+    }
+    pthread_mutex_unlock(&sched_lock);
+    if ((f = run_get(w)) || (f = shared_take(w)) || (f = steal(w, now_ns()))) {
+      if (looking) stop_looking();
+      return f;
+    }
+  }
+}
+
+static void fiber_entry(void);
+
+// enter gets a fiber ready to be switched to on w.
+static void enter(worker *w, fiber *next) {
+  if (!next->stack_base) {
+    // A fiber gets its stack when it first runs, not when it is started, so
+    // fibers that are started together and finish quickly share a few stacks.
+    next->stack = stack_acquire(w);
+    next->stack_base = next->stack + FIBER_STACK;
+    next->saved_sp = fiber_frame(next->stack_base, fiber_entry);
+  }
+  w->current = next;
+  atomic_store_explicit(&w->tick, atomic_load_explicit(&w->tick, memory_order_relaxed) + 1, memory_order_relaxed);
+}
+
+// schedule is the loop a worker runs between fibers, on a stack of its own.
+static _Noreturn void schedule(void) {
+  // A scheduler never moves to another thread.
+  worker *w = self();
+  for (;;) {
+    w->current = NULL;
+    finish_switch();
+    atomic_store(&w->safe, 1);
+    fiber *f = find_work(w);
+    leave_safe(w);
+    enter(w, f);
+    ard_switch(&w->sched_sp, f->saved_sp);
+  }
+}
+
+static void *worker_main(void *arg) {
+  tls_worker = arg;
+  schedule();
+}
+
+// park suspends the current fiber until another fiber makes it ready. after
+// runs once the fiber's stack is no longer in use; it releases whatever kept
+// other workers from making the fiber ready too soon.
+// leave switches away from the running fiber, to the next one in this
+// worker's queue or to its scheduler, saving the fiber's stack pointer in
+// *save.
+static void leave(worker *w, void **save) {
+  bury(w);
+  fiber *next = NULL;
+  // Every so often the shared queue goes first, so that a worker kept busy
+  // by its own fibers still gets to what is waiting there.
+  if (atomic_load_explicit(&w->tick, memory_order_relaxed) % 61 == 0 && run_len(w) < RUN_RING / 2) next = shared_take(w);
+  if (!next) next = run_get(w);
+  if (next) {
+    enter(w, next);
+    ard_switch(save, next->saved_sp);
+    return;
+  }
+  if (!w->sched_sp) {
+    // The main thread started on the main fiber's stack, so its scheduler
+    // gets one when it is first needed.
+    uint8_t *stack = stack_acquire(w);
+    w->sched_sp = fiber_frame(stack + FIBER_STACK, (void (*)(void))schedule);
+  }
+  ard_switch(save, w->sched_sp);
+}
+
+static void park(void (*after)(void *), void *arg) {
+  worker *w = self();
+  w->after = after;
+  w->after_arg = arg;
+  leave(w, &w->current->saved_sp);
+  // The fiber may have been resumed on another worker.
+  finish_switch();
+}
+
+static void fiber_entry(void) {
+  finish_switch();
+  fiber *f = self()->current;
+  ((uint8_t (*)(void *))f->fn)(f->env);
+#ifdef ARD_NO_COLLECTOR
+  // The fiber owned the closure it ran.
+  ard_env_free(f->env);
+#endif
+  // The stack is still in use here, so it is given back once another
+  // context runs. The worker that started the fiber frees the fiber itself,
+  // possibly at once, so nothing reads it after it is handed over.
+  worker *w = self();
+  w->zombie_stack = f->stack;
+  f->finished = 1;
+  worker *home = f->home;
+  fiber *dead = atomic_load_explicit(&home->dead, memory_order_relaxed);
+  do {
+    f->dead_next = dead;
+  } while (!atomic_compare_exchange_weak(&home->dead, &dead, f));
+  leave(w, &w->discarded_sp);
+  abort(); // a finished fiber is never resumed
+}
+
+static void workers_init(void *base) {
+  long count = sysconf(_SC_NPROCESSORS_ONLN);
+  const char *wanted = getenv("ARD_THREADS");
+  if (wanted && *wanted) count = strtol(wanted, NULL, 10);
+  if (count < 1) count = 1;
+  if (count > MAX_WORKERS) count = MAX_WORKERS;
+  nworkers = (int)count;
+  if (posix_memalign((void **)&workers, 128, (size_t)nworkers * sizeof *workers) != 0) ard_panic_cstr("out of memory");
+  memset(workers, 0, (size_t)nworkers * sizeof *workers);
+  for (int i = 0; i < nworkers; i++) {
+    worker *w = &workers[i];
+    w->id = i;
+    w->seen_tick = xmalloc((size_t)nworkers * sizeof *w->seen_tick);
+    w->seen_at = xcalloc((size_t)nworkers, sizeof *w->seen_at);
+    for (int j = 0; j < nworkers; j++) w->seen_tick[j] = UINT64_MAX;
+    // A worker without a thread is as good as one in its scheduler.
+    atomic_store(&w->safe, i != 0);
+  }
+  tls_worker = &workers[0];
+  main_fiber.stack_base = base;
+  workers[0].current = &main_fiber;
+  link_fiber(&workers[0], &main_fiber);
+}
+
+// The other workers' threads are created when the program starts its first
+// fiber, so a program with one fiber stays on one thread.
+static void start_workers(void) {
+  threads_started = 1;
+  for (int i = 1; i < nworkers; i++) {
+    atomic_fetch_add(&nstarted, 1);
+    if (pthread_create(&workers[i].thread, NULL, worker_main, &workers[i]) != 0) {
+      ard_panic_cstr("could not start a thread");
+    }
+  }
+}
+
+// wait_for_quiet returns once every other worker has run out of fibers, or
+// after a moment if they do not. The calling thread is ending the program
+// and runs no more fibers itself, so with no other worker there is nothing
+// to wait for.
+static void wait_for_quiet(void) {
+  int started = atomic_load(&nstarted);
+  if (started == 1) return;
+  for (int tries = 0; tries < 2000; tries++) {
+    if (atomic_load(&nidle) >= started - 1 && !any_queued()) return;
+    usleep(100);
+  }
+}
+
+_Noreturn void ard_exit(int code) { exit(code); }
+
+void ard_async_start(void *fn, void *env) {
+  fiber *f = calloc(1, sizeof *f);
+  if (!f) ard_panic_cstr("out of memory");
+  f->fn = fn;
+  f->env = env;
+  link_fiber(self(), f);
+  if (!threads_started) start_workers();
+  ready(f);
+}
+
+// ---------------------------------------------------------------------------
+// Channels
+//
+// A channel is guarded by its own lock. A fiber that has to wait puts a
+// waiter on the channel's queue and parks without letting go of the lock:
+// the lock is released once the fiber's stack is no longer in use, so the
+// fiber that completes the wait never resumes one that is still running.
+// ---------------------------------------------------------------------------
+
 typedef struct wait_state {
-  uint8_t done;
+  // Set by the first channel to complete the wait. A select waits on
+  // several channels at once, and only one of them may have it.
+  _Atomic uint8_t done;
   uint8_t ok;
   int64_t which;
 } wait_state;
@@ -1257,161 +2183,36 @@ typedef struct waiter {
 } waiter;
 
 typedef struct ard_chan {
+  spinlock lock;
   size_t elem_size;
   int64_t cap, len, head;
   uint8_t *buffer;
   uint8_t closed;
   // handles counts the values that refer to the channel, in a program that
   // frees its values. A collected program never reads it.
-  int64_t handles;
+  _Atomic int64_t handles;
   waiter *recvq, *recvq_tail;
   waiter *sendq, *sendq_tail;
 } ard_chan;
-
-static fiber main_fiber;
-static fiber *current = &main_fiber;
-static fiber *run_head, *run_tail;
-static fiber *all_fibers;
-static fiber *zombie;
-
-static void link_fiber(fiber *f) {
-  f->all_prev = NULL;
-  f->all_next = all_fibers;
-  if (all_fibers) all_fibers->all_prev = f;
-  all_fibers = f;
-}
-
-static void unlink_fiber(fiber *f) {
-  if (f->all_prev) f->all_prev->all_next = f->all_next;
-  else all_fibers = f->all_next;
-  if (f->all_next) f->all_next->all_prev = f->all_prev;
-}
-
-static void fibers_init(void *base) {
-  main_fiber.stack_base = base;
-  link_fiber(&main_fiber);
-}
-
-static void mark_fibers(void) {
-  for (fiber *f = all_fibers; f; f = f->all_next) {
-    mark_word((uintptr_t)f->env);
-    if (f == current) continue; // its stack is the one being scanned
-    // Everything a parked fiber holds, saved registers included, lies
-    // between its saved stack pointer and the top of its stack.
-    uintptr_t low = (uintptr_t)f->saved_sp;
-    uintptr_t high = (uintptr_t)f->stack_base;
-    if (low < high) mark_range((void *)low, high - low);
-  }
-}
-
-static void ready(fiber *f) {
-  f->next = NULL;
-  if (run_tail) run_tail->next = f;
-  else run_head = f;
-  run_tail = f;
-}
-
-// Stacks of finished fibers are kept for the next fibers to start, because
-// mapping a stack costs far more than everything else a short fiber does.
-// The pool is bounded so a burst of fibers does not hold its memory forever.
-#define STACK_POOL 1024
-static uint8_t *stack_pool[STACK_POOL];
-static size_t stack_pool_count;
-
-// stack_acquire returns the lowest usable address of a fiber stack.
-static uint8_t *stack_acquire(void) {
-  if (stack_pool_count > 0) return stack_pool[--stack_pool_count];
-  uint8_t *region = mmap(NULL, FIBER_STACK + FIBER_GUARD, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  if (region == MAP_FAILED) ard_panic_cstr("out of memory");
-  // The guard sits below the stack, so an overflow faults instead of
-  // corrupting whatever is mapped there.
-  mprotect(region, FIBER_GUARD, PROT_NONE);
-  return region + FIBER_GUARD;
-}
-
-static void stack_release(uint8_t *stack) {
-  if (stack_pool_count < STACK_POOL) {
-    stack_pool[stack_pool_count++] = stack;
-    return;
-  }
-  munmap(stack - FIBER_GUARD, FIBER_STACK + FIBER_GUARD);
-}
-
-static void reap(void) {
-  if (!zombie) return;
-  stack_release(zombie->stack);
-  free(zombie);
-  zombie = NULL;
-}
-
-static void fiber_entry(void);
-
-static void switch_to(fiber *next) {
-  fiber *prev = current;
-  if (!next->stack_base) {
-    // A fiber gets its stack when it first runs, not when it is started, so
-    // fibers that are started together and finish quickly share a few stacks.
-    next->stack = stack_acquire();
-    next->stack_base = next->stack + FIBER_STACK;
-    next->saved_sp = fiber_frame(next->stack_base, fiber_entry);
-  }
-  current = next;
-  stack_base = next->stack_base;
-  ard_switch(&prev->saved_sp, next->saved_sp);
-  reap();
-}
-
-// park suspends the current fiber until another fiber makes it ready.
-static void park(void) {
-  fiber *next = run_head;
-  if (!next) ard_panic_cstr("all fibers are asleep - deadlock!");
-  run_head = next->next;
-  if (!run_head) run_tail = NULL;
-  switch_to(next);
-}
-
-static void fiber_entry(void) {
-  reap();
-  fiber *f = current;
-  ((uint8_t (*)(void *))f->fn)(f->env);
-#ifdef ARD_NO_COLLECTOR
-  // The fiber owned the closure it ran.
-  ard_env_free(f->env);
-#endif
-  // The stack is still in use here, so it is freed once another fiber runs.
-  unlink_fiber(f);
-  zombie = f;
-  park();
-  abort(); // a finished fiber is never resumed
-}
-
-void ard_async_start(void *fn, void *env) {
-  fiber *f = calloc(1, sizeof *f);
-  if (!f) ard_panic_cstr("out of memory");
-  f->fn = fn;
-  f->env = env;
-  link_fiber(f);
-  ready(f);
-}
 
 void *ard_chan_new(int64_t capacity, size_t elem_size, uint8_t leaf) {
   if (capacity < 0) ard_panic_cstr("channel capacity must not be negative");
   ard_chan *c = ard_alloc(sizeof *c);
   c->elem_size = elem_size ? elem_size : 1;
   c->cap = capacity;
-  c->handles = 1;
+  atomic_store(&c->handles, 1);
   if (capacity > 0) c->buffer = alloc_elems((size_t)capacity, c->elem_size, leaf);
   return c;
 }
 
 void *ard_chan_retain(void *chan) {
-  if (chan) ((ard_chan *)chan)->handles++;
+  if (chan) atomic_fetch_add(&((ard_chan *)chan)->handles, 1);
   return chan;
 }
 
 void ard_chan_release(void *chan, void (*drop)(void *)) {
   ard_chan *c = chan;
-  if (!c || --c->handles > 0) return;
+  if (!c || atomic_fetch_sub(&c->handles, 1) > 1) return;
   // A fiber waiting on the channel holds a handle to it, so nothing waits
   // here. What is left is whatever was sent and never received.
   for (int64_t i = 0; drop && i < c->len; i++) {
@@ -1428,13 +2229,14 @@ static void enqueue(waiter **head, waiter **tail, waiter *w) {
   *tail = w;
 }
 
-// dequeue removes the first waiter whose fiber is still waiting.
+// dequeue removes the first waiter whose wait is not over, and claims it.
 static waiter *dequeue(waiter **head, waiter **tail) {
   while (*head) {
     waiter *w = *head;
     *head = w->next;
     if (!*head) *tail = NULL;
-    if (!w->state->done) return w;
+    uint8_t waiting = 0;
+    if (atomic_compare_exchange_strong(&w->state->done, &waiting, 1)) return w;
   }
   return NULL;
 }
@@ -1450,11 +2252,13 @@ static void unlink_waiter(waiter **head, waiter **tail, waiter *w) {
   }
 }
 
-static void complete(waiter *w, uint8_t ok) {
-  w->state->done = 1;
+// complete ends a claimed wait and returns the fiber to make ready. The
+// caller does that after it has let go of the channel, so that waking a
+// thread does not hold up the channel's other users.
+static fiber *complete(waiter *w, uint8_t ok) {
   w->state->ok = ok;
   w->state->which = w->index;
-  ready(w->f);
+  return w->f;
 }
 
 static void buffer_push(ard_chan *c, const void *value) {
@@ -1471,13 +2275,14 @@ static void buffer_pop(ard_chan *c, void *out) {
   c->len--;
 }
 
-// try_send sends without blocking and reports whether it did.
-static int try_send(ard_chan *c, const void *value) {
+// try_send sends without blocking and reports whether it did. The channel
+// is locked. *wake is set to a fiber the caller must make ready.
+static int try_send(ard_chan *c, const void *value, fiber **wake) {
   if (c->closed) ard_panic_cstr("send on closed channel");
   waiter *w = dequeue(&c->recvq, &c->recvq_tail);
   if (w) {
     memcpy(w->slot, value, c->elem_size);
-    complete(w, 1);
+    *wake = complete(w, 1);
     return 1;
   }
   if (c->len < c->cap) {
@@ -1488,21 +2293,22 @@ static int try_send(ard_chan *c, const void *value) {
 }
 
 // try_recv receives without blocking. It returns 0 when it would block,
-// 1 for a value, and 2 when the channel is closed and drained.
-static int try_recv(ard_chan *c, void *out) {
+// 1 for a value, and 2 when the channel is closed and drained. The channel
+// is locked. *wake is set to a fiber the caller must make ready.
+static int try_recv(ard_chan *c, void *out, fiber **wake) {
   if (c->len > 0) {
     buffer_pop(c, out);
     waiter *w = dequeue(&c->sendq, &c->sendq_tail);
     if (w) {
       buffer_push(c, w->slot);
-      complete(w, 1);
+      *wake = complete(w, 1);
     }
     return 1;
   }
   waiter *w = dequeue(&c->sendq, &c->sendq_tail);
   if (w) {
     memcpy(out, w->slot, c->elem_size);
-    complete(w, 1);
+    *wake = complete(w, 1);
     return 1;
   }
   if (c->closed) {
@@ -1513,78 +2319,154 @@ static int try_recv(ard_chan *c, void *out) {
 }
 
 static _Noreturn void block_forever(void) {
-  for (;;) park();
+  for (;;) park(NULL, NULL);
 }
+
+static void unlock_chan(void *chan) { spin_unlock(&((ard_chan *)chan)->lock); }
 
 void ard_chan_send(void *chan, const void *value) {
   ard_chan *c = chan;
   if (!c) block_forever();
-  if (try_send(c, value)) return;
+  fiber *wake = NULL;
+  spin_lock(&c->lock);
+  if (try_send(c, value, &wake)) {
+    spin_unlock(&c->lock);
+    if (wake) ready(wake);
+    return;
+  }
   wait_state state = {0};
-  waiter w = {current, (void *)value, 0, &state, NULL};
+  waiter w = {self()->current, (void *)value, 0, &state, NULL};
   enqueue(&c->sendq, &c->sendq_tail, &w);
-  park();
+  park(unlock_chan, c);
   if (!state.ok) ard_panic_cstr("send on closed channel");
 }
 
 uint8_t ard_chan_recv(void *chan, void *out) {
   ard_chan *c = chan;
   if (!c) block_forever();
-  int got = try_recv(c, out);
-  if (got) return got == 1;
+  fiber *wake = NULL;
+  spin_lock(&c->lock);
+  int got = try_recv(c, out, &wake);
+  if (got) {
+    spin_unlock(&c->lock);
+    if (wake) ready(wake);
+    return got == 1;
+  }
   wait_state state = {0};
-  waiter w = {current, out, 0, &state, NULL};
+  waiter w = {self()->current, out, 0, &state, NULL};
   enqueue(&c->recvq, &c->recvq_tail, &w);
-  park();
+  park(unlock_chan, c);
   return state.ok;
 }
 
 void ard_chan_close(void *chan) {
   ard_chan *c = chan;
   if (!c) ard_panic_cstr("close of nil channel");
+  spin_lock(&c->lock);
   if (c->closed) ard_panic_cstr("close of closed channel");
   c->closed = 1;
+  // The fibers to wake are chained through the link a parked fiber has no
+  // other use for.
+  fiber *woken = NULL;
   waiter *w;
   while ((w = dequeue(&c->recvq, &c->recvq_tail))) {
     memset(w->slot, 0, c->elem_size);
-    complete(w, 0);
+    fiber *f = complete(w, 0);
+    f->next = woken;
+    woken = f;
   }
-  while ((w = dequeue(&c->sendq, &c->sendq_tail))) complete(w, 0);
+  while ((w = dequeue(&c->sendq, &c->sendq_tail))) {
+    fiber *f = complete(w, 0);
+    f->next = woken;
+    woken = f;
+  }
+  spin_unlock(&c->lock);
+  while (woken) {
+    fiber *next = woken->next;
+    ready(woken);
+    woken = next;
+  }
+}
+
+// The channels of a select, each once, in the order they are locked. Every
+// select locks in the same order, by address, so two of them never wait on
+// each other.
+typedef struct chan_set {
+  ard_chan **chans;
+  int64_t count;
+} chan_set;
+
+static void lock_all(chan_set *set) {
+  for (int64_t i = 0; i < set->count; i++) spin_lock(&set->chans[i]->lock);
+}
+
+// unlock_all may be running while the select it belongs to is resumed on
+// another worker, and the set lives on that select's stack. The select
+// cannot return before it has taken every lock again, so the set is good
+// until the last lock is let go, and is not read after that.
+static void unlock_all(void *arg) {
+  chan_set *set = arg;
+  ard_chan **chans = set->chans;
+  for (int64_t i = set->count; i-- > 0;) {
+    ard_chan *c = chans[i];
+    spin_unlock(&c->lock);
+  }
 }
 
 int64_t ard_select(ard_select_arm *arms, int64_t count, uint8_t has_default) {
+  chan_set set = {alloca((size_t)(count ? count : 1) * sizeof(ard_chan *)), 0};
   for (int64_t i = 0; i < count; i++) {
     ard_chan *c = arms[i].chan;
     if (!c) continue;
-    if (arms[i].kind == 1) {
-      if (try_send(c, arms[i].value)) return i;
-      continue;
-    }
-    int got = try_recv(c, arms[i].value);
-    if (got) {
-      arms[i].ok = got == 1;
-      return i;
-    }
+    int64_t at = 0;
+    while (at < set.count && set.chans[at] < c) at++;
+    if (at < set.count && set.chans[at] == c) continue;
+    memmove(&set.chans[at + 1], &set.chans[at], (size_t)(set.count - at) * sizeof(ard_chan *));
+    set.chans[at] = c;
+    set.count++;
   }
-  if (has_default) return -1;
+
+  lock_all(&set);
+  for (int64_t i = 0; i < count; i++) {
+    ard_chan *c = arms[i].chan;
+    if (!c) continue;
+    fiber *wake = NULL;
+    if (arms[i].kind == 1) {
+      if (!try_send(c, arms[i].value, &wake)) continue;
+    } else {
+      int got = try_recv(c, arms[i].value, &wake);
+      if (!got) continue;
+      arms[i].ok = got == 1;
+    }
+    unlock_all(&set);
+    if (wake) ready(wake);
+    return i;
+  }
+  if (has_default) {
+    unlock_all(&set);
+    return -1;
+  }
 
   wait_state state = {0};
   waiter *waiters = alloca((size_t)(count ? count : 1) * sizeof *waiters);
+  fiber *me = self()->current;
   for (int64_t i = 0; i < count; i++) {
     ard_chan *c = arms[i].chan;
     if (!c) continue;
-    waiters[i] = (waiter){current, arms[i].value, i, &state, NULL};
+    waiters[i] = (waiter){me, arms[i].value, i, &state, NULL};
     if (arms[i].kind == 1) enqueue(&c->sendq, &c->sendq_tail, &waiters[i]);
     else enqueue(&c->recvq, &c->recvq_tail, &waiters[i]);
   }
-  park();
+  park(unlock_all, &set);
   // The waiters are about to go out of scope; take them off every queue.
+  lock_all(&set);
   for (int64_t i = 0; i < count; i++) {
     ard_chan *c = arms[i].chan;
     if (!c) continue;
     if (arms[i].kind == 1) unlink_waiter(&c->sendq, &c->sendq_tail, &waiters[i]);
     else unlink_waiter(&c->recvq, &c->recvq_tail, &waiters[i]);
   }
+  unlock_all(&set);
   if (arms[state.which].kind == 1 && !state.ok) ard_panic_cstr("send on closed channel");
   arms[state.which].ok = state.ok;
   return state.which;

@@ -77,7 +77,7 @@ func EmitC(p *Program) ([]byte, error) {
 		e.line("  %s();", p.Init)
 	}
 	e.line("  %s();", p.Entry)
-	e.line("  return 0;")
+	e.line("  ard_exit(0);")
 	e.line("}")
 	return []byte(e.sb.String()), nil
 }
@@ -373,7 +373,9 @@ func (e *cEmitter) instr(in *Instr) error {
 		}
 		e.line("}")
 	case OpLoop:
-		e.line("for (;;) {")
+		// Each pass ends at a safepoint, so that a loop that allocates
+		// nothing still stops when the collector asks (see ard_rt.h).
+		e.line("for (;; ARD_POLL()) {")
 		e.indent++
 		if err := e.instrs(in.Then); err != nil {
 			return err

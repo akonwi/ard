@@ -1,0 +1,147 @@
+use ard/async
+
+use go:fmt
+
+struct Batch {
+  id: Int,
+  items: [Str],
+  index: [Int: [Int]],
+}
+
+fn build(id: Int, size: Int) Batch {
+  mut items: [Str] = []
+  let list = &mut items
+  mut index: [Int: [Int]] = [:]
+  let table = &mut index
+  for i in 1..size {
+    list.push("item-{id}-{i}")
+    table.set(i, [id, i, id * i])
+  }
+  Batch{
+    id: id,
+    items: items,
+    index: index,
+  }
+}
+
+fn weigh(batch: Batch) Int {
+  mut total = 0
+  for item in batch.items {
+    total =+ item.size()
+  }
+  for key, row in batch.index {
+    total =+ key
+    for n in row {
+      total =+ n % 7
+    }
+  }
+  total
+}
+
+fn producer(out: Chan<Batch>, first: Int, count: Int) {
+  for id in first..first + count - 1 {
+    out.send(build(id, 60))
+  }
+}
+
+fn stage(input: Chan<Batch>, out: Chan<Int>, done: Chan<Bool>) {
+  mut running = true
+  while running {
+    match input.recv() {
+      batch => out.send(weigh(batch)),
+      _ => { running = false },
+    }
+  }
+  done.send(true)
+}
+
+fn spin(n: Int) Int {
+  mut total = 0
+  for i in 1..n {
+    total = (total + i * i) % 1000003
+  }
+  total
+}
+
+fn main() {
+  // Many producers feed a few stages through one channel; the results come
+  // back on another.
+  let batches = Chan::new<Batch>(8)
+  let weights = Chan::new<Int>(4)
+  let finished = Chan::new<Bool>()
+  let made = Chan::new<Bool>()
+  let producers = 16
+  let each = 150
+  let stages = 6
+  for p in 0..producers - 1 {
+    async::start(fn() {
+      producer(batches, p * each + 1, each)
+      made.send(true)
+    })
+  }
+  for s in 1..stages {
+    async::start(fn() {
+      stage(batches, weights, finished)
+    })
+  }
+  async::start(fn() {
+    for p in 1..producers {
+      made.recv()
+    }
+    batches.close()
+  })
+  mut total = 0
+  mut left = stages
+  while left > 0 {
+    select {
+      let w = weights.recv() => { total =+ w.or(0) },
+      finished.recv() => { left = left - 1 },
+    }
+  }
+  mut draining = true
+  while draining {
+    select {
+      let w = weights.recv() => { total =+ w.or(0) },
+      _ => { draining = false },
+    }
+  }
+  fmt::Println(total)
+
+  // Two fibers hand a value back and forth.
+  let ping = Chan::new<Int>()
+  let pong = Chan::new<Int>()
+  async::start(fn() {
+    mut going = true
+    while going {
+      match ping.recv() {
+        n => pong.send(n + 1),
+        _ => { going = false },
+      }
+    }
+    pong.close()
+  })
+  mut n = 0
+  for i in 1..20000 {
+    ping.send(n)
+    n = pong.recv().or(0)
+  }
+  ping.close()
+  fmt::Println(n)
+
+  // Fibers that never block run alongside ones that allocate.
+  let sums = Chan::new<Int>(64)
+  for k in 1..32 {
+    async::start(fn() {
+      if k % 2 == 0 {
+        sums.send(spin(3000000 + k))
+      } else {
+        sums.send(weigh(build(k, 4000)))
+      }
+    })
+  }
+  mut sum = 0
+  for k in 1..32 {
+    sum =+ sums.recv().or(0)
+  }
+  fmt::Println(sum)
+}

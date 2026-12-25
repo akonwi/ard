@@ -1,0 +1,96 @@
+use ard/async
+
+use go:fmt
+
+struct Batch {
+  id: Int,
+  items: [Str],
+  rows: [[Int]],
+}
+
+fn build(id: Int, size: Int) Batch {
+  mut items: [Str] = []
+  mut rows: [[Int]] = []
+  for i in 1..size {
+    items.push("item-{id}-{i}")
+    rows.push([id, i, id * i])
+  }
+  Batch{
+    id: id,
+    items: items,
+    rows: rows,
+  }
+}
+
+fn weigh(batch: Batch) Int {
+  mut total = 0
+  for item in batch.items {
+    total =+ item.size()
+  }
+  for row in batch.rows {
+    for n in row {
+      total =+ n % 7
+    }
+  }
+  total
+}
+
+fn producer(out: Chan<Batch>, first: Int, count: Int) {
+  for id in first..first + count - 1 {
+    out.send(build(id, 40))
+  }
+}
+
+fn stage(input: Chan<Batch>, out: Chan<Int>) {
+  mut running = true
+  while running {
+    match input.recv() {
+      batch => out.send(weigh(batch)),
+      _ => { running = false },
+    }
+  }
+  out.send(-1)
+}
+
+fn main() {
+  let batches = Chan::new<Batch>(8)
+  let weights = Chan::new<Int>(4)
+  let made = Chan::new<Bool>()
+  let producers = 12
+  let each = 400
+  let stages = 6
+  for p in 0..producers - 1 {
+    async::start(fn() {
+      producer(batches, p * each + 1, each)
+      made.send(true)
+    })
+  }
+  for s in 1..stages {
+    async::start(fn() {
+      stage(batches, weights)
+    })
+  }
+  async::start(fn() {
+    for p in 1..producers {
+      made.recv()
+    }
+    batches.close()
+  })
+  mut total = 0
+  mut left = stages
+  while left > 0 {
+    let w = weights.recv().or(-1)
+    if w < 0 {
+      left = left - 1
+    } else {
+      total =+ w
+    }
+  }
+  // The fibers above may still be returning; let them.
+  let bye = Chan::new<Bool>()
+  async::start(fn() {
+    bye.send(true)
+  })
+  bye.recv()
+  fmt::Println(total)
+}

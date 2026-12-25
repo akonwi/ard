@@ -1,0 +1,92 @@
+use ard/async
+
+use go:fmt
+
+// Every value sent is received exactly once, whichever arm takes it.
+fn mover(a: Chan<Int>, b: Chan<Int>, out: Chan<Int>, stop: Chan<Bool>, done: Chan<Int>) {
+  mut moved = 0
+  mut running = true
+  while running {
+    select {
+      let n = a.recv() => {
+        match n {
+          value => {
+            out.send(value)
+            moved =+ 1
+          },
+          _ => (),
+        }
+      },
+      let n = b.recv() => {
+        match n {
+          value => {
+            out.send(value)
+            moved =+ 1
+          },
+          _ => (),
+        }
+      },
+      stop.recv() => { running = false },
+    }
+  }
+  done.send(moved)
+}
+
+fn feeder(a: Chan<Int>, b: Chan<Int>, first: Int, count: Int, done: Chan<Int>) {
+  mut sent = 0
+  for i in first..first + count - 1 {
+    select {
+      a.send(i) => { sent =+ 1 },
+      b.send(i) => { sent =+ 1 },
+    }
+  }
+  done.send(sent)
+}
+
+fn main() {
+  let a = Chan::new<Int>()
+  let b = Chan::new<Int>(3)
+  let out = Chan::new<Int>(16)
+  let stop = Chan::new<Bool>()
+  let moved = Chan::new<Int>()
+  let fed = Chan::new<Int>()
+  let movers = 8
+  let feeders = 8
+  let each = 3000
+  for m in 1..movers {
+    async::start(fn() {
+      mover(a, b, out, stop, moved)
+    })
+  }
+  for f in 0..feeders - 1 {
+    async::start(fn() {
+      feeder(a, b, f * each + 1, each, fed)
+    })
+  }
+  mut sum = 0
+  mut got = 0
+  mut sent = 0
+  mut feeding = feeders
+  while got < feeders * each {
+    select {
+      let n = out.recv() => {
+        sum =+ n.or(0)
+        got =+ 1
+      },
+      let n = fed.recv() => {
+        sent =+ n.or(0)
+        feeding = feeding - 1
+      },
+    }
+  }
+  while feeding > 0 {
+    sent =+ fed.recv().or(0)
+    feeding = feeding - 1
+  }
+  stop.close()
+  mut count = 0
+  for m in 1..movers {
+    count =+ moved.recv().or(0)
+  }
+  fmt::Println(sum, got, sent, count)
+}

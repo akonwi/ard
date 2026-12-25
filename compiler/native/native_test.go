@@ -128,6 +128,75 @@ fn main() {
 	}
 }
 
+// A deadlock is still found when the fibers that wait are spread over
+// several threads.
+func TestDeadlockAmongFibersIsReported(t *testing.T) {
+	_, stderr, err := runNativeProcess(t, `
+use ard/async
+
+fn main() {
+  let never = Chan::new<Int>()
+  let done = Chan::new<Int>()
+  for i in 8 {
+    async::start(fn() {
+      done.send(never.recv().or(0))
+    })
+  }
+  let _ = done.recv()
+}
+`)
+	if err == nil || !strings.Contains(stderr, "all fibers are asleep - deadlock!") {
+		t.Fatalf("want a deadlock panic, got err=%v stderr=%q", err, stderr)
+	}
+}
+
+// TestFibersOnAnyNumberOfThreads runs the programs that lean on fibers with
+// one thread, with a few, and with more threads than most machines have
+// processors. Each is run several times, because what goes wrong between
+// threads rarely goes wrong every time.
+func TestFibersOnAnyNumberOfThreads(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers"}
+	for _, name := range programs {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join("testdata", "cases", name)
+			source, err := os.ReadFile(path + ".ard")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(path + ".out")
+			if err != nil {
+				t.Fatal(err)
+			}
+			program, err := frontendForTest("main.ard", string(source))
+			if err != nil {
+				t.Fatalf("frontend: %v", err)
+			}
+			binary := filepath.Join(t.TempDir(), "program")
+			if err := Build(program, BuildOptions{Output: binary}); err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			for _, threads := range []string{"1", "2", "3", "32"} {
+				for run := 0; run < 5; run++ {
+					cmd := exec.Command(binary)
+					cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout = &stdout
+					cmd.Stderr = &stderr
+					if err := cmd.Run(); err != nil {
+						t.Fatalf("%s threads, run %d: %v\nstderr:\n%s", threads, run, err, stderr.String())
+					}
+					if stdout.String() != string(want) {
+						t.Fatalf("%s threads, run %d: stdout = %q, want %q", threads, run, stdout.String(), want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestGoPackagesAreRejected(t *testing.T) {
 	_, err := frontendForTest("main.ard", "use go:os\n\nfn main() {\n  os::Exit(1)\n}\n")
 	if err == nil || !strings.Contains(err.Error(), "os") {
@@ -217,7 +286,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 17
+	programs := 18
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

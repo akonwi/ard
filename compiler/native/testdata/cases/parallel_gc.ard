@@ -1,0 +1,68 @@
+use ard/async
+
+use go:fmt
+
+struct Node {
+  key: Int,
+  label: Str,
+  kids: [Node],
+}
+
+fn grow(depth: Int, key: Int) Node {
+  mut kids: [Node] = []
+  if depth > 0 {
+    let list = &mut kids
+    for i in 1..3 {
+      list.push(grow(depth - 1, key * 3 + i))
+    }
+  }
+  Node{
+    key: key,
+    label: "n{key}",
+    kids: kids,
+  }
+}
+
+fn check(node: Node) Int {
+  mut total = node.key % 1009 + node.label.size()
+  for kid in node.kids {
+    total =+ check(kid)
+  }
+  total
+}
+
+fn churn(rounds: Int, seed: Int) Int {
+  // A tree that stays alive while garbage is made around it.
+  let kept = grow(6, seed)
+  let want = check(kept)
+  mut bad = 0
+  for round in 1..rounds {
+    let scrap = grow(4, round + seed)
+    mut text = ""
+    for i in 1..20 {
+      text = "{text}{i}"
+    }
+    if check(scrap) < 0 or text.size() == 0 {
+      bad =+ 1
+    }
+    if check(kept) != want {
+      bad =+ 1
+    }
+  }
+  bad
+}
+
+fn main() {
+  let results = Chan::new<Int>()
+  let fibers = 24
+  for f in 1..fibers {
+    async::start(fn() {
+      results.send(churn(120, f))
+    })
+  }
+  mut bad = 0
+  for f in 1..fibers {
+    bad =+ results.recv().or(1)
+  }
+  fmt::Println(bad)
+}

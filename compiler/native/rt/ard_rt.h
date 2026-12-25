@@ -6,6 +6,7 @@
 #ifndef ARD_RT_H
 #define ARD_RT_H
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -28,6 +29,9 @@ typedef uint8_t (*ard_less_fn)(void *env, const void *a, const void *b);
 // ---- process ----
 void ard_rt_init(void *stack_base);
 void ard_rt_add_roots(void *start, size_t size);
+// ard_exit ends the program. The main fiber may be running on any thread
+// when it finishes, so it ends the program this way, not by returning.
+_Noreturn void ard_exit(int code);
 _Noreturn void ard_panic(ard_str message);
 _Noreturn void ard_panic_cstr(const char *message);
 
@@ -46,6 +50,13 @@ void ard_free(void *p);
 // and then the environment itself.
 void ard_env_free(void *env);
 void ard_gc_collect(void);
+// The collector raises ard_poll when it needs every fiber to stop. Generated
+// code reads it at the end of each pass of a loop, through ARD_POLL, so a
+// fiber that loops without allocating still stops for a collection.
+extern _Atomic int ard_poll;
+void ard_safepoint(void);
+#define ARD_POLL() \
+  (__builtin_expect(atomic_load_explicit(&ard_poll, memory_order_relaxed), 0) ? ard_safepoint() : (void)0)
 int64_t ard_gc_live_bytes(void);
 int64_t ard_gc_cycles(void);
 
@@ -119,8 +130,9 @@ uint8_t ard_map_delete(void *map, const void *key);
 uint8_t ard_map_next(void *map, int64_t *cursor, void **key, void **value);
 
 // ---- fibers and channels ----
-// Fibers are cooperative: one runs at a time, and control changes hands only
-// when a fiber blocks on a channel or finishes.
+// Fibers run in parallel on as many threads as the machine has processors,
+// or as ARD_THREADS in the environment says. A fiber gives up its thread
+// only when it blocks on a channel or finishes.
 typedef struct ard_select_arm {
   void *chan;
   void *value;  // receive: where the value is stored; send: the value to send
