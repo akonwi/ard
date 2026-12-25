@@ -57,15 +57,19 @@ Implemented so far:
   or borrowed again while a borrow of it is still in use. A borrow counts as
   in use up to its last use, not to the end of its scope, and borrows of
   different fields of one value do not conflict.
+- In a project that turns the collector off, a value can be changed in place
+  through the `mut` binding that holds it: a list, map, or optional
+  operation that changes its subject, and a `fn mut` method, on the binding or
+  on a field reached from it. A closure that does so captures the binding
+  itself. The change counts as a write for the borrow rules, so it is an
+  error while a borrow of the value, or a loop over it, is still in use. A
+  project that keeps the collector still needs a `&mut` pointer (ADR 0073).
 - `ard ownership` measures existing code against the rules, and
   `ard ownership --check` reports violations. Neither affects a build.
 
 Not yet checked:
 
 - A borrow derived from another borrow does not freeze the one it came from.
-- A `mut` binding cannot yet be changed in place: the checker shared with the
-  Go target still requires a `&mut` pointer for that, which is the rule this
-  ADR lifts.
 
 Freed later than it could be:
 

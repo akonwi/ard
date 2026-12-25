@@ -217,7 +217,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 14
+	programs := 15
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				program, err := frontendForTest("main.ard", string(source))
+				program, err := singleOwnerFrontendForTest("main.ard", string(source))
 				if err != nil {
 					t.Fatalf("frontend: %v", err)
 				}

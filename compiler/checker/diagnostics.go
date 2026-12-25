@@ -875,6 +875,9 @@ type referenceReceiverDiagnostic struct {
 	Method          string
 	Span            SourceSpan
 	DeclarationSpan *SourceSpan
+	// SingleOwner is set in a project whose values have one owner
+	// (ADR 0090), where a `mut` binding is enough to change its value.
+	SingleOwner bool
 }
 
 func (d referenceReceiverDiagnostic) build() Diagnostic {
@@ -893,6 +896,21 @@ func (d referenceReceiverDiagnostic) build() Diagnostic {
 		legacy = fmt.Sprintf("Cannot call pointer receiver method %s.%s on a value", receiver, d.Method)
 		title = "Pointer receiver method requires a writable pointer"
 		primary = "this method call requires a `&mut` receiver"
+	}
+	if d.SingleOwner {
+		what := fmt.Sprintf("`.%s()`", d.Method)
+		if d.Kind == referenceMaybeReceiver {
+			what = fmt.Sprintf("`Maybe.%s`", d.Method)
+		}
+		return mutationDiagnostic(
+			DiagnosticCodeValueInteriorMutation,
+			legacy,
+			"Mutating method requires a writable binding",
+			"A method that changes its receiver needs a `mut` binding or a `&mut` pointer.",
+			DiagnosticLabel{Span: d.Span, Message: what + " changes its receiver"},
+			d.DeclarationSpan,
+			"this binding is not `mut`",
+		)
 	}
 	return mutationDiagnostic(
 		DiagnosticCodeValueInteriorMutation,

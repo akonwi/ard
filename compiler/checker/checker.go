@@ -734,6 +734,9 @@ func (c *Checker) permitsInteriorMutation(expr Expression) bool {
 	if isReferenceValued(expr) {
 		return !isReadOnlyPointer(expr.Type())
 	}
+	if c.singleOwnerValues() && c.isWritablePlace(expr) {
+		return true
+	}
 	switch e := expr.(type) {
 	case *InstanceProperty:
 		return c.permitsInteriorMutation(e.Subject)
@@ -741,6 +744,22 @@ func (c *Checker) permitsInteriorMutation(expr Expression) bool {
 		return c.permitsInteriorMutation(e.Subject)
 	}
 	return false
+}
+
+// singleOwnerValues reports whether the project turns the native collector
+// off, which makes every value single-owner (ADR 0090). No copy of a list,
+// map, or struct can then share its storage, so changing one in place through
+// a writable binding cannot be observed anywhere else, and the ADR 0073
+// requirement of a writable pointer is lifted.
+func (c *Checker) singleOwnerValues() bool {
+	if c.options.SingleOwnerValues {
+		return true
+	}
+	if c.moduleResolver == nil {
+		return false
+	}
+	project := c.moduleResolver.GetProjectInfo()
+	return project != nil && project.NoCollector
 }
 
 // receiverBindingType returns the storage type for a method receiver. A
@@ -7734,6 +7753,7 @@ func (c *Checker) createInterpolationMethodNode(original, observed Expression, d
 		if !c.permitsInteriorMutation(original) {
 			c.addInteriorMutationDiagnostic(original, referenceReceiverDiagnostic{
 				Kind:            referenceArdReceiver,
+				SingleOwner:     c.singleOwnerValues(),
 				Receiver:        original.Type(),
 				Method:          declaration.Name,
 				Span:            c.sourceSpan(loc),
@@ -8363,6 +8383,7 @@ func (c *Checker) createMaybeMethod(subject Expression, methodName string, args 
 	if (kind == MaybeSet || kind == MaybeClear) && !c.permitsInteriorMutation(subject) {
 		c.addInteriorMutationDiagnostic(subject, referenceReceiverDiagnostic{
 			Kind:            referenceMaybeReceiver,
+			SingleOwner:     c.singleOwnerValues(),
 			Method:          methodName,
 			Span:            c.sourceSpan(loc),
 			DeclarationSpan: expressionBindingSpan(subject),
@@ -10088,6 +10109,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				// slot (ADRs 0057 and 0073).
 				c.addInteriorMutationDiagnostic(subj, referenceReceiverDiagnostic{
 					Kind:            referenceArdReceiver,
+					SingleOwner:     c.singleOwnerValues(),
 					Receiver:        subj.Type(),
 					Method:          s.Method.Name,
 					Span:            c.sourceSpan(s.Method.GetLocation()),

@@ -1,0 +1,89 @@
+use go:fmt
+
+struct Counter {
+  count: Int,
+  seen: [Int],
+  names: [Str: Int],
+  last: Str?,
+}
+
+impl Counter {
+  fn mut bump(n: Int) {
+    self.count =+ 1
+    self.seen.push(n)
+    self.last.set("bump-{n}")
+  }
+
+  fn mut merge(other: Counter) {
+    for n in other.seen {
+      self.bump(n)
+    }
+  }
+}
+
+struct Board {
+  counters: [Counter],
+  main: Counter,
+}
+
+fn fresh() Counter {
+  Counter{
+    count: 0,
+    seen: [],
+    names: [:],
+    last: Maybe::new(),
+  }
+}
+
+fn fill(n: Int) [Int] {
+  mut out: [Int] = []
+  for i in n {
+    out.push(i)
+  }
+  out
+}
+
+fn main() {
+  mut total = 0
+  for round in 1000 {
+    // Lists and maps change in place through the binding that owns them.
+    mut xs = fill(3)
+    xs.push(round)
+    xs.set(0, 9)
+    xs.prepend(1)
+    mut names: [Str: Int] = [:]
+    names.set("round-{round}", round)
+    names.set("fixed", 1)
+    names.delete("fixed")
+    total =+ xs.size() + names.size()
+
+    // A method that changes its receiver.
+    mut c = fresh()
+    c.bump(round)
+    c.seen.push(round + 1)
+    c.names.set("n", 1)
+    c.last.clear()
+    c.bump(2)
+    mut other = fresh()
+    other.bump(7)
+    c.merge(other)
+    total =+ c.count + c.seen.size() + c.names.size() + c.last.or("").size()
+
+    // Through a field of a field.
+    mut board = Board{counters: [fresh()], main: fresh()}
+    board.main.bump(1)
+    board.main.seen.push(2)
+    board.counters.push(fresh())
+    total =+ board.main.seen.size() + board.counters.size()
+
+    // A closure that changes a binding it captured.
+    mut log: [Str] = []
+    let note = fn(n: Int) {
+      log.push("note-{n}")
+    }
+    note(round)
+    note(round + 1)
+    total =+ log.size()
+  }
+  fmt::Println(total)
+}

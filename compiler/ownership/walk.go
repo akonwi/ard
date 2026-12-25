@@ -168,6 +168,17 @@ func stores(kind air.ExprKind) bool {
 	return false
 }
 
+// changesInPlace reports whether the expression changes the value its target
+// names, where that value is held.
+func changesInPlace(kind air.ExprKind) bool {
+	switch kind {
+	case air.ExprListPush, air.ExprListPrepend, air.ExprListSet, air.ExprListSort, air.ExprListSwap,
+		air.ExprMapSet, air.ExprMapDelete, air.ExprMaybeSet, air.ExprMaybeClear:
+		return true
+	}
+	return false
+}
+
 // localOf returns the local an ExprLoadLocal reads.
 func localOf(e *air.Expr) (air.LocalID, bool) {
 	if e == nil || e.Kind != air.ExprLoadLocal {

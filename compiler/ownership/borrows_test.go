@@ -443,6 +443,58 @@ fn main() {
   each(fn() Int { read(r) })
 }`,
 		},
+		{
+			name: "a list cannot be changed in place while it is borrowed",
+			body: `fn main() {
+  mut a = [1]
+  let r = &a
+  a.push(2)
+  read(r)
+}`,
+			want: []string{"4: `a` is changed while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a list can be changed in place once the borrow is done",
+			body: `fn main() {
+  mut a = [1]
+  let r = &a
+  read(r)
+  a.push(2)
+  a.set(0, 3)
+}`,
+		},
+		{
+			name: "a list cannot be changed in place while a loop walks it",
+			body: `fn main() {
+  mut a = [1]
+  for x in a {
+    a.push(x)
+  }
+}`,
+			want: []string{"4: `a` is changed while the loop or match that is reading it still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a map cannot be changed in place while it is borrowed",
+			body: `fn main() {
+  mut m: [Str: Int] = [:]
+  let r = &m
+  m.set("a", 1)
+  r.size()
+}`,
+			want: []string{"4: `m` is changed while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a closure that changes a list borrows it for writing",
+			body: `fn main() {
+  mut a = [1]
+  let grow = fn() {
+    a.push(2)
+  }
+  a.push(3)
+  grow()
+}`,
+			want: []string{"6: `a` is changed while `grow` still borrows it for writing [3: borrowed for writing here]"},
+		},
 	}
 	offset := strings.Count(borrowDecl, "\n")
 	for _, tt := range tests {

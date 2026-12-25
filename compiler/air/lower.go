@@ -5109,6 +5109,9 @@ func (fl *functionLowerer) lowerMaybeMethod(typeID TypeID, method *checker.Maybe
 	default:
 		return nil, fmt.Errorf("unsupported AIR Maybe method %d", method.Kind)
 	}
+	if kind == ExprMaybeSet || kind == ExprMaybeClear {
+		fl.markFieldWriteRootSlot(target)
+	}
 	return &Expr{Kind: kind, Type: typeID, Target: target, Args: args, Payload: &MaybeCallExprPayload{ReturnsReference: returnsReference && (method.Kind == checker.MaybeExpect || method.Kind == checker.MaybeOr)}}, nil
 }
 
@@ -5247,6 +5250,10 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 		return nil, fmt.Errorf("unsupported AIR List method %d", method.Kind)
 	}
 
+	switch kind {
+	case ExprListPush, ExprListPrepend, ExprListSet, ExprListSort, ExprListSwap:
+		fl.markFieldWriteRootSlot(target)
+	}
 	args, err := fl.lowerArgsWithTypeIDs(method.Args, expected)
 	if err != nil {
 		return nil, err
@@ -5287,6 +5294,9 @@ func (fl *functionLowerer) lowerMapMethod(typeID TypeID, method *checker.MapMeth
 		return nil, fmt.Errorf("unsupported AIR Map method %d", method.Kind)
 	}
 
+	if kind == ExprMapSet || kind == ExprMapDelete {
+		fl.markFieldWriteRootSlot(target)
+	}
 	args, err := fl.lowerArgsWithTypeIDs(method.Args, expected)
 	if err != nil {
 		return nil, err
@@ -5701,9 +5711,11 @@ func fieldAssignmentSubject(subject checker.Expression) checker.Expression {
 	return subject
 }
 
-// markFieldWriteRootSlot marks the local whose inline storage a field write
+// markFieldWriteRootSlot marks the local whose inline storage a write
 // modifies as a captured slot, so closures write the binding rather than a
-// copy of it (ADR 0073).
+// copy of it (ADR 0073). The write is a field assignment, or an operation
+// that changes a value in place where it is held (ADR 0090): a mutating
+// method, or a list, map, or optional operation that changes its subject.
 func (fl *functionLowerer) markFieldWriteRootSlot(target *Expr) {
 	local, ok := referencePlaceRootLocal(target)
 	if !ok || int(local) < 0 || int(local) >= len(fl.fn.Locals) {
@@ -5877,6 +5889,9 @@ func (fl *functionLowerer) lowerInstanceMethod(typeID TypeID, method *checker.In
 		mode, err := lowerReferenceMode(*method.ReceiverMode)
 		if err != nil {
 			return nil, err
+		}
+		if mode == AddressablePlace {
+			fl.markFieldWriteRootSlot(target)
 		}
 		target = &Expr{Kind: ExprMutRef, Type: referenceType, Target: target, Payload: &ReferenceExprPayload{Mode: mode}}
 	}

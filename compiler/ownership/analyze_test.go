@@ -18,7 +18,7 @@ func lowerForTest(t *testing.T, src string) *air.Program {
 	if len(res.Errors) > 0 {
 		t.Fatalf("parse: %v", res.Errors[0])
 	}
-	c := checker.New("main.ard", res.Program, nil, checker.CheckOptions{GoResolver: native.NewHostResolver()})
+	c := checker.New("main.ard", res.Program, nil, checker.CheckOptions{GoResolver: native.NewHostResolver(), SingleOwnerValues: true})
 	c.Check()
 	if c.HasErrors() {
 		t.Fatalf("check: %v", c.Diagnostics()[0])

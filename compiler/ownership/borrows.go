@@ -615,6 +615,15 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			}
 		}
 	}
+	changed := false
+	if changesInPlace(e.Kind) {
+		// The value is changed where it is held, which no borrow of it may
+		// be around to see.
+		if root, path, ok := place(e.Target); ok && !b.holder(b.localType(root)) {
+			b.used(root, path, false, "changed")
+			changed = true
+		}
+	}
 	if stores(e.Kind) {
 		into := "a collection"
 		switch e.Kind {
@@ -637,6 +646,13 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				b.stored(&payload.Fields[i].Value, into)
 			}
 		}
+	}
+	if changed {
+		// The change covers the read of the value it is made to.
+		for i := range e.Args {
+			b.expr(&e.Args[i])
+		}
+		return
 	}
 	eachChild(e, b.expr, b.block)
 }
