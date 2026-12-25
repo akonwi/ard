@@ -130,3 +130,24 @@ func TestGoPackagesAreRejected(t *testing.T) {
 		t.Fatalf("want an unavailable-package diagnostic, got %v", err)
 	}
 }
+
+func TestIntegersFormatAsDecimal(t *testing.T) {
+	tests := []struct {
+		name string
+		expr string
+		want string
+	}{
+		{name: "zero", expr: "0", want: "0"},
+		{name: "single digit", expr: "7", want: "7"},
+		{name: "negative", expr: "0 - 42", want: "-42"},
+		{name: "round number", expr: "1000000", want: "1000000"},
+		{name: "largest", expr: "9223372036854775807", want: "9223372036854775807"},
+		{name: "smallest", expr: "0 - 9223372036854775807 - 1", want: "-9223372036854775808"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := "use go:fmt\n\nfn main() {\n  let n = " + tt.expr + "\n  fmt::Println(\"[{n}]\")\n}\n"
+			expectOutput(t, source, "["+tt.want+"]\n")
+		})
+	}
+}

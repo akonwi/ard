@@ -70,7 +70,8 @@ _Noreturn void ard_index_panic(int64_t index, int64_t len) {
 
 typedef struct block {
   uint32_t magic;
-  uint32_t kind;        // 0 = small, 1 = large head
+  uint16_t kind;        // 0 = small, 1 = large head
+  uint16_t leaf;        // 1 when the objects hold no pointers and are never scanned
   size_t obj_size;      // small: slot size; large: payload size
   size_t num_objs;      // small: slot count
   size_t span;          // large: number of 64 KiB units
@@ -88,7 +89,8 @@ static const size_t class_sizes[NUM_CLASSES] = {
     16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256,
     320, 384, 448, 512, 640, 768, 896, 1024, 1280, 1536, 1792, 2048};
 
-static block *class_blocks[NUM_CLASSES];
+// Indexed by whether the block holds leaf objects, then by size class.
+static block *class_blocks[2][NUM_CLASSES];
 
 // Open-addressed table from block-unit address to its owning block header.
 static uintptr_t *unit_keys;
@@ -200,11 +202,12 @@ static void track_block(block *b) {
   all_blocks[all_count++] = b;
 }
 
-static block *new_small_block(int cls) {
+static block *new_small_block(int cls, int leaf) {
   size_t size = class_sizes[cls];
   block *b = xcalloc(1, sizeof *b);
   b->magic = BLOCK_MAGIC;
   b->kind = 0;
+  b->leaf = (uint16_t)leaf;
   b->obj_size = size;
   b->num_objs = BLOCK_SIZE / size;
   b->data = block_memory(1);
@@ -231,41 +234,48 @@ static void gc_maybe_collect(size_t size) {
   if (bytes_since_gc >= gc_threshold) ard_gc_collect();
 }
 
-void *ard_alloc(size_t size) {
+// allocate returns memory for one object. A leaf object is never scanned, so
+// its memory is handed out as it is; everything else is cleared, because the
+// collector reads every word of it.
+static void *allocate(size_t size, int leaf) {
   if (size == 0) size = 1;
   gc_maybe_collect(size);
   if (size <= SMALL_MAX) {
     int cls = size_class(size);
-    block *b = class_blocks[cls];
+    block *b = class_blocks[leaf][cls];
     while (b && !b->free_list) {
-      class_blocks[cls] = b = b->next;
+      class_blocks[leaf][cls] = b = b->next;
     }
     if (!b) {
-      b = new_small_block(cls);
+      b = new_small_block(cls, leaf);
       b->next = NULL;
-      class_blocks[cls] = b;
+      class_blocks[leaf][cls] = b;
     }
     void **slot = b->free_list;
     b->free_list = *slot;
     size_t index = (size_t)((uint8_t *)slot - b->data) / b->obj_size;
     b->alloc[index] = 1;
     b->live++;
-    memset(slot, 0, b->obj_size);
+    if (!leaf) memset(slot, 0, b->obj_size);
     return slot;
   }
   size_t units = (size + BLOCK_MASK) >> BLOCK_SHIFT;
   block *b = xcalloc(1, sizeof *b);
   b->magic = BLOCK_MAGIC;
   b->kind = 1;
+  b->leaf = (uint16_t)leaf;
   b->obj_size = size;
   b->span = units;
   b->data = block_memory(units);
   b->mark = xcalloc(1, 1);
-  memset(b->data, 0, units * BLOCK_SIZE);
+  if (!leaf) memset(b->data, 0, units * BLOCK_SIZE);
   for (size_t i = 0; i < units; i++) unit_insert((uintptr_t)b->data + i * BLOCK_SIZE, b);
   track_block(b);
   return b->data;
 }
+
+void *ard_alloc(size_t size) { return allocate(size, 0); }
+void *ard_alloc_leaf(size_t size) { return allocate(size, 1); }
 
 static void mark_push(void *start, size_t size) {
   if (mark_top + 2 > mark_cap) {
@@ -284,13 +294,13 @@ static void mark_word(uintptr_t word) {
   if (b->kind == 1) {
     if (b->mark[0]) return;
     b->mark[0] = 1;
-    mark_push(b->data, b->obj_size);
+    if (!b->leaf) mark_push(b->data, b->obj_size);
     return;
   }
   size_t index = (size_t)(word - (uintptr_t)b->data) / b->obj_size;
   if (index >= b->num_objs || !b->alloc[index] || b->mark[index]) return;
   b->mark[index] = 1;
-  mark_push(b->data + index * b->obj_size, b->obj_size);
+  if (!b->leaf) mark_push(b->data + index * b->obj_size, b->obj_size);
 }
 
 static void mark_range(void *start, size_t size) {
@@ -323,7 +333,7 @@ static void mark_stack_roots(void) {
 
 static void sweep(void) {
   size_t live = 0, kept = 0;
-  for (int c = 0; c < NUM_CLASSES; c++) class_blocks[c] = NULL;
+  memset(class_blocks, 0, sizeof class_blocks);
   for (size_t i = 0; i < all_count; i++) {
     block *b = all_blocks[i];
     if (b->kind == 1) {
@@ -362,8 +372,8 @@ static void sweep(void) {
     }
     live += b->live * b->obj_size;
     int cls = size_class(b->obj_size);
-    b->next = class_blocks[cls];
-    class_blocks[cls] = b;
+    b->next = class_blocks[b->leaf][cls];
+    class_blocks[b->leaf][cls] = b;
     all_blocks[kept++] = b;
   }
   all_count = kept;
@@ -430,7 +440,7 @@ int64_t ard_int_mod(int64_t a, int64_t b) {
 
 static ard_str str_new(const void *data, int64_t len) {
   if (len == 0) return (ard_str){(const uint8_t *)"", 0};
-  uint8_t *p = ard_alloc((size_t)len);
+  uint8_t *p = ard_alloc_leaf((size_t)len);
   memcpy(p, data, (size_t)len);
   return (ard_str){p, len};
 }
@@ -440,7 +450,7 @@ static ard_str str_cstr(const char *s) { return str_new(s, (int64_t)strlen(s)); 
 ard_str ard_str_concat(ard_str a, ard_str b) {
   if (a.len == 0) return b;
   if (b.len == 0) return a;
-  uint8_t *p = ard_alloc((size_t)(a.len + b.len));
+  uint8_t *p = ard_alloc_leaf((size_t)(a.len + b.len));
   memcpy(p, a.ptr, (size_t)a.len);
   memcpy(p + a.len, b.ptr, (size_t)b.len);
   return (ard_str){p, a.len + b.len};
@@ -466,17 +476,28 @@ uint64_t ard_str_hash(ard_str s) {
   return h;
 }
 
-ard_str ard_str_from_int(int64_t v) {
-  char buf[32];
-  snprintf(buf, sizeof buf, "%lld", (long long)v);
-  return str_cstr(buf);
+// Decimal digits are written by hand: integers are formatted far more often
+// than anything else, and printf costs several times the conversion itself.
+static ard_str str_from_digits(uint64_t magnitude, int negative) {
+  char buf[24];
+  char *end = buf + sizeof buf, *p = end;
+  do {
+    *--p = (char)('0' + magnitude % 10);
+    magnitude /= 10;
+  } while (magnitude);
+  if (negative) *--p = '-';
+  size_t len = (size_t)(end - p);
+  uint8_t *out = ard_alloc_leaf(len);
+  memcpy(out, p, len);
+  return (ard_str){out, (int64_t)len};
 }
 
-ard_str ard_str_from_uint(uint64_t v) {
-  char buf[32];
-  snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-  return str_cstr(buf);
+ard_str ard_str_from_int(int64_t v) {
+  // Negating in unsigned arithmetic keeps the smallest integer in range.
+  return str_from_digits(v < 0 ? 0 - (uint64_t)v : (uint64_t)v, v < 0);
 }
+
+ard_str ard_str_from_uint(uint64_t v) { return str_from_digits(v, 0); }
 
 ard_str ard_str_from_float(double v) {
   char buf[400];
@@ -595,7 +616,7 @@ ard_str ard_str_replace(ard_str s, ard_str old, ard_str with, int64_t limit) {
   if (count == 0) return s;
   int64_t len = s.len + count * (with.len - old.len);
   if (len == 0) return (ard_str){(const uint8_t *)"", 0};
-  uint8_t *out = ard_alloc((size_t)len), *w = out;
+  uint8_t *out = ard_alloc_leaf((size_t)len), *w = out;
   int64_t pos = 0;
   for (int64_t n = 0; n < count; n++) {
     int64_t at = str_index(s, old, pos);
@@ -678,7 +699,7 @@ ard_str ard_str_from_bytes(ard_list bytes) { return str_new(bytes.ptr, bytes.len
 
 ard_str ard_str_from_runes(ard_list runes) {
   if (runes.len == 0) return (ard_str){(const uint8_t *)"", 0};
-  uint8_t *out = ard_alloc((size_t)runes.len * 4);
+  uint8_t *out = ard_alloc_leaf((size_t)runes.len * 4);
   int64_t len = 0;
   const int32_t *r = runes.ptr;
   for (int64_t i = 0; i < runes.len; i++) len += utf8_encode(r[i], out + len);

@@ -35,6 +35,10 @@ _Noreturn void ard_panic_cstr(const char *message);
 // ard_alloc returns zeroed, collector-managed memory. Pointers into the
 // middle of an allocation keep it alive.
 void *ard_alloc(size_t size);
+// ard_alloc_leaf returns collector-managed memory for data that holds no
+// pointers, such as the bytes of a string. The collector never looks inside
+// it, and it is not cleared.
+void *ard_alloc_leaf(size_t size);
 void ard_gc_collect(void);
 int64_t ard_gc_live_bytes(void);
 int64_t ard_gc_cycles(void);
