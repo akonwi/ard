@@ -4446,7 +4446,7 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 				fl.markCaptureSlot(root)
 			}
 		}
-		return &Expr{Kind: ExprMutRef, Type: typeID, Target: operand, Payload: &ReferenceExprPayload{Mode: mode}}, nil
+		return &Expr{Kind: ExprMutRef, Type: typeID, Target: operand, Payload: &ReferenceExprPayload{Mode: mode, ReadOnly: e.ReadOnly}}, nil
 	case *checker.DerefExpr:
 		operand, err := fl.lowerExpr(e.Operand)
 		if err != nil {

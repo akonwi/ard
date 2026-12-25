@@ -133,6 +133,11 @@ func (*InterfaceExprPayload) exprPayload() {}
 type ReferenceExprPayload struct {
 	Mode          ReferenceMode
 	Observational bool
+	// ReadOnly is set on an ExprMutRef written `&value`: the pointer it
+	// makes cannot be written through. `&mut value` and the pointer a
+	// mutating method takes to its receiver leave it unset. Targets ignore
+	// it; the ownership checker tells the two kinds of borrow apart by it.
+	ReadOnly bool
 }
 
 func (*ReferenceExprPayload) exprPayload() {}

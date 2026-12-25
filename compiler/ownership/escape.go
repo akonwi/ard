@@ -17,10 +17,33 @@ const (
 )
 
 // escapes records, for every function, how far each parameter's value
-// travels. It is the least fixed point of the per-function flow below.
+// travels.
+//
+// The report measures code written before `own` existed, so it infers the
+// answer from what each body does: the least fixed point of the per-function
+// flow below. The checker instead takes a signature at its word, since it
+// separately rejects a body that keeps a parameter not declared `own`.
 type escapes struct {
 	program *air.Program
 	params  [][]escape
+	// declared is set when params holds what the signatures declare.
+	declared bool
+}
+
+// declaredEscapes reads how far each parameter travels from its declaration:
+// an `own` parameter is kept, and any other stays within the call.
+func declaredEscapes(program *air.Program) *escapes {
+	result := &escapes{program: program, params: make([][]escape, len(program.Functions)), declared: true}
+	for i := range program.Functions {
+		params := program.Functions[i].Signature.Params
+		result.params[i] = make([]escape, len(params))
+		for j, param := range params {
+			if param.Own {
+				result.params[i][j] = stored
+			}
+		}
+	}
+	return result
 }
 
 // flowDest is where the value of an expression goes.
@@ -226,7 +249,7 @@ func (f *fnFlow) value(e *air.Expr, dst flowDest) {
 		e.Kind == air.ExprForeignCall, e.Kind == air.ExprForeignMethodCall:
 		f.value(e.Target, none)
 		for i := range e.Args {
-			f.value(&e.Args[i], flowDest{sink: assumed})
+			f.value(&e.Args[i], flowDest{sink: f.indirectSink(e, i)})
 		}
 		return
 	}
@@ -234,6 +257,40 @@ func (f *fnFlow) value(e *air.Expr, dst flowDest) {
 		return
 	}
 	eachChild(e, discard, func(b *air.Block) { f.block(b, none) })
+}
+
+// indirectSink says how far argument i of a call travels when the callee is
+// not a declared function: a function value, a trait method, or Go code.
+// Inference cannot see into any of them. A declaration is available for the
+// first two: a function type and a trait method both mark `own` parameters.
+func (f *fnFlow) indirectSink(e *air.Expr, i int) escape {
+	if !f.escapes.declared {
+		return assumed
+	}
+	switch payload := e.Payload.(type) {
+	case *air.CallExprPayload:
+		if payload != nil && e.Kind == air.ExprCallClosure {
+			if i < len(payload.OwnArgs) && payload.OwnArgs[i] {
+				return stored
+			}
+			return stays
+		}
+	case *air.TraitExprPayload:
+		if payload != nil && e.Kind == air.ExprCallTrait {
+			traits := f.escapes.program.Traits
+			if payload.Trait >= 0 && int(payload.Trait) < len(traits) {
+				methods := traits[payload.Trait].Methods
+				if payload.Method >= 0 && payload.Method < len(methods) {
+					params := methods[payload.Method].Signature.Params
+					if i < len(params) && params[i].Own {
+						return stored
+					}
+					return stays
+				}
+			}
+		}
+	}
+	return assumed
 }
 
 // call sends each argument as far as the callee's matching parameter goes.

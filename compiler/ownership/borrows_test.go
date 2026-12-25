@@ -1,0 +1,389 @@
+package ownership
+
+import (
+	"strings"
+	"testing"
+)
+
+const borrowDecl = `struct Bag {
+  items: [Int],
+}
+
+impl Bag {
+  fn total() Int {
+    self.items.size()
+  }
+
+  fn mut add(n: Int) {
+    self.items.push(n)
+  }
+}
+
+struct Holder {
+  bag: &Bag,
+}
+
+fn read(xs: &[Int]) Int {
+  xs.size()
+}
+
+fn grow(xs: &mut [Int]) {
+  xs.push(1)
+}
+
+fn first(xs: &[Int], ys: &[Int]) &[Int] {
+  xs
+}
+
+fn both(xs: &mut [Int], ys: &[Int]) Int {
+  xs.size() + ys.size()
+}
+
+fn take(own xs: [Int]) Int {
+  xs.size()
+}
+
+fn each(f: fn() Int) Int {
+  f()
+}
+
+fn keep(own f: fn() Int) Int {
+  f()
+}
+`
+
+func TestCheckBorrows(t *testing.T) {
+	// Line numbers in want count from the first line of body, which follows
+	// borrowDecl.
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "a borrow that is finished with frees the binding",
+			body: `fn main() {
+  mut a = [1, 2]
+  let r = &a
+  read(r)
+  grow(&mut a)
+  a.size()
+}`,
+		},
+		{
+			name: "a binding cannot be borrowed for writing while a borrow is in use",
+			body: `fn main() {
+  mut a = [1, 2]
+  let r = &a
+  grow(&mut a)
+  read(r)
+}`,
+			want: []string{"4: `a` is borrowed for writing while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a binding cannot be read while it is borrowed for writing",
+			body: `fn main() {
+  mut a = [1, 2]
+  let w = &mut a
+  let n = a.size()
+  grow(w)
+  n
+}`,
+			want: []string{"4: `a` is read while `w` still borrows it for writing [3: borrowed for writing here]"},
+		},
+		{
+			name: "two borrows for reading can be in use together",
+			body: `fn main() {
+  let a = [1, 2]
+  let r = &a
+  let s = &a
+  read(r) + read(s) + a.size()
+}`,
+		},
+		{
+			name: "a binding cannot be moved while a borrow is in use",
+			body: `fn main() {
+  let a = [1, 2]
+  let r = &a
+  take(move a)
+  read(r)
+}`,
+			want: []string{"4: `a` is moved while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a binding cannot be assigned while a borrow is in use",
+			body: `fn main() {
+  mut a = [1, 2]
+  let r = &a
+  a = [3]
+  read(r)
+}`,
+			want: []string{"4: `a` is assigned while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a field cannot be changed while a borrow is in use",
+			body: `fn main() {
+  mut bag = Bag{items: [1]}
+  let r = &bag
+  bag.items = [2]
+  r.total()
+}`,
+			want: []string{"4: `bag` is changed while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a mutating method needs the binding to itself",
+			body: `fn main() {
+  mut bag = Bag{items: [1]}
+  let r = &bag
+  let w = &mut bag
+  w.add(2)
+  r.total()
+}`,
+			want: []string{"4: `bag` is borrowed for writing while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a borrow of a field borrows the binding",
+			body: `fn main() {
+  mut bag = Bag{items: [1]}
+  let items = &bag.items
+  let w = &mut bag
+  w.add(2)
+  read(items)
+}`,
+			want: []string{"4: `bag` is borrowed for writing while `items` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "borrows of two fields do not overlap",
+			body: `struct Pair {
+  left: [Int],
+  right: [Int],
+}
+
+fn main() {
+  mut pair = Pair{left: [1], right: [2]}
+  let left = &mut pair.left
+  let right = &mut pair.right
+  let n = pair.right.size()
+  grow(left)
+  grow(right)
+  n
+}`,
+			want: []string{"10: `pair` is read while `right` still borrows it for writing [9: borrowed for writing here]"},
+		},
+		{
+			name: "a field can be changed while another is borrowed",
+			body: `struct Pair {
+  left: [Int],
+  right: [Int],
+}
+
+fn main() {
+  mut pair = Pair{left: [1], right: [2]}
+  let left = &pair.left
+  pair.right = [3]
+  read(left)
+}`,
+		},
+		{
+			name: "a loop declares its borrow anew on each pass",
+			body: `fn main() {
+  mut a = [1]
+  for i in 1..3 {
+    let w = &mut a
+    grow(w)
+  }
+}`,
+		},
+		{
+			name: "a borrow made from a borrow carries the same loan",
+			body: `fn main() {
+  mut bag = Bag{items: [1]}
+  let r = &bag
+  let items = &r.items
+  let w = &mut bag
+  w.add(2)
+  read(items)
+}`,
+			want: []string{"5: `bag` is borrowed for writing while `items` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a returned borrow may come from any borrow the call was given",
+			body: `fn main() {
+  mut a = [1]
+  mut b = [2]
+  let r = first(&a, &b)
+  grow(&mut b)
+  read(r)
+}`,
+			want: []string{"5: `b` is borrowed for writing while `r` still borrows it [4: borrowed here]"},
+		},
+		{
+			name: "one call cannot borrow a binding twice when one borrow writes",
+			body: `fn main() {
+  mut a = [1]
+  both(&mut a, &a)
+}`,
+			want: []string{"3: `a` is borrowed twice in one call, and one borrow is for writing"},
+		},
+		{
+			name: "a value argument may read what the call borrows for writing",
+			body: `fn main() {
+  mut a = [1]
+  grow(&mut a)
+  take(a.copy())
+  both(&mut a, &[a.size()])
+}`,
+		},
+		{
+			name: "a borrow used on one branch is not in use on the other",
+			body: `fn main() {
+  mut a = [1]
+  let r = &a
+  if a.size() > 0 {
+    read(r)
+  } else {
+    grow(&mut a)
+  }
+}`,
+		},
+		{
+			name: "a borrow used later in a loop is in use for the whole loop",
+			body: `fn main() {
+  mut a = [1]
+  let r = &a
+  for i in 1..3 {
+    grow(&mut a)
+    read(r)
+  }
+}`,
+			want: []string{"5: `a` is borrowed for writing while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a borrow made inside a loop ends with each pass",
+			body: `fn main() {
+  mut a = [1]
+  for i in 1..3 {
+    let r = &a
+    read(r)
+    grow(&mut a)
+  }
+}`,
+		},
+		{
+			name: "a closure that stays in the call borrows what it captures",
+			body: `fn main() {
+  mut a = [1]
+  let size = fn() Int { a.size() }
+  grow(&mut a)
+  each(size)
+}`,
+			want: []string{"4: `a` is borrowed for writing while `size` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a closure that is finished with frees what it captured",
+			body: `fn main() {
+  mut a = [1]
+  let size = fn() Int { a.size() }
+  each(size)
+  grow(&mut a)
+}`,
+		},
+		{
+			name: "deferred work keeps a borrow in use to the end",
+			body: `fn main() {
+  mut a = [1]
+  let r = &a
+  defer read(r)
+  grow(&mut a)
+}`,
+			want: []string{"5: `a` is borrowed for writing while `r` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow of its own binding",
+			body: `fn newest() &[Int] {
+  let a = [1]
+  &a
+}`,
+			want: []string{"3: the function returns a borrow of `a`, which does not outlive it [3: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow held in a binding",
+			body: `fn newest() &[Int] {
+  let a = [1]
+  let r = &a
+  r
+}`,
+			want: []string{"4: the function returns a borrow of `a`, which does not outlive it [3: borrowed here]"},
+		},
+		{
+			name: "a function may return a borrow made from a parameter",
+			body: `fn items(bag: &Bag) &[Int] {
+  &bag.items
+}`,
+		},
+		{
+			name: "a function may return a borrow it was given",
+			body: `fn pick(xs: &[Int], ys: &[Int]) &[Int] {
+  let r = first(xs, ys)
+  r
+}`,
+		},
+		{
+			name: "a borrow cannot be stored in a struct",
+			body: `fn main() {
+  let bag = Bag{items: [1]}
+  let holder = Holder{bag: &bag}
+  holder.bag.total()
+}`,
+			want: []string{"3: a borrow cannot be stored in a struct"},
+		},
+		{
+			name: "a borrow cannot be stored in a collection",
+			body: `fn main() {
+  let bag = Bag{items: [1]}
+  let all = [&bag]
+  all.size()
+}`,
+			want: []string{"3: a borrow cannot be stored in a collection"},
+		},
+		{
+			name: "a closure that outlives the call cannot capture a borrow",
+			body: `fn main() {
+  let a = [1]
+  let r = &a
+  keep(fn() Int { read(r) })
+}`,
+			want: []string{"4: `r` is a borrow, and a closure that outlives this call cannot capture it"},
+		},
+		{
+			name: "a closure that stays in the call may capture a borrow",
+			body: `fn main() {
+  let a = [1]
+  let r = &a
+  each(fn() Int { read(r) })
+}`,
+		},
+	}
+	offset := strings.Count(borrowDecl, "\n")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, borrowDecl+tt.body)
+			diagnostics := Check(program, Options{})
+			var got []string
+			for i := range diagnostics {
+				// Errors in the shared declarations are not this case's.
+				if int(diagnostics[i].Pos.Line) <= offset {
+					continue
+				}
+				diagnostics[i].Pos.Line -= int32(offset)
+				if diagnostics[i].Related.Line > 0 {
+					diagnostics[i].Related.Line -= int32(offset)
+				}
+				got = append(got, moveLines(diagnostics[i:i+1])...)
+			}
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Errorf("diagnostics:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tt.want, "\n  "))
+			}
+		})
+	}
+}

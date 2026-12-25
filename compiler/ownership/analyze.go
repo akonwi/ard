@@ -141,6 +141,7 @@ func newAnalysis(program *air.Program, options Options, report *Report) *analysi
 		program:    program,
 		types:      newTypeFacts(program),
 		escapes:    computeEscapes(program),
+		declared:   declaredEscapes(program),
 		report:     report,
 		seen:       map[Finding]bool{},
 		modules:    map[string]*air.Module{},
@@ -166,9 +167,11 @@ type analysis struct {
 	program *air.Program
 	types   *typeFacts
 	escapes *escapes
-	report  *Report
-	seen    map[Finding]bool
-	modules map[string]*air.Module
+	// declared is the checker's view of the same question; see escapes.
+	declared *escapes
+	report   *Report
+	seen     map[Finding]bool
+	modules  map[string]*air.Module
 	// typeModule maps a declared type to the module that declares it.
 	typeModule map[air.TypeID]*air.Module
 	include    func(air.Module) bool

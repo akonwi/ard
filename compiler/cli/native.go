@@ -70,7 +70,7 @@ func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions 
 }
 
 // enforceOwnership fails when program breaks the ownership rules, after
-// writing each violation to out. Only the move rules are checked so far.
+// writing each violation to out.
 func enforceOwnership(out io.Writer, program *air.Program, root string) error {
 	found := ownership.Check(program, ownership.Options{Root: root})
 	if len(found) == 0 {

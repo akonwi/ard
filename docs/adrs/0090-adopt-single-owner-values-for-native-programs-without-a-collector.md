@@ -3,15 +3,15 @@
 ## Status
 
 Proposed. A project can turn the collector off, but such a program does not
-free memory yet: nothing it allocates is released until it exits. Freeing
-values when their owner goes out of scope needs the borrow rules to be checked
-first, and only the move rules are.
+free memory yet: nothing it allocates is released until it exits. Generating
+the code that frees a value when its owner goes out of scope is the next
+step.
 
 Implemented so far:
 
 - `[native] collector = false` in `ard.toml` turns the collector off for a
   project. A native build of that project fails on any violation of the move
-  rules, and the program it produces never runs a collection.
+  and borrow rules, and the program it produces never runs a collection.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
@@ -20,9 +20,24 @@ Implemented so far:
 - `.copy()` works on the Go and native targets and in the interpreter. The Go
   target copies by reflection at run time; the native target generates a
   copier per type.
+- The move rules and the borrow rules are checked: a value used after it was
+  moved, a borrow stored or kept by a closure that outlives the call, a
+  borrow of a local returned from its function, and a value moved, changed,
+  or borrowed again while a borrow of it is still in use. A borrow counts as
+  in use up to its last use, not to the end of its scope, and borrows of
+  different fields of one value do not conflict.
 - `ard ownership` measures existing code against the rules, and
-  `ard ownership --check` reports violations of the move rules. Neither
-  affects a build.
+  `ard ownership --check` reports violations. Neither affects a build.
+
+Not yet checked:
+
+- A borrow derived from another borrow does not freeze the one it came from.
+- Iterating a list does not borrow it, so changing it inside the loop is not
+  reported.
+- A function value is treated as freely copyable.
+- A `mut` binding cannot yet be changed in place: the checker shared with the
+  Go target still requires a `&mut` pointer for that, which is the rule this
+  ADR lifts.
 
 ## Context
 
@@ -296,23 +311,28 @@ Reading the counts:
   `sync::Mutex` and `sql::DB`, which a native target does not have.
 - 21 of cooper's 174 closure findings are assumed: the closure is handed to a
   function value or trait method the analysis cannot see into.
-- The report is flow-insensitive. It does not check exclusivity, use after
-  move, or whether a returned borrow outlives its source, so it undercounts
-  what a full checker would reject.
+- The report is flow-insensitive and infers how far each parameter travels
+  from function bodies. The checker described below is flow-sensitive and
+  reads `own` from signatures, so the two do not count the same things.
 
-Move checking is implemented as `ard ownership <file.ard>... --check`. It
-reports use after move and moves out of storage the binding does not own, and
-is not part of a build. The projects measured were written before `own`
-existed, so each parameter a function keeps is reported.
-Over the top-level sources of three projects it reports:
+The rules are enforced by `ard ownership <file.ard>... --check`, and by a
+native build of a project that turns the collector off. The projects measured
+were written before `own` existed, so each parameter a function keeps is
+reported. Over the top-level sources of three projects:
 
 | | cooper | dram | migrate |
 | --- | ---: | ---: | ---: |
-| Parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
-| Parameters borrow unless `own` | 149 | 13 | 1 |
+| Move rules, parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
+| Move rules, parameters borrow unless `own` | 149 | 13 | 1 |
+| Move and borrow rules | 541 | 19 | 5 |
 
-Of cooper's 149, 81 read a list or map out of a field or pointer into a
-binding, and 55 keep a parameter and would be fixed by declaring it `own`.
+Of the 565 errors in the last row, 239 are a borrow stored in a field, a
+struct, or a collection, 69 are a borrow captured by a closure or fiber that
+outlives the call, 49 are a borrow converted to `Any`, and 36 are a function
+returning a pointer to a value it creates. Only 13 are a value read while it
+is borrowed for writing, nearly all of the form `let w = &mut x` followed by a
+read of `x`, which exists because a `mut` binding cannot be changed in place
+today.
 
 ## Consequences
 

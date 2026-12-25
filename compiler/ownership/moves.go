@@ -29,10 +29,13 @@ type Diagnostic struct {
 // argument for any other parameter stays with the caller.
 // Positions are those of the enclosing statement.
 //
-// Check does not yet cover the rest of ADR 0090: it does not check that
-// borrows stay within the storage they point at or that `&mut` is exclusive,
-// it treats a function value as freely copyable, and it treats the result of
-// an element read such as `list.at(i)` as a new value.
+// Check also reports where a borrow is kept past the call it was made in,
+// and where a value is changed, moved, or borrowed again while a borrow of
+// it is still in use; see checkBorrows.
+//
+// Check does not yet cover the rest of ADR 0090: it treats a function value
+// as freely copyable, and it treats the result of an element read such as
+// `list.at(i)` as a new value.
 func Check(program *air.Program, options Options) []Diagnostic {
 	a := newAnalysis(program, options, nil)
 	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}}
@@ -190,6 +193,8 @@ type mover struct {
 	// reported holds the moves already named in a diagnostic, so one move is
 	// reported at its first later use only.
 	reported map[reportedMove]bool
+	// takes lists the bindings moved at each statement, for the borrow check.
+	takes map[air.SourcePos][]air.LocalID
 }
 
 // The owners a borrowed binding can belong to, as diagnostics name them.
@@ -206,9 +211,10 @@ type reportedMove struct {
 
 func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 	m := &mover{
-		c: c, a: c.a, fn: fn, module: module, flow: c.a.escapes.analyze(fn), pos: fn.Pos,
+		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
+		takes: map[air.SourcePos][]air.LocalID{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -227,6 +233,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		}
 	})
 	m.block(&fn.Body, "returned")
+	checkBorrows(m)
 }
 
 func (m *mover) report(message, help string, related air.SourcePos, note string) {
@@ -800,6 +807,7 @@ func (m *mover) take(local air.LocalID, how string) {
 		m.take(a.root, how)
 	}
 	m.state.moved[local] = moveSite{pos: m.pos, how: how}
+	m.takes[m.pos] = append(m.takes[m.pos], local)
 }
 
 // takePlace handles a value taken out of a field, an element, a pointer, or a
