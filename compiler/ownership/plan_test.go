@@ -82,3 +82,74 @@ fn work(own given: [Int], lent: [Int], n: Int) Bag {
 		t.Errorf("moved = %q, want %q", got, want)
 	}
 }
+
+func TestPlanTemporaries(t *testing.T) {
+	program := lowerForTest(t, `struct Bag {
+  items: [Int],
+}
+
+fn make() [Int] {
+  [1, 2]
+}
+
+fn sum(xs: [Int]) Int {
+  xs.size()
+}
+
+fn take(own xs: [Int]) Int {
+  xs.size()
+}
+
+fn work() Int {
+  let kept = make()
+  make()
+  let n = sum(make()) + make().size() + take(make())
+  let boxed = &mut Bag{items: make()}
+  for x in make() {
+    sum([x])
+  }
+  let wrapped: [Int]? = Maybe::new(make())
+  n + kept.size() + boxed.items.size() + wrapped.or([]).size()
+}
+`)
+	diagnostics, plan := CheckWithPlan(program, Options{})
+	if len(diagnostics) != 0 {
+		t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+	}
+	var work *air.Function
+	for i := range program.Functions {
+		if program.Functions[i].Name == "work" {
+			work = &program.Functions[i]
+		}
+	}
+	facts := plan.Functions[work]
+	if work == nil || facts == nil {
+		t.Fatal("no plan for work")
+	}
+
+	// A temporary is a new value nothing takes: a discarded result, an
+	// argument to a parameter that is not `own`, the subject of a method, a
+	// list built in an argument, and the fallback of an `or` whose result is
+	// only read. A value that is bound, given to an `own` parameter, put in a
+	// cell or a wrapper that is bound, or walked by a loop has an owner and
+	// is not one.
+	kinds := map[air.ExprKind]int{}
+	for expr := range facts.Temporaries {
+		kinds[expr.Kind]++
+	}
+	if kinds[air.ExprCall] != 3 || kinds[air.ExprMakeList] != 2 || len(facts.Temporaries) != 5 {
+		t.Errorf("temporaries by kind = %v, want 3 calls and 2 lists", kinds)
+	}
+
+	// The list the loop walks is held by a binding the compiler made, which
+	// owns it.
+	owners := 0
+	for local := range facts.Owners {
+		if !isSourceBinding(work, local) {
+			owners++
+		}
+	}
+	if owners != 1 {
+		t.Errorf("found %d compiler-made owners, want 1", owners)
+	}
+}

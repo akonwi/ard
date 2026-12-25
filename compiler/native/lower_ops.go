@@ -61,6 +61,29 @@ func (c *fnCtx) elements(e *air.Expr) (ptr, length Temp, elemT *Type, err error)
 	return NoTemp, NoTemp, nil, fmt.Errorf("native: %s is not a list", info.Name)
 }
 
+// heldType returns a type held by the collection e denotes or points at,
+// chosen by pick from the collection's own type.
+func (c *fnCtx) heldType(e *air.Expr, pick func(*air.TypeInfo) air.TypeID) (air.TypeID, error) {
+	collection, _, err := c.referent(e.Type)
+	if err != nil {
+		return air.NoType, err
+	}
+	info, err := c.l.tt.info(collection)
+	if err != nil {
+		return air.NoType, err
+	}
+	return pick(info), nil
+}
+
+// dropReplaced frees the value at addr, which is about to be overwritten, in
+// a program that frees its values.
+func (c *fnCtx) dropReplaced(id air.TypeID, addr Temp) error {
+	if c.l.drops == nil {
+		return nil
+	}
+	return c.dropAt(id, addr)
+}
+
 func (c *fnCtx) inBounds(index, length Temp) Temp {
 	// One unsigned comparison covers both a negative index and one past
 	// the end.
@@ -124,21 +147,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		joined := c.rt("ard_str_concat", left, right)
-		if c.l.drops != nil {
-			// A piece that was built only to be joined, such as a number's
-			// text or an earlier join, has no owner to free it.
-			built := func(operand *air.Expr) bool {
-				return operand.Kind == air.ExprStrConcat || operand.Kind == air.ExprToStr
-			}
-			if built(p.Left) {
-				c.rt("ard_str_free", left)
-			}
-			if built(p.Right) {
-				c.rt("ard_str_free", right)
-			}
-		}
-		return joined, nil
+		return c.rt("ard_str_concat", left, right), nil
 	case air.ExprToStr:
 		v, err := c.expr(e.Target)
 		if err != nil {
@@ -352,9 +361,21 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 			return NoTemp, err
 		}
 		ok := c.inBounds(args[0], length)
-		if err := c.ifThen(ok, func() error {
-			c.store(c.elemAddr(ptr, elemT, args[0]), args[1])
+		elem, err := c.heldType(e.Target, func(info *air.TypeInfo) air.TypeID { return info.Elem })
+		if err != nil {
+			return NoTemp, err
+		}
+		if err := c.ifElse(ok, func() error {
+			slot := c.elemAddr(ptr, elemT, args[0])
+			if err := c.dropReplaced(elem, slot); err != nil {
+				return err
+			}
+			c.store(slot, args[1])
 			return nil
+		}, func() error {
+			// The new element was given to the list, which has no place for
+			// it.
+			return c.dropReplaced(elem, c.addrOf(c.copyOf(args[1])))
 		}); err != nil {
 			return NoTemp, err
 		}
@@ -528,7 +549,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		})
 		return result, err
 	case air.ExprMapSet:
-		m, _, err := c.through(e.Target)
+		m, info, err := c.through(e.Target)
 		if err != nil {
 			return NoTemp, err
 		}
@@ -536,10 +557,25 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		c.rt("ard_map_set", m, c.addrOf(c.copyOf(args[0])), c.addrOf(c.copyOf(args[1])))
+		key, value := c.addrOf(c.copyOf(args[0])), c.addrOf(c.copyOf(args[1]))
+		if c.l.drops == nil {
+			c.rt("ard_map_set", m, key, value)
+			return c.statusValue(e.Type, NoTemp, c.constInt(c.l.u8, 1))
+		}
+		// An entry that is already there keeps its key and takes the new
+		// value, so the value it held and the key it was offered are freed.
+		held := c.rt("ard_map_get", m, key)
+		replaces := c.cmp(CmpNe, held, c.null())
+		if err := c.ifThen(replaces, func() error { return c.dropAt(info.Value, held) }); err != nil {
+			return NoTemp, err
+		}
+		c.rt("ard_map_set", m, key, value)
+		if err := c.ifThen(replaces, func() error { return c.dropAt(info.Key, key) }); err != nil {
+			return NoTemp, err
+		}
 		return c.statusValue(e.Type, NoTemp, c.constInt(c.l.u8, 1))
 	case air.ExprMapDelete:
-		m, _, err := c.through(e.Target)
+		m, info, err := c.through(e.Target)
 		if err != nil {
 			return NoTemp, err
 		}
@@ -547,7 +583,38 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		return c.statusValue(e.Type, NoTemp, c.rt("ard_map_delete", m, c.addrOf(c.copyOf(key))))
+		keyAddr := c.addrOf(c.copyOf(key))
+		if c.l.drops == nil {
+			return c.statusValue(e.Type, NoTemp, c.rt("ard_map_delete", m, keyAddr))
+		}
+		// The entry's key and value are taken out before the entry is
+		// cleared, and freed once it is gone.
+		keyT, err := c.l.nt(info.Key)
+		if err != nil {
+			return NoTemp, err
+		}
+		valueT, err := c.l.nt(info.Value)
+		if err != nil {
+			return NoTemp, err
+		}
+		heldKey, heldValue := c.zero(keyT), c.zero(valueT)
+		slot := c.rt("ard_map_key", m, keyAddr)
+		if err := c.ifThen(c.cmp(CmpNe, slot, c.null()), func() error {
+			if err := c.assign(heldKey, c.load(slot, keyT)); err != nil {
+				return err
+			}
+			return c.assign(heldValue, c.load(c.rt("ard_map_get", m, keyAddr), valueT))
+		}); err != nil {
+			return NoTemp, err
+		}
+		deleted := c.rt("ard_map_delete", m, keyAddr)
+		if err := c.dropAt(info.Key, c.addrOf(heldKey)); err != nil {
+			return NoTemp, err
+		}
+		if err := c.dropAt(info.Value, c.addrOf(heldValue)); err != nil {
+			return NoTemp, err
+		}
+		return c.statusValue(e.Type, NoTemp, deleted)
 	case air.ExprMapKeys:
 		m, info, err := c.through(e.Target)
 		if err != nil {
@@ -768,11 +835,17 @@ func (c *fnCtx) optional(e *air.Expr) (Temp, error) {
 			return NoTemp, err
 		}
 		if e.Kind == air.ExprMaybeClear {
+			if err := c.dropReplaced(elem, addr); err != nil {
+				return NoTemp, err
+			}
 			c.store(addr, c.zero(t))
 			return c.zeroOf(e.Type)
 		}
 		value, err := c.expr(&e.Args[0])
 		if err != nil {
+			return NoTemp, err
+		}
+		if err := c.dropReplaced(elem, addr); err != nil {
 			return NoTemp, err
 		}
 		c.store(addr, c.some(t, value))

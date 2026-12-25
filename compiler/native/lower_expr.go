@@ -14,8 +14,14 @@ import (
 // something takes it from the place that keeps it.
 func (c *fnCtx) expr(e *air.Expr) (Temp, error) {
 	v, err := c.exprValue(e)
-	if err != nil || c.drops == nil || !c.drops.Copies[e] {
+	if err != nil || c.drops == nil {
 		return v, err
+	}
+	if c.drops.Temporaries[e] {
+		return v, c.holdTemporary(e, v)
+	}
+	if !c.drops.Copies[e] {
+		return v, nil
 	}
 	id, err := c.cty(e.Type)
 	if err != nil {

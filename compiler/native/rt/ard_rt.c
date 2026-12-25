@@ -1054,6 +1054,13 @@ static int64_t map_find(ard_map *m, const void *key, uint64_t hash, uint64_t *sl
   }
 }
 
+void *ard_map_key(void *map, const void *key) {
+  ard_map *m = map;
+  if (!m || !m->live) return NULL;
+  int64_t at = map_find(m, key, m->hash(key), NULL);
+  return at < 0 ? NULL : entry_key(map_entry(m, at));
+}
+
 void *ard_map_get(void *map, const void *key) {
   ard_map *m = map;
   if (!m || !m->live) return NULL;

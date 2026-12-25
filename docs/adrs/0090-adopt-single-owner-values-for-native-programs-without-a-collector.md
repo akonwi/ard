@@ -14,7 +14,10 @@ Implemented so far:
 - Such a program frees a value when the binding that owns it is bound or
   assigned again, when a field or pointee holding it is replaced, and when
   the owning function returns. A binding that gave its value up frees
-  nothing. A list or map also releases its old storage when it grows.
+  nothing. A list or map also releases its old storage when it grows, and
+  frees an element that is overwritten or deleted. A value that is made and
+  never bound, such as a list built in an argument, is freed when its
+  statement is done.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
@@ -43,9 +46,8 @@ Not yet checked:
 Not yet freed:
 
 - Closures and what they capture, and trait and `Any` values.
-- A value that is never bound to a binding, such as a list built in an
-  argument position.
-- The element a list or map entry held before it was overwritten.
+- A value handed out by `try` or by a conditional expression when nothing
+  takes it, and a value sent on a channel and never received.
 - Anything in a function with deferred work.
 - A value lives until its binding is rebound or its function returns, which
   can be later than the end of the block that declared it.
@@ -217,6 +219,10 @@ at the call, and never depends on the function's body.
 A method borrows its receiver: `fn` reads it and `fn mut` writes it. A method
 cannot move `self` or a field out of it.
 
+A call that returns a borrow cannot be given a value made in its own
+arguments, because that value is gone when the statement ends; the value has
+to be bound to a name first.
+
 A value cannot be moved out of storage the binding does not own outright: a
 parameter that is not `own`, a field of another binding, the target of a
 pointer, a module binding, the element a `for` loop is visiting, or a
@@ -348,9 +354,9 @@ reported. Over the top-level sources of three projects:
 | --- | ---: | ---: | ---: |
 | Move rules, parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
 | Move rules, parameters borrow unless `own` | 149 | 13 | 1 |
-| Move and borrow rules | 544 | 22 | 9 |
+| Move and borrow rules | 549 | 22 | 9 |
 
-Of the 575 errors in the last row, 239 are a borrow stored in a field, a
+Of the 580 errors in the last row, 239 are a borrow stored in a field, a
 struct, or a collection, 69 are a borrow captured by a closure or fiber that
 outlives the call, 49 are a borrow converted to `Any`, and 36 are a function
 returning a pointer to a value it creates. Only 13 are a value read while it

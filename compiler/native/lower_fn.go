@@ -35,10 +35,15 @@ type fnCtx struct {
 
 	// drops is set when the function frees its values; see lower_drop.go.
 	drops *FunctionDrops
+	// slots holds the function's temporaries, slotFor the one each
+	// expression uses, and pending those the current statements have filled.
+	slots   []tempSlot
+	slotFor map[*air.Expr]tempSlot
+	pending []tempSlot
 }
 
 func newFnCtx(l *lowerer, inst *instance, f *Func) *fnCtx {
-	return &fnCtx{l: l, inst: inst, fn: inst.fn, f: f, cur: &f.Body}
+	return &fnCtx{l: l, inst: inst, fn: inst.fn, f: f, cur: &f.Body, slotFor: map[*air.Expr]tempSlot{}}
 }
 
 // ---- builder ----
@@ -593,7 +598,16 @@ func (c *fnCtx) blockInto(b *air.Block, dst Temp) error {
 	return nil
 }
 
+// stmt lowers a statement, then frees the temporaries it made.
 func (c *fnCtx) stmt(st *air.Stmt) error {
+	mark := len(c.pending)
+	if err := c.stmtBody(st); err != nil {
+		return err
+	}
+	return c.releaseTemporaries(mark)
+}
+
+func (c *fnCtx) stmtBody(st *air.Stmt) error {
 	if st.Pos.Line != 0 {
 		c.line = st.Pos.Line
 	}
@@ -701,8 +715,14 @@ func (c *fnCtx) stmt(st *air.Stmt) error {
 		return err
 	case air.StmtWhile:
 		return c.loop(func() error {
+			// The condition's temporaries are freed on every pass, before
+			// the loop can exit.
+			mark := len(c.pending)
 			cond, err := c.expr(st.Condition)
 			if err != nil {
+				return err
+			}
+			if err := c.releaseTemporaries(mark); err != nil {
 				return err
 			}
 			if err := c.ifThen(c.not(cond), func() error {

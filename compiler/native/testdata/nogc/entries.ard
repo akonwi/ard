@@ -1,0 +1,72 @@
+use go:fmt
+
+struct Slot {
+  items: [Int],
+  note: Str?,
+}
+
+fn build(n: Int) [Int] {
+  mut out: [Int] = []
+  let grow = &mut out
+  for i in n {
+    grow.push(i)
+  }
+  out
+}
+
+fn name(n: Int) Str {
+  "name-{n}"
+}
+
+fn size(xs: [Int]) Int {
+  xs.size()
+}
+
+fn longer(a: Str, b: Str) Bool {
+  a.size() > b.size()
+}
+
+fn main() {
+  mut total = 0
+  for round in 2000 {
+    // Overwriting a list element frees the one it replaces, and a write
+    // past the end frees the element that had nowhere to go.
+    mut rows = [build(3), build(4)]
+    let rows_ref = &mut rows
+    rows_ref.set(0, build(5))
+    rows_ref.set(9, build(6))
+    total =+ rows.size()
+
+    // Setting a key that is already there frees the old value and the key
+    // that was offered; deleting an entry frees both of its parts.
+    mut by_name: [Str: [Int]] = [:]
+    let book = &mut by_name
+    book.set(name(round), build(2))
+    book.set(name(round), build(3))
+    book.set(name(round + 1), build(1))
+    book.delete(name(round + 1))
+    book.delete(name(round + 7))
+    total =+ by_name.size() + size(by_name.get(name(round)).or([]))
+
+    // Replacing and clearing an optional field.
+    mut slot = Slot{items: build(2), note: Maybe::new(name(round))}
+    let slot_ref = &mut slot
+    slot_ref.note = Maybe::new(name(round + 1))
+    slot_ref.items = build(7)
+    total =+ slot.items.size()
+
+    // Values that are made and never bound.
+    total =+ size(build(8)) + build(9).size() + name(round).size()
+    build(10)
+    name(round)
+    if longer(name(round), "short") and size([round, round]) == 2 {
+      total =+ 1
+    }
+    mut passes = 0
+    while size(build(passes)) < 3 {
+      passes =+ 1
+    }
+    total =+ passes + [build(1), build(2)].size()
+  }
+  fmt::Println(total)
+}

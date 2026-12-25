@@ -107,6 +107,7 @@ void *ard_map_copy(void *map);
 // ard_map_free releases a map's storage, not the keys and values in it.
 void ard_map_free(void *map);
 void *ard_map_get(void *map, const void *key); // value slot or NULL
+void *ard_map_key(void *map, const void *key); // the entry's own key slot, or NULL
 void ard_map_set(void *map, const void *key, const void *value);
 uint8_t ard_map_delete(void *map, const void *key);
 // ard_map_next advances *cursor to the next live entry. It returns 0 at the

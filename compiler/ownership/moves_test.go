@@ -499,6 +499,30 @@ fn main() {
 }`,
 		},
 		{
+			name: "a call cannot return a borrow of a value made in its arguments",
+			body: `fn items(bag: Bag) &[Int] {
+  &bag.items
+}
+
+fn main() {
+  let r = items(Bag{items: [1]})
+  peek(r)
+}`,
+			want: []string{"6: the call returns a borrow, and one of its arguments is a value that is gone after this statement"},
+		},
+		{
+			name: "a call may return a borrow of a value that is bound",
+			body: `fn items(bag: Bag) &[Int] {
+  &bag.items
+}
+
+fn main() {
+  let bag = Bag{items: [1]}
+  let r = items(bag)
+  peek(r)
+}`,
+		},
+		{
 			name: "a copy leaves the binding in place",
 			body: `fn main() {
   let a = [1, 2]

@@ -27,9 +27,14 @@ import (
 // bytes of its own, copied when the value is read out of the place that keeps
 // it. That is what lets a string be freed with its owner.
 //
-// Not freed yet: closures and what they capture, trait and `Any` values, a value that is never bound to a binding, the old element when a
-// list or map entry is overwritten, and anything in a function with deferred
-// work.
+// A value that is made and never bound, such as a list built in an argument,
+// is freed when the statement that made it is done.
+//
+// An element that is overwritten or deleted is freed where that happens.
+//
+// Not freed yet: closures and what they capture, trait and `Any` values, a
+// value handed out by `try` or a conditional when nothing takes it, and
+// anything in a function with deferred work.
 
 // DropPlan says which bindings own their values in a program that frees
 // values instead of collecting them.
@@ -44,6 +49,9 @@ type FunctionDrops struct {
 	// Copies holds the expressions whose value is copied as it is taken,
 	// because its type copies implicitly.
 	Copies map[*air.Expr]bool
+	// Temporaries holds the expressions that make a value nothing takes. It
+	// is freed when the statement that made it is done.
+	Temporaries map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, that it takes a copy of.
 	CaptureCopies map[*air.Expr]map[int]bool
@@ -106,13 +114,68 @@ func (c *fnCtx) dropLocal(id air.LocalID) error {
 	return nil
 }
 
-// dropOwners frees every owning binding, as the function returns.
+// dropOwners frees every owning binding, as the function returns, along with
+// any temporary whose statement the return cut short.
 func (c *fnCtx) dropOwners() error {
 	for i := range c.locals {
 		if err := c.dropLocal(air.LocalID(i)); err != nil {
 			return err
 		}
 	}
+	for _, slot := range c.slots {
+		if err := c.dropAt(slot.air, c.addrOf(slot.temp)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A temporary is kept in a slot from where it is made until its statement is
+// done. The slot follows the same rule as an owning binding: it holds a live
+// value or zeroes. It starts as zeroes when the function is entered, because
+// the expression that fills it may sit on a path the statement does not take.
+type tempSlot struct {
+	air  air.TypeID
+	temp Temp
+}
+
+// holdTemporary keeps v, the value of an expression nothing takes, to be
+// freed when the current statement is done.
+func (c *fnCtx) holdTemporary(e *air.Expr, v Temp) error {
+	id, err := c.cty(e.Type)
+	if err != nil {
+		return err
+	}
+	if owns, err := c.l.ownsStorage(id); err != nil || !owns {
+		return err
+	}
+	slot, ok := c.slotFor[e]
+	if !ok {
+		slot = tempSlot{air: id, temp: c.temp(c.typeOf(v))}
+		c.slotFor[e] = slot
+		c.slots = append(c.slots, slot)
+		// Zeroed at the top of the function, ahead of any path to here.
+		c.f.Body = append([]Instr{{Op: OpZero, Dst: slot.temp, Line: c.fn.Pos.Line}}, c.f.Body...)
+	}
+	// A statement left through `break` skips its cleanup; whatever it left
+	// in the slot is freed before the slot is filled again.
+	if err := c.dropAt(slot.air, c.addrOf(slot.temp)); err != nil {
+		return err
+	}
+	c.emit(Instr{Op: OpCopy, Dst: slot.temp, A: v})
+	c.pending = append(c.pending, slot)
+	return nil
+}
+
+// releaseTemporaries frees the temporaries made since mark, the length of
+// the pending list when the statement began.
+func (c *fnCtx) releaseTemporaries(mark int) error {
+	for _, slot := range c.pending[mark:] {
+		if err := c.dropAt(slot.air, c.addrOf(slot.temp)); err != nil {
+			return err
+		}
+	}
+	c.pending = c.pending[:mark]
 	return nil
 }
 

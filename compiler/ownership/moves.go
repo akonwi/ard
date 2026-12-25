@@ -60,6 +60,12 @@ type FunctionPlan struct {
 	// that owns storage. The expression reads the value out of a binding or
 	// a collection that keeps it, so the taker needs strings of its own.
 	Copies map[*air.Expr]bool
+	// Temporaries holds the expressions that make a new value which nothing
+	// takes: it is read where it is made, as an argument to a parameter that
+	// is not `own`, an operand, or a statement whose result is discarded.
+	// Nothing owns such a value, so it is freed once the statement that made
+	// it is done.
+	Temporaries map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, whose value copies implicitly. The closure
 	// keeps a copy, because the binding it read is freed without it.
@@ -244,6 +250,9 @@ type mover struct {
 	// captureCopies the captures an outliving closure copies.
 	copies        map[*air.Expr]bool
 	captureCopies map[*air.Expr]map[int]bool
+	// temporaries holds the new values that are read in place and never
+	// taken.
+	temporaries map[*air.Expr]bool
 }
 
 // The owners a borrowed binding can belong to, as diagnostics name them.
@@ -263,7 +272,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -288,18 +297,70 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries}
 	for i := range m.fn.Locals {
 		local := air.LocalID(i)
 		holds := m.movable(m.fn.Locals[i].Type) || m.implicit(m.fn.Locals[i].Type)
 		if _, callers := m.borrowed[local]; callers || m.shared[local] || !holds {
 			continue
 		}
-		if int(local) < len(m.fn.Signature.Params) || isSourceBinding(m.fn, local) {
+		if int(local) < len(m.fn.Signature.Params) || isSourceBinding(m.fn, local) || m.holdsNewValues(local) {
 			plan.Owners[local] = true
 		}
 	}
 	return plan
+}
+
+// holdsNewValues reports whether a binding the compiler made is only ever
+// bound to values made for it, such as the list a `for` loop walks when that
+// list comes from a call. Such a binding owns what it holds; one bound to
+// another binding's value does not.
+func (m *mover) holdsNewValues(local air.LocalID) bool {
+	defs := m.defs[local]
+	if len(defs) == 0 {
+		return false
+	}
+	for _, def := range defs {
+		if def == nil || !m.fresh(def) {
+			return false
+		}
+	}
+	return true
+}
+
+// fresh reports whether e makes a value of its own, as opposed to reading
+// one that some binding or collection holds.
+func (m *mover) fresh(e *air.Expr) bool {
+	switch e.Kind {
+	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait, air.ExprCopy,
+		air.ExprMakeStruct, air.ExprMakeList, air.ExprMakeFixedArray, air.ExprMakeMap, air.ExprMakeTuple,
+		air.ExprStrConcat, air.ExprToStr, air.ExprStrTrim, air.ExprStrReplace, air.ExprStrReplaceAll,
+		air.ExprStrSlice, air.ExprStrBytes, air.ExprStrRunes,
+		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv:
+		return true
+	case air.ExprMakeMaybeSome, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprUnionWrap:
+		// A wrapper is as new as what it wraps.
+		if e.Target != nil {
+			return m.fresh(e.Target)
+		}
+		return len(e.Args) == 1 && m.fresh(&e.Args[0])
+	}
+	return false
+}
+
+// operand walks an expression whose value is read where it is made and not
+// taken. A new value in that position has no owner; it is recorded as a
+// temporary, and operand reports that it was.
+func (m *mover) operand(e *air.Expr) bool {
+	if e == nil {
+		return false
+	}
+	temporary := m.fresh(e) && (m.movable(e.Type) || m.implicit(e.Type))
+	if temporary {
+		m.temporaries[e] = true
+	}
+	m.expr(e, "")
+	return temporary
 }
 
 // share records that local is bound to part of another binding's value.
@@ -402,7 +463,8 @@ func (m *mover) stmt(st *air.Stmt) {
 	default:
 		m.expr(st.Value, "")
 		m.expr(st.Target, "")
-		m.expr(st.Expr, "")
+		// The result of an expression statement is discarded.
+		m.operand(st.Expr)
 		m.expr(st.Condition, "")
 		m.block(&st.Body, "")
 	}
@@ -560,10 +622,17 @@ func (m *mover) expr(e *air.Expr, how string) {
 	if e == nil {
 		return
 	}
-	read := func(child *air.Expr) { m.expr(child, "") }
+	read := func(child *air.Expr) { m.operand(child) }
 	readBlock := func(b *air.Block) { m.block(b, "") }
 
 	switch e.Kind {
+	case air.ExprMutRef:
+		// `&mut T{...}` puts a new value in a cell of its own, which keeps
+		// it; the value is not a temporary.
+		if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && payload.Mode == air.FreshValue {
+			m.expr(e.Target, "")
+			return
+		}
 	case air.ExprLoadLocal:
 		local, ok := localOf(e)
 		if !ok {
@@ -698,6 +767,10 @@ func (m *mover) expr(e *air.Expr, how string) {
 	}
 
 	switch {
+	case unwraps(e.Kind) && how == "":
+		// The unwrapped value is read in place, so what it was unwrapped
+		// from has no owner.
+		eachChild(e, read, readBlock)
 	case wraps(e.Kind) || unwraps(e.Kind):
 		eachChild(e, func(child *air.Expr) { m.expr(child, how) }, readBlock)
 	case stores(e.Kind):
@@ -785,9 +858,22 @@ func (m *mover) call(e *air.Expr) {
 			}
 		}
 	}
+	borrowsTemporary := false
 	arg := func(i int) {
-		m.expr(&e.Args[i], takes(i))
+		if how := takes(i); how != "" {
+			m.expr(&e.Args[i], how)
+		} else if m.operand(&e.Args[i]) {
+			borrowsTemporary = true
+		}
 	}
+	defer func() {
+		// The temporary is freed when the statement ends, which would leave
+		// a pointer the call returned into it dangling.
+		if borrowsTemporary && m.a.types.isPointer(e.Type) {
+			m.report("the call returns a borrow, and one of its arguments is a value that is gone after this statement",
+				"bind that argument to a name first", air.SourcePos{}, "")
+		}
+	}()
 	if len(order) == len(e.Args) {
 		for _, i := range order {
 			if i >= 0 && i < len(e.Args) {
@@ -960,7 +1046,9 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 			return true
 		}
 		if !m.named(local) {
-			// Part of a temporary can be moved out of it.
+			// Part of a temporary can be moved out of it. What is left of
+			// the temporary is then not a whole value it could free.
+			m.shared[local] = true
 			return false
 		}
 	default:
