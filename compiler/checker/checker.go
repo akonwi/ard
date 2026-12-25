@@ -3846,7 +3846,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 						c.addUnresolvedReference(unrecognizedType, param.Type.GetName(), param.Type.GetLocation())
 						continue
 					}
-					params[j] = Parameter{Name: param.Name, Type: paramType, Mutable: paramMutable, Loc: param.GetLocation(), declaredAt: c.sourceSpan(param.GetLocation())}
+					params[j] = Parameter{Name: param.Name, Type: paramType, Mutable: paramMutable, Own: param.Own, Loc: param.GetLocation(), declaredAt: c.sourceSpan(param.GetLocation())}
 				}
 
 				var returnType Type = Void
@@ -4053,7 +4053,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 							}.build())
 						}
 
-						params[i] = Parameter{Name: param.Name, Type: paramType, Mutable: paramMutable, Loc: param.GetLocation(), declaredAt: c.sourceSpan(param.GetLocation())}
+						params[i] = Parameter{Name: param.Name, Type: paramType, Mutable: paramMutable, Own: param.Own, Loc: param.GetLocation(), declaredAt: c.sourceSpan(param.GetLocation())}
 					}
 
 					// Check return type
@@ -4193,7 +4193,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 							}.build())
 						}
 
-						params[i] = Parameter{Name: param.Name, Type: paramType, Mutable: paramMutable, Loc: param.GetLocation(), declaredAt: c.sourceSpan(param.GetLocation())}
+						params[i] = Parameter{Name: param.Name, Type: paramType, Mutable: paramMutable, Own: param.Own, Loc: param.GetLocation(), declaredAt: c.sourceSpan(param.GetLocation())}
 					}
 
 					// Check return type
@@ -12901,6 +12901,7 @@ func (c *Checker) resolveParametersWithContext(params []parse.Parameter, expecte
 			Name:       param.Name,
 			Type:       paramType,
 			Mutable:    mutable,
+			Own:        param.Own,
 			Loc:        param.GetLocation(),
 			declaredAt: c.sourceSpan(param.GetLocation()),
 		}
@@ -14770,11 +14771,59 @@ func (c *Checker) rejectSpreadForFixedCall(args []parse.Argument) bool {
 	return false
 }
 
+// checkOwnershipMarkers checks each argument's `move` marker against the
+// parameter it binds to (ADR 0090): a binding given to an `own` parameter is
+// written `move name`, and no other argument is. A value that is not a
+// binding, such as a literal or a call's result, has nothing to give up and
+// needs no marker. Arguments that bind to no parameter are left to argument
+// binding to report.
+func (c *Checker) checkOwnershipMarkers(args []parse.Argument, params []Parameter) {
+	positional := 0
+	for _, arg := range args {
+		var param *Parameter
+		if arg.Name == "" {
+			if positional < len(params) {
+				param = &params[positional]
+			}
+			positional++
+		} else {
+			for i := range params {
+				if params[i].Name == arg.Name {
+					param = &params[i]
+					break
+				}
+			}
+		}
+		if param == nil {
+			continue
+		}
+		if arg.Move {
+			if !param.Own {
+				c.addDiagnostic(ownershipMarkerDiagnostic{Span: c.sourceSpan(arg.MoveLocation)}.build())
+			}
+			continue
+		}
+		if !param.Own {
+			continue
+		}
+		name, ok := arg.Value.(*parse.Identifier)
+		if !ok {
+			continue
+		}
+		// A function or type name is not a binding that can be given up.
+		if sym, found := c.scope.get(name.Name); found && (sym.callableDeclaration != nil || sym.typeDeclaration) {
+			continue
+		}
+		c.addDiagnostic(ownershipMarkerDiagnostic{Missing: true, Name: name.Name, Span: c.sourceSpan(arg.GetLocation())}.build())
+	}
+}
+
 // resolveCallArguments preserves a final spread argument until call checking has
 // validated its referenced outer slice. Ordinary calls retain named-argument
 // binding through resolveArguments, which also returns the order the
 // arguments are written in (see argumentOrder).
 func (c *Checker) resolveCallArguments(args []parse.Argument, fnDef *FunctionDef, location parse.Location) ([]parse.Expression, []int, bool, bool) {
+	c.checkOwnershipMarkers(args, fnDef.Parameters)
 	spreadIndex := -1
 	for i, arg := range args {
 		if arg.Spread {

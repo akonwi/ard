@@ -664,7 +664,7 @@ func (l *lowerer) declareFunction(module ModuleID, def *checker.FunctionDef) (Fu
 		if err != nil {
 			return NoFunction, err
 		}
-		params[i] = Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param)}
+		params[i] = Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param), Own: param.Own}
 	}
 	returnType, err := l.internType(def.ReturnType)
 	if err != nil {
@@ -879,7 +879,7 @@ func (l *lowerer) declareClosureFunction(module ModuleID, keyName string, def *c
 	for i, param := range def.Parameters {
 		// Match the expected function type's canonical parameter shape exactly so
 		// the closure's Go signature agrees with it.
-		params[i] = Param{Name: param.Name, Type: typeInfo.Params[i]}
+		params[i] = Param{Name: param.Name, Type: typeInfo.Params[i], Own: param.Own}
 	}
 	signature := Signature{Params: params, Return: typeInfo.Return}
 	if def.LocalNamed {
@@ -2027,7 +2027,7 @@ func (l *lowerer) declareMethodFunction(module ModuleID, owner checker.Type, tra
 		if err != nil {
 			return NoFunction, err
 		}
-		params = append(params, Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param)})
+		params = append(params, Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param), Own: param.Own})
 	}
 	returnType, err := l.internType(def.ReturnType)
 	if err != nil {
@@ -2095,7 +2095,7 @@ func (l *lowerer) declareInstanceMethodFunction(module ModuleID, ownerName strin
 		if err != nil {
 			return NoFunction, err
 		}
-		params = append(params, Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param)})
+		params = append(params, Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param), Own: param.Own})
 	}
 	if !validTypeID(&l.program, returnType) {
 		var err error
@@ -2151,7 +2151,7 @@ func (fl *functionLowerer) declareInstanceMethodFunction(module ModuleID, ownerN
 		if err != nil {
 			return NoFunction, err
 		}
-		params = append(params, Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param)})
+		params = append(params, Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param), Own: param.Own})
 	}
 	if !validTypeID(&fl.l.program, returnType) {
 		var err error
@@ -2436,7 +2436,7 @@ func signatureForCallWithInterner(call *checker.FunctionCall, intern func(checke
 			if err != nil {
 				return Signature{}, err
 			}
-			params[i] = Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param)}
+			params[i] = Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param), Own: param.Own}
 		}
 		returnType, err := intern(call.Type())
 		if err != nil {
@@ -2763,7 +2763,7 @@ func signatureForFunctionWithInterner(params []checker.Parameter, returnType che
 		if err != nil {
 			return Signature{}, err
 		}
-		loweredParams[i] = Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param)}
+		loweredParams[i] = Param{Name: param.Name, Type: typeID, ABI: lowerABIParamMode(param), Own: param.Own}
 	}
 	returnID, err := intern(returnType)
 	if err != nil {

@@ -570,10 +570,9 @@ func TestParseRunArgs(t *testing.T) {
 			errMessage: "expected filepath argument",
 		},
 		{
-			name:       "removed target flag",
-			args:       []string{"--target", "go", "samples/main.ard"},
-			expectErr:  true,
-			errMessage: "unknown flag: --target",
+			name: "explicit go target",
+			args: []string{"--target", "go", "samples/main.ard"},
+			path: "samples/main.ard",
 		},
 		{
 			name:       "unknown flag",
@@ -1178,7 +1177,7 @@ func TestParseBuildArgs(t *testing.T) {
 		{name: "no-source-map with release and race", args: []string{"--no-source-map", "samples/main.ard", "--release", "--race"}, path: "samples/main.ard", out: "main", release: true, race: true, noSourceMap: true},
 		{name: "duplicate no-source-map", args: []string{"samples/main.ard", "--no-source-map", "--no-source-map"}, expectErr: true, errMessage: "--no-source-map may be provided only once"},
 		{name: "missing output before flag", args: []string{"samples/main.ard", "--out", "--release"}, expectErr: true, errMessage: "--out requires a path"},
-		{name: "removed target flag", args: []string{"samples/main.ard", "--target", "go"}, expectErr: true, errMessage: "unknown flag: --target"},
+		{name: "explicit go target", args: []string{"samples/main.ard", "--target", "go"}, path: "samples/main.ard", out: "main"},
 		{name: "unknown flag", args: []string{"samples/main.ard", "--wat"}, expectErr: true, errMessage: "unknown flag: --wat"},
 	}
 

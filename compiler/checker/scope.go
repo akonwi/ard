@@ -1563,6 +1563,7 @@ func copyFunctionWithTypeVarMapSeen(fnDef *FunctionDef, typeVarMap map[string]*T
 			Name:       param.Name,
 			Type:       copyTypeWithTypeVarMapSeen(param.Type, typeVarMap, seen),
 			Mutable:    param.Mutable,
+			Own:        param.Own,
 			ForeignABI: param.ForeignABI,
 			Loc:        param.Loc,
 			declaredAt: param.declaredAt,

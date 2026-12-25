@@ -2,10 +2,17 @@
 
 ## Status
 
-Proposed. The checker does not enforce anything in this ADR, and there is no
-way yet to turn the collector off. `ard ownership` measures existing code
-against the rules below, and `ard ownership --check` reports violations of the
-move rules, without affecting a build.
+Proposed. There is no way yet to turn the collector off, `.copy()` does not
+exist, and a build enforces none of the rules below.
+
+Implemented so far:
+
+- `own` parameters and `move` arguments are parsed, formatted, and checked
+  against each other in every program: a binding passed to an `own` parameter
+  must be written `move name`, and `move` may mark nothing else.
+- `ard ownership` measures existing code against the rules, and
+  `ard ownership --check` reports violations of the move rules. Neither
+  affects a build.
 
 ## Context
 
@@ -114,22 +121,28 @@ A parameter borrows its argument. The caller keeps the value, and the callee
 may read it but may not store it, return it, or pass it to a parameter that
 takes ownership.
 
-A parameter declared `move` takes ownership of its argument. The argument
-moves under the rule above: at its last use, or after `.copy()`.
+A parameter declared `own` takes ownership of its argument. The marker goes
+before the parameter's name, which keeps it apart from the `own T` type. At
+the call, the caller writes `move` before a binding it gives up, or passes a
+copy or a new value.
 
 ```ard
-fn total(xs: [Int]) Int { ... }           // reads: the caller keeps xs
-fn keep(mut self, move xs: [Int]) { ... } // stores: the caller gives xs up
+fn total(xs: [Int]) Int { ... }          // reads: the caller keeps xs
+fn keep(mut self, own xs: [Int]) { ... } // stores: the caller gives xs up
+
+bag.keep(move names)    // names is gone after this call
+bag.keep(names.copy())  // names is still usable
+bag.keep(["ada"])       // a new value needs no marker
 ```
 
-What a call does to its arguments is therefore read from the signature and
-never depends on the function's body.
+What a call does to its arguments is therefore visible in the signature and
+at the call, and never depends on the function's body.
 
 A method borrows its receiver: `fn` reads it and `fn mut` writes it. A method
 cannot move `self` or a field out of it.
 
 A value cannot be moved out of storage the binding does not own outright: a
-parameter that is not `move`, a field of another binding, the target of a
+parameter that is not `own`, a field of another binding, the target of a
 pointer, a module binding, the element a `for` loop is visiting, or a
 closure's capture. Those need `.copy()`. A name bound by a pattern is part of
 the matched value, so moving it moves the matched binding.
@@ -165,18 +178,18 @@ A closure that is called before the function it was passed to returns may
 capture borrows and `mut` bindings as it does today.
 
 A function-typed parameter follows the parameter rule: unless it is declared
-`move`, its closure stays within the call. This holds for declared functions,
+`own`, its closure stays within the call. This holds for declared functions,
 function types, and trait methods, so a callback passed to `map` or `each`
 needs no annotation. The checker rejects a body that stores a closure
-parameter that is not `move`. A struct field of function type always owns its
+parameter that is not `own`. A struct field of function type always owns its
 closure.
 
 ```ard
 fn each(xs: [Int], f: fn(Int)) { ... }                 // f stays in the call
-fn on_click(mut self, move handler: fn(Event)) { ... } // handler is kept
+fn on_click(mut self, own handler: fn(Event)) { ... }  // handler is kept
 ```
 
-A closure that is stored, returned, passed to a `move` parameter, or started
+A closure that is stored, returned, passed to an `own` parameter, or started
 as a fiber owns what it captures. A captured `mut` binding moves into it, so the creator and any other
 closure can no longer use that binding.
 
@@ -202,8 +215,8 @@ These rules apply to native programs that turn the collector off. Collected
 native programs and projects that target `go` keep ADR 0057 and ADR 0073
 unchanged.
 
-`move` and `.copy()` are accepted everywhere. In a collected program `move`
-changes nothing, and `.copy()` returns a value that shares no storage with its
+`own` parameters, `move` arguments, and `.copy()` are accepted everywhere. In
+a collected program the two markers change nothing, and `.copy()` returns a value that shares no storage with its
 source. `own T` and the counted type belong to programs without a collector.
 
 Building one source tree for both targets is not a goal. A project picks a
@@ -231,7 +244,7 @@ The first five rows have no direct equivalent under the model. The next two
 and the last keep their meaning after a local edit.
 
 The by-value parameter row counts the functions that would declare that
-parameter `move`.
+parameter `own`.
 
 Constructs the model accepts unchanged, in cooper's library: 1,098 pointer
 parameters, 45 closures that stay within the call, and 119 `&mut []` builders
@@ -252,17 +265,17 @@ Reading the counts:
 
 Move checking is implemented as `ard ownership <file.ard>... --check`. It
 reports use after move and moves out of storage the binding does not own, and
-is not part of a build. Until `move` has a source spelling the checker treats
-every parameter as a borrow, so each parameter a function keeps is reported.
+is not part of a build. The projects measured were written before `own`
+existed, so each parameter a function keeps is reported.
 Over the top-level sources of three projects it reports:
 
 | | cooper | dram | migrate |
 | --- | ---: | ---: | ---: |
 | Parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
-| Parameters borrow unless `move` | 149 | 13 | 1 |
+| Parameters borrow unless `own` | 149 | 13 | 1 |
 
 Of cooper's 149, 81 read a list or map out of a field or pointer into a
-binding, and 55 keep a parameter and would be fixed by declaring it `move`.
+binding, and 55 keep a parameter and would be fixed by declaring it `own`.
 
 ## Consequences
 
@@ -289,10 +302,8 @@ binding, and 55 keep a parameter and would be fixed by declaring it `move`.
 - **Turning the collector off.** Whether it is a project setting or something
   finer, such as a module or a region of code, and what a collected program
   may call in code written without one.
-- **`move` spelling.** Whether the marker goes before the parameter name or
-  before its type, how it is written in a function type, and whether a call
-  site marks the argument it gives up. The examples here write it before the
-  name and leave call sites unmarked.
+- **Markers in function types and traits.** How `own` is written on a
+  parameter of a function type, which has no name to precede.
 - **Parameter and `&T`.** A parameter of type `T` and one of type `&T` both
   let the callee read the caller's value. Whether both remain.
 - **Element access.** `list.at(i)` and `map.get(k)` return a new value today.

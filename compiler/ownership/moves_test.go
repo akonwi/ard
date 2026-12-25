@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/akonwi/ard/compiler/air"
 )
 
 // moveLines renders diagnostics as "line: message" lines, followed by the
@@ -22,32 +20,6 @@ func moveLines(diagnostics []Diagnostic) []string {
 	return lines
 }
 
-// markMove declares the named parameters, written "function.parameter", as
-// `move` parameters. The source spelling is not settled, so tests set the
-// flag on the lowered program.
-func markMove(t *testing.T, program *air.Program, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		fnName, paramName, _ := strings.Cut(name, ".")
-		found := false
-		for i := range program.Functions {
-			fn := &program.Functions[i]
-			if fn.Name != fnName {
-				continue
-			}
-			for j := range fn.Signature.Params {
-				if fn.Signature.Params[j].Name == paramName {
-					fn.Signature.Params[j].Move = true
-					found = true
-				}
-			}
-		}
-		if !found {
-			t.Fatalf("no parameter %s", name)
-		}
-	}
-}
-
 const bagDecl = `struct Bag {
   items: [Int],
 }
@@ -62,8 +34,7 @@ fn sum(xs: [Int]) Int {
   xs.size()
 }
 
-// The test marks xs as a move parameter.
-fn take(xs: [Int]) Int {
+fn take(own xs: [Int]) Int {
   xs.size()
 }
 
@@ -78,9 +49,7 @@ func TestCheckMoves(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
-		// moves lists parameters to declare `move`, besides take's.
-		moves []string
-		want  []string
+		want []string
 	}{
 		{
 			name: "a binding moves at its last use",
@@ -120,10 +89,10 @@ func TestCheckMoves(t *testing.T) {
 }`,
 		},
 		{
-			name: "a move parameter takes its argument",
+			name: "an own parameter takes its argument",
 			body: `fn main() {
   let a = [1, 2]
-  take(a)
+  take(move a)
   a.size()
 }`,
 			want: []string{"4: `a` is used after it was moved [3: moved here: passed to `take`]"},
@@ -169,7 +138,7 @@ fn main() {
 			body: `fn main() {
   let a = [1, 2]
   if a.size() > 1 {
-    take(a)
+    take(move a)
   }
   a.size()
 }`,
@@ -180,9 +149,9 @@ fn main() {
 			body: `fn main() {
   let a = [1, 2]
   if a.size() > 1 {
-    take(a)
+    take(move a)
   } else {
-    take(a)
+    take(move a)
   }
 }`,
 		},
@@ -192,7 +161,7 @@ fn main() {
   let a = [1, 2]
   mut i = 0
   while i < 2 {
-    take(a)
+    take(move a)
     i = i + 1
   }
 }`,
@@ -204,7 +173,7 @@ fn main() {
   mut i = 0
   while i < 2 {
     let a = [i]
-    take(a)
+    take(move a)
     i = i + 1
   }
 }`,
@@ -216,7 +185,7 @@ fn main() {
   mut i = 0
   while i < 2 {
     if i == 1 {
-      take(a)
+      take(move a)
       break
     }
     i = i + 1
@@ -275,7 +244,7 @@ fn main() {
 			body: `fn main() {
   let m = Maybe::new([1, 2])
   match m {
-    xs => take(xs),
+    xs => take(move xs),
     _ => 0,
   }
   m.is_some()
@@ -291,7 +260,7 @@ fn main() {
 fn main() {
   let box = Box{inner: Maybe::new([1])}
   match box.inner {
-    xs => take(xs),
+    xs => take(move xs),
     _ => 0,
   }
 }`,
@@ -302,7 +271,7 @@ fn main() {
 			body: `fn main() {
   let rows = [[1], [2]]
   for row in rows {
-    take(row)
+    take(move row)
   }
 }`,
 			want: []string{"4: `row` cannot be moved out of the collection being iterated"},
@@ -312,7 +281,7 @@ fn main() {
 			body: `fn main() {
   let a = [1, 2]
   for x in a {
-    take(a)
+    take(move a)
   }
 }`,
 			want: []string{"3: `a` was moved in an earlier pass through this loop [4: moved here: passed to `take`]"},
@@ -347,7 +316,7 @@ fn main() {
 
 fn main() {
   let a = [1, 2]
-  apply(fn() Int { take(a) })
+  apply(fn() Int { take(move a) })
 }`,
 			want: []string{"7: `a` cannot be moved: it belongs to the enclosing function"},
 		},
@@ -358,7 +327,7 @@ fn main() {
   defer {
     peek(&a)
   }
-  take(a)
+  take(move a)
 }`,
 			want: []string{"6: `a` is moved while deferred work still uses it [3: deferred here]"},
 		},
@@ -396,25 +365,42 @@ fn main() {
 			want: []string{"2: `xs` cannot be moved: it belongs to the caller"},
 		},
 		{
-			name: "a move parameter can be returned",
-			body: `fn keep(xs: [Int]) [Int] {
+			name: "a closure can keep its own parameter",
+			body: `fn main() {
+  let hold = fn(own xs: [Int]) [Int] {
+    xs
+  }
+  hold([1]).size()
+}`,
+		},
+		{
+			name: "a closure cannot keep any other parameter",
+			body: `fn main() {
+  let hold = fn(xs: [Int]) [Int] {
+    xs
+  }
+  hold([1]).size()
+}`,
+			want: []string{"3: `xs` cannot be moved: it belongs to the caller"},
+		},
+		{
+			name: "an own parameter can be returned",
+			body: `fn keep(own xs: [Int]) [Int] {
   xs
 }`,
-			moves: []string{"keep.xs"},
 		},
 		{
-			name: "a move parameter is gone once it is passed on",
-			body: `fn keep(xs: [Int]) Int {
-  take(xs)
+			name: "an own parameter is gone once it is passed on",
+			body: `fn keep(own xs: [Int]) Int {
+  take(move xs)
   xs.size()
 }`,
-			moves: []string{"keep.xs"},
-			want:  []string{"3: `xs` is used after it was moved [2: moved here: passed to `take`]"},
+			want: []string{"3: `xs` is used after it was moved [2: moved here: passed to `take`]"},
 		},
 		{
-			name: "a parameter cannot be passed on to a move parameter",
+			name: "a parameter cannot be passed on to an own parameter",
 			body: `fn relay(xs: [Int]) Int {
-  take(xs)
+  take(move xs)
 }`,
 			want: []string{"2: `xs` cannot be moved: it belongs to the caller"},
 		},
@@ -423,7 +409,6 @@ fn main() {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			program := lowerForTest(t, bagDecl+tt.body)
-			markMove(t, program, append([]string{"take.xs"}, tt.moves...)...)
 			diagnostics := Check(program, Options{})
 			for i := range diagnostics {
 				diagnostics[i].Pos.Line -= int32(offset)

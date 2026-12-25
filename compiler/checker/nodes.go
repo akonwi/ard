@@ -1254,6 +1254,9 @@ type Parameter struct {
 	// declaredAt retains complete source provenance for diagnostics. It is zero
 	// for synthesized Go, builtin, and prelude parameters.
 	declaredAt SourceSpan
+	// Own marks a parameter declared `own`: the function takes ownership of
+	// its argument, and a caller gives a binding up with `move` (ADR 0090).
+	Own bool
 	// Variadic marks the final element parameter of a foreign variadic
 	// callable. Calls may omit it or provide any number of repeated values of
 	// Type. Ard declarations and closures remain fixed-arity.

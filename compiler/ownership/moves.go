@@ -25,7 +25,7 @@ type Diagnostic struct {
 // it moves a value out of storage it does not own.
 //
 // A value that owns storage moves when it is bound, stored, returned, passed
-// to a `move` parameter, or captured by a closure that outlives the call. An
+// to an `own` parameter, or captured by a closure that outlives the call. An
 // argument for any other parameter stays with the caller.
 // Positions are those of the enclosing statement.
 //
@@ -182,7 +182,7 @@ type mover struct {
 	aliases map[air.LocalID]alias
 	// borrowed names the owner of each binding whose storage belongs to a
 	// caller for the whole body: a method's receiver, a parameter that is
-	// not `move`, and what a closure captures.
+	// not `own`, and what a closure captures.
 	borrowed map[air.LocalID]string
 	defs     map[air.LocalID][]*air.Expr
 	fibers   map[*air.Expr]bool
@@ -214,7 +214,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		switch {
 		case i == 0 && fn.Kind == air.FunctionMethod:
 			m.borrowed[0] = borrowedReceiver
-		case !param.Move:
+		case !param.Own:
 			m.borrowed[air.LocalID(i)] = borrowedParam
 		}
 	}
@@ -606,7 +606,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 }
 
 // call walks a call. The callee takes an argument only when the parameter is
-// declared `move`; every other argument, a method's receiver included, stays
+// declared `own`; every other argument, a method's receiver included, stays
 // with the caller. A call through a function value or a trait method has no
 // declaration to read, so it takes nothing.
 func (m *mover) call(e *air.Expr) {
@@ -626,7 +626,7 @@ func (m *mover) call(e *air.Expr) {
 	}
 	arg := func(i int) {
 		how := ""
-		if callee != nil && i < len(callee.Signature.Params) && callee.Signature.Params[i].Move {
+		if callee != nil && i < len(callee.Signature.Params) && callee.Signature.Params[i].Own {
 			how = fmt.Sprintf("passed to `%s`", callee.Name)
 		}
 		m.expr(&e.Args[i], how)
@@ -742,7 +742,7 @@ func (m *mover) usedAfterMove(local air.LocalID, site moveSite) {
 		message = fmt.Sprintf("`%s` was moved in an earlier pass through this loop", name)
 	}
 	m.report(message,
-		fmt.Sprintf("write `%s.copy()` where it is moved, or pass `&%s` if the value is only read", name, name),
+		fmt.Sprintf("write `%s.copy()` where it is moved", name),
 		site.pos, "moved here: "+site.how)
 }
 
@@ -760,7 +760,7 @@ func (m *mover) take(local air.LocalID, how string) {
 	if from, ok := m.borrowed[local]; ok {
 		help := fmt.Sprintf("write `%s.copy()`", name)
 		if from == borrowedParam {
-			help += fmt.Sprintf(", or declare the parameter `move` so the caller gives `%s` up", name)
+			help += fmt.Sprintf(", or declare the parameter `own` so the caller gives `%s` up", name)
 		}
 		m.report(fmt.Sprintf("`%s` cannot be moved: it belongs to %s", name, from), help, air.SourcePos{}, "")
 		return

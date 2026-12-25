@@ -252,6 +252,7 @@ func specializeFunctionSignature(fnCopy *FunctionDef, bindings map[string]Type) 
 			Name:       param.Name,
 			Type:       substituteType(param.Type, bindings),
 			Mutable:    param.Mutable,
+			Own:        param.Own,
 			Loc:        param.Loc,
 			declaredAt: param.declaredAt,
 			Variadic:   param.Variadic,

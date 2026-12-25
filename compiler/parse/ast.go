@@ -453,6 +453,9 @@ type Parameter struct {
 	Location
 	Name string
 	Type DeclaredType
+	// Own marks a parameter declared `own name: T`: the function takes
+	// ownership of its argument (ADR 0090).
+	Own bool
 }
 
 func (p Parameter) String() string {
@@ -709,6 +712,12 @@ type Argument struct {
 	// metadata rather than a standalone expression.
 	Spread           bool
 	EllipsisLocation Location
+
+	// Move marks an argument written `move name`: the caller gives the
+	// binding up to an `own` parameter (ADR 0090). The marker is call
+	// metadata, so Value is the binding itself.
+	Move         bool
+	MoveLocation Location
 }
 
 // MutRef is an address-of expression. ADR 0073 spells it `&<operand>` (a

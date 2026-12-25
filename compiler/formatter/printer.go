@@ -940,6 +940,9 @@ func (p printer) renderParameterList(params []parse.Parameter, comments []parse.
 	parts := make([]string, 0, len(params))
 	for _, parameter := range params {
 		part := parameter.Name
+		if parameter.Own {
+			part = "own " + part
+		}
 		if parameter.Type != nil {
 			part += ": " + p.renderType(parameter.Type)
 		}
@@ -1667,6 +1670,9 @@ func (p printer) renderCallHeadDoc(head doc, headText string, typeArgs []parse.D
 		prefix := ""
 		if arg.Name != "" {
 			prefix += arg.Name + ": "
+		}
+		if arg.Move {
+			prefix += "move "
 		}
 		value := p.renderExpressionValueDoc(arg.Value, 0)
 		if arg.Spread {

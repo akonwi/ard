@@ -97,6 +97,7 @@ const (
 	DiagnosticCodeUnknownNamedArgument          DiagnosticCode = "unknown_named_argument"
 	DiagnosticCodeDuplicateArgument             DiagnosticCode = "duplicate_argument"
 	DiagnosticCodeNamedArgumentsUnsupported     DiagnosticCode = "named_arguments_unsupported"
+	DiagnosticCodeOwnershipMarker               DiagnosticCode = "ownership_marker"
 	DiagnosticCodeInvalidFunctionTypeArgs       DiagnosticCode = "invalid_function_type_arguments"
 	DiagnosticCodeStaticFunctionNotTopLevel     DiagnosticCode = "static_function_not_top_level"
 	DiagnosticCodeTestNotTopLevel               DiagnosticCode = "test_not_top_level"
@@ -1054,6 +1055,31 @@ func (d argumentBindingDiagnostic) build() Diagnostic {
 	}
 	diagnostic := newLabeledDiagnostic(Error, legacy, title, "", DiagnosticLabel{Span: d.Span, Message: primary}, secondary...)
 	diagnostic.Code = code
+	return diagnostic
+}
+
+// ownershipMarkerDiagnostic reports a call whose `move` markers disagree with
+// the `own` parameters of the function it calls (ADR 0090).
+type ownershipMarkerDiagnostic struct {
+	// Missing is set when a binding is passed to an `own` parameter without
+	// `move`; otherwise `move` marks an argument for a parameter that does
+	// not take ownership.
+	Missing bool
+	Name    string
+	Span    SourceSpan
+}
+
+func (d ownershipMarkerDiagnostic) build() Diagnostic {
+	legacy := "`move` is given to a parameter that does not take ownership"
+	title := "Unexpected `move`"
+	label := "remove `move`: the caller keeps this value"
+	if d.Missing {
+		legacy = fmt.Sprintf("`%s` is passed to an `own` parameter without `move`", d.Name)
+		title = "Missing `move`"
+		label = fmt.Sprintf("write `move %s`: the function takes ownership of it", d.Name)
+	}
+	diagnostic := newLabeledDiagnostic(Error, legacy, title, "", DiagnosticLabel{Span: d.Span, Message: label})
+	diagnostic.Code = DiagnosticCodeOwnershipMarker
 	return diagnostic
 }
 

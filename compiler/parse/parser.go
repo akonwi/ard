@@ -1725,6 +1725,8 @@ func (p *parser) traitDef(private bool) *TraitDefinition {
 				p.advance()
 			}
 
+			own := p.matchContextualMarker("own")
+
 			// Use same logic as struct fields for parameter name parsing
 			current := p.peek()
 			if !(current.kind == identifier || p.isAllowedIdentifierKeyword(current.kind)) {
@@ -1747,6 +1749,7 @@ func (p *parser) traitDef(private bool) *TraitDefinition {
 				Location: paramName.getLocation(),
 				Name:     paramName.text,
 				Type:     paramType,
+				Own:      own != nil,
 			})
 		}
 
@@ -3397,6 +3400,7 @@ func (p *parser) functionDef(asMethod bool, isTest bool) (Statement, error) {
 				p.addError(p.peek(), "parameters are immutable; use a '&mut T' parameter type or shadow it with 'mut name = name'")
 				p.advance() // consume 'mut' and continue with the parameter name
 			}
+			own := p.matchContextualMarker("own")
 			nameToken := p.consumeVariableName("Expected parameter name")
 
 			// Check if this is a simple parameter list in an anonymous function
@@ -3426,6 +3430,7 @@ func (p *parser) functionDef(asMethod bool, isTest bool) (Statement, error) {
 				Location: nameToken.getLocation(),
 				Name:     nameToken.text,
 				Type:     paramType,
+				Own:      own != nil,
 			})
 
 			// Check for inline comment after parameter
@@ -5200,6 +5205,39 @@ func (p *parser) advance() token {
 }
 
 /* consume a token that can be used as a variable name (identifier or keyword) */
+// matchContextualMarker consumes word when it is written as a marker before a
+// name, as in `own xs: [Int]` or `move xs`, and returns its token. `own` and
+// `move` are ordinary identifiers everywhere else, so a parameter or binding
+// may still be called either: the word is a marker only when a name follows.
+func (p *parser) matchContextualMarker(word string) *token {
+	current := p.peek()
+	if current == nil || current.kind != identifier || current.text != word {
+		return nil
+	}
+	next := p.peek2()
+	if next == nil || !(next.kind == identifier || p.isAllowedIdentifierKeyword(next.kind)) {
+		return nil
+	}
+	marker := p.advance()
+	return &marker
+}
+
+// markMovedArgument records a `move` marker on arg. Only a binding can be
+// given up, so anything else after the marker is an error.
+func (p *parser) markMovedArgument(arg *Argument, marker *token) {
+	if marker == nil {
+		return
+	}
+	arg.Move = true
+	arg.MoveLocation = marker.getLocation()
+	if _, ok := arg.Value.(*Identifier); !ok {
+		p.errors = append(p.errors, ParseError{
+			Location: arg.Value.GetLocation(),
+			Message:  "'move' gives up a binding, so it must be followed by a name alone",
+		})
+	}
+}
+
 func (p *parser) consumeVariableName(message string) token {
 	if p.isAtEnd() {
 		p.addError(nil, "Unexpected end of input")
@@ -5423,6 +5461,7 @@ func (p *parser) parseFunctionArguments() ([]Argument, []Comment, error) {
 			}
 			p.advance() // consume the ':'
 
+			move := p.matchContextualMarker("move")
 			value, err := p.parseExpression()
 			if err != nil {
 				return nil, nil, err
@@ -5436,7 +5475,9 @@ func (p *parser) parseFunctionArguments() ([]Argument, []Comment, error) {
 				Name:  name,
 				Value: value,
 			})
+			p.markMovedArgument(&args[len(args)-1], move)
 		} else {
+			move := p.matchContextualMarker("move")
 			arg, err := p.parseExpression()
 			if err != nil {
 				return nil, nil, err
@@ -5458,6 +5499,7 @@ func (p *parser) parseFunctionArguments() ([]Argument, []Comment, error) {
 				Name:  "",
 				Value: arg,
 			})
+			p.markMovedArgument(&args[len(args)-1], move)
 		}
 
 		spread := false
