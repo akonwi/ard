@@ -365,6 +365,47 @@ fn main() {
 			want: []string{"2: `xs` cannot be moved: it belongs to the caller"},
 		},
 		{
+			name: "a function value takes what its type owns",
+			body: `fn apply(f: fn(own [Int]) Int) Int {
+  let a = [1, 2]
+  let n = f(move a)
+  n + a.size()
+}`,
+			want: []string{"4: `a` is used after it was moved [3: moved here: passed to a function value]"},
+		},
+		{
+			name: "a function value leaves what its type borrows",
+			body: `fn apply(f: fn([Int]) Int) Int {
+  let a = [1, 2]
+  let n = f(a)
+  n + a.size()
+}`,
+		},
+		{
+			name: "an untyped closure parameter is own when the function type says so",
+			body: `fn apply(f: fn(own [Int]) [Int]) Int {
+  f([1]).size()
+}
+
+fn main() {
+  apply(fn(xs) { xs })
+}`,
+		},
+		{
+			name: "a trait method takes what it owns",
+			body: `trait Sink {
+  fn put(own xs: [Int]) Int
+  fn peek(xs: [Int]) Int
+}
+
+fn fill(sink: Sink) Int {
+  let a = [1, 2]
+  let n = sink.peek(a) + sink.put(move a)
+  n + a.size()
+}`,
+			want: []string{"9: `a` is used after it was moved [8: moved here: passed to `put`]"},
+		},
+		{
 			name: "a copy leaves the binding in place",
 			body: `fn main() {
   let a = [1, 2]

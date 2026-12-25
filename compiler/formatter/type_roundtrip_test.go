@@ -69,7 +69,7 @@ func typeShapeInner(declared parse.DeclaredType) string {
 	case *parse.ResultType:
 		return "Result(" + typeShape(node.Val) + ", " + typeShape(node.Err) + ")"
 	case *parse.FunctionType:
-		return fmt.Sprintf("Fn(%s; mut=%v; variadic=%v) -> %s", shapes(node.Params), node.ParamMutability, node.Variadic, typeShape(node.Return))
+		return fmt.Sprintf("Fn(%s; mut=%v; own=%v; variadic=%v) -> %s", shapes(node.Params), node.ParamMutability, node.ParamOwn, node.Variadic, typeShape(node.Return))
 	default:
 		return fmt.Sprintf("%T(%s)", declared, declared.GetName())
 	}

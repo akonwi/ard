@@ -1037,6 +1037,9 @@ func (p printer) renderType(declared parse.DeclaredType) string {
 			if i < len(node.ParamMutability) && node.ParamMutability[i] {
 				param = "mut " + param
 			}
+			if i < len(node.ParamOwn) && node.ParamOwn[i] {
+				param = "own " + param
+			}
 			if node.Variadic && i == len(node.Params)-1 {
 				param = "..." + param
 			}

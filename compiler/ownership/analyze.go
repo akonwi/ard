@@ -570,6 +570,19 @@ func describePlace(a *analysis, fn *air.Function, e *air.Expr) string {
 	return "<value>"
 }
 
+// traitMethod returns a trait's method by its position in the trait, or nil
+// when either index is out of range.
+func (a *analysis) traitMethod(trait air.TraitID, method int) *air.TraitMethod {
+	if trait < 0 || int(trait) >= len(a.program.Traits) {
+		return nil
+	}
+	methods := a.program.Traits[trait].Methods
+	if method < 0 || method >= len(methods) {
+		return nil
+	}
+	return &methods[method]
+}
+
 func (a *analysis) functionByID(id air.FunctionID) *air.Function {
 	if id < 0 || int(id) >= len(a.program.Functions) {
 		return nil

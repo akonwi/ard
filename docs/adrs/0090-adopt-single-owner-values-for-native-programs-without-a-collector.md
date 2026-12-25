@@ -15,7 +15,8 @@ Implemented so far:
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
-  must be written `move name`, and `move` may mark nothing else.
+  must be written `move name`, and `move` may mark nothing else. This covers
+  functions, methods, closures, trait methods, and function types.
 - `.copy()` works on the Go and native targets and in the interpreter. The Go
   target copies by reflection at run time; the native target generates a
   copier per type.
@@ -156,6 +157,19 @@ fn keep(mut self, own xs: [Int]) { ... } // stores: the caller gives xs up
 bag.keep(move names)    // names is gone after this call
 bag.keep(names.copy())  // names is still usable
 bag.keep(["ada"])       // a new value needs no marker
+```
+
+A function type marks the same thing before the parameter's type, since its
+parameters have no names. Two function types that differ in `own` are
+different types: a function that keeps its argument cannot stand in for one
+that only reads it, or the reverse. A closure parameter written without a
+type takes `own` from the function type it is checked against.
+
+```ard
+fn apply(f: fn(own [Int]) Int) Int { ... }
+
+apply(fn(own xs: [Int]) Int { xs.size() })
+apply(fn(xs) { xs.size() })   // xs is own, from apply's signature
 ```
 
 What a call does to its arguments is therefore visible in the signature and
@@ -325,8 +339,6 @@ binding, and 55 keep a parameter and would be fixed by declaring it `own`.
 - **A finer switch.** Whether the collector can be turned off for part of a
   program, such as a module or a region of code, and what collected code may
   then call in code written without one.
-- **Markers in function types and traits.** How `own` is written on a
-  parameter of a function type, which has no name to precede.
 - **Parameter and `&T`.** A parameter of type `T` and one of type `&T` both
   let the callee read the caller's value. Whether both remain.
 - **Element access.** `list.at(i)` and `map.get(k)` return a new value today.

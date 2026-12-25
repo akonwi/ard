@@ -1247,6 +1247,9 @@ func callableTypeString(params []Parameter, returnType Type) string {
 		if params[i].Mutable && !isReferenceType(params[i].Type) {
 			paramStrs[i] = "&mut " + paramStrs[i]
 		}
+		if params[i].Own {
+			paramStrs[i] = "own " + paramStrs[i]
+		}
 		if params[i].Variadic {
 			paramStrs[i] = "..." + paramStrs[i]
 		}

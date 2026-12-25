@@ -607,29 +607,55 @@ func (m *mover) expr(e *air.Expr, how string) {
 
 // call walks a call. The callee takes an argument only when the parameter is
 // declared `own`; every other argument, a method's receiver included, stays
-// with the caller. A call through a function value or a trait method has no
-// declaration to read, so it takes nothing.
+// with the caller.
 func (m *mover) call(e *air.Expr) {
 	m.expr(e.Target, "")
-	var callee *air.Function
 	var order []int
+	// takes reports how the callee takes argument i, or "" when it does not.
+	takes := func(int) string { return "" }
 	switch payload := e.Payload.(type) {
 	case *air.CallExprPayload:
-		if payload != nil && e.Kind == air.ExprCall {
+		if payload == nil {
+			break
+		}
+		switch e.Kind {
+		case air.ExprCall:
 			order = payload.ArgOrder
-			callee = m.a.functionByID(payload.Function)
+			if callee := m.a.functionByID(payload.Function); callee != nil {
+				takes = func(i int) string {
+					if i < len(callee.Signature.Params) && callee.Signature.Params[i].Own {
+						return fmt.Sprintf("passed to `%s`", callee.Name)
+					}
+					return ""
+				}
+			}
+		case air.ExprCallClosure:
+			order = payload.ArgOrder
+			takes = func(i int) string {
+				if i < len(payload.OwnArgs) && payload.OwnArgs[i] {
+					return "passed to a function value"
+				}
+				return ""
+			}
 		}
 	case *air.TraitExprPayload:
-		if payload != nil {
-			order = payload.ArgOrder
+		if payload == nil {
+			break
+		}
+		order = payload.ArgOrder
+		// The receiver is the call's Target, so Args line up with the
+		// method's declared parameters.
+		if method := m.a.traitMethod(payload.Trait, payload.Method); method != nil {
+			takes = func(i int) string {
+				if i < len(method.Signature.Params) && method.Signature.Params[i].Own {
+					return fmt.Sprintf("passed to `%s`", method.Name)
+				}
+				return ""
+			}
 		}
 	}
 	arg := func(i int) {
-		how := ""
-		if callee != nil && i < len(callee.Signature.Params) && callee.Signature.Params[i].Own {
-			how = fmt.Sprintf("passed to `%s`", callee.Name)
-		}
-		m.expr(&e.Args[i], how)
+		m.expr(&e.Args[i], takes(i))
 	}
 	if len(order) == len(e.Args) {
 		for _, i := range order {

@@ -2216,10 +2216,12 @@ func (p *parser) tryParseType() DeclaredType {
 		paramTypes := []DeclaredType{}
 		paramMutability := []bool{}
 		paramMutLocations := []Location{}
+		paramOwn := []bool{}
 		variadic := false
 		if hasLeftParen && !p.check(right_paren) {
 			for {
 				isVariadic := p.match(ellipsis)
+				isOwn := p.matchOwnParameterType()
 				// Skip 'mut' keyword if present (marks mutable parameters in type signatures)
 				isMutable := p.match(mut)
 				var mutLocation Location
@@ -2237,6 +2239,7 @@ func (p *parser) tryParseType() DeclaredType {
 				paramTypes = append(paramTypes, paramType)
 				paramMutability = append(paramMutability, isMutable)
 				paramMutLocations = append(paramMutLocations, mutLocation)
+				paramOwn = append(paramOwn, isOwn)
 				if isVariadic {
 					variadic = true
 				}
@@ -2259,6 +2262,9 @@ func (p *parser) tryParseType() DeclaredType {
 		if !hasMutableParam {
 			paramMutability = nil
 			paramMutLocations = nil
+		}
+		if !slices.Contains(paramOwn, true) {
+			paramOwn = nil
 		}
 
 		// Expect closing paren (only if we had opening paren)
@@ -2298,6 +2304,7 @@ func (p *parser) tryParseType() DeclaredType {
 			Params:            paramTypes,
 			ParamMutability:   paramMutability,
 			ParamMutLocations: paramMutLocations,
+			ParamOwn:          paramOwn,
 			Variadic:          variadic,
 			Return:            returnType,
 			Nullable:          nullable,
@@ -5220,6 +5227,23 @@ func (p *parser) matchContextualMarker(word string) *token {
 	}
 	marker := p.advance()
 	return &marker
+}
+
+// matchOwnParameterType consumes `own` when it marks a parameter of a
+// function type, as in `fn(own [Int]) Int`. A function type's parameters
+// have no names, so the marker is the word `own` with a type after it; `own`
+// alone is still a type of that name.
+func (p *parser) matchOwnParameterType() bool {
+	current := p.peek()
+	if current == nil || current.kind != identifier || current.text != "own" {
+		return false
+	}
+	next := p.peek2()
+	if next == nil || next.kind == comma || next.kind == right_paren {
+		return false
+	}
+	p.advance()
+	return true
 }
 
 // markMovedArgument records a `move` marker on arg. Only a binding can be

@@ -115,3 +115,35 @@ func TestMoveNeedsABinding(t *testing.T) {
 		{name: "call", input: "keep(move make())", wantErrs: []string{"'move' gives up a binding, so it must be followed by a name alone"}},
 	})
 }
+
+func TestOwnFunctionTypeParameters(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		own    []bool
+		params int
+	}{
+		{name: "marks the parameter it precedes", source: "type F = fn(own [Int], Int) Int\n", own: []bool{true, false}, params: 2},
+		{name: "marks a later parameter", source: "type F = fn(Int, own Str)\n", own: []bool{false, true}, params: 2},
+		{name: "no marker", source: "type F = fn([Int]) Int\n", params: 1},
+		{name: "own alone is a type name", source: "type F = fn(own, Int) Int\n", params: 2},
+		{name: "an own parameter of a type named own", source: "type F = fn(own own) Int\n", own: []bool{true}, params: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			decl := parseOne[*TypeDeclaration](t, tt.source)
+			fn, ok := decl.Type[0].(*FunctionType)
+			if !ok {
+				t.Fatalf("unexpected type: %#v", decl.Type[0])
+			}
+			if len(fn.Params) != tt.params || len(fn.ParamOwn) != len(tt.own) {
+				t.Fatalf("params = %d, own = %v; want %d, %v", len(fn.Params), fn.ParamOwn, tt.params, tt.own)
+			}
+			for i := range tt.own {
+				if fn.ParamOwn[i] != tt.own[i] {
+					t.Fatalf("own = %v, want %v", fn.ParamOwn, tt.own)
+				}
+			}
+		})
+	}
+}

@@ -260,7 +260,7 @@ func equalFunctionDefSeen(left FunctionDef, right Type, context *typeEqualContex
 	for i := range left.Parameters {
 		lMut, lType := normalizedParamMutability(left.Parameters[i])
 		rMut, rType := normalizedParamMutability(r.Parameters[i])
-		if lMut != rMut || left.Parameters[i].Variadic != r.Parameters[i].Variadic || !equalTypesSeen(lType, rType, context) {
+		if lMut != rMut || left.Parameters[i].Own != r.Parameters[i].Own || left.Parameters[i].Variadic != r.Parameters[i].Variadic || !equalTypesSeen(lType, rType, context) {
 			return false
 		}
 	}

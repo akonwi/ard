@@ -3935,7 +3935,7 @@ func (fl *functionLowerer) lowerForLoop(loop *checker.ForLoop) ([]Stmt, error) {
 	return []Stmt{*init, Stmt{Kind: StmtWhile, Condition: condition, Body: body}}, nil
 }
 
-func (fl *functionLowerer) lowerFunctionTypeCall(name string, args []checker.Expression, argOrder []int, target *Expr, tailSpread bool) (*Expr, error) {
+func (fl *functionLowerer) lowerFunctionTypeCall(name string, args []checker.Expression, argOrder []int, target *Expr, tailSpread bool, signature *checker.FunctionDef) (*Expr, error) {
 	if target == nil {
 		return nil, fmt.Errorf("function value call %s missing target", name)
 	}
@@ -3957,7 +3957,27 @@ func (fl *functionLowerer) lowerFunctionTypeCall(name string, args []checker.Exp
 		spreadElement = typeInfo.Params[len(typeInfo.Params)-1]
 		spreadCallable = functionTypeID
 	}
-	return &Expr{Kind: ExprCallClosure, Type: typeInfo.Return, Target: target, Args: loweredArgs, Payload: &CallExprPayload{ArgOrder: append([]int(nil), argOrder...), Spread: newSpreadExprPayload(tailSpread, spreadElement, spreadCallable)}}, nil
+	return &Expr{Kind: ExprCallClosure, Type: typeInfo.Return, Target: target, Args: loweredArgs, Payload: &CallExprPayload{ArgOrder: append([]int(nil), argOrder...), OwnArgs: ownArguments(signature, len(loweredArgs)), Spread: newSpreadExprPayload(tailSpread, spreadElement, spreadCallable)}}, nil
+}
+
+// ownArguments marks which of a call's count arguments the callee takes
+// ownership of, from the `own` parameters of the signature it is called
+// through. It returns nil when there are none.
+func ownArguments(signature *checker.FunctionDef, count int) []bool {
+	if signature == nil {
+		return nil
+	}
+	var own []bool
+	for i, param := range signature.Parameters {
+		if !param.Own || i >= count {
+			continue
+		}
+		if own == nil {
+			own = make([]bool, count)
+		}
+		own[i] = true
+	}
+	return own
 }
 
 // functionTypeIDForCallable resolves a callee type to its function type: a
@@ -4139,13 +4159,13 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 		}
 		if ok && fl.localKind(local) == TypeFunction {
 			target := &Expr{Kind: ExprLoadLocal, Type: fl.fn.Locals[local].Type, Payload: &LocalExprPayload{Local: local}}
-			return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread)
+			return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread, e.Signature())
 		}
 		if global, ok := fl.l.lookupGlobalInModule(fl.fn.Module, e.Name); ok {
 			globalType := fl.l.program.Globals[global].Type
 			if typeInfo, ok := fl.l.typeInfo(globalType); ok && typeInfo.Kind == TypeFunction {
 				target := &Expr{Kind: ExprLoadGlobal, Type: globalType, Payload: &GlobalExprPayload{Global: global}}
-				return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread)
+				return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread, e.Signature())
 			}
 		}
 	}
@@ -4217,26 +4237,26 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return fl.lowerFunctionTypeCall("function value", e.Args, e.ArgOrder, target, e.TailSpread)
+		return fl.lowerFunctionTypeCall("function value", e.Args, e.ArgOrder, target, e.TailSpread, e.FunctionType)
 	case *checker.FunctionCall:
 		if local, ok := fl.locals[e.Name]; ok {
 			if _, callable := fl.functionTypeIDForCallable(fl.fn.Locals[local].Type); callable {
 				target := &Expr{Kind: ExprLoadLocal, Type: fl.fn.Locals[local].Type, Payload: &LocalExprPayload{Local: local}}
-				return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread)
+				return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread, e.Signature())
 			}
 		}
 		if global, ok := fl.l.lookupGlobalInModule(fl.fn.Module, e.Name); ok {
 			globalType := fl.l.program.Globals[global].Type
 			if typeInfo, ok := fl.l.typeInfo(globalType); ok && typeInfo.Kind == TypeFunction {
 				target := &Expr{Kind: ExprLoadGlobal, Type: globalType, Payload: &GlobalExprPayload{Global: global}}
-				return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread)
+				return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread, e.Signature())
 			}
 		}
 		if local, hasLocal, err := fl.resolveLocal(e.Name); err != nil {
 			return nil, err
 		} else if hasLocal && fl.localKind(local) == TypeFunction {
 			target := &Expr{Kind: ExprLoadLocal, Type: fl.fn.Locals[local].Type, Payload: &LocalExprPayload{Local: local}}
-			return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread)
+			return fl.lowerFunctionTypeCall(e.Name, e.Args, e.ArgOrder, target, e.TailSpread, e.Signature())
 		}
 		if declaration := e.Declaration(); declaration != nil {
 			if declaration.LocalNamed {
@@ -4527,7 +4547,7 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 			globalType := fl.l.program.Globals[global].Type
 			if _, callable := fl.functionTypeIDForCallable(globalType); callable {
 				target := &Expr{Kind: ExprLoadGlobal, Type: globalType, Payload: &GlobalExprPayload{Global: global}}
-				return fl.lowerFunctionTypeCall(e.Call.Name, e.Call.Args, e.Call.ArgOrder, target, e.Call.TailSpread)
+				return fl.lowerFunctionTypeCall(e.Call.Name, e.Call.Args, e.Call.ArgOrder, target, e.Call.TailSpread, e.Call.Signature())
 			}
 		}
 		declaration := e.Call.Declaration()

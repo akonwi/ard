@@ -183,6 +183,10 @@ type FunctionType struct {
 	// parallel to ParamMutability, so the checker can point at a removed
 	// `fn(mut T)` spelling for a non-trait T (ADR 0073).
 	ParamMutLocations []Location
+	// ParamOwn marks the parameters written `own T`: the function takes
+	// ownership of that argument (ADR 0090). It is parallel to Params, and
+	// nil when no parameter is marked.
+	ParamOwn []bool
 	// Variadic marks the final parameter as a repeated element in a callable
 	// type. Ard declarations remain fixed-arity; this syntax describes foreign
 	// variadic function values.

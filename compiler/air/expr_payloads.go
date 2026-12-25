@@ -92,7 +92,12 @@ type CallExprPayload struct {
 	// nil when Args are evaluated in order. Named arguments are stored in
 	// parameter order, so a call that writes them in another order has one;
 	// a method's receiver, when it is Args[0], is evaluated first.
-	ArgOrder      []int
+	ArgOrder []int
+	// OwnArgs marks, for an ExprCallClosure, the arguments the function value
+	// takes ownership of: those for `own` parameters of its type (ADR 0090).
+	// It is parallel to the expression's Args, and nil when there are none.
+	// A direct call reads the same fact from its callee's Signature.
+	OwnArgs       []bool
 	CaptureLocals []LocalID
 	Spread        *SpreadExprPayload
 }

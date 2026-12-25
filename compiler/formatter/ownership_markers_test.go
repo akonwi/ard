@@ -24,6 +24,16 @@ func TestFormatOwnershipMarkers(t *testing.T) {
 			want:  "trait Sink {\n  fn put(own xs: [Int])\n}\n",
 		},
 		{
+			name:  "own parameter of a function type",
+			input: "type Keep = fn(own   [Int], Int) Int\n",
+			want:  "type Keep = fn(own [Int], Int) Int\n",
+		},
+		{
+			name:  "own parameter of a function-typed parameter",
+			input: "fn each(xs: [Int], f: fn(own   [Int])) {}\n",
+			want:  "fn each(xs: [Int], f: fn(own [Int])) {}\n",
+		},
+		{
 			name:  "move argument",
 			input: "fn main() {\n  keep(move   xs, n)\n}\n",
 			want:  "fn main() {\n  keep(move xs, n)\n}\n",

@@ -2313,6 +2313,7 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 				Name:     fmt.Sprintf("arg%d", i),
 				Type:     paramType,
 				Mutable:  mutable,
+				Own:      i < len(ty.ParamOwn) && ty.ParamOwn[i],
 				Variadic: ty.Variadic && i == len(ty.Params)-1,
 			}
 		}
@@ -12421,7 +12422,7 @@ func coerceDiscardingFunction(expected Type, value Expression) Expression {
 	for i := range target.Parameters {
 		want := target.Parameters[i]
 		got := actual.Parameters[i]
-		if want.Mutable != got.Mutable || want.Variadic != got.Variadic || !validationEqualTypes(want.Type, got.Type) {
+		if want.Mutable != got.Mutable || want.Own != got.Own || want.Variadic != got.Variadic || !validationEqualTypes(want.Type, got.Type) {
 			return value
 		}
 	}
@@ -12438,7 +12439,7 @@ func discardingFunctionTypes(expected Type, actual Type) (*FunctionDef, *Functio
 		return nil, nil, false
 	}
 	for i := range target.Parameters {
-		if target.Parameters[i].Mutable != source.Parameters[i].Mutable || target.Parameters[i].Variadic != source.Parameters[i].Variadic {
+		if target.Parameters[i].Mutable != source.Parameters[i].Mutable || target.Parameters[i].Own != source.Parameters[i].Own || target.Parameters[i].Variadic != source.Parameters[i].Variadic {
 			return nil, nil, false
 		}
 	}
@@ -12892,6 +12893,7 @@ func (c *Checker) resolveParametersWithContext(params []parse.Parameter, expecte
 	for i, param := range params {
 		var paramType Type = Void
 		mutable := false
+		own := param.Own
 
 		if param.Type != nil {
 			// Explicit type provided
@@ -12900,6 +12902,7 @@ func (c *Checker) resolveParametersWithContext(params []parse.Parameter, expecte
 			// Infer from expected function type
 			paramType = expectedFnType.Parameters[i].Type
 			mutable = expectedFnType.Parameters[i].Mutable
+			own = own || expectedFnType.Parameters[i].Own
 		}
 		// Otherwise defaults to Void
 
@@ -12907,7 +12910,7 @@ func (c *Checker) resolveParametersWithContext(params []parse.Parameter, expecte
 			Name:       param.Name,
 			Type:       paramType,
 			Mutable:    mutable,
-			Own:        param.Own,
+			Own:        own,
 			Loc:        param.GetLocation(),
 			declaredAt: c.sourceSpan(param.GetLocation()),
 		}
@@ -13838,7 +13841,7 @@ func (c *Checker) inferBindingsFromExpectedReturn(pattern Type, expected Type, g
 			return newUnificationError(pattern, expected, fmt.Sprintf("expected function type, got %s", expected))
 		}
 		for i := range p.Parameters {
-			if p.Parameters[i].Mutable != e.Parameters[i].Mutable || p.Parameters[i].Variadic != e.Parameters[i].Variadic {
+			if p.Parameters[i].Mutable != e.Parameters[i].Mutable || p.Parameters[i].Own != e.Parameters[i].Own || p.Parameters[i].Variadic != e.Parameters[i].Variadic {
 				return newUnificationError(pattern, expected, "function parameter metadata mismatch")
 			}
 			if err := c.inferBindingsFromExpectedReturn(p.Parameters[i].Type, e.Parameters[i].Type, genericScope); err != nil {
@@ -14617,7 +14620,7 @@ func (c *Checker) unifyTypes(expected Type, actual Type, genericScope *SymbolTab
 
 		// Unify parameters and preserve callable metadata.
 		for i, expectedParam := range expectedType.Parameters {
-			if expectedParam.Mutable != actualParams[i].Mutable || expectedParam.Variadic != actualParams[i].Variadic {
+			if expectedParam.Mutable != actualParams[i].Mutable || expectedParam.Own != actualParams[i].Own || expectedParam.Variadic != actualParams[i].Variadic {
 				return newUnificationError(expected, actual, "function parameter metadata mismatch")
 			}
 			if err := c.unifyTypes(expectedParam.Type, actualParams[i].Type, genericScope); err != nil {

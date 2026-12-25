@@ -206,7 +206,7 @@ func sameFunctionShape(fn, target *FunctionDef) bool {
 		return false
 	}
 	for i := range fn.Parameters {
-		if fn.Parameters[i].Mutable != target.Parameters[i].Mutable || fn.Parameters[i].Variadic != target.Parameters[i].Variadic {
+		if fn.Parameters[i].Mutable != target.Parameters[i].Mutable || fn.Parameters[i].Own != target.Parameters[i].Own || fn.Parameters[i].Variadic != target.Parameters[i].Variadic {
 			return false
 		}
 	}

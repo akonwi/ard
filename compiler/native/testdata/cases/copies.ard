@@ -88,8 +88,9 @@ fn main() {
     sum(scores.get("ada").expect("ada")),
     sum(copied.get("ada").expect("ada")),
   )
-  for name, values in copied_map {
-    fmt::Println(name, sum(values))
+  // Looked up by key: the Go target does not iterate a map in a fixed order.
+  for name in ["ada", "bob", "cy"] {
+    fmt::Println(name, sum(copied.get(name).or([])))
   }
 
   // Structs holding collections, optionals and other structs.
