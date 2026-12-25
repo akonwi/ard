@@ -154,3 +154,96 @@ fn work() Int {
 		t.Errorf("found %d compiler-made owners, want 1", owners)
 	}
 }
+
+// A function that returns a value is adapted where one returning nothing is
+// expected. The adapter is the compiler's own value: it borrows the function
+// it adapts and is freed after the statement, unless the adapted function is
+// new or is kept, in which case the adapter owns it.
+func TestPlanAdaptedFunctions(t *testing.T) {
+	const prelude = `struct Hook {
+  run: fn(Int),
+}
+
+fn each(xs: [Int], f: fn(Int)) {
+  for x in xs {
+    f(x)
+  }
+}
+
+fn keep(own f: fn(Int)) Hook {
+  Hook{run: f}
+}
+
+fn double(n: Int) Int {
+  n * 2
+}
+`
+	tests := []struct {
+		name      string
+		body      string
+		owning    bool
+		temporary bool
+	}{
+		{
+			name:      "binding lent to a call",
+			body:      "let twice = fn(n: Int) Int { n * 2 }\n  each([1], twice)\n  twice(1)",
+			temporary: true,
+		},
+		{
+			name:      "new closure lent to a call",
+			body:      "each([1], fn(n: Int) Int { n * 2 })\n  0",
+			owning:    true,
+			temporary: true,
+		},
+		{
+			name:      "named function lent to a call",
+			body:      "each([1], double)\n  0",
+			temporary: true,
+		},
+		{
+			name:   "binding given to a call that keeps it",
+			body:   "let twice = fn(n: Int) Int { n * 2 }\n  let hook = keep(move twice)\n  hook.run(1)\n  0",
+			owning: true,
+		},
+		{
+			name:   "new closure stored in a value",
+			body:   "let hook = Hook{run: fn(n: Int) Int { n * 2 }}\n  hook.run(1)\n  0",
+			owning: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, prelude+"\nfn work() Int {\n  "+tt.body+"\n}\n")
+			diagnostics, plan := CheckWithPlan(program, Options{})
+			if len(diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+			}
+			var work *air.Function
+			for i := range program.Functions {
+				if program.Functions[i].Name == "work" {
+					work = &program.Functions[i]
+				}
+			}
+			if work == nil || plan.Functions[work] == nil {
+				t.Fatal("no plan for work")
+			}
+			facts := plan.Functions[work]
+			adapters := 0
+			eachExpr(&work.Body, func(e *air.Expr) {
+				if e.Kind != air.ExprDiscardingFunctionCoercion {
+					return
+				}
+				adapters++
+				if got := facts.OwningClosures[e]; got != tt.owning {
+					t.Errorf("adapter owns what it adapts = %v, want %v", got, tt.owning)
+				}
+				if got := facts.Temporaries[e]; got != tt.temporary {
+					t.Errorf("adapter is freed after the statement = %v, want %v", got, tt.temporary)
+				}
+			})
+			if adapters != 1 {
+				t.Fatalf("found %d adapters, want 1", adapters)
+			}
+		})
+	}
+}

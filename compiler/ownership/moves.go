@@ -351,7 +351,9 @@ func (m *mover) fresh(e *air.Expr) bool {
 		air.ExprMakeStruct, air.ExprMakeList, air.ExprMakeFixedArray, air.ExprMakeMap, air.ExprMakeTuple,
 		air.ExprStrConcat, air.ExprToStr, air.ExprStrTrim, air.ExprStrReplace, air.ExprStrReplaceAll,
 		air.ExprStrSlice, air.ExprStrBytes, air.ExprStrRunes,
-		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv, air.ExprMakeClosure:
+		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv, air.ExprMakeClosure,
+		air.ExprDiscardingFunctionCoercion:
+		// An adapted function is a new function value around the original.
 		return true
 	case air.ExprMakeMaybeSome, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprUnionWrap:
 		// A wrapper is as new as what it wraps.
@@ -697,6 +699,15 @@ func (m *mover) expr(e *air.Expr, how string) {
 		m.at = e
 		m.closure(e)
 		m.at = nil
+		return
+	case air.ExprDiscardingFunctionCoercion:
+		// The adapter is the compiler's own value. It takes the function it
+		// adapts when that function is new or is taken along with it, and
+		// borrows it otherwise.
+		if e.Target != nil && (how != "" || m.fresh(e.Target)) {
+			m.owning[e] = true
+		}
+		m.expr(e.Target, how)
 		return
 	case air.ExprAsyncStart:
 		// The fiber takes the function it is started with.

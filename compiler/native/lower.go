@@ -67,6 +67,11 @@ type lowerer struct {
 	dropByType map[air.TypeID]string
 	// envDropByFn names the function that frees a closure's environment.
 	envDropByFn map[*instance]string
+	// adapterByType names the code that adapts one function type to another;
+	// see lower_adapt.go.
+	adapterByType map[adapter]string
+	adapterEnvT   *Type
+	adapterDrop   string
 	// drops is set for a program that frees its values; see lower_drop.go.
 	drops      *DropPlan
 	showByType map[air.TypeID]string
@@ -94,37 +99,38 @@ type instance struct {
 
 func newLowerer(program *air.Program) *lowerer {
 	l := &lowerer{
-		air:         program,
-		tt:          newTypeTable(program),
-		out:         &Program{},
-		i8:          &Type{Kind: KindI8},
-		i16:         &Type{Kind: KindI16},
-		i32:         &Type{Kind: KindI32},
-		i64:         &Type{Kind: KindI64},
-		u8:          &Type{Kind: KindU8},
-		u16:         &Type{Kind: KindU16},
-		u32:         &Type{Kind: KindU32},
-		u64:         &Type{Kind: KindU64},
-		f32:         &Type{Kind: KindF32},
-		f64:         &Type{Kind: KindF64},
-		ptr:         &Type{Kind: KindPtr},
-		named:       map[air.TypeID]*Type{},
-		inProgress:  map[air.TypeID]bool{},
-		maybeTs:     map[*Type]*Type{},
-		resultTs:    map[[2]*Type]*Type{},
-		tupleTs:     map[string]*Type{},
-		arrayTs:     map[arrayKey]*Type{},
-		instances:   map[string]*instance{},
-		eqByType:    map[air.TypeID]string{},
-		hashByType:  map[air.TypeID]string{},
-		copyByType:  map[air.TypeID]string{},
-		dropByType:  map[air.TypeID]string{},
-		envDropByFn: map[*instance]string{},
-		showByType:  map[air.TypeID]string{},
-		vtables:     map[air.ImplID]string{},
-		refThunks:   map[string]string{},
-		sortThunks:  map[air.TypeID]string{},
-		symbols:     map[string]int{},
+		air:           program,
+		tt:            newTypeTable(program),
+		out:           &Program{},
+		i8:            &Type{Kind: KindI8},
+		i16:           &Type{Kind: KindI16},
+		i32:           &Type{Kind: KindI32},
+		i64:           &Type{Kind: KindI64},
+		u8:            &Type{Kind: KindU8},
+		u16:           &Type{Kind: KindU16},
+		u32:           &Type{Kind: KindU32},
+		u64:           &Type{Kind: KindU64},
+		f32:           &Type{Kind: KindF32},
+		f64:           &Type{Kind: KindF64},
+		ptr:           &Type{Kind: KindPtr},
+		named:         map[air.TypeID]*Type{},
+		inProgress:    map[air.TypeID]bool{},
+		maybeTs:       map[*Type]*Type{},
+		resultTs:      map[[2]*Type]*Type{},
+		tupleTs:       map[string]*Type{},
+		arrayTs:       map[arrayKey]*Type{},
+		instances:     map[string]*instance{},
+		eqByType:      map[air.TypeID]string{},
+		hashByType:    map[air.TypeID]string{},
+		copyByType:    map[air.TypeID]string{},
+		dropByType:    map[air.TypeID]string{},
+		envDropByFn:   map[*instance]string{},
+		adapterByType: map[adapter]string{},
+		showByType:    map[air.TypeID]string{},
+		vtables:       map[air.ImplID]string{},
+		refThunks:     map[string]string{},
+		sortThunks:    map[air.TypeID]string{},
+		symbols:       map[string]int{},
 	}
 	l.strT = &Type{Kind: KindStruct, Name: "ard_str", Runtime: true, Fields: []Field{{"ptr", l.ptr}, {"len", l.i64}}}
 	l.listT = &Type{Kind: KindStruct, Name: "ard_list", Runtime: true, Fields: []Field{{"ptr", l.ptr}, {"len", l.i64}, {"cap", l.i64}}}

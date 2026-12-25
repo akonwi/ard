@@ -1,0 +1,64 @@
+use go:fmt
+
+struct Hook {
+  name: Str,
+  run: fn(Int),
+}
+
+fn each(xs: [Int], f: fn(Int)) {
+  for x in xs {
+    f(x)
+  }
+}
+
+fn keep(own f: fn(Int), name: Str) Hook {
+  Hook{name: name, run: f}
+}
+
+// Returns a value that owns storage, which a caller may throw away.
+fn label(n: Int) Str {
+  "label-{n}"
+}
+
+fn spread(n: Int) [Int] {
+  [n, n + 1, n + 2]
+}
+
+fn main() {
+  mut total = 0
+  for round in 1000 {
+    mut seen: [Int] = []
+    let sink = &mut seen
+
+    // A closure whose last expression has a value, where none is wanted.
+    each([1, 2, round], fn(x: Int) {
+      sink.push(x)
+    })
+
+    // A function value in a binding is still usable after it is adapted.
+    let count = fn(x: Int) Int {
+      sink.push(x)
+      sink.size()
+    }
+    each([3, 4], count)
+    total =+ count(round)
+
+    // Named functions whose results own storage.
+    each([5, 6], label)
+    each([7, 8], spread)
+
+    // An adapted function that is kept takes the original with it.
+    let prefix = "hook-{round}"
+    let hook = keep(
+      fn(x: Int) Str {
+        "{prefix}-{x}"
+      },
+      "kept",
+    )
+    hook.run(round)
+    let stored = Hook{name: "stored", run: spread}
+    stored.run(round)
+    total =+ seen.size() + hook.name.size() + stored.name.size()
+  }
+  fmt::Println(total)
+}

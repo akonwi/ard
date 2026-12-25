@@ -203,6 +203,8 @@ func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 		return closure, nil
 	case air.ExprCallClosure:
 		return c.callClosure(e)
+	case air.ExprDiscardingFunctionCoercion:
+		return c.discardResult(e)
 	case air.ExprTraitUpcast, air.ExprTraitRefProject:
 		return c.traitUpcast(e)
 	case air.ExprCallTrait:
