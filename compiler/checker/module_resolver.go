@@ -28,11 +28,14 @@ import (
 
 // ProjectInfo holds information about the current project
 type ProjectInfo struct {
-	RootPath      string                    // absolute path to project root
-	ProjectName   string                    // project name from ard.toml or directory name
-	Dependencies  map[string]DependencyInfo // dependency aliases from ard.toml
-	Go            GoProjectConfig
-	Build         manifest.BuildConfig
+	RootPath     string                    // absolute path to project root
+	ProjectName  string                    // project name from ard.toml or directory name
+	Dependencies map[string]DependencyInfo // dependency aliases from ard.toml
+	Go           GoProjectConfig
+	Build        manifest.BuildConfig
+	// NoCollector is set when the project's ard.toml turns the native
+	// target's garbage collector off (`[native] collector = false`).
+	NoCollector   bool
 	RootPackageID string
 	Packages      map[string]PackageInfo
 	// Platform is the explicit target platform for this invocation, as from
@@ -207,6 +210,7 @@ func FindProjectRoot(startPath string) (*ProjectInfo, error) {
 				Go:            goConfig,
 				Build:         document.Build,
 				Platforms:     document.Platforms,
+				NoCollector:   !document.Native.Collector,
 				RootPackageID: rootPackageID,
 				Packages:      packages,
 			}, nil

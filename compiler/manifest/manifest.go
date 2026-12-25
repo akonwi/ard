@@ -35,7 +35,16 @@ type Document struct {
 	Platforms map[string]PlatformConfig
 	// C holds the `[c.<name>]` tables (ADR 0092), keyed by the name in
 	// `use c:<name>`: a C library, or a project C directory under ffi/.
-	C map[string]CConfig
+	C      map[string]CConfig
+	Native NativeConfig
+}
+
+// NativeConfig holds the `[native]` table: settings for the native target.
+type NativeConfig struct {
+	// Collector is false when the project turns the garbage collector off
+	// with `collector = false`. Such a project is held to the ownership
+	// rules of ADR 0090. It is true when the table or the field is absent.
+	Collector bool
 }
 
 // CConfig is a `[c.<name>]` table.
@@ -116,7 +125,7 @@ func Parse(data []byte) (*Document, error) {
 	if err := decoder.Decode(&root); err != nil {
 		return nil, fmt.Errorf("invalid TOML: %w", err)
 	}
-	doc := &Document{Dependencies: map[string]Dependency{}, Build: BuildConfig{Values: map[string]BuildValue{}}}
+	doc := &Document{Dependencies: map[string]Dependency{}, Build: BuildConfig{Values: map[string]BuildValue{}}, Native: NativeConfig{Collector: true}}
 	var err error
 	if doc.Name, err = optionalString(root, "name", "name"); err != nil {
 		return nil, err
@@ -152,6 +161,11 @@ func Parse(data []byte) (*Document, error) {
 	}
 	if raw, ok := root["c"]; ok {
 		if doc.C, err = parseC(raw); err != nil {
+			return nil, err
+		}
+	}
+	if raw, ok := root["native"]; ok {
+		if doc.Native, err = parseNative(raw); err != nil {
 			return nil, err
 		}
 	}
@@ -308,6 +322,23 @@ func parsePlatforms(raw any) (map[string]PlatformConfig, error) {
 		platforms[osName] = config
 	}
 	return platforms, nil
+}
+
+func parseNative(raw any) (NativeConfig, error) {
+	table, ok := raw.(map[string]any)
+	if !ok {
+		return NativeConfig{}, fmt.Errorf("native must be a table")
+	}
+	if err := rejectUnknown(table, "native", "collector"); err != nil {
+		return NativeConfig{}, err
+	}
+	config := NativeConfig{Collector: true}
+	if value, ok := table["collector"]; ok {
+		if config.Collector, ok = value.(bool); !ok {
+			return NativeConfig{}, fmt.Errorf("[native].collector must be true or false")
+		}
+	}
+	return config, nil
 }
 
 func parseGo(raw any) (GoConfig, error) {

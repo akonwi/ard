@@ -233,9 +233,15 @@ static int size_class(size_t size) {
   return -1;
 }
 
+// A program built with ARD_NO_COLLECTOR never collects: its project turned
+// the collector off, so nothing it allocates is reclaimed by tracing.
 static void gc_maybe_collect(size_t size) {
+#ifndef ARD_NO_COLLECTOR
   bytes_since_gc += size;
   if (bytes_since_gc >= gc_threshold) ard_gc_collect();
+#else
+  (void)size;
+#endif
 }
 
 // allocate returns memory for one object. A leaf object holds no pointers and
@@ -416,9 +422,16 @@ int64_t ard_gc_cycles(void) { return gc_cycles; }
 
 static void fibers_init(void *base);
 
+// With ARD_GC_TRACE set in the environment, a program reports how many
+// collections it ran when it exits.
+static void gc_report(void) {
+  fprintf(stderr, "ard: %lld collections\n", (long long)gc_cycles);
+}
+
 void ard_rt_init(void *base) {
   stack_base = base;
   fibers_init(base);
+  if (getenv("ARD_GC_TRACE")) atexit(gc_report);
 }
 
 void ard_rt_add_roots(void *start, size_t size) {

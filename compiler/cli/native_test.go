@@ -1,8 +1,14 @@
 package cli
 
 import (
+	"bytes"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/diagnostics"
 )
 
 func TestParseTargetFlag(t *testing.T) {
@@ -51,4 +57,71 @@ func TestParseTargetFlag(t *testing.T) {
 			t.Fatal("want an error for an unknown target")
 		}
 	})
+}
+
+const keepProgram = `use go:fmt
+
+fn keep(own xs: [Int]) Int {
+  xs.size()
+}
+
+fn main() {
+  let xs = [1, 2]
+  fmt::Println(keep(move xs))
+}
+`
+
+// The same program, using xs after giving it up.
+const useAfterMoveProgram = `use go:fmt
+
+fn keep(own xs: [Int]) Int {
+  xs.size()
+}
+
+fn main() {
+  let xs = [1, 2]
+  fmt::Println(keep(move xs))
+  fmt::Println(xs.size())
+}
+`
+
+func TestNativeProjectWithoutCollector(t *testing.T) {
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\n"
+	const withoutCollector = manifest + "\n[native]\ncollector = false\n"
+	tests := []struct {
+		name        string
+		manifest    string
+		source      string
+		noCollector bool
+		wantErr     string
+	}{
+		{name: "a collected project is not held to the rules", manifest: manifest, source: useAfterMoveProgram},
+		{name: "a project without a collector that follows the rules", manifest: withoutCollector, source: keepProgram, noCollector: true},
+		{name: "a project without a collector that breaks them", manifest: withoutCollector, source: useAfterMoveProgram, wantErr: "`xs` is used after it was moved"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "ard.toml"), []byte(tt.manifest))
+			input := filepath.Join(root, "main.ard")
+			writeTestFile(t, input, []byte(tt.source))
+			var reported bytes.Buffer
+			loaded, err := loadNativeProgram(&reported, input, checker.BuildOptions{})
+			if tt.wantErr != "" {
+				if err == nil || !diagnostics.IsAlreadyReported(err) {
+					t.Fatalf("error = %v, want reported ownership errors", err)
+				}
+				if !strings.Contains(reported.String(), tt.wantErr) {
+					t.Fatalf("reported:\n%s\nwant it to contain %q", reported.String(), tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("load: %v\n%s", err, reported.String())
+			}
+			if loaded.noCollector != tt.noCollector || reported.Len() != 0 {
+				t.Fatalf("noCollector = %v, reported %q", loaded.noCollector, reported.String())
+			}
+		})
+	}
 }

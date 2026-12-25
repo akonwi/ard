@@ -21,6 +21,9 @@ type BuildOptions struct {
 	CC string
 	// Debug builds without optimization and with debug information.
 	Debug bool
+	// NoCollector builds a program that never runs the garbage collector,
+	// for a project that turns it off (ADR 0090).
+	NoCollector bool
 }
 
 // GenerateSources lowers a program and returns the files of its native
@@ -80,6 +83,9 @@ func Build(program *air.Program, options BuildOptions) error {
 		args = append(args, "-O0", "-g")
 	} else {
 		args = append(args, "-O2")
+	}
+	if options.NoCollector {
+		args = append(args, "-DARD_NO_COLLECTOR")
 	}
 	output, err := filepath.Abs(options.Output)
 	if err != nil {

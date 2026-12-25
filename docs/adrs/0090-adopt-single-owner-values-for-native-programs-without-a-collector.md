@@ -2,10 +2,16 @@
 
 ## Status
 
-Proposed. There is no way yet to turn the collector off, and a build enforces
-none of the rules below.
+Proposed. A project can turn the collector off, but such a program does not
+free memory yet: nothing it allocates is released until it exits. Freeing
+values when their owner goes out of scope needs the borrow rules to be checked
+first, and only the move rules are.
 
 Implemented so far:
+
+- `[native] collector = false` in `ard.toml` turns the collector off for a
+  project. A native build of that project fails on any violation of the move
+  rules, and the program it produces never runs a collection.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
@@ -66,7 +72,15 @@ out of scope.
 A native program is collected by default and keeps Ard's current semantics:
 ADR 0057 and ADR 0073 apply unchanged, and nothing below is enforced.
 
-A native program may turn the collector off. In such a program every value
+A native program may turn the collector off. The switch is a project setting
+in `ard.toml`, so it covers the whole program, dependencies included:
+
+```toml
+[native]
+collector = false
+```
+
+In such a program every value
 has exactly one owner and is freed when its owner goes out of scope. `&T` and
 `&mut T` become borrows that the checker proves cannot outlive the storage
 they point at. There are no lifetime annotations. The rest of this section
@@ -308,9 +322,9 @@ binding, and 55 keep a parameter and would be fixed by declaring it `own`.
 
 ## Open questions
 
-- **Turning the collector off.** Whether it is a project setting or something
-  finer, such as a module or a region of code, and what a collected program
-  may call in code written without one.
+- **A finer switch.** Whether the collector can be turned off for part of a
+  program, such as a module or a region of code, and what collected code may
+  then call in code written without one.
 - **Markers in function types and traits.** How `own` is written on a
   parameter of a function type, which has no name to precede.
 - **Parameter and `&T`.** A parameter of type `T` and one of type `&T` both

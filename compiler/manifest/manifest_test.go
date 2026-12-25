@@ -231,3 +231,38 @@ func TestParseRejectsInvalidCImports(t *testing.T) {
 		})
 	}
 }
+
+func TestParseNativeConfig(t *testing.T) {
+	const header = "name = \"demo\"\nard = \">= 0.40.0\"\n"
+	tests := []struct {
+		name      string
+		input     string
+		collector bool
+		wantErr   string
+	}{
+		{name: "the collector is on by default", input: header, collector: true},
+		{name: "an empty table keeps the collector", input: header + "\n[native]\n", collector: true},
+		{name: "collector on", input: header + "\n[native]\ncollector = true\n", collector: true},
+		{name: "collector off", input: header + "\n[native]\ncollector = false\n", collector: false},
+		{name: "collector must be a boolean", input: header + "\n[native]\ncollector = \"off\"\n", wantErr: "[native].collector must be true or false"},
+		{name: "native must be a table", input: header + "native = true\n", wantErr: "native must be a table"},
+		{name: "unknown field", input: header + "\n[native]\ncollect = false\n", wantErr: `native has unknown field "collect"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Parse([]byte(tt.input))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Parse error = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if got.Native.Collector != tt.collector {
+				t.Fatalf("Native.Collector = %v, want %v", got.Native.Collector, tt.collector)
+			}
+		})
+	}
+}

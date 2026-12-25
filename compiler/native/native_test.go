@@ -151,3 +151,52 @@ func TestIntegersFormatAsDecimal(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectorCanBeTurnedOff(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	source, err := os.ReadFile(filepath.Join("testdata", "cases", "gc.ard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "cases", "gc.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := frontendForTest("main.ard", string(source))
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	tests := []struct {
+		name        string
+		noCollector bool
+		collects    bool
+	}{
+		{name: "collector on", collects: true},
+		{name: "collector off", noCollector: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			binary := filepath.Join(t.TempDir(), "program")
+			if err := Build(program, BuildOptions{Output: binary, NoCollector: tt.noCollector}); err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			cmd := exec.Command(binary)
+			cmd.Env = append(os.Environ(), "ARD_GC_TRACE=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+			}
+			if stdout.String() != string(want) {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+			}
+			idle := stderr.String() == "ard: 0 collections\n"
+			if !strings.HasPrefix(stderr.String(), "ard: ") || idle == tt.collects {
+				t.Fatalf("stderr = %q, want collections: %v", stderr.String(), tt.collects)
+			}
+		})
+	}
+}
