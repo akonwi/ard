@@ -488,6 +488,30 @@ fn main() {
 			},
 		},
 		{
+			name: "a generic function keeps a copy of an element it reads",
+			body: `fn first(xs: [$T], fallback: $T) $T {
+  match xs.at(0) {
+    found => found.copy(),
+    _ => fallback.copy(),
+  }
+}
+
+fn main() {
+  first([1], 2)
+}`,
+		},
+		{
+			name: "a generic function copies a value it borrows",
+			body: `fn twice(item: $T) [$T] {
+  [item.copy(), item.copy()]
+}
+
+fn main() {
+  let a = [1]
+  twice(a).size() + a.size()
+}`,
+		},
+		{
 			name: "a generic function may pass a value through",
 			body: `fn wrap(own item: $T) [$T] {
   [item]

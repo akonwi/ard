@@ -1315,6 +1315,10 @@ type FunctionDef struct {
 	// use in this body requires Go's comparable constraint.
 	requiredComparable map[string]SourceSpan
 	invalidComparable  *comparableConstraintFailure
+	// requiredCopyable records receiver or function generic parameters that
+	// this body copies a value of, with where the copy is made. A type bound
+	// to one of them must have a copy (ADR 0090).
+	requiredCopyable map[string]SourceSpan
 	// RequiredGoMethodName records an exact imported Go interface method name.
 	// Unlike ordinary Ard methods, this method may not fall back to a standalone
 	// helper because it must participate in a Go method set.

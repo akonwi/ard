@@ -7,7 +7,11 @@ import (
 	"github.com/akonwi/ard/compiler/parse"
 )
 
-type comparableConstraintCall struct {
+// genericConstraintCall is one use of a function: a call, a reference to it
+// as a value, or the closure a function declares. What the callee requires
+// of its type parameters is required of the types bound to them here. caller
+// is nil for a use outside any function.
+type genericConstraintCall struct {
 	caller   *FunctionDef
 	callee   *FunctionDef
 	bindings map[string]Type
@@ -314,21 +318,21 @@ func (c *Checker) markFunctionComparableRequirements(fn *FunctionDef, t Type, re
 	}
 }
 
-func (c *Checker) recordComparableConstraintCall(callee *FunctionDef, bindings map[string]Type, location parse.Location) {
+func (c *Checker) recordGenericConstraintCall(callee *FunctionDef, bindings map[string]Type, location parse.Location) {
 	caller := c.currentConstraintFunction()
-	if caller == nil || callee == nil {
+	if callee == nil {
 		return
 	}
-	c.comparableConstraintCalls = append(c.comparableConstraintCalls, comparableConstraintCall{
+	c.genericConstraintCalls = append(c.genericConstraintCalls, genericConstraintCall{
 		caller: caller, callee: callee, bindings: cloneTypeMap(bindings), span: c.sourceSpan(location),
 	})
 }
 
-func (c *Checker) recordComparableConstraintClosure(parent, closure *FunctionDef, location parse.Location) {
+func (c *Checker) recordGenericConstraintClosure(parent, closure *FunctionDef, location parse.Location) {
 	if parent == nil || closure == nil {
 		return
 	}
-	c.comparableConstraintCalls = append(c.comparableConstraintCalls, comparableConstraintCall{
+	c.genericConstraintCalls = append(c.genericConstraintCalls, genericConstraintCall{
 		caller: parent, callee: closure, span: c.sourceSpan(location),
 	})
 }
@@ -336,7 +340,7 @@ func (c *Checker) recordComparableConstraintClosure(parent, closure *FunctionDef
 func (c *Checker) finalizeComparableConstraints() {
 	for changed := true; changed; {
 		changed = false
-		for _, edge := range c.comparableConstraintCalls {
+		for _, edge := range c.genericConstraintCalls {
 			if edge.caller == nil || edge.callee == nil {
 				continue
 			}

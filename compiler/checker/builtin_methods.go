@@ -92,7 +92,7 @@ func BuiltinMethodDef(receiver Type, name string) *FunctionDef {
 		return def
 	}
 	if name == copyMethodName {
-		if value := derefMutableRef(receiver); copyBlocker(value) == nil {
+		if value := derefMutableRef(receiver); canCopy(value) {
 			return &FunctionDef{Name: name, ReturnType: value}
 		}
 		return nil
@@ -127,7 +127,7 @@ func BuiltinMemberNames(receiver Type) []string {
 	// `copy` is offered on the builtin types that hold storage. Every other
 	// copyable type accepts it too, but there it only returns the value.
 	collectCopy := func(t Type) {
-		if copyBlocker(t) == nil {
+		if canCopy(t) {
 			collect(copyMethodName)
 		}
 	}

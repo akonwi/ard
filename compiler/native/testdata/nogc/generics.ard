@@ -1,0 +1,88 @@
+use go:fmt
+
+struct Box {
+  item: $T,
+}
+
+struct Named {
+  name: Str,
+  marks: [Int],
+}
+
+fn sum(xs: [Int]) Int {
+  mut total = 0
+  for x in xs {
+    total =+ x
+  }
+  total
+}
+
+// Copies a value it only borrows.
+fn twice(value: $T) [$T] {
+  [value.copy(), value.copy()]
+}
+
+// Keeps an element it reads from a list it does not own.
+fn pick(values: [$T], index: Int, fallback: $T) $T {
+  match values.at(index) {
+    found => found.copy(),
+    _ => fallback.copy(),
+  }
+}
+
+// Reaches the copy through another generic function, and from a closure.
+fn spares(value: $T) [[$T]] {
+  let later = fn() [$T] {
+    twice(value)
+  }
+  [later(), twice(value)]
+}
+
+fn spare(box: Box<$T>) Box<$T> {
+  box.copy()
+}
+
+impl Box {
+  fn duplicate() $T {
+    self.item.copy()
+  }
+}
+
+fn main() {
+  mut total = 0
+  for round in 1000 {
+    mut marks = [round, 1]
+    let doubled = twice(marks)
+    marks.push(2)
+    for list in doubled {
+      total =+ sum(list)
+    }
+    total =+ sum(marks)
+
+    let rows = [[1, 2], [3], marks.copy()]
+    let picked = pick(rows, 2, marks)
+    let missing = pick(rows, 9, marks)
+    total =+ sum(picked) + sum(missing)
+
+    let named = Named{name: "n{round}", marks: marks.copy()}
+    let pair = twice(named)
+    for each in pair {
+      total =+ sum(each.marks) + each.name.size()
+    }
+
+    let nested = spares(marks)
+    for group in nested {
+      for list in group {
+        total =+ sum(list)
+      }
+    }
+
+    let box = Box{item: marks.copy()}
+    let other = spare(box)
+    let item = box.duplicate()
+    total =+ sum(other.item) + sum(item)
+
+    total =+ twice(round).size() + twice("s").size()
+  }
+  fmt::Println(total)
+}

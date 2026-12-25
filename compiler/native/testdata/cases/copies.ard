@@ -52,6 +52,27 @@ fn describe(value: Value) Str {
   }
 }
 
+fn twice(value: $T) [$T] {
+  [value.copy(), value.copy()]
+}
+
+fn spare(box: Box<$T>) Box<$T> {
+  box.copy()
+}
+
+fn spares(value: $T) [[$T]] {
+  let later = fn() [$T] {
+    twice(value)
+  }
+  [later(), twice(value)]
+}
+
+impl Box {
+  fn duplicate() $T {
+    self.item.copy()
+  }
+}
+
 fn main() {
   // A list copy has its own storage.
   mut a = [1, 2, 3]
@@ -168,4 +189,23 @@ fn main() {
   let s = "text"
   let p = Point{x: 1, y: 2}
   fmt::Println(n.copy(), s.copy(), p.copy().y)
+
+  // Generic code copies a value of its type parameter.
+  mut origin = [1, 2]
+  let origin_ref = &mut origin
+  let doubled = twice(origin)
+  let spared = spare(Box{item: origin})
+  let origin_box = Box{item: origin}
+  let duplicate = origin_box.duplicate()
+  let nested = spares(origin)
+  origin_ref.push(30)
+  fmt::Println(
+    sum(origin),
+    sum(doubled.at(0).or([])),
+    sum(doubled.at(1).or([])),
+    sum(spared.item),
+    sum(duplicate),
+    sum(nested.at(1).or([]).at(0).or([])),
+  )
+  fmt::Println(twice(4).size(), twice("s").at(1).or(""), twice(Point{x: 1, y: 2}).size())
 }

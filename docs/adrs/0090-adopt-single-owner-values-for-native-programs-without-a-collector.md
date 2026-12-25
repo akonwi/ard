@@ -204,9 +204,26 @@ Channels are handles to shared queues and copy implicitly: a copy of a value
 that holds a channel holds the same channel.
 
 Called on a pointer, `.copy()` copies the value it points at. A type that
-declares its own method named `copy` keeps that method. A value whose type is
-an unsolved type parameter cannot be copied, because the type it stands for
-might not be copyable.
+declares its own method named `copy` keeps that method.
+
+Generic code may copy a value whose type is, or holds, one of its type
+parameters. Whether the copy exists is decided where the generic code is
+used: a call, a function reference, or a method call that puts a type with no
+copy in that parameter's place is an error at that use, and the error points
+at the copy too. The requirement follows calls, so a generic function that
+passes its own type parameter to one that copies requires the same of its
+callers. Nothing is written in the signature; Ard has no constraints on type
+parameters, and this decision does not add any.
+
+```ard
+fn twice(value: $T) [$T] {
+  [value.copy(), value.copy()]
+}
+
+twice([1])            // [[1], [1]]
+twice(fn() Int { 1 }) // error: fn() Int cannot be copied, and `twice`
+                      //        copies a value of $T
+```
 
 ### Parameters
 
@@ -424,10 +441,6 @@ exists because a `mut` binding cannot be changed in place today.
   then call in code written without one.
 - **Parameter and `&T`.** A parameter of type `T` and one of type `&T` both
   let the callee read the caller's value. Whether both remain.
-- **Copying in generic code.** `.copy()` is rejected on a value whose type is
-  a type parameter, and such a value moves, so a generic function cannot keep
-  an element it reads from a collection. It needs a way to say that a type
-  parameter can be copied.
 - **Element access.** `list.at(i)` and `map.get(k)` hand out an element that
   still belongs to its collection. The checker lets it be read in place and
   requires `.copy()` to keep it. Whether these should return a borrow in

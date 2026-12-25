@@ -986,7 +986,7 @@ type Checker struct {
 	foreignABIParameters              map[*parse.FunctionDeclaration][]ForeignParameterABI
 	moduleFiles                       map[string]string
 	constraintFunctionStack           []*FunctionDef
-	comparableConstraintCalls         []comparableConstraintCall
+	genericConstraintCalls            []genericConstraintCall
 	genericTraitConstraintChecks      []genericTraitConstraintCheck
 	// constants holds the value of each folded constant integer
 	// expression (constant_fold.go).
@@ -1030,15 +1030,15 @@ func New(filePath string, input *parse.Program, moduleResolver *ModuleResolver, 
 			RequiredGoMethods:     map[MethodOwner]map[string]*FunctionDef{},
 			ForeignInterfaceImpls: map[MethodOwner][]*ForeignType{},
 		},
-		scope:                     &rootScope,
-		goTypesContext:            gotypes.NewContext(),
-		foreignABIParameters:      map[*parse.FunctionDeclaration][]ForeignParameterABI{},
-		topLevelFunctions:         map[*parse.FunctionDeclaration]bool{},
-		topLevelStaticFunctions:   map[*parse.StaticFunctionDeclaration]bool{},
-		preparedInherentMethods:   map[*parse.FunctionDeclaration]preparedInherentMethod{},
-		preparedTraitMethods:      map[*parse.FunctionDeclaration]preparedTraitMethod{},
-		constraintFunctionStack:   []*FunctionDef{},
-		comparableConstraintCalls: []comparableConstraintCall{},
+		scope:                   &rootScope,
+		goTypesContext:          gotypes.NewContext(),
+		foreignABIParameters:    map[*parse.FunctionDeclaration][]ForeignParameterABI{},
+		topLevelFunctions:       map[*parse.FunctionDeclaration]bool{},
+		topLevelStaticFunctions: map[*parse.StaticFunctionDeclaration]bool{},
+		preparedInherentMethods: map[*parse.FunctionDeclaration]preparedInherentMethod{},
+		preparedTraitMethods:    map[*parse.FunctionDeclaration]preparedTraitMethod{},
+		constraintFunctionStack: []*FunctionDef{},
+		genericConstraintCalls:  []genericConstraintCall{},
 	}
 	if checkOptions.RecordSpans {
 		c.spans = &SpanIndex{}
@@ -1498,6 +1498,7 @@ func (c *Checker) Check() {
 	}
 
 	c.finalizeComparableConstraints()
+	c.finalizeCopyConstraints()
 	c.validateTopLevelTypeAliases()
 	c.checkStructFieldMapKeyTypes()
 	c.checkRecursiveStructLayouts()
@@ -11050,7 +11051,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 			c.deferredWorkDepth = previousDeferredWorkDepth
 			c.popConstraintFunction()
 			c.popFunctionGenericContext()
-			c.recordComparableConstraintClosure(parentConstraintFunction, fn, s.GetLocation())
+			c.recordGenericConstraintClosure(parentConstraintFunction, fn, s.GetLocation())
 
 			// Add function to scope after body is checked (for generic resolution support)
 			c.scope.add(uniqueName, fn, false)
@@ -13210,7 +13211,7 @@ func (c *Checker) checkFunctionWithSignature(def *parse.FunctionDeclaration, ini
 	}, returnType, true)
 	c.popConstraintFunction()
 	c.popFunctionGenericContext()
-	c.recordComparableConstraintClosure(parentConstraintFunction, fn, def.GetLocation())
+	c.recordGenericConstraintClosure(parentConstraintFunction, fn, def.GetLocation())
 
 	// Validate return type. Contextual checking may already have emitted the
 	// same non-exhaustive-if diagnostic, so avoid duplicating that one case.
@@ -14403,7 +14404,7 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 			return nil, nil
 		}
 	}
-	c.recordComparableConstraintCall(fnDef, resolvedGenericBindings, callLocation)
+	c.recordGenericConstraintCall(fnDef, resolvedGenericBindings, callLocation)
 
 	// Finalize generic resolution by creating the specialized function
 	var fnToUse *FunctionDef

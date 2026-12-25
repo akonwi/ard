@@ -94,7 +94,7 @@ var compareOptions = cmp.Options{
 	cmpopts.IgnoreFields(checker.ModuleStructInstance{}, "StructType"),
 	cmpopts.IgnoreFields(checker.FunctionCall{}, "ReturnType"),
 	cmpopts.IgnoreFields(checker.Statement{}, "Location"),
-	cmpopts.IgnoreFields(checker.FunctionDef{}, "CallGenericParams", "LocalNamed", "DefaultVoidGeneric", "DeferCallCompleteness", "requiredComparable", "invalidComparable", "Location"),
+	cmpopts.IgnoreFields(checker.FunctionDef{}, "CallGenericParams", "LocalNamed", "DefaultVoidGeneric", "DeferCallCompleteness", "requiredComparable", "invalidComparable", "requiredCopyable", "Location"),
 	cmpopts.IgnoreFields(checker.FunctionCall{}, "TypeArgs"),
 	cmpopts.IgnoreFields(checker.TryOp{}, "OkType", "ErrType"),
 	cmpopts.IgnoreFields(checker.StructInstance{}, "StructType"),

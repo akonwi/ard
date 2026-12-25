@@ -173,7 +173,7 @@ func (c *Checker) instantiateGenericFunctionValue(fn *FunctionDef, expectation *
 		c.addInvalidFunctionTypeArguments(fn.Name, len(genericParams), len(genericArgs), true, location, legacy)
 		return nil
 	}
-	c.recordComparableConstraintCall(fn, bindings, location)
+	c.recordGenericConstraintCall(fn, bindings, location)
 
 	// Like a call, the specialization carries its bindings; a conflict that
 	// still resolved every variable surfaces as a mismatch against the

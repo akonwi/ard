@@ -14,6 +14,10 @@ struct Tree { children: [Tree], weight: Int }
 struct Bag { items: [Int] }
 type Value = Int | Bag
 
+fn twice(value: $T) [$T] {
+  [value.copy(), value.copy()]
+}
+
 fn sum(xs: [Int]) Int {
   mut total = 0
   for x in xs {
@@ -113,6 +117,15 @@ fn sum(xs: [Int]) Int {
     false => 0,
   }`,
 			want: 72,
+		},
+		{
+			name: "value of a type parameter",
+			body: `mut a = [1, 2]
+  let a_ref = &mut a
+  let copies = twice(a)
+  a_ref.set(0, 10)
+  sum(a) * 100 + sum(copies.at(1).expect("copy"))`,
+			want: 1203,
 		},
 	}
 	for _, tt := range tests {
