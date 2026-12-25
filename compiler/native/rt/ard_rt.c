@@ -110,7 +110,11 @@ typedef struct root_range {
 static root_range *roots;
 static size_t roots_count, roots_cap;
 
-static size_t bytes_since_gc, gc_threshold = 8u << 20, live_bytes;
+// The collector runs once the program has allocated as much again as was
+// live after the last collection, so the heap peaks near twice the live data.
+// This is the rule Go uses by default, including the 4 MiB floor.
+#define GC_MIN_THRESHOLD ((size_t)4 << 20)
+static size_t bytes_since_gc, gc_threshold = GC_MIN_THRESHOLD, live_bytes;
 static int64_t gc_cycles;
 
 static void **mark_stack;
@@ -404,8 +408,7 @@ void ard_gc_collect(void) {
   sweep();
   gc_cycles++;
   bytes_since_gc = 0;
-  gc_threshold = live_bytes * 2;
-  if (gc_threshold < (8u << 20)) gc_threshold = 8u << 20;
+  gc_threshold = live_bytes < GC_MIN_THRESHOLD ? GC_MIN_THRESHOLD : live_bytes;
 }
 
 int64_t ard_gc_live_bytes(void) { return (int64_t)live_bytes; }
