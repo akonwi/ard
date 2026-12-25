@@ -41,6 +41,10 @@ void *ard_alloc_leaf(size_t size);
 // ard_free releases one object by the address ard_alloc returned. It is for
 // programs built without the collector.
 void ard_free(void *p);
+// ard_env_free releases a closure's environment. The environment's first
+// word is either NULL, or a function that frees what the closure captured
+// and then the environment itself.
+void ard_env_free(void *env);
 void ard_gc_collect(void);
 int64_t ard_gc_live_bytes(void);
 int64_t ard_gc_cycles(void);

@@ -32,9 +32,18 @@ import (
 //
 // An element that is overwritten or deleted is freed where that happens.
 //
-// Not freed yet: closures and what they capture, trait and `Any` values, a
-// value handed out by `try` or a conditional when nothing takes it, and
-// anything in a function with deferred work.
+// A closure's environment is freed with the function value that holds it. A
+// closure that outlives the call it was made in owns what it captured, and
+// its environment says how to free that; any other only borrowed it.
+//
+// `let xs = &mut []` makes a cell for the new value. The binding owns that
+// cell: it is freed with the value in it, or alone once `xs.*` has taken the
+// value out.
+//
+// Not freed yet: trait and `Any` values, a value handed out by `try` or a
+// conditional when nothing takes it, a value sent on a channel and never
+// received, and, in a function with deferred work, the value a binding held
+// on an earlier pass through a loop.
 
 // DropPlan says which bindings own their values in a program that frees
 // values instead of collecting them.
@@ -52,6 +61,12 @@ type FunctionDrops struct {
 	// Temporaries holds the expressions that make a value nothing takes. It
 	// is freed when the statement that made it is done.
 	Temporaries map[*air.Expr]bool
+	// Boxes holds the bindings bound once to `&mut` of a new value. Each
+	// owns the cell that value lives in.
+	Boxes map[air.LocalID]bool
+	// OwningClosures holds the creations of closures that outlive the call
+	// they are made in, and so own what they captured.
+	OwningClosures map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, that it takes a copy of.
 	CaptureCopies map[*air.Expr]map[int]bool
@@ -81,29 +96,101 @@ func (c *fnCtx) owns(id air.LocalID) bool {
 	return err == nil && owns
 }
 
-// clearOwners gives every owning binding its starting value of zeroes.
+// ownsBox reports whether a local owns a cell made for the value it points
+// at, as `let xs = &mut []` does, and returns that value's type.
+func (c *fnCtx) ownsBox(id air.LocalID) (air.TypeID, bool) {
+	if c.drops == nil || !c.drops.Boxes[id] || id < 0 || int(id) >= len(c.locals) || c.locals[id].typ != c.l.ptr {
+		return air.NoType, false
+	}
+	pointee, isRef, err := c.referent(c.locals[id].air)
+	if err != nil || !isRef {
+		return air.NoType, false
+	}
+	return pointee, true
+}
+
+// dropBox frees the cell a local made for the value it points at, and that
+// value with it unless moved says the value was taken out. The local is left
+// holding a null pointer. at is the address of the local's own storage.
+func (c *fnCtx) dropBox(pointee air.TypeID, at Temp, moved bool) error {
+	box := c.load(at, c.l.ptr)
+	if err := c.ifThen(c.cmp(CmpNe, box, c.null()), func() error {
+		if !moved {
+			if err := c.dropAt(pointee, box); err != nil {
+				return err
+			}
+		}
+		c.rt("ard_free", box)
+		return nil
+	}); err != nil {
+		return err
+	}
+	c.store(at, c.null())
+	return nil
+}
+
+// ownsCell reports whether the function frees the cell a boxed local lives
+// in. It does for every boxed local except one that is a closure's view of a
+// binding it captured, whose cell belongs to the closure or to its creator.
+func (c *fnCtx) ownsCell(id air.LocalID) bool {
+	if c.drops == nil || id < 0 || int(id) >= len(c.locals) || !c.locals[id].boxed {
+		return false
+	}
+	for _, capture := range c.fn.Captures {
+		if capture.Local == id && capture.Mode == air.CaptureSlot {
+			return false
+		}
+	}
+	return true
+}
+
+// clearOwners gives every owning binding its starting value of zeroes, and
+// every cell the function owns a null pointer until the binding is bound.
 func (c *fnCtx) clearOwners() {
 	for i := range c.locals {
-		if c.owns(air.LocalID(i)) {
-			c.emit(Instr{Op: OpCopy, Dst: c.locals[i].temp, A: c.zero(c.typeOf(c.locals[i].temp))})
+		id := air.LocalID(i)
+		_, box := c.ownsBox(id)
+		switch {
+		case c.ownsCell(id):
+			c.emit(Instr{Op: OpCopy, Dst: c.locals[i].temp, A: c.null()})
+		case (c.owns(id) || box) && !c.locals[i].boxed:
+			c.emit(Instr{Op: OpCopy, Dst: c.locals[i].temp, A: c.zero(c.locals[i].typ)})
 		}
 	}
 }
 
-// dropLocal frees what an owning binding holds and leaves it holding zeroes.
-// A boxed binding's cell is freed with it: by the time the binding is
+// dropLocal frees what a binding holds, if the function owns it, and leaves
+// the binding holding zeroes. A boxed binding's cell is freed too, whether or
+// not the value in it is the function's to free: by the time the binding is
 // rebound or the function returns, nothing that borrowed the cell is left.
 func (c *fnCtx) dropLocal(id air.LocalID) error {
-	if !c.owns(id) {
+	if id < 0 || int(id) >= len(c.locals) {
 		return nil
 	}
 	v := &c.locals[id]
+	pointee, box := c.ownsBox(id)
 	if !v.boxed {
+		if box {
+			return c.dropBox(pointee, c.addrOf(v.temp), false)
+		}
+		if !c.owns(id) {
+			return nil
+		}
 		return c.dropAt(v.air, c.addrOf(v.temp))
 	}
+	if !c.ownsCell(id) {
+		return nil
+	}
 	if err := c.ifThen(c.cmp(CmpNe, v.temp, c.null()), func() error {
-		if err := c.dropAt(v.air, v.temp); err != nil {
-			return err
+		if box {
+			if err := c.dropBox(pointee, v.temp, false); err != nil {
+				return err
+			}
+		}
+		if c.owns(id) {
+			if err := c.dropAt(v.air, v.temp); err != nil {
+				return err
+			}
 		}
 		c.rt("ard_free", v.temp)
 		return nil
@@ -188,15 +275,19 @@ func (c *fnCtx) giveUp(e *air.Expr, cells bool) {
 		return
 	}
 	for _, id := range c.drops.Moves[e] {
-		if !c.owns(id) {
+		if id < 0 || int(id) >= len(c.locals) {
 			continue
 		}
 		v := &c.locals[id]
 		switch {
+		case v.boxed && cells:
+			// The closure has the cell now, whatever is in it.
+			if c.ownsCell(id) {
+				c.emit(Instr{Op: OpCopy, Dst: v.temp, A: c.null()})
+			}
+		case !c.owns(id):
 		case !v.boxed:
 			c.emit(Instr{Op: OpCopy, Dst: v.temp, A: c.zero(v.typ)})
-		case cells:
-			c.emit(Instr{Op: OpCopy, Dst: v.temp, A: c.null()})
 		default:
 			if err := c.ifThen(c.cmp(CmpNe, v.temp, c.null()), func() error {
 				c.store(v.temp, c.zero(v.typ))
@@ -207,6 +298,27 @@ func (c *fnCtx) giveUp(e *air.Expr, cells bool) {
 			}
 		}
 	}
+}
+
+// emptyBoxes frees the cell of each binding whose value the expression e
+// took out with `binding.*`. The value itself now belongs to whatever took
+// it.
+func (c *fnCtx) emptyBoxes(e *air.Expr) error {
+	for _, id := range c.drops.Moves[e] {
+		pointee, box := c.ownsBox(id)
+		if !box {
+			continue
+		}
+		v := &c.locals[id]
+		at := v.temp
+		if !v.boxed {
+			at = c.addrOf(v.temp)
+		}
+		if err := c.dropBox(pointee, at, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // dropAt frees the storage that the value at addr refers to and leaves
@@ -248,6 +360,8 @@ func (l *lowerer) dropFn(id air.TypeID) (string, error) {
 	switch info.Kind {
 	case air.TypeStr:
 		c.rt("ard_str_free", c.load(value, t))
+	case air.TypeFunction:
+		c.rt("ard_env_free", c.getField(c.load(value, t), closureEnv))
 	case air.TypeList:
 		elemT, err := l.nt(info.Elem)
 		if err != nil {
@@ -322,6 +436,57 @@ func (l *lowerer) dropFn(id air.TypeID) (string, error) {
 		return "", fmt.Errorf("native: values of type %s cannot be freed", info.Name)
 	}
 	c.store(value, c.zero(t))
+	c.emit(Instr{Op: OpReturn, A: NoTemp})
+	return name, nil
+}
+
+// The fields of a closure's environment: what frees it, then its captures.
+const (
+	envDrop     = 0
+	envCaptures = 1
+)
+
+// envDropFn returns the function `void drop(ptr env)` that frees the
+// environment of a closure which owns what it captured, captures first. An
+// environment that does not own its captures has no such function and is
+// freed alone; the runtime's ard_env_free tells the two apart by envDrop.
+func (l *lowerer) envDropFn(child *instance) (string, error) {
+	if name, ok := l.envDropByFn[child]; ok {
+		return name, nil
+	}
+	envT, err := l.envType(child)
+	if err != nil {
+		return "", err
+	}
+	name := l.symbol("ard_env_drop", child.sym)
+	l.envDropByFn[child] = name
+	c, f := l.derived(name, "frees the captures of "+child.fn.Name, 1, nil)
+	env := f.Params[0]
+	for i, capture := range child.fn.Captures {
+		id, err := l.tt.subst(capture.Type, child.env)
+		if err != nil {
+			return "", err
+		}
+		field := c.fieldAddr(env, envT, envCaptures+i)
+		switch capture.Mode {
+		case air.CaptureSlot:
+			// The closure took the binding's cell along with its value.
+			cell := c.load(field, l.ptr)
+			err = c.ifThen(c.cmp(CmpNe, cell, c.null()), func() error {
+				if err := c.dropAt(id, cell); err != nil {
+					return err
+				}
+				c.rt("ard_free", cell)
+				return nil
+			})
+		case air.CaptureValue:
+			err = c.dropAt(id, field)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	c.rt("ard_free", env)
 	c.emit(Instr{Op: OpReturn, A: NoTemp})
 	return name, nil
 }

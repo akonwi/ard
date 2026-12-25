@@ -47,6 +47,10 @@ func (l *lowerer) ownsStorageIn(id air.TypeID, visiting map[air.TypeID]bool) (bo
 		// A collected program shares a string's bytes between copies. A
 		// program that frees its values gives each copy bytes of its own.
 		return l.drops != nil, nil
+	case air.TypeFunction:
+		// A closure has an environment, which such a program frees. It is
+		// never copied: the checker has no `.copy()` for a function value.
+		return l.drops != nil, nil
 	case air.TypeFixedArray, air.TypeMaybe:
 		return any(info.Elem)
 	case air.TypeResult:

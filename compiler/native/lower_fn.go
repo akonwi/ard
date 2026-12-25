@@ -381,6 +381,15 @@ func (c *fnCtx) registerDefer(st *air.Stmt) error {
 func (c *fnCtx) leave(value Temp) error {
 	if len(c.defers) > 0 && !c.inDefer {
 		c.inDefer = true
+		// Running deferred work points each local back at the cell that
+		// work captured. The cells the locals hold now are the ones the
+		// function frees, so they are kept aside and put back afterwards.
+		var current []Temp
+		if c.drops != nil {
+			for i := range c.locals {
+				current = append(current, c.copyOf(c.locals[i].temp))
+			}
+		}
 		err := c.loop(func() error {
 			remaining := c.getField(c.deferList, listLen)
 			if err := c.ifThen(c.cmp(CmpEq, remaining, c.constInt(c.l.i64, 0)), func() error {
@@ -411,11 +420,20 @@ func (c *fnCtx) leave(value Temp) error {
 					return err
 				}
 			}
+			if c.drops != nil {
+				c.rt("ard_free", record)
+			}
 			return nil
 		})
 		c.inDefer = false
 		if err != nil {
 			return err
+		}
+		if c.drops != nil {
+			for i := range c.locals {
+				c.emit(Instr{Op: OpCopy, Dst: c.locals[i].temp, A: current[i]})
+			}
+			c.rt("ard_free", c.getField(c.deferList, listPtr))
 		}
 	}
 	if !c.inDefer {
@@ -460,9 +478,13 @@ func (c *fnCtx) bindLocal(id air.LocalID, value Temp) error {
 	if c.typeOf(value) != v.typ {
 		return fmt.Errorf("native: internal type mismatch binding %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
 	}
-	// In a loop, the binding still holds the value of the previous pass.
-	if err := c.dropLocal(id); err != nil {
-		return err
+	// In a loop, the binding still holds the value of the previous pass. It
+	// is freed here unless the function has deferred work, which may have
+	// captured that pass's cell and reads it when the function returns.
+	if len(c.defers) == 0 {
+		if err := c.dropLocal(id); err != nil {
+			return err
+		}
 	}
 	if v.boxed {
 		p := c.alloc(v.typ)
@@ -519,7 +541,7 @@ func (c *fnCtx) bindParams() error {
 	}
 	env := c.f.Params[0]
 	for i, capture := range c.fn.Captures {
-		value := c.load(c.fieldAddr(env, envT, i), envT.Fields[i].Type)
+		value := c.load(c.fieldAddr(env, envT, envCaptures+i), envT.Fields[envCaptures+i].Type)
 		v, err := c.local(capture.Local)
 		if err != nil {
 			return err
@@ -547,7 +569,10 @@ func (l *lowerer) envType(inst *instance) (*Type, error) {
 	if inst.envT != nil {
 		return inst.envT, nil
 	}
-	fields := make([]Field, len(inst.fn.Captures))
+	// The first field is the same in every environment, so a closure can be
+	// freed without knowing what it captured: see dropClosure.
+	fields := make([]Field, envCaptures+len(inst.fn.Captures))
+	fields[envDrop] = Field{Name: "drop", Type: l.ptr}
 	for i, capture := range inst.fn.Captures {
 		ft := l.ptr
 		if capture.Mode != air.CaptureSlot {
@@ -559,7 +584,7 @@ func (l *lowerer) envType(inst *instance) (*Type, error) {
 				return nil, err
 			}
 		}
-		fields[i] = Field{Name: fmt.Sprintf("c%d_%s", i, cIdent(capture.Name)), Type: ft}
+		fields[envCaptures+i] = Field{Name: fmt.Sprintf("c%d_%s", i, cIdent(capture.Name)), Type: ft}
 	}
 	inst.envT = l.declare(&Type{Kind: KindStruct, Name: l.symbol("ard_env", inst.fn.Name), Fields: fields})
 	return inst.envT, nil

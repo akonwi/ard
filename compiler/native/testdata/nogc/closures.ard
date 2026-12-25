@@ -1,0 +1,84 @@
+use ard/async
+
+use go:fmt
+
+struct Button {
+  label: Str,
+  on_click: fn(Int) Int,
+}
+
+fn build(n: Int) [Int] {
+  mut out: [Int] = []
+  let grow = &mut out
+  for i in n {
+    grow.push(i)
+  }
+  out
+}
+
+fn each(xs: [Int], f: fn(Int)) {
+  for x in xs {
+    f(x)
+  }
+}
+
+fn apply(f: fn(Int) Int, n: Int) Int {
+  f(n)
+}
+
+// Returns a closure that owns a list and a string of its own.
+fn adder(own base: [Int], name: Str) fn(Int) Int {
+  fn(n: Int) Int {
+    n + base.size() + name.size()
+  }
+}
+
+// Returns a closure that owns a counter it changes on every call.
+fn counter() fn() Int {
+  mut count = 0
+  fn() Int {
+    count =+ 1
+    count
+  }
+}
+
+fn button(n: Int) Button {
+  let weights = build(n)
+  Button{label: "button-{n}", on_click: fn(x: Int) Int {
+    x + weights.size()
+  }}
+}
+
+fn main() {
+  mut total = 0
+  let done = Chan::new<Int>(4)
+  for round in 1000 {
+    // A closure that stays in the call borrows what it captures.
+    mut seen: [Int] = []
+    let sink = &mut seen
+    let record = fn(x: Int) {
+      let _ = sink.push(x)
+    }
+    each([1, 2, round], record)
+    each(build(3), fn(x: Int) {
+      let _ = sink.push(x + 1)
+    })
+    total =+ seen.size()
+
+    // Closures that outlive the call own what they captured.
+    let add = adder(build(4), "name-{round}")
+    total =+ apply(add, round) + add(1)
+    let next = counter()
+    total =+ next() + next()
+    let b = button(5)
+    total =+ b.on_click(round) + b.label.size()
+
+    // A fiber owns the closure it runs.
+    let payload = build(6)
+    async::start(fn() {
+      let _ = done.send(payload.size())
+    })
+    total =+ done.recv().or(0)
+  }
+  fmt::Println(total)
+}

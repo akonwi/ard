@@ -17,7 +17,9 @@ Implemented so far:
   nothing. A list or map also releases its old storage when it grows, and
   frees an element that is overwritten or deleted. A value that is made and
   never bound, such as a list built in an argument, is freed when its
-  statement is done.
+  statement is done. A closure's environment is freed with the function value
+  that holds it, along with what it captured if the closure outlived the call
+  that made it. `let xs = &mut []` owns the cell it makes.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
@@ -38,17 +40,17 @@ Implemented so far:
 Not yet checked:
 
 - A borrow derived from another borrow does not freeze the one it came from.
-- A function value is treated as freely copyable.
 - A `mut` binding cannot yet be changed in place: the checker shared with the
   Go target still requires a `&mut` pointer for that, which is the rule this
   ADR lifts.
 
 Not yet freed:
 
-- Closures and what they capture, and trait and `Any` values.
+- Trait and `Any` values.
 - A value handed out by `try` or by a conditional expression when nothing
   takes it, and a value sent on a channel and never received.
-- Anything in a function with deferred work.
+- In a function with deferred work, the value a binding held on an earlier
+  pass through a loop.
 - A value lives until its binding is rebound or its function returns, which
   can be later than the end of the block that declared it.
 
@@ -271,6 +273,9 @@ fn each(xs: [Int], f: fn(Int)) { ... }                 // f stays in the call
 fn on_click(mut self, own handler: fn(Event)) { ... }  // handler is kept
 ```
 
+A function value has one owner, like any value that owns storage: it moves
+where it is taken and cannot be copied.
+
 A closure that is stored, returned, passed to an `own` parameter, or started
 as a fiber owns what it captures. A captured `mut` binding moves into it, so the creator and any other
 closure can no longer use that binding.
@@ -354,15 +359,17 @@ reported. Over the top-level sources of three projects:
 | --- | ---: | ---: | ---: |
 | Move rules, parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
 | Move rules, parameters borrow unless `own` | 149 | 13 | 1 |
-| Move and borrow rules | 549 | 22 | 9 |
+| Move and borrow rules | 728 | 42 | 10 |
 
-Of the 580 errors in the last row, 239 are a borrow stored in a field, a
-struct, or a collection, 69 are a borrow captured by a closure or fiber that
-outlives the call, 49 are a borrow converted to `Any`, and 36 are a function
-returning a pointer to a value it creates. Only 13 are a value read while it
-is borrowed for writing, nearly all of the form `let w = &mut x` followed by a
-read of `x`, which exists because a `mut` binding cannot be changed in place
-today.
+Of the 780 errors in the last row, 239 are a borrow stored in a field, a
+struct, or a collection; 177 are a parameter the function keeps, most of them
+function values, which declaring the parameter `own` fixes; 108 read a list,
+map, or function value out of a field or pointer into a binding; 69 are a
+borrow captured by a closure or fiber that outlives the call; 54 are a
+function returning a pointer to a value it creates; and 49 are a borrow
+converted to `Any`. Only 13 are a value read while it is borrowed for writing,
+nearly all of the form `let w = &mut x` followed by a read of `x`, which
+exists because a `mut` binding cannot be changed in place today.
 
 ## Consequences
 
@@ -399,8 +406,6 @@ today.
   still belongs to its collection. The checker lets it be read in place and
   requires `.copy()` to keep it. Whether these should return a borrow in
   their type, rather than a value the checker treats specially, is open.
-- **Function values.** A closure that owns its captures is itself a value
-  with one owner. The checker treats function values as freely copyable.
 - **Private state.** Dram and cooper hide state by storing a pointer in an
   `Any` field. The replacement is a private field holding the state inline,
   which Ard does not have.

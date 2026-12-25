@@ -1,0 +1,45 @@
+use go:fmt
+
+fn build(n: Int) [Int] {
+  mut out: [Int] = []
+  let grow = &mut out
+  for i in n {
+    grow.push(i)
+  }
+  out
+}
+
+fn note(log: &mut [Int], n: Int) {
+  log.push(n)
+}
+
+fn parse(n: Int) [Int]!Str {
+  match n % 3 == 0 {
+    true => Result::err("no"),
+    false => Result::ok(build(n)),
+  }
+}
+
+// Deferred work reads a binding when the function returns, on every path.
+fn work(log: &mut [Int], n: Int) Int!Str {
+  let held = build(4)
+  defer note(log, held.size())
+  let name = "work-{n}"
+  defer {
+    note(log, name.size())
+  }
+  let parsed = try parse(n)
+  mut replaced = build(2)
+  replaced = build(3)
+  Result::ok(parsed.size() + replaced.size())
+}
+
+fn main() {
+  mut total = 0
+  for round in 2000 {
+    mut log: [Int] = []
+    total =+ work(&mut log, round).or(0 - 1)
+    total =+ log.size()
+  }
+  fmt::Println(total)
+}

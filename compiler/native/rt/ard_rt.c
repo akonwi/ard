@@ -338,6 +338,13 @@ void ard_free(void *p) {
   }
 }
 
+void ard_env_free(void *env) {
+  if (!env) return;
+  void (*drop)(void *) = *(void (**)(void *))env;
+  if (drop) drop(env);
+  else ard_free(env);
+}
+
 // release frees storage that a collection has replaced. A collected program
 // leaves it to the collector, because another copy of the collection may
 // still use it.
@@ -1364,6 +1371,10 @@ static void fiber_entry(void) {
   reap();
   fiber *f = current;
   ((uint8_t (*)(void *))f->fn)(f->env);
+#ifdef ARD_NO_COLLECTOR
+  // The fiber owned the closure it ran.
+  ard_env_free(f->env);
+#endif
   // The stack is still in use here, so it is freed once another fiber runs.
   unlink_fiber(f);
   zombie = f;

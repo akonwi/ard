@@ -20,6 +20,11 @@ func (c *fnCtx) expr(e *air.Expr) (Temp, error) {
 	if c.drops.Temporaries[e] {
 		return v, c.holdTemporary(e, v)
 	}
+	if e.Kind == air.ExprDeref && len(c.drops.Moves[e]) > 0 {
+		// The value is read out of its cell before the cell is freed.
+		taken := c.copyOf(v)
+		return taken, c.emptyBoxes(e)
+	}
 	if !c.drops.Copies[e] {
 		return v, nil
 	}
@@ -593,10 +598,17 @@ func (c *fnCtx) makeClosure(e *air.Expr) (Temp, error) {
 					return NoTemp, err
 				}
 			}
-			if c.typeOf(value) != envT.Fields[i].Type {
-				return NoTemp, fmt.Errorf("native: capture %s is %s, want %s", capture.Name, c.typeOf(value), envT.Fields[i].Type)
+			if c.typeOf(value) != envT.Fields[envCaptures+i].Type {
+				return NoTemp, fmt.Errorf("native: capture %s is %s, want %s", capture.Name, c.typeOf(value), envT.Fields[envCaptures+i].Type)
 			}
-			c.store(c.fieldAddr(env, envT, i), value)
+			c.store(c.fieldAddr(env, envT, envCaptures+i), value)
+		}
+		if c.drops != nil && c.drops.OwningClosures[e] {
+			drop, err := c.l.envDropFn(child)
+			if err != nil {
+				return NoTemp, err
+			}
+			c.store(c.fieldAddr(env, envT, envDrop), c.funcAddr(drop))
 		}
 	}
 	return c.closureValue(c.funcAddr(child.sym), env), nil

@@ -39,6 +39,7 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_alloc":                {"z", 'p', false},
 	"ard_alloc_leaf":           {"z", 'p', false},
 	"ard_free":                 {"p", 'v', false},
+	"ard_env_free":             {"p", 'v', false},
 	"ard_int_div":              {"ii", 'i', false},
 	"ard_int_mod":              {"ii", 'i', false},
 	"ard_str_concat":           {"ss", 's', false},

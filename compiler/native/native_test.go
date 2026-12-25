@@ -215,21 +215,15 @@ func TestProgramsWithoutCollector(t *testing.T) {
 		t.Skip("no C compiler available")
 	}
 	// liveAtExit bounds the objects each program may still hold when it
-	// exits. Closures are not freed yet, and one program makes one per round.
-	liveAtExit := map[string]int{
-		"lists":   6,
-		"exits":   6,
-		"strings": 6,
-		"shapes":  6,
-		"entries": 6,
-		"borrows": 1001 + 6,
-	}
+	// exits: a channel, a string that was being printed, and the like.
+	const liveAtExit = 8
+	programs := 9
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sources) != len(liveAtExit) {
-		t.Fatalf("found %d programs, want %d", len(sources), len(liveAtExit))
+	if len(sources) != programs {
+		t.Fatalf("found %d programs, want %d", len(sources), programs)
 	}
 	for _, path := range sources {
 		name := strings.TrimSuffix(filepath.Base(path), ".ard")
@@ -257,7 +251,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				}
 				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
 				for fn, facts := range plan.Functions {
-					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries}
+					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, OwningClosures: facts.OwningClosures, Boxes: facts.Boxes}
 				}
 				binary := filepath.Join(t.TempDir(), "program")
 				if err := Build(program, BuildOptions{Output: binary, Debug: debug, NoCollector: true, Drops: drops}); err != nil {
@@ -278,8 +272,8 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				if _, err := fmt.Sscanf(stderr.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
 					t.Fatalf("stderr = %q: %v", stderr.String(), err)
 				}
-				if collections != 0 || live > liveAtExit[name] {
-					t.Fatalf("%d collections and %d objects live at exit, want 0 and at most %d", collections, live, liveAtExit[name])
+				if collections != 0 || live > liveAtExit {
+					t.Fatalf("%d collections and %d objects live at exit, want 0 and at most %d", collections, live, liveAtExit)
 				}
 			})
 		}

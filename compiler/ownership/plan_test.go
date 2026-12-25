@@ -59,14 +59,15 @@ fn work(own given: [Int], lent: [Int], n: Int) Bag {
 	}
 
 	// A binding the function declares, or an `own` parameter, owns its value
-	// when that value holds storage. A parameter that is not `own`, a
-	// pointer, a number, a function value, a loop variable, and a name bound
-	// by a pattern over an element do not.
+	// when that value holds storage; a function value counts, because a
+	// closure has an environment. A parameter that is not `own`, a pointer,
+	// a number, a loop variable, and a name bound by a pattern over an
+	// element do not.
 	var owners []air.LocalID
 	for local := range facts.Owners {
 		owners = append(owners, local)
 	}
-	if got, want := names(owners), "copied given made rows"; got != want {
+	if got, want := names(owners), "copied given keep made rows"; got != want {
 		t.Errorf("owners = %q, want %q", got, want)
 	}
 

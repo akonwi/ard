@@ -317,6 +317,39 @@ fn main() {
 			want: []string{"5: `maybe` is assigned while `xs` still borrows it [3: borrowed here]"},
 		},
 		{
+			name: "a copy of a pointer to a new value cannot outlast the binding that made it",
+			body: `fn main() {
+  let first = &mut [0]
+  mut kept = first
+  for i in 1..3 {
+    let made = &mut [i]
+    kept = made
+  }
+  read(kept)
+}`,
+			want: []string{"5: `made` is bound again while `kept` still borrows it [6: borrowed here]"},
+		},
+		{
+			name: "a pointer to a new value can be copied and used while its binding lasts",
+			body: `fn main() {
+  let made = &mut [1]
+  let alias = made
+  grow(alias)
+  read(made)
+}`,
+		},
+		{
+			name: "a new value cannot be taken out while a copy of its pointer is in use",
+			body: `fn main() {
+  let made = &mut [1]
+  let alias = made
+  let out = made.*
+  grow(alias)
+  out.size()
+}`,
+			want: []string{"4: `made` is moved while `alias` still borrows it [3: borrowed here]"},
+		},
+		{
 			name: "a closure that stays in the call borrows what it captures",
 			body: `fn main() {
   mut a = [1]

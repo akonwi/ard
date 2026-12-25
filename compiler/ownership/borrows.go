@@ -300,7 +300,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 	case air.ExprLoadLocal:
 		local, _ := localOf(e)
 		if b.holder(e.Type) {
-			return loans{}.add(b.held[local]), false
+			return b.carried(local), false
 		}
 		return nil, false
 	case air.ExprMutRef:
@@ -320,7 +320,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		if root, ok := localOf(placeRoot(e.Target)); ok && b.holder(b.localType(root)) {
 			// A borrow of what a pointer points at is a borrow of whatever
 			// the pointer borrowed.
-			return loans{}.add(b.held[root]), false
+			return b.carried(root), false
 		}
 		return nil, false
 	case air.ExprMakeClosure:
@@ -331,7 +331,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		child := b.m.a.functionByID(payload.Function)
 		for i, local := range payload.CaptureLocals {
 			if b.holder(b.localType(local)) {
-				result = result.add(b.held[local])
+				result = result.add(b.carried(local))
 				continue
 			}
 			writes := child != nil && i < len(child.Captures) && child.Captures[i].Mode == air.CaptureSlot
@@ -375,6 +375,18 @@ func (b *borrowCheck) inPlace(e *air.Expr) loans {
 		return nil
 	}
 	return loans{loan{root: root, path: path}: b.pos}
+}
+
+// carried returns the loans a copy of the pointer or function value in local
+// carries. A binding that owns the cell it points at, as `let xs = &mut []`
+// does, also lends that cell: the copy must be done with before the binding
+// is bound again or gives its value up.
+func (b *borrowCheck) carried(local air.LocalID) loans {
+	result := loans{}.add(b.held[local])
+	if b.m.boxes(local) {
+		result = result.add(loans{loan{root: local}: b.pos})
+	}
+	return result
 }
 
 // callOperands lists a call's receiver and arguments.
@@ -498,6 +510,10 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 	}
 	switch st.Kind {
 	case air.StmtLet:
+		if b.m.boxes(st.Local) {
+			// Binding it again frees the cell the previous pass made.
+			b.used(st.Local, "", false, "bound again")
+		}
 		carried, _ := b.loansOf(st.Value)
 		if !isSourceBinding(b.m.fn, st.Local) {
 			// A binding the compiler makes for a value it reads in place,

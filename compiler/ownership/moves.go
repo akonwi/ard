@@ -66,6 +66,16 @@ type FunctionPlan struct {
 	// Nothing owns such a value, so it is freed once the statement that made
 	// it is done.
 	Temporaries map[*air.Expr]bool
+	// Boxes holds the bindings bound once to `&mut` of a new value, as in
+	// `let xs = &mut []`. The value lives in a cell made for it, which the
+	// binding owns although its type is a pointer. Reading the value back
+	// out with `xs.*` where it is taken appears in Moves under that
+	// expression, and leaves the cell empty.
+	Boxes map[air.LocalID]bool
+	// OwningClosures holds the creations of closures that outlive the call
+	// they are made in. Such a closure owns what it captured and frees it;
+	// any other only borrows it.
+	OwningClosures map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, whose value copies implicitly. The closure
 	// keeps a copy, because the binding it read is freed without it.
@@ -253,6 +263,8 @@ type mover struct {
 	// temporaries holds the new values that are read in place and never
 	// taken.
 	temporaries map[*air.Expr]bool
+	// owning holds the closures that outlive the call they are made in.
+	owning map[*air.Expr]bool
 }
 
 // The owners a borrowed binding can belong to, as diagnostics name them.
@@ -272,7 +284,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -297,9 +309,12 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, OwningClosures: m.owning}
 	for i := range m.fn.Locals {
 		local := air.LocalID(i)
+		if m.boxes(local) {
+			plan.Boxes[local] = true
+		}
 		holds := m.movable(m.fn.Locals[i].Type) || m.implicit(m.fn.Locals[i].Type)
 		if _, callers := m.borrowed[local]; callers || m.shared[local] || !holds {
 			continue
@@ -336,7 +351,7 @@ func (m *mover) fresh(e *air.Expr) bool {
 		air.ExprMakeStruct, air.ExprMakeList, air.ExprMakeFixedArray, air.ExprMakeMap, air.ExprMakeTuple,
 		air.ExprStrConcat, air.ExprToStr, air.ExprStrTrim, air.ExprStrReplace, air.ExprStrReplaceAll,
 		air.ExprStrSlice, air.ExprStrBytes, air.ExprStrRunes,
-		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv:
+		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv, air.ExprMakeClosure:
 		return true
 	case air.ExprMakeMaybeSome, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprUnionWrap:
 		// A wrapper is as new as what it wraps.
@@ -385,10 +400,11 @@ func (m *mover) localName(local air.LocalID) string {
 
 // movable reports whether a value of the type is moved when it is taken. A
 // value whose type is a type parameter is moved too: the type it stands for
-// may own storage, and the body is checked once for all of them.
+// may own storage, and the body is checked once for all of them. So is a
+// function value, which may be a closure that owns what it captured.
 func (m *mover) movable(id air.TypeID) bool {
 	types := m.a.types
-	return (types.ownsStorage(id) || types.holds(id, air.TypeParam)) && !types.isPointer(id)
+	return (types.ownsStorage(id) || types.holds(id, air.TypeParam) || types.holds(id, air.TypeFunction)) && !types.isPointer(id)
 }
 
 // implicit reports whether a value of the type is copied when it is taken:
@@ -683,11 +699,15 @@ func (m *mover) expr(e *air.Expr, how string) {
 		m.at = nil
 		return
 	case air.ExprAsyncStart:
+		// The fiber takes the function it is started with.
+		m.expr(e.Target, "")
 		for i := range e.Args {
 			if e.Args[i].Kind == air.ExprMakeClosure {
 				m.fibers[&e.Args[i]] = true
 			}
+			m.expr(&e.Args[i], "started as a fiber")
 		}
+		return
 	case air.ExprPanic:
 		eachChild(e, read, readBlock)
 		m.state.dead = true
@@ -940,6 +960,9 @@ func (m *mover) closure(e *air.Expr) {
 	}
 	child := m.a.functionByID(payload.Function)
 	owning := m.fibers[e] || m.flow.siteState(e) == stored
+	if owning {
+		m.owning[e] = true
+	}
 	how := "captured by a closure that outlives this call"
 	if m.fibers[e] {
 		how = "captured by a fiber"
@@ -1065,7 +1088,13 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 // pointer to a value it created.
 func (m *mover) builder(e *air.Expr) bool {
 	local, ok := localOf(e)
-	if !ok || len(m.defs[local]) != 1 {
+	return ok && m.boxes(local)
+}
+
+// boxes reports whether the function bound local once, to a pointer to a
+// value it created.
+func (m *mover) boxes(local air.LocalID) bool {
+	if len(m.defs[local]) != 1 {
 		return false
 	}
 	if _, ok := m.borrowed[local]; ok || int(local) < len(m.fn.Signature.Params) {

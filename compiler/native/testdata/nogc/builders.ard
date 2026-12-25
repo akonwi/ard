@@ -1,0 +1,57 @@
+use go:fmt
+
+struct Counter {
+  seen: [Int],
+  label: Str,
+}
+
+impl Counter {
+  fn mut add(n: Int) {
+    self.seen.push(n)
+  }
+}
+
+fn fill(counter: &mut Counter, n: Int) {
+  for i in n {
+    counter.add(i)
+  }
+}
+
+// Builds a list in a cell of its own and takes it out at the end.
+fn squares(n: Int) [Int] {
+  let out: &mut [Int] = &mut []
+  for i in n {
+    out.push(i * i)
+  }
+  out.*
+}
+
+// Builds one and gives it up on one branch only.
+fn maybe_squares(n: Int) [Int]? {
+  let out: &mut [Int] = &mut []
+  out.push(n)
+  match n % 2 == 0 {
+    true => Maybe::new(out.*),
+    false => Maybe::new(),
+  }
+}
+
+fn main() {
+  mut total = 0
+  for round in 2000 {
+    // A pointer to a new struct owns the cell the struct lives in.
+    let counter = &mut Counter{seen: [], label: "counter-{round}"}
+    fill(counter, 10)
+    counter.add(round)
+    total =+ counter.seen.size() + counter.label.size()
+
+    // A new list in a cell that is never taken out.
+    let scratch = &mut [round]
+    scratch.push(1)
+    total =+ scratch.size()
+
+    let made = squares(12)
+    total =+ made.size() + maybe_squares(round).or([]).size()
+  }
+  fmt::Println(total)
+}
