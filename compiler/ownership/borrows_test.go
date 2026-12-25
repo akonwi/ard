@@ -327,7 +327,7 @@ fn main() {
   }
   read(kept)
 }`,
-			want: []string{"5: `made` is bound again while `kept` still borrows it [6: borrowed here]"},
+			want: []string{"4: `made` is gone at the end of its block while `kept` still borrows it [6: borrowed here]"},
 		},
 		{
 			name: "a pointer to a new value can be copied and used while its binding lasts",
@@ -586,6 +586,61 @@ fn work(xs: &[Int]) &[Int] {
   let local = [1]
   let count = fn() Int { local.size() }
   pick(count, xs)
+}`,
+		},
+		{
+			name: "a borrow cannot outlast the block that declared what it borrows",
+			body: `fn main() {
+  let first = [0]
+  mut view = &first
+  if read(view) == 1 {
+    let inner = [1]
+    view = &inner
+  }
+  read(view)
+}`,
+			want: []string{"4: `inner` is gone at the end of its block while `view` still borrows it [6: borrowed here]"},
+		},
+		{
+			name: "a borrow that ends inside the block is fine",
+			body: `fn main() {
+  let first = [0]
+  mut total = read(&first)
+  for i in 3 {
+    let inner = [i]
+    let view = &inner
+    total =+ read(view)
+  }
+}`,
+		},
+		{
+			name: "a closure cannot outlast the block that declared what it changes",
+			body: `fn main() {
+  mut count = fn() Int { 0 }
+  if each(count) == 0 {
+    mut seen = [1]
+    count = fn() Int {
+      seen.push(1)
+      seen.size()
+    }
+  }
+  each(count)
+}`,
+			want: []string{"3: `seen` is gone at the end of its block while `count` still borrows it [5: borrowed for writing here]"},
+		},
+		{
+			name: "a pointer kept from a loop outlasts the loop's own copy of it",
+			body: `fn pick(bags: [&mut Bag]) Int {
+  mut found = Maybe::new<&mut Bag>()
+  for bag in bags {
+    if bag.total() > 0 {
+      found = Maybe::new<&mut Bag>(bag)
+    }
+  }
+  match found {
+    bag => bag.total(),
+    _ => 0,
+  }
 }`,
 		},
 	}

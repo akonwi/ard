@@ -621,13 +621,31 @@ func (c *fnCtx) block(b *air.Block) (Temp, bool, error) {
 		}
 	}
 	if b.Result == nil {
-		return NoTemp, false, nil
+		return NoTemp, false, c.dropScoped(b)
 	}
 	if b.ResultPos.Line != 0 {
 		c.line = b.ResultPos.Line
 	}
 	v, err := c.expr(b.Result)
-	return v, err == nil, err
+	if err != nil {
+		return NoTemp, false, err
+	}
+	return v, true, c.dropScoped(b)
+}
+
+// dropScoped frees the bindings that end with the block b, last declared
+// first. The block's value, if it has one, never refers to them.
+func (c *fnCtx) dropScoped(b *air.Block) error {
+	if c.drops == nil {
+		return nil
+	}
+	ending := c.drops.Scoped[b]
+	for i := len(ending) - 1; i >= 0; i-- {
+		if err := c.dropLocal(ending[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // blockInto lowers a block as one arm of a value-producing construct,

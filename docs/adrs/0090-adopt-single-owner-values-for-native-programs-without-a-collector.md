@@ -6,8 +6,7 @@ Proposed. A project can turn the collector off, and its program then frees
 its values as their owners finish with them. No kind of value is known to be
 left unfreed; the test programs under `compiler/native/testdata/nogc` each
 exit with a handful of objects allocated. A fiber that never finishes keeps
-what it holds, as a goroutine does. See also "Freed later than it could be"
-below.
+what it holds, as a goroutine does.
 
 Implemented so far:
 
@@ -23,6 +22,13 @@ Implemented so far:
   statement is done. A closure's environment is freed with the function value
   that holds it, along with what it captured if the closure outlived the call
   that made it. `let xs = &mut []` owns the cell it makes.
+- A binding declared in a block is freed when the block ends, and it is an
+  error for anything that outlasts the block to still borrow it. Two kinds of
+  binding wait for the function to return instead: one in a block whose
+  value is a pointer, a function value, or a value read where the block
+  holds it, any of which may refer to the binding; and one that deferred
+  work mentions. Leaving a loop with `break` skips the end of its block, so
+  what the pass held is freed when the function returns.
 - A trait value or an `Any` made from a new value, or from one that is taken
   along with it, owns that value and frees it. One made from a value that is
   only lent, as when a binding is passed to a parameter of a trait type,
@@ -73,11 +79,6 @@ Implemented so far:
   another pointer ends the loans made through the old one.
 - `ard ownership` measures existing code against the rules, and
   `ard ownership --check` reports violations. Neither affects a build.
-
-Freed later than it could be:
-
-- A value lives until its binding is rebound or its function returns, which
-  can be later than the end of the block that declared it.
 
 ## Context
 

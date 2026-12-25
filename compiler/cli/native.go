@@ -84,7 +84,7 @@ func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions 
 func dropPlan(plan *ownership.Plan) *native.DropPlan {
 	drops := &native.DropPlan{Functions: make(map[*air.Function]*native.FunctionDrops, len(plan.Functions))}
 	for fn, facts := range plan.Functions {
-		drops.Functions[fn] = &native.FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Owning: facts.Owning, Boxes: facts.Boxes}
+		drops.Functions[fn] = &native.FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Owning: facts.Owning, Boxes: facts.Boxes, Scoped: facts.Scoped}
 	}
 	return drops
 }

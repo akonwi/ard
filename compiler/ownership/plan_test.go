@@ -368,3 +368,78 @@ fn show(value: Any) Int {
 		})
 	}
 }
+
+// A binding declared in a block is done with when the block ends, unless the
+// block's value may refer to it or deferred work reads it.
+func TestPlanScopedBindings(t *testing.T) {
+	const prelude = `fn build(n: Int) [Int] {
+  [n]
+}
+
+fn note(n: Int) {}
+`
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "bindings of a branch",
+			body: "mut total = 0\n  if n > 0 {\n    let made = build(n)\n    let size = made.size()\n    total =+ size\n  }\n  total",
+			want: "made size",
+		},
+		{
+			name: "bindings of a loop body",
+			body: "mut total = 0\n  for i in n {\n    let made = build(i)\n    total =+ made.size()\n  }\n  total",
+			want: "i made",
+		},
+		{
+			name: "a value that leaves its block takes nothing with it",
+			body: "let kept = match n > 0 {\n    true => {\n      let made = build(n)\n      let spare = build(n)\n      note(spare.size())\n      made\n    },\n    false => build(0),\n  }\n  kept.size()",
+			want: "made spare",
+		},
+		{
+			name: "a block whose value is a pointer keeps its bindings",
+			body: "let first = [n]\n  let view = match n > 0 {\n    true => {\n      let made = build(n)\n      note(made.size())\n      &first\n    },\n    false => &first,\n  }\n  view.size()",
+		},
+		{
+			name: "a binding that deferred work reads outlasts its block",
+			body: "mut total = 0\n  if n > 0 {\n    let held = build(n)\n    let spare = build(n)\n    defer note(held.size())\n    total =+ spare.size()\n  }\n  total",
+			want: "spare",
+		},
+		{
+			name: "the function's own bindings are left to its return",
+			body: "let made = build(n)\n  made.size()",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, prelude+"\nfn work(n: Int) Int {\n  "+tt.body+"\n}\n")
+			diagnostics, plan := CheckWithPlan(program, Options{})
+			if len(diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+			}
+			var work *air.Function
+			for i := range program.Functions {
+				if program.Functions[i].Name == "work" {
+					work = &program.Functions[i]
+				}
+			}
+			if work == nil || plan.Functions[work] == nil {
+				t.Fatal("no plan for work")
+			}
+			var names []string
+			for _, locals := range plan.Functions[work].Scoped {
+				for _, local := range locals {
+					if isSourceBinding(work, local) {
+						names = append(names, work.Locals[local].Name)
+					}
+				}
+			}
+			sort.Strings(names)
+			if got := strings.Join(names, " "); got != tt.want {
+				t.Errorf("bindings that end with their block = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

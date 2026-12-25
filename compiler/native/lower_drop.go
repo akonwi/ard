@@ -55,6 +55,9 @@ type DropPlan struct {
 type FunctionDrops struct {
 	// Owners holds the bindings that own the value they are bound to.
 	Owners map[air.LocalID]bool
+	// Scoped maps a block to the bindings declared in it that are freed
+	// when the block ends.
+	Scoped map[*air.Block][]air.LocalID
 	// Copies holds the expressions whose value is copied as it is taken,
 	// because its type copies implicitly.
 	Copies map[*air.Expr]bool

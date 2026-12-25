@@ -1,0 +1,154 @@
+use go:fmt
+
+struct Item {
+  name: Str,
+  parts: [Int],
+}
+
+fn build(n: Int) [Int] {
+  [n, n + 1, n + 2]
+}
+
+fn item(n: Int) Item {
+  Item{name: "item-{n}", parts: build(n)}
+}
+
+fn count(xs: [Int]) Int {
+  xs.size()
+}
+
+fn note(log: &mut [Int], n: Int) {
+  log.push(n)
+}
+
+// A block's own bindings are freed when it ends, on every way out of it.
+fn branches(n: Int) Int {
+  mut total = 0
+  if n % 2 == 0 {
+    let even = build(n)
+    let label = "even-{n}"
+    total =+ even.size() + label.size()
+  } else {
+    let odd = item(n)
+    total =+ odd.parts.size() + odd.name.size()
+  }
+  match n % 3 {
+    0 => {
+      let zero = build(1)
+      total =+ zero.size()
+    },
+    _ => {
+      mut rest = build(2)
+      rest.push(n)
+      total =+ rest.size()
+    },
+  }
+  total
+}
+
+// A value that leaves its block is not freed with it.
+fn leaves(n: Int) Int {
+  let kept = match n % 2 == 0 {
+    true => {
+      let made = build(n)
+      let spare = build(n + 1)
+      total_of(spare)
+      made
+    },
+    false => {
+      let other = item(n)
+      other.parts.copy()
+    },
+  }
+  let name = match n % 3 == 0 {
+    true => {
+      let chosen = item(n)
+      chosen.name
+    },
+    false => "plain",
+  }
+  // A value read where its block made it keeps its binding past the block.
+  let read = count(
+    match n % 2 == 0 {
+      true => {
+        let lent = build(n)
+        lent
+      },
+      false => [n],
+    },
+  )
+  kept.size() + name.size() + read
+}
+
+fn total_of(xs: [Int]) Int {
+  mut total = 0
+  for x in xs {
+    total =+ x
+  }
+  total
+}
+
+// Leaving a loop early skips the end of its block.
+fn early(n: Int) Int {
+  mut total = 0
+  for i in 10 {
+    let made = build(i)
+    let label = "pass-{i}"
+    if i > n % 5 {
+      break
+    }
+    total =+ made.size() + label.size()
+  }
+  mut again = 0
+  while again < 4 {
+    again =+ 1
+    let inner = item(again)
+    {
+      let nested = build(again)
+      total =+ nested.size()
+    }
+    total =+ inner.parts.size()
+  }
+  total
+}
+
+// Bindings that closures and pointers use inside the block.
+fn inside(n: Int) Int {
+  mut total = 0
+  for i in 3 {
+    mut seen: [Int] = []
+    let add = fn(x: Int) {
+      seen.push(x)
+    }
+    add(i)
+    add(n)
+    let view = &seen
+    total =+ view.size()
+    let boxed = &mut build(i)
+    boxed.push(1)
+    total =+ boxed.size()
+  }
+  total
+}
+
+// A binding that deferred work reads outlasts its block.
+fn deferred(log: &mut [Int], n: Int) Int {
+  mut total = 0
+  for i in 3 {
+    let held = build(i + n)
+    let spare = build(i)
+    defer note(log, held.size())
+    total =+ spare.size()
+  }
+  total
+}
+
+fn main() {
+  mut total = 0
+  for round in 1000 {
+    mut log: [Int] = []
+    total =+ branches(round) + leaves(round) + early(round) + inside(round)
+    total =+ deferred(&mut log, round) + log.size()
+  }
+  fmt::Println(total)
+}

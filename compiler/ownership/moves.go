@@ -55,6 +55,11 @@ type FunctionPlan struct {
 	// part of another binding's. Whatever an owner still holds when the
 	// function returns is the function's to free.
 	Owners map[air.LocalID]bool
+	// Scoped maps a block to the bindings declared in it that are done with
+	// when the block ends, in the order they were declared. A binding stays
+	// until the function returns instead when the block's value may refer
+	// to it, or when deferred work mentions it.
+	Scoped map[*air.Block][]air.LocalID
 	// Copies holds the expressions whose value is copied where it is taken,
 	// because its type copies implicitly: it holds strings and nothing else
 	// that owns storage. The expression reads the value out of a binding or
@@ -251,6 +256,10 @@ type mover struct {
 	reported map[reportedMove]bool
 	// takes lists the bindings moved at each statement, for the borrow check.
 	takes map[air.SourcePos][]air.LocalID
+	// scopes lists the blocks whose bindings end with them; see scoped.
+	scopes map[*air.Block]bool
+	// pinned holds the bindings that deferred work mentions.
+	pinned map[air.LocalID]bool
 	// at is the expression being walked when it can give a binding up, and
 	// moves records what each such expression gives up.
 	at    *air.Expr
@@ -287,6 +296,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
 		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{},
+		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -305,13 +315,20 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		}
 	})
 	m.block(&fn.Body, "returned")
+	// The function's own bindings are freed as it returns.
+	delete(m.scopes, &fn.Body)
 	checkBorrows(m)
 	c.plan.Functions[fn] = m.plan()
 }
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Owning: m.owning}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Owning: m.owning, Scoped: map[*air.Block][]air.LocalID{}}
+	for blk := range m.scopes {
+		if ending := m.scoped(blk); len(ending) > 0 {
+			plan.Scoped[blk] = ending
+		}
+	}
 	for i := range m.fn.Locals {
 		local := air.LocalID(i)
 		if m.boxes(local) {
@@ -373,6 +390,38 @@ func (m *mover) fresh(e *air.Expr) bool {
 		return len(e.Args) == 1 && m.fresh(&e.Args[0])
 	}
 	return false
+}
+
+// refers reports whether the value of e, the result of a block, can refer to
+// a binding declared in that block: it is or holds a pointer or a function
+// value, which may have borrowed one, or it is a value read where it is held.
+func (m *mover) refers(e *air.Expr, how string) bool {
+	types := m.a.types
+	if types.holdsPointer(e.Type) || types.isPointer(e.Type) || types.holds(e.Type, air.TypeFunction) {
+		return true
+	}
+	return how == "" && !m.fresh(e) && (m.movable(e.Type) || m.implicit(e.Type))
+}
+
+// scoped lists the bindings declared by the statements of blk that end with
+// it, or nothing when the block's bindings have to outlast it.
+func (m *mover) scoped(blk *air.Block) []air.LocalID {
+	if !m.scopes[blk] {
+		return nil
+	}
+	var ending []air.LocalID
+	for i := range blk.Stmts {
+		st := &blk.Stmts[i]
+		if st.Kind != air.StmtLet {
+			continue
+		}
+		if _, deferred := m.pinned[st.Local]; deferred {
+			// Deferred work reads the binding when the function returns.
+			continue
+		}
+		ending = append(ending, st.Local)
+	}
+	return ending
 }
 
 // tried says what happens to the value `try` unwraps, given what happens to
@@ -473,6 +522,14 @@ func (m *mover) setPos(pos air.SourcePos) {
 func (m *mover) block(b *air.Block, how string) {
 	for i := range b.Stmts {
 		m.stmt(&b.Stmts[i])
+	}
+	if _, seen := m.scopes[b]; !seen {
+		m.scopes[b] = true
+	}
+	if b.Result != nil && m.refers(b.Result, how) {
+		// The value of the block may refer to a binding declared in it,
+		// which therefore has to outlast the block.
+		m.scopes[b] = false
 	}
 	if b.Result != nil {
 		m.setPos(b.ResultPos)
@@ -632,6 +689,7 @@ func (m *mover) deferredWork(st *air.Stmt) {
 	m.block(&st.Body, "")
 	m.state = saved
 	pin := func(local air.LocalID) {
+		m.pinned[local] = true
 		if _, ok := m.state.deferred[local]; !ok {
 			m.state.deferred[local] = pos
 		}

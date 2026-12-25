@@ -172,6 +172,11 @@ type borrowCheck struct {
 	// liveAfter holds, for each statement, the bindings mentioned at any
 	// point the program can reach after it.
 	liveAfter map[*air.Stmt]localSet
+	// ending holds the bindings that are done with when their block ends.
+	ending map[air.LocalID]bool
+	// liveEnd holds, for each block, the bindings mentioned at any point
+	// the program can reach once the block is done.
+	liveEnd map[*air.Block]localSet
 	// held is the loans each binding's value may carry.
 	held map[air.LocalID]loans
 	// live is liveAfter for the statement being checked.
@@ -189,7 +194,13 @@ type borrowCheck struct {
 
 // checkBorrows reports the borrow errors in the function m has walked.
 func checkBorrows(m *mover) {
-	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, held: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1}
+	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1}
+	b.ending = map[air.LocalID]bool{}
+	for blk := range m.scopes {
+		for _, local := range m.scoped(blk) {
+			b.ending[local] = true
+		}
+	}
 	n := len(m.fn.Locals)
 	// Deferred work runs when the function exits, so what it mentions stays
 	// in use until then.
@@ -217,6 +228,11 @@ func checkBorrows(m *mover) {
 // liveBlock records what is in use after each statement of blk, given what
 // is in use after the block, and returns what is in use before it.
 func (b *borrowCheck) liveBlock(blk *air.Block, out localSet) localSet {
+	if known, ok := b.liveEnd[blk]; ok {
+		known.union(out)
+	} else {
+		b.liveEnd[blk] = out.clone()
+	}
 	cur := b.liveExpr(blk.Result, out.clone())
 	for i := len(blk.Stmts) - 1; i >= 0; i-- {
 		st := &blk.Stmts[i]
@@ -619,7 +635,82 @@ func (b *borrowCheck) block(blk *air.Block) {
 		b.pos = blk.ResultPos
 	}
 	b.expr(blk.Result)
+	b.leave(blk)
 	b.pos = outer
+}
+
+// leave ends the bindings that a block declared. Whatever they borrowed is
+// free again, and nothing that outlasts the block may still borrow them.
+func (b *borrowCheck) leave(blk *air.Block) {
+	ending := b.m.scoped(blk)
+	if len(ending) == 0 {
+		return
+	}
+	for _, local := range boundWithin(blk) {
+		delete(b.held, local)
+	}
+	outer := b.live
+	if live, ok := b.liveEnd[blk]; ok {
+		b.live = live
+	}
+	for _, local := range ending {
+		if b.pointer(local) && !b.m.boxes(local) {
+			// What a pointer points at outlasts the pointer. A copy of it
+			// carries on with the loans the pointer had.
+			b.rebound(local)
+			continue
+		}
+		holder, made, mutable, found := b.conflict(local, "", false)
+		if !found {
+			continue
+		}
+		b.report(fmt.Sprintf("`%s` is gone at the end of its block while %s still borrows it", b.name(local), b.borrower(holder)),
+			fmt.Sprintf("declare `%s` before the block, or finish using the borrow inside it", b.name(local)), made, b.note(mutable))
+	}
+	b.live = outer
+}
+
+// boundWithin lists every binding that is bound somewhere inside blk: by a
+// declaration, a loop, a pattern, or a `try` or `select` arm.
+func boundWithin(blk *air.Block) []air.LocalID {
+	var bound []air.LocalID
+	eachStmt(blk, func(st *air.Stmt) {
+		switch st.Kind {
+		case air.StmtLet:
+			bound = append(bound, st.Local)
+		case air.StmtForMap:
+			bound = append(bound, st.Local, st.ValueLocal)
+		}
+	})
+	eachExpr(blk, func(e *air.Expr) {
+		switch payload := e.Payload.(type) {
+		case *air.MatchExprPayload:
+			if payload != nil {
+				for i := range payload.Arms {
+					for _, binding := range payload.Arms[i].Bindings {
+						bound = append(bound, binding.Local)
+					}
+				}
+			}
+		case *air.MaybeMatchExprPayload:
+			if payload != nil {
+				bound = append(bound, payload.SomeLocal)
+			}
+		case *air.TryExprPayload:
+			if payload != nil && payload.CatchLocal >= 0 {
+				bound = append(bound, payload.CatchLocal)
+			}
+		case *air.SelectExprPayload:
+			if payload != nil {
+				for i := range payload.Cases {
+					if payload.Cases[i].HasBind {
+						bound = append(bound, payload.Cases[i].BindLocal)
+					}
+				}
+			}
+		}
+	})
+	return bound
 }
 
 func (b *borrowCheck) stmt(st *air.Stmt) {
@@ -676,8 +767,9 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 	}
 	switch st.Kind {
 	case air.StmtLet:
-		if b.m.boxes(st.Local) {
-			// Binding it again frees the cell the previous pass made.
+		if b.m.boxes(st.Local) && !b.ending[st.Local] {
+			// The binding outlasts its block, so binding it again is what
+			// frees the cell the previous pass made.
 			b.used(st.Local, "", false, "bound again")
 		}
 		carried, _ := b.loansOf(st.Value)
