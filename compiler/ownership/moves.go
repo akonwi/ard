@@ -72,10 +72,12 @@ type FunctionPlan struct {
 	// out with `xs.*` where it is taken appears in Moves under that
 	// expression, and leaves the cell empty.
 	Boxes map[air.LocalID]bool
-	// OwningClosures holds the creations of closures that outlive the call
-	// they are made in. Such a closure owns what it captured and frees it;
-	// any other only borrows it.
-	OwningClosures map[*air.Expr]bool
+	// Owning holds the expressions that make a value around another and own
+	// what they hold: a closure that outlives the call it is made in, which
+	// frees what it captured; an adapted function; and a trait value or a
+	// dynamically typed value made from a value that is new or taken. Any
+	// other such value only borrows what it holds.
+	Owning map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, whose value copies implicitly. The closure
 	// keeps a copy, because the binding it read is freed without it.
@@ -309,7 +311,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, OwningClosures: m.owning}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Owning: m.owning}
 	for i := range m.fn.Locals {
 		local := air.LocalID(i)
 		if m.boxes(local) {
@@ -351,11 +353,19 @@ func (m *mover) fresh(e *air.Expr) bool {
 		air.ExprMakeStruct, air.ExprMakeList, air.ExprMakeFixedArray, air.ExprMakeMap, air.ExprMakeTuple,
 		air.ExprStrConcat, air.ExprToStr, air.ExprStrTrim, air.ExprStrReplace, air.ExprStrReplaceAll,
 		air.ExprStrSlice, air.ExprStrBytes, air.ExprStrRunes,
-		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv, air.ExprMakeClosure,
+		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv, air.ExprMakeChannel, air.ExprMakeClosure,
 		air.ExprDiscardingFunctionCoercion:
 		// An adapted function is a new function value around the original.
 		return true
-	case air.ExprMakeMaybeSome, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprUnionWrap:
+	case air.ExprMakeError:
+		// An error keeps a message of its own.
+		return true
+	case air.ExprTryResult, air.ExprTryMaybe:
+		// What `try` hands out is as new as what it unwraps, and it takes a
+		// result whose error it may have to return.
+		return e.Target != nil && (m.fresh(e.Target) || m.tried(e, "") != "")
+	case air.ExprMakeMaybeSome, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprUnionWrap,
+		air.ExprTraitUpcast, air.ExprToAny, air.ExprInterfaceConversion, air.ExprChannelNarrow:
 		// A wrapper is as new as what it wraps.
 		if e.Target != nil {
 			return m.fresh(e.Target)
@@ -363,6 +373,23 @@ func (m *mover) fresh(e *air.Expr) bool {
 		return len(e.Args) == 1 && m.fresh(&e.Args[0])
 	}
 	return false
+}
+
+// tried says what happens to the value `try` unwraps, given what happens to
+// the value `try` hands out. A result read in place is still taken when its
+// error owns storage, because a failure returns that error to the caller.
+func (m *mover) tried(e *air.Expr, how string) string {
+	if how != "" || e.Kind != air.ExprTryResult || e.Target == nil || m.fresh(e.Target) {
+		return how
+	}
+	info := m.a.types.info(e.Target.Type)
+	if info == nil || info.Kind != air.TypeResult {
+		return how
+	}
+	if m.movable(info.Error) || m.implicit(info.Error) {
+		return "unwrapped by `try`, which returns its error"
+	}
+	return how
 }
 
 // operand walks an expression whose value is read where it is made and not
@@ -410,10 +437,20 @@ func (m *mover) movable(id air.TypeID) bool {
 }
 
 // implicit reports whether a value of the type is copied when it is taken:
-// it holds a string, and nothing that would make it move instead.
+// it holds a string or a channel, and nothing that would make it move
+// instead. A copy of a string has bytes of its own; a copy of a channel is
+// another handle to the same channel.
 func (m *mover) implicit(id air.TypeID) bool {
 	types := m.a.types
-	return !m.movable(id) && !types.isPointer(id) && types.holds(id, air.TypeStr)
+	if m.movable(id) || types.isPointer(id) {
+		return false
+	}
+	for _, kind := range []air.TypeKind{air.TypeStr, air.TypeChannel, air.TypeReceiver, air.TypeSender} {
+		if types.holds(id, kind) {
+			return true
+		}
+	}
+	return false
 }
 
 // taken records that the value of e is taken by something that keeps it,
@@ -439,6 +476,11 @@ func (m *mover) block(b *air.Block, how string) {
 	}
 	if b.Result != nil {
 		m.setPos(b.ResultPos)
+		if how == "" {
+			// A new value that ends a block nothing takes has no owner.
+			m.operand(b.Result)
+			return
+		}
 		m.expr(b.Result, how)
 	}
 }
@@ -709,6 +751,15 @@ func (m *mover) expr(e *air.Expr, how string) {
 		}
 		m.expr(e.Target, how)
 		return
+	case air.ExprTraitUpcast, air.ExprToAny, air.ExprInterfaceConversion:
+		// The value made here owns what it was made from when that is new
+		// or is taken along with it, and borrows it otherwise.
+		if e.Target != nil && (how != "" || m.fresh(e.Target)) {
+			m.owning[e] = true
+		}
+	case air.ExprMakeError:
+		m.expr(e.Target, "stored in an error")
+		return
 	case air.ExprAsyncStart:
 		// The fiber takes the function it is started with.
 		m.expr(e.Target, "")
@@ -727,7 +778,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 		m.call(e)
 		return
 	case air.ExprTryResult, air.ExprTryMaybe:
-		m.expr(e.Target, how)
+		m.expr(e.Target, m.tried(e, how))
 		for i := range e.Args {
 			read(&e.Args[i])
 		}
@@ -815,6 +866,11 @@ func (m *mover) expr(e *air.Expr, how string) {
 		}
 		store := func(child *air.Expr) { m.expr(child, into) }
 		for i := range e.Args {
+			if e.Kind == air.ExprChannelSend && i == 0 {
+				// The channel is only used; the value after it is sent.
+				m.expr(&e.Args[i], "")
+				continue
+			}
 			store(&e.Args[i])
 		}
 		switch payload := e.Payload.(type) {

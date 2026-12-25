@@ -130,6 +130,12 @@ typedef struct ard_select_arm {
 
 void ard_async_start(void *fn, void *env); // fn is uint8_t (*)(void *env)
 void *ard_chan_new(int64_t capacity, size_t elem_size, uint8_t leaf);
+// A program that frees its values counts the handles to each channel.
+// ard_chan_retain adds one and returns the channel; ard_chan_release takes
+// one away, and with the last one frees the channel, after calling drop, when
+// it is given, on each value still waiting to be received.
+void *ard_chan_retain(void *chan);
+void ard_chan_release(void *chan, void (*drop)(void *));
 void ard_chan_send(void *chan, const void *value);
 uint8_t ard_chan_recv(void *chan, void *out);
 void ard_chan_close(void *chan);

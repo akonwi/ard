@@ -1,0 +1,1806 @@
+round-0 0 true 1.5
+{p0 [0 1] 0} [0 1] [3 4]
+made-0 {temp [0] 1}
+no newline 0
+9
+failed: odd one out: 0
+round-1 1 false 1.5
+{p1 [1 2] 1} [1 2] [3 4]
+made-1 {temp [1] 1}
+no newline 1
+9
+ok 1
+round-2 2 true 1.5
+{p2 [2 3] 2} [2 3] [3 4]
+made-2 {temp [2] 1}
+no newline 2
+9
+failed: odd one out: 2
+round-3 3 false 1.5
+{p3 [3 4] 3} [3 4] [3 4]
+made-3 {temp [3] 1}
+no newline 3
+9
+ok 3
+round-4 4 true 1.5
+{p4 [4 5] 4} [4 5] [3 4]
+made-4 {temp [4] 1}
+no newline 4
+9
+failed: odd one out: 4
+round-5 5 false 1.5
+{p5 [5 6] 5} [5 6] [3 4]
+made-5 {temp [5] 1}
+no newline 5
+9
+ok 5
+round-6 6 true 1.5
+{p6 [6 7] 6} [6 7] [3 4]
+made-6 {temp [6] 1}
+no newline 6
+9
+failed: odd one out: 6
+round-7 7 false 1.5
+{p7 [7 8] 7} [7 8] [3 4]
+made-7 {temp [7] 1}
+no newline 7
+9
+ok 7
+round-8 8 true 1.5
+{p8 [8 9] 8} [8 9] [3 4]
+made-8 {temp [8] 1}
+no newline 8
+9
+failed: odd one out: 8
+round-9 9 false 1.5
+{p9 [9 10] 9} [9 10] [3 4]
+made-9 {temp [9] 1}
+no newline 9
+9
+ok 9
+round-10 10 true 1.5
+{p10 [10 11] 10} [10 11] [3 4]
+made-10 {temp [10] 1}
+no newline 10
+11
+failed: odd one out: 10
+round-11 11 false 1.5
+{p11 [11 12] 11} [11 12] [3 4]
+made-11 {temp [11] 1}
+no newline 11
+11
+ok 11
+round-12 12 true 1.5
+{p12 [12 13] 12} [12 13] [3 4]
+made-12 {temp [12] 1}
+no newline 12
+11
+failed: odd one out: 12
+round-13 13 false 1.5
+{p13 [13 14] 13} [13 14] [3 4]
+made-13 {temp [13] 1}
+no newline 13
+11
+ok 13
+round-14 14 true 1.5
+{p14 [14 15] 14} [14 15] [3 4]
+made-14 {temp [14] 1}
+no newline 14
+11
+failed: odd one out: 14
+round-15 15 false 1.5
+{p15 [15 16] 15} [15 16] [3 4]
+made-15 {temp [15] 1}
+no newline 15
+11
+ok 15
+round-16 16 true 1.5
+{p16 [16 17] 16} [16 17] [3 4]
+made-16 {temp [16] 1}
+no newline 16
+11
+failed: odd one out: 16
+round-17 17 false 1.5
+{p17 [17 18] 17} [17 18] [3 4]
+made-17 {temp [17] 1}
+no newline 17
+11
+ok 17
+round-18 18 true 1.5
+{p18 [18 19] 18} [18 19] [3 4]
+made-18 {temp [18] 1}
+no newline 18
+11
+failed: odd one out: 18
+round-19 19 false 1.5
+{p19 [19 20] 19} [19 20] [3 4]
+made-19 {temp [19] 1}
+no newline 19
+11
+ok 19
+round-20 20 true 1.5
+{p20 [20 21] 20} [20 21] [3 4]
+made-20 {temp [20] 1}
+no newline 20
+11
+failed: odd one out: 20
+round-21 21 false 1.5
+{p21 [21 22] 21} [21 22] [3 4]
+made-21 {temp [21] 1}
+no newline 21
+11
+ok 21
+round-22 22 true 1.5
+{p22 [22 23] 22} [22 23] [3 4]
+made-22 {temp [22] 1}
+no newline 22
+11
+failed: odd one out: 22
+round-23 23 false 1.5
+{p23 [23 24] 23} [23 24] [3 4]
+made-23 {temp [23] 1}
+no newline 23
+11
+ok 23
+round-24 24 true 1.5
+{p24 [24 25] 24} [24 25] [3 4]
+made-24 {temp [24] 1}
+no newline 24
+11
+failed: odd one out: 24
+round-25 25 false 1.5
+{p25 [25 26] 25} [25 26] [3 4]
+made-25 {temp [25] 1}
+no newline 25
+11
+ok 25
+round-26 26 true 1.5
+{p26 [26 27] 26} [26 27] [3 4]
+made-26 {temp [26] 1}
+no newline 26
+11
+failed: odd one out: 26
+round-27 27 false 1.5
+{p27 [27 28] 27} [27 28] [3 4]
+made-27 {temp [27] 1}
+no newline 27
+11
+ok 27
+round-28 28 true 1.5
+{p28 [28 29] 28} [28 29] [3 4]
+made-28 {temp [28] 1}
+no newline 28
+11
+failed: odd one out: 28
+round-29 29 false 1.5
+{p29 [29 30] 29} [29 30] [3 4]
+made-29 {temp [29] 1}
+no newline 29
+11
+ok 29
+round-30 30 true 1.5
+{p30 [30 31] 30} [30 31] [3 4]
+made-30 {temp [30] 1}
+no newline 30
+11
+failed: odd one out: 30
+round-31 31 false 1.5
+{p31 [31 32] 31} [31 32] [3 4]
+made-31 {temp [31] 1}
+no newline 31
+11
+ok 31
+round-32 32 true 1.5
+{p32 [32 33] 32} [32 33] [3 4]
+made-32 {temp [32] 1}
+no newline 32
+11
+failed: odd one out: 32
+round-33 33 false 1.5
+{p33 [33 34] 33} [33 34] [3 4]
+made-33 {temp [33] 1}
+no newline 33
+11
+ok 33
+round-34 34 true 1.5
+{p34 [34 35] 34} [34 35] [3 4]
+made-34 {temp [34] 1}
+no newline 34
+11
+failed: odd one out: 34
+round-35 35 false 1.5
+{p35 [35 36] 35} [35 36] [3 4]
+made-35 {temp [35] 1}
+no newline 35
+11
+ok 35
+round-36 36 true 1.5
+{p36 [36 37] 36} [36 37] [3 4]
+made-36 {temp [36] 1}
+no newline 36
+11
+failed: odd one out: 36
+round-37 37 false 1.5
+{p37 [37 38] 37} [37 38] [3 4]
+made-37 {temp [37] 1}
+no newline 37
+11
+ok 37
+round-38 38 true 1.5
+{p38 [38 39] 38} [38 39] [3 4]
+made-38 {temp [38] 1}
+no newline 38
+11
+failed: odd one out: 38
+round-39 39 false 1.5
+{p39 [39 40] 39} [39 40] [3 4]
+made-39 {temp [39] 1}
+no newline 39
+11
+ok 39
+round-40 40 true 1.5
+{p40 [40 41] 40} [40 41] [3 4]
+made-40 {temp [40] 1}
+no newline 40
+11
+failed: odd one out: 40
+round-41 41 false 1.5
+{p41 [41 42] 41} [41 42] [3 4]
+made-41 {temp [41] 1}
+no newline 41
+11
+ok 41
+round-42 42 true 1.5
+{p42 [42 43] 42} [42 43] [3 4]
+made-42 {temp [42] 1}
+no newline 42
+11
+failed: odd one out: 42
+round-43 43 false 1.5
+{p43 [43 44] 43} [43 44] [3 4]
+made-43 {temp [43] 1}
+no newline 43
+11
+ok 43
+round-44 44 true 1.5
+{p44 [44 45] 44} [44 45] [3 4]
+made-44 {temp [44] 1}
+no newline 44
+11
+failed: odd one out: 44
+round-45 45 false 1.5
+{p45 [45 46] 45} [45 46] [3 4]
+made-45 {temp [45] 1}
+no newline 45
+11
+ok 45
+round-46 46 true 1.5
+{p46 [46 47] 46} [46 47] [3 4]
+made-46 {temp [46] 1}
+no newline 46
+11
+failed: odd one out: 46
+round-47 47 false 1.5
+{p47 [47 48] 47} [47 48] [3 4]
+made-47 {temp [47] 1}
+no newline 47
+11
+ok 47
+round-48 48 true 1.5
+{p48 [48 49] 48} [48 49] [3 4]
+made-48 {temp [48] 1}
+no newline 48
+11
+failed: odd one out: 48
+round-49 49 false 1.5
+{p49 [49 50] 49} [49 50] [3 4]
+made-49 {temp [49] 1}
+no newline 49
+11
+ok 49
+round-50 50 true 1.5
+{p50 [50 51] 50} [50 51] [3 4]
+made-50 {temp [50] 1}
+no newline 50
+11
+failed: odd one out: 50
+round-51 51 false 1.5
+{p51 [51 52] 51} [51 52] [3 4]
+made-51 {temp [51] 1}
+no newline 51
+11
+ok 51
+round-52 52 true 1.5
+{p52 [52 53] 52} [52 53] [3 4]
+made-52 {temp [52] 1}
+no newline 52
+11
+failed: odd one out: 52
+round-53 53 false 1.5
+{p53 [53 54] 53} [53 54] [3 4]
+made-53 {temp [53] 1}
+no newline 53
+11
+ok 53
+round-54 54 true 1.5
+{p54 [54 55] 54} [54 55] [3 4]
+made-54 {temp [54] 1}
+no newline 54
+11
+failed: odd one out: 54
+round-55 55 false 1.5
+{p55 [55 56] 55} [55 56] [3 4]
+made-55 {temp [55] 1}
+no newline 55
+11
+ok 55
+round-56 56 true 1.5
+{p56 [56 57] 56} [56 57] [3 4]
+made-56 {temp [56] 1}
+no newline 56
+11
+failed: odd one out: 56
+round-57 57 false 1.5
+{p57 [57 58] 57} [57 58] [3 4]
+made-57 {temp [57] 1}
+no newline 57
+11
+ok 57
+round-58 58 true 1.5
+{p58 [58 59] 58} [58 59] [3 4]
+made-58 {temp [58] 1}
+no newline 58
+11
+failed: odd one out: 58
+round-59 59 false 1.5
+{p59 [59 60] 59} [59 60] [3 4]
+made-59 {temp [59] 1}
+no newline 59
+11
+ok 59
+round-60 60 true 1.5
+{p60 [60 61] 60} [60 61] [3 4]
+made-60 {temp [60] 1}
+no newline 60
+11
+failed: odd one out: 60
+round-61 61 false 1.5
+{p61 [61 62] 61} [61 62] [3 4]
+made-61 {temp [61] 1}
+no newline 61
+11
+ok 61
+round-62 62 true 1.5
+{p62 [62 63] 62} [62 63] [3 4]
+made-62 {temp [62] 1}
+no newline 62
+11
+failed: odd one out: 62
+round-63 63 false 1.5
+{p63 [63 64] 63} [63 64] [3 4]
+made-63 {temp [63] 1}
+no newline 63
+11
+ok 63
+round-64 64 true 1.5
+{p64 [64 65] 64} [64 65] [3 4]
+made-64 {temp [64] 1}
+no newline 64
+11
+failed: odd one out: 64
+round-65 65 false 1.5
+{p65 [65 66] 65} [65 66] [3 4]
+made-65 {temp [65] 1}
+no newline 65
+11
+ok 65
+round-66 66 true 1.5
+{p66 [66 67] 66} [66 67] [3 4]
+made-66 {temp [66] 1}
+no newline 66
+11
+failed: odd one out: 66
+round-67 67 false 1.5
+{p67 [67 68] 67} [67 68] [3 4]
+made-67 {temp [67] 1}
+no newline 67
+11
+ok 67
+round-68 68 true 1.5
+{p68 [68 69] 68} [68 69] [3 4]
+made-68 {temp [68] 1}
+no newline 68
+11
+failed: odd one out: 68
+round-69 69 false 1.5
+{p69 [69 70] 69} [69 70] [3 4]
+made-69 {temp [69] 1}
+no newline 69
+11
+ok 69
+round-70 70 true 1.5
+{p70 [70 71] 70} [70 71] [3 4]
+made-70 {temp [70] 1}
+no newline 70
+11
+failed: odd one out: 70
+round-71 71 false 1.5
+{p71 [71 72] 71} [71 72] [3 4]
+made-71 {temp [71] 1}
+no newline 71
+11
+ok 71
+round-72 72 true 1.5
+{p72 [72 73] 72} [72 73] [3 4]
+made-72 {temp [72] 1}
+no newline 72
+11
+failed: odd one out: 72
+round-73 73 false 1.5
+{p73 [73 74] 73} [73 74] [3 4]
+made-73 {temp [73] 1}
+no newline 73
+11
+ok 73
+round-74 74 true 1.5
+{p74 [74 75] 74} [74 75] [3 4]
+made-74 {temp [74] 1}
+no newline 74
+11
+failed: odd one out: 74
+round-75 75 false 1.5
+{p75 [75 76] 75} [75 76] [3 4]
+made-75 {temp [75] 1}
+no newline 75
+11
+ok 75
+round-76 76 true 1.5
+{p76 [76 77] 76} [76 77] [3 4]
+made-76 {temp [76] 1}
+no newline 76
+11
+failed: odd one out: 76
+round-77 77 false 1.5
+{p77 [77 78] 77} [77 78] [3 4]
+made-77 {temp [77] 1}
+no newline 77
+11
+ok 77
+round-78 78 true 1.5
+{p78 [78 79] 78} [78 79] [3 4]
+made-78 {temp [78] 1}
+no newline 78
+11
+failed: odd one out: 78
+round-79 79 false 1.5
+{p79 [79 80] 79} [79 80] [3 4]
+made-79 {temp [79] 1}
+no newline 79
+11
+ok 79
+round-80 80 true 1.5
+{p80 [80 81] 80} [80 81] [3 4]
+made-80 {temp [80] 1}
+no newline 80
+11
+failed: odd one out: 80
+round-81 81 false 1.5
+{p81 [81 82] 81} [81 82] [3 4]
+made-81 {temp [81] 1}
+no newline 81
+11
+ok 81
+round-82 82 true 1.5
+{p82 [82 83] 82} [82 83] [3 4]
+made-82 {temp [82] 1}
+no newline 82
+11
+failed: odd one out: 82
+round-83 83 false 1.5
+{p83 [83 84] 83} [83 84] [3 4]
+made-83 {temp [83] 1}
+no newline 83
+11
+ok 83
+round-84 84 true 1.5
+{p84 [84 85] 84} [84 85] [3 4]
+made-84 {temp [84] 1}
+no newline 84
+11
+failed: odd one out: 84
+round-85 85 false 1.5
+{p85 [85 86] 85} [85 86] [3 4]
+made-85 {temp [85] 1}
+no newline 85
+11
+ok 85
+round-86 86 true 1.5
+{p86 [86 87] 86} [86 87] [3 4]
+made-86 {temp [86] 1}
+no newline 86
+11
+failed: odd one out: 86
+round-87 87 false 1.5
+{p87 [87 88] 87} [87 88] [3 4]
+made-87 {temp [87] 1}
+no newline 87
+11
+ok 87
+round-88 88 true 1.5
+{p88 [88 89] 88} [88 89] [3 4]
+made-88 {temp [88] 1}
+no newline 88
+11
+failed: odd one out: 88
+round-89 89 false 1.5
+{p89 [89 90] 89} [89 90] [3 4]
+made-89 {temp [89] 1}
+no newline 89
+11
+ok 89
+round-90 90 true 1.5
+{p90 [90 91] 90} [90 91] [3 4]
+made-90 {temp [90] 1}
+no newline 90
+11
+failed: odd one out: 90
+round-91 91 false 1.5
+{p91 [91 92] 91} [91 92] [3 4]
+made-91 {temp [91] 1}
+no newline 91
+11
+ok 91
+round-92 92 true 1.5
+{p92 [92 93] 92} [92 93] [3 4]
+made-92 {temp [92] 1}
+no newline 92
+11
+failed: odd one out: 92
+round-93 93 false 1.5
+{p93 [93 94] 93} [93 94] [3 4]
+made-93 {temp [93] 1}
+no newline 93
+11
+ok 93
+round-94 94 true 1.5
+{p94 [94 95] 94} [94 95] [3 4]
+made-94 {temp [94] 1}
+no newline 94
+11
+failed: odd one out: 94
+round-95 95 false 1.5
+{p95 [95 96] 95} [95 96] [3 4]
+made-95 {temp [95] 1}
+no newline 95
+11
+ok 95
+round-96 96 true 1.5
+{p96 [96 97] 96} [96 97] [3 4]
+made-96 {temp [96] 1}
+no newline 96
+11
+failed: odd one out: 96
+round-97 97 false 1.5
+{p97 [97 98] 97} [97 98] [3 4]
+made-97 {temp [97] 1}
+no newline 97
+11
+ok 97
+round-98 98 true 1.5
+{p98 [98 99] 98} [98 99] [3 4]
+made-98 {temp [98] 1}
+no newline 98
+11
+failed: odd one out: 98
+round-99 99 false 1.5
+{p99 [99 100] 99} [99 100] [3 4]
+made-99 {temp [99] 1}
+no newline 99
+11
+ok 99
+round-100 100 true 1.5
+{p100 [100 101] 100} [100 101] [3 4]
+made-100 {temp [100] 1}
+no newline 100
+13
+failed: odd one out: 100
+round-101 101 false 1.5
+{p101 [101 102] 101} [101 102] [3 4]
+made-101 {temp [101] 1}
+no newline 101
+13
+ok 101
+round-102 102 true 1.5
+{p102 [102 103] 102} [102 103] [3 4]
+made-102 {temp [102] 1}
+no newline 102
+13
+failed: odd one out: 102
+round-103 103 false 1.5
+{p103 [103 104] 103} [103 104] [3 4]
+made-103 {temp [103] 1}
+no newline 103
+13
+ok 103
+round-104 104 true 1.5
+{p104 [104 105] 104} [104 105] [3 4]
+made-104 {temp [104] 1}
+no newline 104
+13
+failed: odd one out: 104
+round-105 105 false 1.5
+{p105 [105 106] 105} [105 106] [3 4]
+made-105 {temp [105] 1}
+no newline 105
+13
+ok 105
+round-106 106 true 1.5
+{p106 [106 107] 106} [106 107] [3 4]
+made-106 {temp [106] 1}
+no newline 106
+13
+failed: odd one out: 106
+round-107 107 false 1.5
+{p107 [107 108] 107} [107 108] [3 4]
+made-107 {temp [107] 1}
+no newline 107
+13
+ok 107
+round-108 108 true 1.5
+{p108 [108 109] 108} [108 109] [3 4]
+made-108 {temp [108] 1}
+no newline 108
+13
+failed: odd one out: 108
+round-109 109 false 1.5
+{p109 [109 110] 109} [109 110] [3 4]
+made-109 {temp [109] 1}
+no newline 109
+13
+ok 109
+round-110 110 true 1.5
+{p110 [110 111] 110} [110 111] [3 4]
+made-110 {temp [110] 1}
+no newline 110
+13
+failed: odd one out: 110
+round-111 111 false 1.5
+{p111 [111 112] 111} [111 112] [3 4]
+made-111 {temp [111] 1}
+no newline 111
+13
+ok 111
+round-112 112 true 1.5
+{p112 [112 113] 112} [112 113] [3 4]
+made-112 {temp [112] 1}
+no newline 112
+13
+failed: odd one out: 112
+round-113 113 false 1.5
+{p113 [113 114] 113} [113 114] [3 4]
+made-113 {temp [113] 1}
+no newline 113
+13
+ok 113
+round-114 114 true 1.5
+{p114 [114 115] 114} [114 115] [3 4]
+made-114 {temp [114] 1}
+no newline 114
+13
+failed: odd one out: 114
+round-115 115 false 1.5
+{p115 [115 116] 115} [115 116] [3 4]
+made-115 {temp [115] 1}
+no newline 115
+13
+ok 115
+round-116 116 true 1.5
+{p116 [116 117] 116} [116 117] [3 4]
+made-116 {temp [116] 1}
+no newline 116
+13
+failed: odd one out: 116
+round-117 117 false 1.5
+{p117 [117 118] 117} [117 118] [3 4]
+made-117 {temp [117] 1}
+no newline 117
+13
+ok 117
+round-118 118 true 1.5
+{p118 [118 119] 118} [118 119] [3 4]
+made-118 {temp [118] 1}
+no newline 118
+13
+failed: odd one out: 118
+round-119 119 false 1.5
+{p119 [119 120] 119} [119 120] [3 4]
+made-119 {temp [119] 1}
+no newline 119
+13
+ok 119
+round-120 120 true 1.5
+{p120 [120 121] 120} [120 121] [3 4]
+made-120 {temp [120] 1}
+no newline 120
+13
+failed: odd one out: 120
+round-121 121 false 1.5
+{p121 [121 122] 121} [121 122] [3 4]
+made-121 {temp [121] 1}
+no newline 121
+13
+ok 121
+round-122 122 true 1.5
+{p122 [122 123] 122} [122 123] [3 4]
+made-122 {temp [122] 1}
+no newline 122
+13
+failed: odd one out: 122
+round-123 123 false 1.5
+{p123 [123 124] 123} [123 124] [3 4]
+made-123 {temp [123] 1}
+no newline 123
+13
+ok 123
+round-124 124 true 1.5
+{p124 [124 125] 124} [124 125] [3 4]
+made-124 {temp [124] 1}
+no newline 124
+13
+failed: odd one out: 124
+round-125 125 false 1.5
+{p125 [125 126] 125} [125 126] [3 4]
+made-125 {temp [125] 1}
+no newline 125
+13
+ok 125
+round-126 126 true 1.5
+{p126 [126 127] 126} [126 127] [3 4]
+made-126 {temp [126] 1}
+no newline 126
+13
+failed: odd one out: 126
+round-127 127 false 1.5
+{p127 [127 128] 127} [127 128] [3 4]
+made-127 {temp [127] 1}
+no newline 127
+13
+ok 127
+round-128 128 true 1.5
+{p128 [128 129] 128} [128 129] [3 4]
+made-128 {temp [128] 1}
+no newline 128
+13
+failed: odd one out: 128
+round-129 129 false 1.5
+{p129 [129 130] 129} [129 130] [3 4]
+made-129 {temp [129] 1}
+no newline 129
+13
+ok 129
+round-130 130 true 1.5
+{p130 [130 131] 130} [130 131] [3 4]
+made-130 {temp [130] 1}
+no newline 130
+13
+failed: odd one out: 130
+round-131 131 false 1.5
+{p131 [131 132] 131} [131 132] [3 4]
+made-131 {temp [131] 1}
+no newline 131
+13
+ok 131
+round-132 132 true 1.5
+{p132 [132 133] 132} [132 133] [3 4]
+made-132 {temp [132] 1}
+no newline 132
+13
+failed: odd one out: 132
+round-133 133 false 1.5
+{p133 [133 134] 133} [133 134] [3 4]
+made-133 {temp [133] 1}
+no newline 133
+13
+ok 133
+round-134 134 true 1.5
+{p134 [134 135] 134} [134 135] [3 4]
+made-134 {temp [134] 1}
+no newline 134
+13
+failed: odd one out: 134
+round-135 135 false 1.5
+{p135 [135 136] 135} [135 136] [3 4]
+made-135 {temp [135] 1}
+no newline 135
+13
+ok 135
+round-136 136 true 1.5
+{p136 [136 137] 136} [136 137] [3 4]
+made-136 {temp [136] 1}
+no newline 136
+13
+failed: odd one out: 136
+round-137 137 false 1.5
+{p137 [137 138] 137} [137 138] [3 4]
+made-137 {temp [137] 1}
+no newline 137
+13
+ok 137
+round-138 138 true 1.5
+{p138 [138 139] 138} [138 139] [3 4]
+made-138 {temp [138] 1}
+no newline 138
+13
+failed: odd one out: 138
+round-139 139 false 1.5
+{p139 [139 140] 139} [139 140] [3 4]
+made-139 {temp [139] 1}
+no newline 139
+13
+ok 139
+round-140 140 true 1.5
+{p140 [140 141] 140} [140 141] [3 4]
+made-140 {temp [140] 1}
+no newline 140
+13
+failed: odd one out: 140
+round-141 141 false 1.5
+{p141 [141 142] 141} [141 142] [3 4]
+made-141 {temp [141] 1}
+no newline 141
+13
+ok 141
+round-142 142 true 1.5
+{p142 [142 143] 142} [142 143] [3 4]
+made-142 {temp [142] 1}
+no newline 142
+13
+failed: odd one out: 142
+round-143 143 false 1.5
+{p143 [143 144] 143} [143 144] [3 4]
+made-143 {temp [143] 1}
+no newline 143
+13
+ok 143
+round-144 144 true 1.5
+{p144 [144 145] 144} [144 145] [3 4]
+made-144 {temp [144] 1}
+no newline 144
+13
+failed: odd one out: 144
+round-145 145 false 1.5
+{p145 [145 146] 145} [145 146] [3 4]
+made-145 {temp [145] 1}
+no newline 145
+13
+ok 145
+round-146 146 true 1.5
+{p146 [146 147] 146} [146 147] [3 4]
+made-146 {temp [146] 1}
+no newline 146
+13
+failed: odd one out: 146
+round-147 147 false 1.5
+{p147 [147 148] 147} [147 148] [3 4]
+made-147 {temp [147] 1}
+no newline 147
+13
+ok 147
+round-148 148 true 1.5
+{p148 [148 149] 148} [148 149] [3 4]
+made-148 {temp [148] 1}
+no newline 148
+13
+failed: odd one out: 148
+round-149 149 false 1.5
+{p149 [149 150] 149} [149 150] [3 4]
+made-149 {temp [149] 1}
+no newline 149
+13
+ok 149
+round-150 150 true 1.5
+{p150 [150 151] 150} [150 151] [3 4]
+made-150 {temp [150] 1}
+no newline 150
+13
+failed: odd one out: 150
+round-151 151 false 1.5
+{p151 [151 152] 151} [151 152] [3 4]
+made-151 {temp [151] 1}
+no newline 151
+13
+ok 151
+round-152 152 true 1.5
+{p152 [152 153] 152} [152 153] [3 4]
+made-152 {temp [152] 1}
+no newline 152
+13
+failed: odd one out: 152
+round-153 153 false 1.5
+{p153 [153 154] 153} [153 154] [3 4]
+made-153 {temp [153] 1}
+no newline 153
+13
+ok 153
+round-154 154 true 1.5
+{p154 [154 155] 154} [154 155] [3 4]
+made-154 {temp [154] 1}
+no newline 154
+13
+failed: odd one out: 154
+round-155 155 false 1.5
+{p155 [155 156] 155} [155 156] [3 4]
+made-155 {temp [155] 1}
+no newline 155
+13
+ok 155
+round-156 156 true 1.5
+{p156 [156 157] 156} [156 157] [3 4]
+made-156 {temp [156] 1}
+no newline 156
+13
+failed: odd one out: 156
+round-157 157 false 1.5
+{p157 [157 158] 157} [157 158] [3 4]
+made-157 {temp [157] 1}
+no newline 157
+13
+ok 157
+round-158 158 true 1.5
+{p158 [158 159] 158} [158 159] [3 4]
+made-158 {temp [158] 1}
+no newline 158
+13
+failed: odd one out: 158
+round-159 159 false 1.5
+{p159 [159 160] 159} [159 160] [3 4]
+made-159 {temp [159] 1}
+no newline 159
+13
+ok 159
+round-160 160 true 1.5
+{p160 [160 161] 160} [160 161] [3 4]
+made-160 {temp [160] 1}
+no newline 160
+13
+failed: odd one out: 160
+round-161 161 false 1.5
+{p161 [161 162] 161} [161 162] [3 4]
+made-161 {temp [161] 1}
+no newline 161
+13
+ok 161
+round-162 162 true 1.5
+{p162 [162 163] 162} [162 163] [3 4]
+made-162 {temp [162] 1}
+no newline 162
+13
+failed: odd one out: 162
+round-163 163 false 1.5
+{p163 [163 164] 163} [163 164] [3 4]
+made-163 {temp [163] 1}
+no newline 163
+13
+ok 163
+round-164 164 true 1.5
+{p164 [164 165] 164} [164 165] [3 4]
+made-164 {temp [164] 1}
+no newline 164
+13
+failed: odd one out: 164
+round-165 165 false 1.5
+{p165 [165 166] 165} [165 166] [3 4]
+made-165 {temp [165] 1}
+no newline 165
+13
+ok 165
+round-166 166 true 1.5
+{p166 [166 167] 166} [166 167] [3 4]
+made-166 {temp [166] 1}
+no newline 166
+13
+failed: odd one out: 166
+round-167 167 false 1.5
+{p167 [167 168] 167} [167 168] [3 4]
+made-167 {temp [167] 1}
+no newline 167
+13
+ok 167
+round-168 168 true 1.5
+{p168 [168 169] 168} [168 169] [3 4]
+made-168 {temp [168] 1}
+no newline 168
+13
+failed: odd one out: 168
+round-169 169 false 1.5
+{p169 [169 170] 169} [169 170] [3 4]
+made-169 {temp [169] 1}
+no newline 169
+13
+ok 169
+round-170 170 true 1.5
+{p170 [170 171] 170} [170 171] [3 4]
+made-170 {temp [170] 1}
+no newline 170
+13
+failed: odd one out: 170
+round-171 171 false 1.5
+{p171 [171 172] 171} [171 172] [3 4]
+made-171 {temp [171] 1}
+no newline 171
+13
+ok 171
+round-172 172 true 1.5
+{p172 [172 173] 172} [172 173] [3 4]
+made-172 {temp [172] 1}
+no newline 172
+13
+failed: odd one out: 172
+round-173 173 false 1.5
+{p173 [173 174] 173} [173 174] [3 4]
+made-173 {temp [173] 1}
+no newline 173
+13
+ok 173
+round-174 174 true 1.5
+{p174 [174 175] 174} [174 175] [3 4]
+made-174 {temp [174] 1}
+no newline 174
+13
+failed: odd one out: 174
+round-175 175 false 1.5
+{p175 [175 176] 175} [175 176] [3 4]
+made-175 {temp [175] 1}
+no newline 175
+13
+ok 175
+round-176 176 true 1.5
+{p176 [176 177] 176} [176 177] [3 4]
+made-176 {temp [176] 1}
+no newline 176
+13
+failed: odd one out: 176
+round-177 177 false 1.5
+{p177 [177 178] 177} [177 178] [3 4]
+made-177 {temp [177] 1}
+no newline 177
+13
+ok 177
+round-178 178 true 1.5
+{p178 [178 179] 178} [178 179] [3 4]
+made-178 {temp [178] 1}
+no newline 178
+13
+failed: odd one out: 178
+round-179 179 false 1.5
+{p179 [179 180] 179} [179 180] [3 4]
+made-179 {temp [179] 1}
+no newline 179
+13
+ok 179
+round-180 180 true 1.5
+{p180 [180 181] 180} [180 181] [3 4]
+made-180 {temp [180] 1}
+no newline 180
+13
+failed: odd one out: 180
+round-181 181 false 1.5
+{p181 [181 182] 181} [181 182] [3 4]
+made-181 {temp [181] 1}
+no newline 181
+13
+ok 181
+round-182 182 true 1.5
+{p182 [182 183] 182} [182 183] [3 4]
+made-182 {temp [182] 1}
+no newline 182
+13
+failed: odd one out: 182
+round-183 183 false 1.5
+{p183 [183 184] 183} [183 184] [3 4]
+made-183 {temp [183] 1}
+no newline 183
+13
+ok 183
+round-184 184 true 1.5
+{p184 [184 185] 184} [184 185] [3 4]
+made-184 {temp [184] 1}
+no newline 184
+13
+failed: odd one out: 184
+round-185 185 false 1.5
+{p185 [185 186] 185} [185 186] [3 4]
+made-185 {temp [185] 1}
+no newline 185
+13
+ok 185
+round-186 186 true 1.5
+{p186 [186 187] 186} [186 187] [3 4]
+made-186 {temp [186] 1}
+no newline 186
+13
+failed: odd one out: 186
+round-187 187 false 1.5
+{p187 [187 188] 187} [187 188] [3 4]
+made-187 {temp [187] 1}
+no newline 187
+13
+ok 187
+round-188 188 true 1.5
+{p188 [188 189] 188} [188 189] [3 4]
+made-188 {temp [188] 1}
+no newline 188
+13
+failed: odd one out: 188
+round-189 189 false 1.5
+{p189 [189 190] 189} [189 190] [3 4]
+made-189 {temp [189] 1}
+no newline 189
+13
+ok 189
+round-190 190 true 1.5
+{p190 [190 191] 190} [190 191] [3 4]
+made-190 {temp [190] 1}
+no newline 190
+13
+failed: odd one out: 190
+round-191 191 false 1.5
+{p191 [191 192] 191} [191 192] [3 4]
+made-191 {temp [191] 1}
+no newline 191
+13
+ok 191
+round-192 192 true 1.5
+{p192 [192 193] 192} [192 193] [3 4]
+made-192 {temp [192] 1}
+no newline 192
+13
+failed: odd one out: 192
+round-193 193 false 1.5
+{p193 [193 194] 193} [193 194] [3 4]
+made-193 {temp [193] 1}
+no newline 193
+13
+ok 193
+round-194 194 true 1.5
+{p194 [194 195] 194} [194 195] [3 4]
+made-194 {temp [194] 1}
+no newline 194
+13
+failed: odd one out: 194
+round-195 195 false 1.5
+{p195 [195 196] 195} [195 196] [3 4]
+made-195 {temp [195] 1}
+no newline 195
+13
+ok 195
+round-196 196 true 1.5
+{p196 [196 197] 196} [196 197] [3 4]
+made-196 {temp [196] 1}
+no newline 196
+13
+failed: odd one out: 196
+round-197 197 false 1.5
+{p197 [197 198] 197} [197 198] [3 4]
+made-197 {temp [197] 1}
+no newline 197
+13
+ok 197
+round-198 198 true 1.5
+{p198 [198 199] 198} [198 199] [3 4]
+made-198 {temp [198] 1}
+no newline 198
+13
+failed: odd one out: 198
+round-199 199 false 1.5
+{p199 [199 200] 199} [199 200] [3 4]
+made-199 {temp [199] 1}
+no newline 199
+13
+ok 199
+round-200 200 true 1.5
+{p200 [200 201] 200} [200 201] [3 4]
+made-200 {temp [200] 1}
+no newline 200
+13
+failed: odd one out: 200
+round-201 201 false 1.5
+{p201 [201 202] 201} [201 202] [3 4]
+made-201 {temp [201] 1}
+no newline 201
+13
+ok 201
+round-202 202 true 1.5
+{p202 [202 203] 202} [202 203] [3 4]
+made-202 {temp [202] 1}
+no newline 202
+13
+failed: odd one out: 202
+round-203 203 false 1.5
+{p203 [203 204] 203} [203 204] [3 4]
+made-203 {temp [203] 1}
+no newline 203
+13
+ok 203
+round-204 204 true 1.5
+{p204 [204 205] 204} [204 205] [3 4]
+made-204 {temp [204] 1}
+no newline 204
+13
+failed: odd one out: 204
+round-205 205 false 1.5
+{p205 [205 206] 205} [205 206] [3 4]
+made-205 {temp [205] 1}
+no newline 205
+13
+ok 205
+round-206 206 true 1.5
+{p206 [206 207] 206} [206 207] [3 4]
+made-206 {temp [206] 1}
+no newline 206
+13
+failed: odd one out: 206
+round-207 207 false 1.5
+{p207 [207 208] 207} [207 208] [3 4]
+made-207 {temp [207] 1}
+no newline 207
+13
+ok 207
+round-208 208 true 1.5
+{p208 [208 209] 208} [208 209] [3 4]
+made-208 {temp [208] 1}
+no newline 208
+13
+failed: odd one out: 208
+round-209 209 false 1.5
+{p209 [209 210] 209} [209 210] [3 4]
+made-209 {temp [209] 1}
+no newline 209
+13
+ok 209
+round-210 210 true 1.5
+{p210 [210 211] 210} [210 211] [3 4]
+made-210 {temp [210] 1}
+no newline 210
+13
+failed: odd one out: 210
+round-211 211 false 1.5
+{p211 [211 212] 211} [211 212] [3 4]
+made-211 {temp [211] 1}
+no newline 211
+13
+ok 211
+round-212 212 true 1.5
+{p212 [212 213] 212} [212 213] [3 4]
+made-212 {temp [212] 1}
+no newline 212
+13
+failed: odd one out: 212
+round-213 213 false 1.5
+{p213 [213 214] 213} [213 214] [3 4]
+made-213 {temp [213] 1}
+no newline 213
+13
+ok 213
+round-214 214 true 1.5
+{p214 [214 215] 214} [214 215] [3 4]
+made-214 {temp [214] 1}
+no newline 214
+13
+failed: odd one out: 214
+round-215 215 false 1.5
+{p215 [215 216] 215} [215 216] [3 4]
+made-215 {temp [215] 1}
+no newline 215
+13
+ok 215
+round-216 216 true 1.5
+{p216 [216 217] 216} [216 217] [3 4]
+made-216 {temp [216] 1}
+no newline 216
+13
+failed: odd one out: 216
+round-217 217 false 1.5
+{p217 [217 218] 217} [217 218] [3 4]
+made-217 {temp [217] 1}
+no newline 217
+13
+ok 217
+round-218 218 true 1.5
+{p218 [218 219] 218} [218 219] [3 4]
+made-218 {temp [218] 1}
+no newline 218
+13
+failed: odd one out: 218
+round-219 219 false 1.5
+{p219 [219 220] 219} [219 220] [3 4]
+made-219 {temp [219] 1}
+no newline 219
+13
+ok 219
+round-220 220 true 1.5
+{p220 [220 221] 220} [220 221] [3 4]
+made-220 {temp [220] 1}
+no newline 220
+13
+failed: odd one out: 220
+round-221 221 false 1.5
+{p221 [221 222] 221} [221 222] [3 4]
+made-221 {temp [221] 1}
+no newline 221
+13
+ok 221
+round-222 222 true 1.5
+{p222 [222 223] 222} [222 223] [3 4]
+made-222 {temp [222] 1}
+no newline 222
+13
+failed: odd one out: 222
+round-223 223 false 1.5
+{p223 [223 224] 223} [223 224] [3 4]
+made-223 {temp [223] 1}
+no newline 223
+13
+ok 223
+round-224 224 true 1.5
+{p224 [224 225] 224} [224 225] [3 4]
+made-224 {temp [224] 1}
+no newline 224
+13
+failed: odd one out: 224
+round-225 225 false 1.5
+{p225 [225 226] 225} [225 226] [3 4]
+made-225 {temp [225] 1}
+no newline 225
+13
+ok 225
+round-226 226 true 1.5
+{p226 [226 227] 226} [226 227] [3 4]
+made-226 {temp [226] 1}
+no newline 226
+13
+failed: odd one out: 226
+round-227 227 false 1.5
+{p227 [227 228] 227} [227 228] [3 4]
+made-227 {temp [227] 1}
+no newline 227
+13
+ok 227
+round-228 228 true 1.5
+{p228 [228 229] 228} [228 229] [3 4]
+made-228 {temp [228] 1}
+no newline 228
+13
+failed: odd one out: 228
+round-229 229 false 1.5
+{p229 [229 230] 229} [229 230] [3 4]
+made-229 {temp [229] 1}
+no newline 229
+13
+ok 229
+round-230 230 true 1.5
+{p230 [230 231] 230} [230 231] [3 4]
+made-230 {temp [230] 1}
+no newline 230
+13
+failed: odd one out: 230
+round-231 231 false 1.5
+{p231 [231 232] 231} [231 232] [3 4]
+made-231 {temp [231] 1}
+no newline 231
+13
+ok 231
+round-232 232 true 1.5
+{p232 [232 233] 232} [232 233] [3 4]
+made-232 {temp [232] 1}
+no newline 232
+13
+failed: odd one out: 232
+round-233 233 false 1.5
+{p233 [233 234] 233} [233 234] [3 4]
+made-233 {temp [233] 1}
+no newline 233
+13
+ok 233
+round-234 234 true 1.5
+{p234 [234 235] 234} [234 235] [3 4]
+made-234 {temp [234] 1}
+no newline 234
+13
+failed: odd one out: 234
+round-235 235 false 1.5
+{p235 [235 236] 235} [235 236] [3 4]
+made-235 {temp [235] 1}
+no newline 235
+13
+ok 235
+round-236 236 true 1.5
+{p236 [236 237] 236} [236 237] [3 4]
+made-236 {temp [236] 1}
+no newline 236
+13
+failed: odd one out: 236
+round-237 237 false 1.5
+{p237 [237 238] 237} [237 238] [3 4]
+made-237 {temp [237] 1}
+no newline 237
+13
+ok 237
+round-238 238 true 1.5
+{p238 [238 239] 238} [238 239] [3 4]
+made-238 {temp [238] 1}
+no newline 238
+13
+failed: odd one out: 238
+round-239 239 false 1.5
+{p239 [239 240] 239} [239 240] [3 4]
+made-239 {temp [239] 1}
+no newline 239
+13
+ok 239
+round-240 240 true 1.5
+{p240 [240 241] 240} [240 241] [3 4]
+made-240 {temp [240] 1}
+no newline 240
+13
+failed: odd one out: 240
+round-241 241 false 1.5
+{p241 [241 242] 241} [241 242] [3 4]
+made-241 {temp [241] 1}
+no newline 241
+13
+ok 241
+round-242 242 true 1.5
+{p242 [242 243] 242} [242 243] [3 4]
+made-242 {temp [242] 1}
+no newline 242
+13
+failed: odd one out: 242
+round-243 243 false 1.5
+{p243 [243 244] 243} [243 244] [3 4]
+made-243 {temp [243] 1}
+no newline 243
+13
+ok 243
+round-244 244 true 1.5
+{p244 [244 245] 244} [244 245] [3 4]
+made-244 {temp [244] 1}
+no newline 244
+13
+failed: odd one out: 244
+round-245 245 false 1.5
+{p245 [245 246] 245} [245 246] [3 4]
+made-245 {temp [245] 1}
+no newline 245
+13
+ok 245
+round-246 246 true 1.5
+{p246 [246 247] 246} [246 247] [3 4]
+made-246 {temp [246] 1}
+no newline 246
+13
+failed: odd one out: 246
+round-247 247 false 1.5
+{p247 [247 248] 247} [247 248] [3 4]
+made-247 {temp [247] 1}
+no newline 247
+13
+ok 247
+round-248 248 true 1.5
+{p248 [248 249] 248} [248 249] [3 4]
+made-248 {temp [248] 1}
+no newline 248
+13
+failed: odd one out: 248
+round-249 249 false 1.5
+{p249 [249 250] 249} [249 250] [3 4]
+made-249 {temp [249] 1}
+no newline 249
+13
+ok 249
+round-250 250 true 1.5
+{p250 [250 251] 250} [250 251] [3 4]
+made-250 {temp [250] 1}
+no newline 250
+13
+failed: odd one out: 250
+round-251 251 false 1.5
+{p251 [251 252] 251} [251 252] [3 4]
+made-251 {temp [251] 1}
+no newline 251
+13
+ok 251
+round-252 252 true 1.5
+{p252 [252 253] 252} [252 253] [3 4]
+made-252 {temp [252] 1}
+no newline 252
+13
+failed: odd one out: 252
+round-253 253 false 1.5
+{p253 [253 254] 253} [253 254] [3 4]
+made-253 {temp [253] 1}
+no newline 253
+13
+ok 253
+round-254 254 true 1.5
+{p254 [254 255] 254} [254 255] [3 4]
+made-254 {temp [254] 1}
+no newline 254
+13
+failed: odd one out: 254
+round-255 255 false 1.5
+{p255 [255 256] 255} [255 256] [3 4]
+made-255 {temp [255] 1}
+no newline 255
+13
+ok 255
+round-256 256 true 1.5
+{p256 [256 257] 256} [256 257] [3 4]
+made-256 {temp [256] 1}
+no newline 256
+13
+failed: odd one out: 256
+round-257 257 false 1.5
+{p257 [257 258] 257} [257 258] [3 4]
+made-257 {temp [257] 1}
+no newline 257
+13
+ok 257
+round-258 258 true 1.5
+{p258 [258 259] 258} [258 259] [3 4]
+made-258 {temp [258] 1}
+no newline 258
+13
+failed: odd one out: 258
+round-259 259 false 1.5
+{p259 [259 260] 259} [259 260] [3 4]
+made-259 {temp [259] 1}
+no newline 259
+13
+ok 259
+round-260 260 true 1.5
+{p260 [260 261] 260} [260 261] [3 4]
+made-260 {temp [260] 1}
+no newline 260
+13
+failed: odd one out: 260
+round-261 261 false 1.5
+{p261 [261 262] 261} [261 262] [3 4]
+made-261 {temp [261] 1}
+no newline 261
+13
+ok 261
+round-262 262 true 1.5
+{p262 [262 263] 262} [262 263] [3 4]
+made-262 {temp [262] 1}
+no newline 262
+13
+failed: odd one out: 262
+round-263 263 false 1.5
+{p263 [263 264] 263} [263 264] [3 4]
+made-263 {temp [263] 1}
+no newline 263
+13
+ok 263
+round-264 264 true 1.5
+{p264 [264 265] 264} [264 265] [3 4]
+made-264 {temp [264] 1}
+no newline 264
+13
+failed: odd one out: 264
+round-265 265 false 1.5
+{p265 [265 266] 265} [265 266] [3 4]
+made-265 {temp [265] 1}
+no newline 265
+13
+ok 265
+round-266 266 true 1.5
+{p266 [266 267] 266} [266 267] [3 4]
+made-266 {temp [266] 1}
+no newline 266
+13
+failed: odd one out: 266
+round-267 267 false 1.5
+{p267 [267 268] 267} [267 268] [3 4]
+made-267 {temp [267] 1}
+no newline 267
+13
+ok 267
+round-268 268 true 1.5
+{p268 [268 269] 268} [268 269] [3 4]
+made-268 {temp [268] 1}
+no newline 268
+13
+failed: odd one out: 268
+round-269 269 false 1.5
+{p269 [269 270] 269} [269 270] [3 4]
+made-269 {temp [269] 1}
+no newline 269
+13
+ok 269
+round-270 270 true 1.5
+{p270 [270 271] 270} [270 271] [3 4]
+made-270 {temp [270] 1}
+no newline 270
+13
+failed: odd one out: 270
+round-271 271 false 1.5
+{p271 [271 272] 271} [271 272] [3 4]
+made-271 {temp [271] 1}
+no newline 271
+13
+ok 271
+round-272 272 true 1.5
+{p272 [272 273] 272} [272 273] [3 4]
+made-272 {temp [272] 1}
+no newline 272
+13
+failed: odd one out: 272
+round-273 273 false 1.5
+{p273 [273 274] 273} [273 274] [3 4]
+made-273 {temp [273] 1}
+no newline 273
+13
+ok 273
+round-274 274 true 1.5
+{p274 [274 275] 274} [274 275] [3 4]
+made-274 {temp [274] 1}
+no newline 274
+13
+failed: odd one out: 274
+round-275 275 false 1.5
+{p275 [275 276] 275} [275 276] [3 4]
+made-275 {temp [275] 1}
+no newline 275
+13
+ok 275
+round-276 276 true 1.5
+{p276 [276 277] 276} [276 277] [3 4]
+made-276 {temp [276] 1}
+no newline 276
+13
+failed: odd one out: 276
+round-277 277 false 1.5
+{p277 [277 278] 277} [277 278] [3 4]
+made-277 {temp [277] 1}
+no newline 277
+13
+ok 277
+round-278 278 true 1.5
+{p278 [278 279] 278} [278 279] [3 4]
+made-278 {temp [278] 1}
+no newline 278
+13
+failed: odd one out: 278
+round-279 279 false 1.5
+{p279 [279 280] 279} [279 280] [3 4]
+made-279 {temp [279] 1}
+no newline 279
+13
+ok 279
+round-280 280 true 1.5
+{p280 [280 281] 280} [280 281] [3 4]
+made-280 {temp [280] 1}
+no newline 280
+13
+failed: odd one out: 280
+round-281 281 false 1.5
+{p281 [281 282] 281} [281 282] [3 4]
+made-281 {temp [281] 1}
+no newline 281
+13
+ok 281
+round-282 282 true 1.5
+{p282 [282 283] 282} [282 283] [3 4]
+made-282 {temp [282] 1}
+no newline 282
+13
+failed: odd one out: 282
+round-283 283 false 1.5
+{p283 [283 284] 283} [283 284] [3 4]
+made-283 {temp [283] 1}
+no newline 283
+13
+ok 283
+round-284 284 true 1.5
+{p284 [284 285] 284} [284 285] [3 4]
+made-284 {temp [284] 1}
+no newline 284
+13
+failed: odd one out: 284
+round-285 285 false 1.5
+{p285 [285 286] 285} [285 286] [3 4]
+made-285 {temp [285] 1}
+no newline 285
+13
+ok 285
+round-286 286 true 1.5
+{p286 [286 287] 286} [286 287] [3 4]
+made-286 {temp [286] 1}
+no newline 286
+13
+failed: odd one out: 286
+round-287 287 false 1.5
+{p287 [287 288] 287} [287 288] [3 4]
+made-287 {temp [287] 1}
+no newline 287
+13
+ok 287
+round-288 288 true 1.5
+{p288 [288 289] 288} [288 289] [3 4]
+made-288 {temp [288] 1}
+no newline 288
+13
+failed: odd one out: 288
+round-289 289 false 1.5
+{p289 [289 290] 289} [289 290] [3 4]
+made-289 {temp [289] 1}
+no newline 289
+13
+ok 289
+round-290 290 true 1.5
+{p290 [290 291] 290} [290 291] [3 4]
+made-290 {temp [290] 1}
+no newline 290
+13
+failed: odd one out: 290
+round-291 291 false 1.5
+{p291 [291 292] 291} [291 292] [3 4]
+made-291 {temp [291] 1}
+no newline 291
+13
+ok 291
+round-292 292 true 1.5
+{p292 [292 293] 292} [292 293] [3 4]
+made-292 {temp [292] 1}
+no newline 292
+13
+failed: odd one out: 292
+round-293 293 false 1.5
+{p293 [293 294] 293} [293 294] [3 4]
+made-293 {temp [293] 1}
+no newline 293
+13
+ok 293
+round-294 294 true 1.5
+{p294 [294 295] 294} [294 295] [3 4]
+made-294 {temp [294] 1}
+no newline 294
+13
+failed: odd one out: 294
+round-295 295 false 1.5
+{p295 [295 296] 295} [295 296] [3 4]
+made-295 {temp [295] 1}
+no newline 295
+13
+ok 295
+round-296 296 true 1.5
+{p296 [296 297] 296} [296 297] [3 4]
+made-296 {temp [296] 1}
+no newline 296
+13
+failed: odd one out: 296
+round-297 297 false 1.5
+{p297 [297 298] 297} [297 298] [3 4]
+made-297 {temp [297] 1}
+no newline 297
+13
+ok 297
+round-298 298 true 1.5
+{p298 [298 299] 298} [298 299] [3 4]
+made-298 {temp [298] 1}
+no newline 298
+13
+failed: odd one out: 298
+round-299 299 false 1.5
+{p299 [299 300] 299} [299 300] [3 4]
+made-299 {temp [299] 1}
+no newline 299
+13
+ok 299
+round-300 300 true 1.5
+{p300 [300 301] 300} [300 301] [3 4]
+made-300 {temp [300] 1}
+no newline 300
+13
+failed: odd one out: 300

@@ -1,0 +1,47 @@
+use go:fmt
+
+struct Point {
+  x: Int,
+  label: Str,
+  path: [Int],
+}
+
+fn build(n: Int) [Int] {
+  [n, n + 1]
+}
+
+fn check(n: Int) Int!Error {
+  match n % 2 == 0 {
+    true => Result::err(Error::new("odd one out: {n}")),
+    false => Result::ok(n),
+  }
+}
+
+fn main() {
+  for round in 300 {
+    let name = "round-{round}"
+    let point = Point{
+      x: round,
+      label: "p{round}",
+      path: build(round),
+    }
+    // Printing formats each operand into a string of its own.
+    fmt::Println(name, round, round % 2 == 0, 1.5)
+    fmt::Println(point, point.path, build(3))
+    fmt::Println(
+      "made-{round}",
+      Point{
+        x: 1,
+        label: "temp",
+        path: [round],
+      },
+    )
+    fmt::Print("no newline ", round, "\n")
+    let text = fmt::Sprint("joined", round, point.label)
+    fmt::Println(text.size())
+    match check(round) {
+      ok(n) => fmt::Println("ok", n),
+      err(e) => fmt::Println("failed:", e),
+    }
+  }
+}

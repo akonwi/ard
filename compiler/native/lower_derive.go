@@ -352,6 +352,11 @@ func (c *fnCtx) showAt(id air.TypeID, addr Temp) (Temp, error) {
 	}
 	switch info.Kind {
 	case air.TypeStr:
+		if c.l.drops != nil {
+			// Every other case makes a new string, and the caller treats
+			// the result as one.
+			return c.rt("ard_str_dup", c.load(addr, t)), nil
+		}
 		return c.load(addr, t), nil
 	case air.TypeFloat64:
 		return c.rt("ard_str_from_float_short", c.load(addr, t)), nil
@@ -376,6 +381,18 @@ func (c *fnCtx) showAt(id air.TypeID, addr Temp) (Temp, error) {
 }
 
 func (c *fnCtx) concat(a, b Temp) Temp { return c.rt("ard_str_concat", a, b) }
+
+// join concatenates two strings that the code being generated made for
+// itself and has no further use for. A program that frees its values frees
+// both.
+func (c *fnCtx) join(a, b Temp) Temp {
+	out := c.concat(a, b)
+	if c.l.drops != nil {
+		c.rt("ard_str_free", a)
+		c.rt("ard_str_free", b)
+	}
+	return out
+}
 
 // showFn returns the function `ard_str show(ptr value)` for a concrete type.
 // Its address also identifies the type of a dynamically typed value.
@@ -408,15 +425,15 @@ func (l *lowerer) showFn(id air.TypeID) (string, error) {
 		out := c.constStr("{")
 		for i, elem := range elems {
 			if i > 0 {
-				out = c.concat(out, c.constStr(" "))
+				out = c.join(out, c.constStr(" "))
 			}
 			part, err := c.showAt(elem, c.fieldAddr(value, t, i))
 			if err != nil {
 				return "", err
 			}
-			out = c.concat(out, part)
+			out = c.join(out, part)
 		}
-		c.ret(c.concat(out, c.constStr("}")))
+		c.ret(c.join(out, c.constStr("}")))
 	case air.TypeList, air.TypeSlice:
 		elemT, err := l.nt(info.Elem)
 		if err != nil {
@@ -426,7 +443,7 @@ func (l *lowerer) showFn(id air.TypeID) (string, error) {
 		out := c.constStr("[")
 		if err := c.countTo(c.getField(list, listLen), func(i Temp) error {
 			if err := c.ifThen(c.cmp(CmpGt, i, c.constInt(l.i64, 0)), func() error {
-				return c.assign(out, c.concat(out, c.constStr(" ")))
+				return c.assign(out, c.join(out, c.constStr(" ")))
 			}); err != nil {
 				return err
 			}
@@ -434,18 +451,17 @@ func (l *lowerer) showFn(id air.TypeID) (string, error) {
 			if err != nil {
 				return err
 			}
-			return c.assign(out, c.concat(out, part))
+			return c.assign(out, c.join(out, part))
 		}); err != nil {
 			return "", err
 		}
-		c.ret(c.concat(out, c.constStr("]")))
+		c.ret(c.join(out, c.constStr("]")))
 	case air.TypeTraitObject:
 		if info.Trait >= 0 && int(info.Trait) < len(l.air.Traits) && l.air.Traits[info.Trait].BuiltinError {
 			// An error prints as its message.
 			object := c.load(value, t)
-			slot := c.elemAddr(c.getField(object, traitVtable), l.ptr, c.constInt(l.i64, 0))
 			sig := &Sig{Params: []*Type{l.ptr}, Ret: l.strT}
-			c.ret(c.callPtr(c.load(slot, l.ptr), sig, c.getField(object, traitData)))
+			c.ret(c.callPtr(c.tableSlot(c.getField(object, traitVtable), tableMethods), sig, c.getField(object, traitData)))
 			break
 		}
 		c.ret(c.constStr("<" + info.Name + ">"))
@@ -468,12 +484,60 @@ func (l *lowerer) showFn(id air.TypeID) (string, error) {
 // showAny formats a dynamically typed value through its type's formatter.
 func (c *fnCtx) showAny(any Temp) Temp {
 	result := c.constStr("<nil>")
-	show := c.getField(any, 0)
-	_ = c.ifThen(c.cmp(CmpNe, show, c.null()), func() error {
+	described := c.getField(any, anyType)
+	_ = c.ifThen(c.cmp(CmpNe, described, c.null()), func() error {
 		sig := &Sig{Params: []*Type{c.l.ptr}, Ret: c.l.strT}
-		return c.assign(result, c.callPtr(show, sig, c.getField(any, 1)))
+		return c.assign(result, c.callPtr(c.tableSlot(described, anyShow), sig, c.getField(any, anyData)))
 	})
 	return result
+}
+
+// The fields of a dynamically typed value: the table that describes its
+// type, and the address of the value.
+const (
+	anyType = 0
+	anyData = 1
+)
+
+// The slots of the table that describes a type: what frees a value of it
+// that a dynamically typed value holds, and what formats one.
+const (
+	anyDrop = 0
+	anyShow = 1
+)
+
+// description identifies the table describing a type, and whether dynamically
+// typed values made with it own the value they hold.
+type description struct {
+	id   air.TypeID
+	owns bool
+}
+
+func (l *lowerer) describe(id air.TypeID, owns bool) (string, error) {
+	key := description{id: id, owns: owns}
+	if name, ok := l.described[key]; ok {
+		return name, nil
+	}
+	info, err := l.tt.info(id)
+	if err != nil {
+		return "", err
+	}
+	show, err := l.showFn(id)
+	if err != nil {
+		return "", err
+	}
+	drop := l.dropNothingFn()
+	parts := []string{info.Name}
+	if owns {
+		parts = append(parts, "owned")
+		if drop, err = l.boxDropFn(id); err != nil {
+			return "", err
+		}
+	}
+	name := l.symbol("ard_type", parts...)
+	l.described[key] = name
+	l.out.Globals = append(l.out.Globals, Global{Name: name, Type: l.ptr, Funcs: []string{drop, show}})
+	return name, nil
 }
 
 // toAny boxes a value as a dynamically typed one.
@@ -489,12 +553,23 @@ func (c *fnCtx) toAny(e *air.Expr) (Temp, error) {
 	if err != nil {
 		return NoTemp, err
 	}
-	show, err := c.l.showFn(id)
+	owns := c.drops != nil && c.drops.Owning[e]
+	described, err := c.l.describe(id, owns)
 	if err != nil {
 		return NoTemp, err
 	}
+	data := NoTemp
+	if c.drops != nil && !owns {
+		// The value is lent for as long as the result is used, so the
+		// result refers to it where it is.
+		data = c.addrOf(c.copyOf(value))
+	} else {
+		data = c.box(value)
+	}
 	result := c.zero(c.l.anyT)
-	c.setField(result, 0, c.funcAddr(show))
-	c.setField(result, 1, c.box(value))
+	table := c.temp(c.l.ptr)
+	c.emit(Instr{Op: OpGlobalAddr, Dst: table, Sym: described})
+	c.setField(result, anyType, table)
+	c.setField(result, anyData, data)
 	return result, nil
 }

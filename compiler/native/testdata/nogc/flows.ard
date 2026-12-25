@@ -1,0 +1,155 @@
+use go:fmt
+
+fn build(n: Int) [Int] {
+  [n, n + 1, n + 2]
+}
+
+fn parse(n: Int) [Int]!Str {
+  match n % 3 == 0 {
+    true => Result::err("no-{n}"),
+    false => Result::ok(build(n)),
+  }
+}
+
+fn find(n: Int) [Int]? {
+  match n % 2 == 0 {
+    true => Maybe::new(build(n)),
+    false => Maybe::new(),
+  }
+}
+
+// The value `try` hands out is not bound to anything.
+fn checked(n: Int) Int!Str {
+  try parse(n)
+  let size = (try parse(n + 1)).size()
+  Result::ok(size)
+}
+
+fn present(n: Int) Int? {
+  try find(n)
+  Maybe::new((try find(n)).size())
+}
+
+fn recovered(n: Int) Int {
+  let size = (try parse(n) -> err { err.size() }).size()
+  size
+}
+
+fn count(xs: [Int]) Int {
+  xs.size()
+}
+
+fn length(text: Str) Int {
+  text.size()
+}
+
+fn note(log: &mut [Int], n: Int) {
+  log.push(n)
+}
+
+// A binding made on each pass of a loop, in a function with deferred work.
+fn passes(log: &mut [Int], n: Int) Int {
+  defer note(log, n)
+  mut total = 0
+  for i in 5 {
+    let made = build(i)
+    let name = "pass-{i}"
+    total =+ made.size() + name.size()
+  }
+  mut again = 0
+  while again < 3 {
+    let made = build(again)
+    total =+ made.size()
+    again =+ 1
+  }
+  total
+}
+
+fn fails(n: Int) [Int]!Error {
+  match n % 2 == 0 {
+    true => Result::err(Error::new("bad-{n}")),
+    false => Result::ok(build(n)),
+  }
+}
+
+// `try` on a result held by a binding takes it: a failure returns its error.
+fn held(n: Int) Int!Error {
+  let outcome = fails(n)
+  let size = count(try outcome)
+  Result::ok(size)
+}
+
+fn kept(n: Int) Int!Str {
+  let outcome = parse(n)
+  let values = try outcome
+  Result::ok(values.size())
+}
+
+// Each pass registers deferred work that reads that pass's bindings, so they
+// last until the function returns.
+fn each_pass(log: &mut [Int], n: Int) Int {
+  mut total = 0
+  for i in 4 {
+    let made = build(i + n)
+    let name = "pass-{i}"
+    let spare = build(i)
+    defer note(log, made.size() + name.size())
+    total =+ spare.size()
+  }
+  total
+}
+
+// Deferred work with bindings of its own.
+fn tidy(log: &mut [Int], n: Int) Int {
+  let outer = build(n)
+  defer {
+    let mine = build(n + 1)
+    for i in 2 {
+      let inner = "tidy-{i}"
+      note(log, inner.size() + mine.size())
+    }
+    note(log, outer.size())
+  }
+  outer.size()
+}
+
+fn main() {
+  mut total = 0
+  for round in 1000 {
+    total =+ checked(round).or(0)
+    total =+ present(round).or(1)
+    total =+ recovered(round)
+
+    // A conditional whose value nothing takes.
+    if round % 2 == 0 {
+      build(round)
+    } else {
+      build(round + 1)
+    }
+    match round % 3 {
+      0 => build(1),
+      _ => build(2),
+    }
+
+    // A conditional whose value is read where it is made.
+    total =+ count(
+      match round % 2 == 0 {
+        true => build(2),
+        false => [round],
+      },
+    )
+    total =+ length(
+      match round % 5 == 0 {
+        true => "five-{round}",
+        false => "other",
+      },
+    )
+
+    total =+ held(round).or(0) + kept(round).or(0)
+
+    mut log: [Int] = []
+    total =+ passes(&mut log, round) + each_pass(&mut log, round) + tidy(&mut log, round)
+    total =+ log.size()
+  }
+  fmt::Println(total)
+}

@@ -3,8 +3,11 @@
 ## Status
 
 Proposed. A project can turn the collector off, and its program then frees
-strings, lists, maps, and the values that hold them as their owners finish
-with them. It does not free everything yet; see "Not yet freed" below.
+its values as their owners finish with them. No kind of value is known to be
+left unfreed; the test programs under `compiler/native/testdata/nogc` each
+exit with a handful of objects allocated. A fiber that never finishes keeps
+what it holds, as a goroutine does. See also "Freed later than it could be"
+below.
 
 Implemented so far:
 
@@ -20,6 +23,26 @@ Implemented so far:
   statement is done. A closure's environment is freed with the function value
   that holds it, along with what it captured if the closure outlived the call
   that made it. `let xs = &mut []` owns the cell it makes.
+- A trait value or an `Any` made from a new value, or from one that is taken
+  along with it, owns that value and frees it. One made from a value that is
+  only lent, as when a binding is passed to a parameter of a trait type,
+  refers to the value where it is and frees nothing.
+- A function used where one returning nothing is expected is wrapped in an
+  adapter the compiler makes. The adapter follows the same rule: it borrows
+  the function it adapts unless that function is new or is taken with it.
+- The value of `try`, of a conditional, or of a block is freed when its
+  statement is done if nothing takes it. `try` on a result that a binding
+  holds takes the result when its error owns storage, because a failure
+  returns that error to the caller.
+- A channel counts the values that refer to it. Copying one of them adds to
+  the count and freeing one takes away; the last one frees the channel and
+  whatever was sent on it and never received. This is the only count kept at
+  run time besides the counted type.
+- In a function with deferred work, a binding is freed when it is bound
+  again, unless deferred work mentions it. Deferred work sees a binding as it
+  was when the `defer` statement ran, so such a binding keeps the value of
+  every pass through a loop until the function returns.
+- Printing frees the strings it builds.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
@@ -44,13 +67,8 @@ Not yet checked:
   Go target still requires a `&mut` pointer for that, which is the rule this
   ADR lifts.
 
-Not yet freed:
+Freed later than it could be:
 
-- Trait and `Any` values.
-- A value handed out by `try` or by a conditional expression when nothing
-  takes it, and a value sent on a channel and never received.
-- In a function with deferred work, the value a binding held on an earlier
-  pass through a loop.
 - A value lives until its binding is rebound or its function returns, which
   can be later than the end of the block that declared it.
 

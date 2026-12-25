@@ -1,0 +1,115 @@
+use ard/async
+
+use go:fmt
+
+struct Job {
+  id: Int,
+  label: Str,
+  data: [Int],
+}
+
+struct Pipe {
+  name: Str,
+  out: Chan<[Int]>,
+}
+
+fn build(n: Int) [Int] {
+  [n, n + 1, n + 2]
+}
+
+fn worker(jobs: Chan<Job>, results: Chan<Str>) {
+  mut running = true
+  while running {
+    match jobs.recv() {
+      job => results.send("{job.label}#{job.id + job.data.size()}"),
+      _ => { running = false },
+    }
+  }
+  results.close()
+}
+
+fn feed(pipe: Pipe, n: Int) {
+  pipe.out.send(build(n))
+}
+
+fn main() {
+  mut total = 0
+  for round in 500 {
+    // Fibers each hold the channels they use.
+    let jobs = Chan::new<Job>(2)
+    let results = Chan::new<Str>()
+    async::start(fn() {
+      worker(jobs, results)
+    })
+    async::start(fn() {
+      for i in 1..3 {
+        jobs.send(
+          Job{
+            id: i,
+            label: "job-{round}",
+            data: build(i),
+          },
+        )
+      }
+      jobs.close()
+    })
+    mut open = true
+    while open {
+      match results.recv() {
+        text => { total =+ text.size() },
+        _ => { open = false },
+      }
+    }
+
+    // Values sent and never received go when the channel does.
+    let unread = Chan::new<[Int]>(4)
+    unread.send(build(round))
+    unread.send(build(round + 1))
+    let labels = Chan::new<Str>(2)
+    labels.send("label-{round}")
+
+    // A channel in a value, and another handle to the same channel.
+    let pipe = Pipe{name: "pipe-{round}", out: Chan::new<[Int]>(3)}
+    feed(pipe, round)
+    let same = pipe.out
+    same.send(build(2))
+    total =+ match same.recv() {
+      got => got.size(),
+      _ => 0,
+    }
+    total =+ pipe.name.size()
+
+    // Select between channels.
+    let ticks = Chan::new<Int>()
+    let quit = Chan::new<Bool>()
+    async::start(fn() {
+      for i in 1..3 {
+        ticks.send(i * 10)
+      }
+      quit.send(true)
+    })
+    mut waiting = true
+    while waiting {
+      select {
+        let n = ticks.recv() => { total =+ n.or(0) },
+        quit.recv() => { waiting = false },
+      }
+    }
+
+    // A value an arm would have sent, and one an arm receives without
+    // binding it.
+    let outbox = Chan::new<[Int]>(1)
+    let inbox = Chan::new<[Int]>(1)
+    outbox.send(build(1))
+    inbox.send(build(round))
+    select {
+      outbox.send(build(5)) => { total =+ 1 },
+      inbox.recv() => { total =+ 2 },
+    }
+    select {
+      inbox.send(build(6)) => { total =+ 3 },
+      let got = unread.recv() => { total =+ got.or([]).size() },
+    }
+  }
+  fmt::Println(total)
+}

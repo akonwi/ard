@@ -28,7 +28,11 @@ func (c *fnCtx) hostCall(e *air.Expr) (Temp, error) {
 			return text, nil
 		}
 		c.rt("ard_write", c.constInt(c.l.i32, 1), text)
-		return c.okResult(e.Type, c.getField(text, strLen))
+		written := c.getField(text, strLen)
+		if c.l.drops != nil {
+			c.rt("ard_str_free", text)
+		}
+		return c.okResult(e.Type, written)
 	case "strconv.Itoa":
 		v, err := c.expr(&e.Args[0])
 		if err != nil {
@@ -52,7 +56,7 @@ func (c *fnCtx) hostCall(e *air.Expr) (Temp, error) {
 			c.setField(result, resultValue, out)
 			return nil
 		}, func() error {
-			message := c.concat(c.constStr(`strconv.Atoi: parsing "`), c.concat(s, c.constStr(`": invalid syntax`)))
+			message := c.join(c.constStr(`strconv.Atoi: parsing "`), c.concat(s, c.constStr(`": invalid syntax`)))
 			c.setField(result, resultError, c.errorValue(message))
 			return nil
 		})
@@ -122,8 +126,17 @@ func (c *fnCtx) formatOperands(args []air.Expr, line bool) (Temp, error) {
 			isStr = info.Kind == air.TypeStr
 			if info.Kind == air.TypeAny {
 				text = c.showAny(value)
-			} else if text, err = c.showAt(id, c.addrOf(c.copyOf(value))); err != nil {
-				return NoTemp, err
+			} else {
+				at := c.addrOf(c.copyOf(value))
+				if text, err = c.showAt(id, at); err != nil {
+					return NoTemp, err
+				}
+				if c.drops != nil && c.drops.Owning[arg] {
+					// The operand is a new value that only this call sees.
+					if err := c.dropAt(id, at); err != nil {
+						return NoTemp, err
+					}
+				}
 			}
 		} else {
 			value, err := c.expr(arg)
@@ -136,13 +149,13 @@ func (c *fnCtx) formatOperands(args []air.Expr, line bool) (Temp, error) {
 			text = c.showAny(value)
 		}
 		if i > 0 && (line || (!isStr && !previousIsStr)) {
-			out = c.concat(out, c.constStr(" "))
+			out = c.join(out, c.constStr(" "))
 		}
-		out = c.concat(out, text)
+		out = c.join(out, text)
 		previousIsStr = isStr
 	}
 	if line {
-		out = c.concat(out, c.constStr("\n"))
+		out = c.join(out, c.constStr("\n"))
 	}
 	return out, nil
 }

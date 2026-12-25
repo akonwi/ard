@@ -605,7 +605,7 @@ func (c *fnCtx) makeClosure(e *air.Expr) (Temp, error) {
 			}
 			c.store(c.fieldAddr(env, envT, envCaptures+i), value)
 		}
-		if c.drops != nil && c.drops.OwningClosures[e] {
+		if c.drops != nil && c.drops.Owning[e] {
 			drop, err := c.l.envDropFn(child)
 			if err != nil {
 				return NoTemp, err
@@ -687,11 +687,18 @@ func (c *fnCtx) traitUpcast(e *air.Expr) (Temp, error) {
 	if c.typeOf(value) == c.l.traitT {
 		return NoTemp, fmt.Errorf("native: converting one trait value to another is not supported yet")
 	}
+	owns := c.drops != nil && c.drops.Owning[e] && !isRef
 	data := value
-	if !isRef {
+	switch {
+	case isRef:
+	case c.drops != nil && !owns:
+		// The value is lent for as long as the trait value is used, so the
+		// trait value refers to it where it is.
+		data = c.addrOf(c.copyOf(value))
+	default:
 		data = c.box(value)
 	}
-	vtable, err := c.l.vtable(p.Impl)
+	vtable, err := c.l.vtable(p.Impl, owns)
 	if err != nil {
 		return NoTemp, err
 	}
@@ -703,10 +710,28 @@ func (c *fnCtx) traitUpcast(e *air.Expr) (Temp, error) {
 	return result, nil
 }
 
-// vtable returns the dispatch table of an impl: one adapter per trait
-// method, each taking the address of the receiver.
-func (l *lowerer) vtable(id air.ImplID) (string, error) {
-	if name, ok := l.vtables[id]; ok {
+// The slots of a dispatch table: what frees the value a trait value holds,
+// then the trait's methods in order.
+const (
+	tableDrop    = 0
+	tableMethods = 1
+)
+
+// table identifies a dispatch table: an impl, and whether trait values made
+// with it own the value they hold.
+type table struct {
+	impl air.ImplID
+	owns bool
+}
+
+// vtable returns the dispatch table of an impl: what frees the value held,
+// then one adapter per trait method, each taking the address of the
+// receiver. A trait value that owns the value it holds uses a table that
+// frees it; one that refers to a value owned elsewhere uses a table that
+// frees nothing.
+func (l *lowerer) vtable(id air.ImplID, owns bool) (string, error) {
+	key := table{impl: id, owns: owns}
+	if name, ok := l.vtables[key]; ok {
 		return name, nil
 	}
 	if id < 0 || int(id) >= len(l.air.Impls) {
@@ -714,9 +739,20 @@ func (l *lowerer) vtable(id air.ImplID) (string, error) {
 	}
 	impl := &l.air.Impls[id]
 	trait := &l.air.Traits[impl.Trait]
-	name := l.symbol("ard_vt", trait.Name, fmt.Sprint(int(id)))
-	l.vtables[id] = name
-	global := Global{Name: name, Type: l.ptr}
+	parts := []string{trait.Name, fmt.Sprint(int(id))}
+	if owns {
+		parts = append(parts, "owned")
+	}
+	name := l.symbol("ard_vt", parts...)
+	l.vtables[key] = name
+	drop := l.dropNothingFn()
+	if owns {
+		var err error
+		if drop, err = l.boxDropFn(impl.ForType); err != nil {
+			return "", err
+		}
+	}
+	global := Global{Name: name, Type: l.ptr, Funcs: []string{drop}}
 	for slot, method := range impl.Methods {
 		callee, err := l.instanceFor(method, nil)
 		if err != nil {
@@ -788,8 +824,12 @@ func (c *fnCtx) callTrait(e *air.Expr) (Temp, error) {
 	if err := c.checkArgs(trait.Name+"."+method.Name, sig, all); err != nil {
 		return NoTemp, err
 	}
-	slot := c.elemAddr(c.getField(object, traitVtable), c.l.ptr, c.constInt(c.l.i64, int64(p.Method)))
-	return c.callPtr(c.load(slot, c.l.ptr), sig, all...), nil
+	return c.callPtr(c.tableSlot(c.getField(object, traitVtable), tableMethods+p.Method), sig, all...), nil
+}
+
+// tableSlot loads one function from a table of them.
+func (c *fnCtx) tableSlot(table Temp, index int) Temp {
+	return c.load(c.elemAddr(table, c.l.ptr, c.constInt(c.l.i64, int64(index))), c.l.ptr)
 }
 
 // errorValue builds an Error holding a message.
@@ -812,9 +852,23 @@ func (l *lowerer) stringErrorVtable() string {
 	f := &Func{Name: "ard_error_message", Sig: Sig{Params: []*Type{l.ptr}, Ret: l.strT}, Comment: "Error::new(...).error()"}
 	c := newFnCtx(l, &instance{fn: &air.Function{}}, f)
 	f.Params = []Temp{c.temp(l.ptr)}
-	c.emit(Instr{Op: OpReturn, A: c.load(f.Params[0], l.strT)})
+	message := c.load(f.Params[0], l.strT)
+	if l.drops != nil {
+		// The caller owns the string it gets back.
+		message = c.rt("ard_str_dup", message)
+	}
+	c.emit(Instr{Op: OpReturn, A: message})
 	l.out.Funcs = append(l.out.Funcs, f)
-	l.out.Globals = append(l.out.Globals, Global{Name: l.strErrorVT, Type: l.ptr, Funcs: []string{f.Name}})
+	drop := l.dropNothingFn()
+	if l.drops != nil {
+		// An error made from a message always owns it.
+		d, dropped := l.derived("ard_error_drop", "frees an error made from a message", 1, nil)
+		d.rt("ard_str_free", d.load(dropped.Params[0], l.strT))
+		d.rt("ard_free", dropped.Params[0])
+		d.emit(Instr{Op: OpReturn, A: NoTemp})
+		drop = dropped.Name
+	}
+	l.out.Globals = append(l.out.Globals, Global{Name: l.strErrorVT, Type: l.ptr, Funcs: []string{drop, f.Name}})
 	return l.strErrorVT
 }
 

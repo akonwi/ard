@@ -13,8 +13,7 @@ import (
 // place on the value at the address it is given.
 
 // ownsStorage reports whether a value of the type refers to storage that a
-// deep copy has to duplicate and that its owner frees. Channels are shared by
-// design and do not count.
+// deep copy has to duplicate and that its owner frees.
 func (l *lowerer) ownsStorage(id air.TypeID) (bool, error) {
 	return l.ownsStorageIn(id, map[air.TypeID]bool{})
 }
@@ -47,9 +46,15 @@ func (l *lowerer) ownsStorageIn(id air.TypeID, visiting map[air.TypeID]bool) (bo
 		// A collected program shares a string's bytes between copies. A
 		// program that frees its values gives each copy bytes of its own.
 		return l.drops != nil, nil
-	case air.TypeFunction:
-		// A closure has an environment, which such a program frees. It is
-		// never copied: the checker has no `.copy()` for a function value.
+	case air.TypeFunction, air.TypeTraitObject, air.TypeAny:
+		// A closure has an environment, and a trait value or a dynamically
+		// typed value has the value it was made from. A program that frees
+		// its values frees those. None is ever copied: the checker has no
+		// `.copy()` for them.
+		return l.drops != nil, nil
+	case air.TypeChannel, air.TypeReceiver, air.TypeSender:
+		// A channel is shared between the values that refer to it. Such a
+		// program counts them, and frees the channel with the last one.
 		return l.drops != nil, nil
 	case air.TypeFixedArray, air.TypeMaybe:
 		return any(info.Elem)
@@ -121,6 +126,9 @@ func (l *lowerer) copyFn(id air.TypeID) (string, error) {
 	switch info.Kind {
 	case air.TypeStr:
 		c.store(value, c.rt("ard_str_dup", c.load(value, t)))
+	case air.TypeChannel, air.TypeReceiver, air.TypeSender:
+		// The copy refers to the same channel.
+		c.rt("ard_chan_retain", c.load(value, t))
 	case air.TypeList:
 		elemT, err := l.nt(info.Elem)
 		if err != nil {

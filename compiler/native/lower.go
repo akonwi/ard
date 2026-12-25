@@ -75,11 +75,16 @@ type lowerer struct {
 	// drops is set for a program that frees its values; see lower_drop.go.
 	drops      *DropPlan
 	showByType map[air.TypeID]string
-	vtables    map[air.ImplID]string
+	vtables    map[table]string
 	refThunks  map[string]string
 	sortThunks map[air.TypeID]string
 	symbols    map[string]int
 	strErrorVT string
+	// described names the table describing a type to dynamically typed
+	// values; see describe.
+	described   map[description]string
+	dropNothing string
+	boxDrops    map[air.TypeID]string
 }
 
 type arrayKey struct {
@@ -127,7 +132,9 @@ func newLowerer(program *air.Program) *lowerer {
 		envDropByFn:   map[*instance]string{},
 		adapterByType: map[adapter]string{},
 		showByType:    map[air.TypeID]string{},
-		vtables:       map[air.ImplID]string{},
+		vtables:       map[table]string{},
+		described:     map[description]string{},
+		boxDrops:      map[air.TypeID]string{},
 		refThunks:     map[string]string{},
 		sortThunks:    map[air.TypeID]string{},
 		symbols:       map[string]int{},

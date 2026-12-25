@@ -32,6 +32,10 @@ type fnCtx struct {
 	defers    []*air.Stmt
 	deferList Temp
 	inDefer   bool
+	// pinned marks the bindings deferred work mentions, and retired holds
+	// the list of cells each has left behind; see pinLocals.
+	pinned  []bool
+	retired map[air.LocalID]Temp
 
 	// drops is set when the function frees its values; see lower_drop.go.
 	drops *FunctionDrops
@@ -342,6 +346,7 @@ func (c *fnCtx) declareLocals() error {
 			c.emit(Instr{Op: OpConstInt, Dst: c.locals[i].temp, Int: 0})
 		}
 		c.deferList = c.zero(c.l.listT)
+		c.pinLocals()
 	}
 	return nil
 }
@@ -421,6 +426,16 @@ func (c *fnCtx) leave(value Temp) error {
 				}
 			}
 			if c.drops != nil {
+				// A binding the deferred work made for itself holds a cell
+				// the record did not.
+				for i := range c.locals {
+					cell := c.load(c.elemAddr(record, c.l.ptr, c.constInt(c.l.i64, int64(i+1))), c.l.ptr)
+					if err := c.ifThen(c.cmp(CmpNe, c.locals[i].temp, cell), func() error {
+						return c.dropLocal(air.LocalID(i))
+					}); err != nil {
+						return err
+					}
+				}
 				c.rt("ard_free", record)
 			}
 			return nil
@@ -434,6 +449,9 @@ func (c *fnCtx) leave(value Temp) error {
 				c.emit(Instr{Op: OpCopy, Dst: c.locals[i].temp, A: current[i]})
 			}
 			c.rt("ard_free", c.getField(c.deferList, listPtr))
+			if err := c.dropRetired(); err != nil {
+				return err
+			}
 		}
 	}
 	if !c.inDefer {
@@ -479,12 +497,15 @@ func (c *fnCtx) bindLocal(id air.LocalID, value Temp) error {
 		return fmt.Errorf("native: internal type mismatch binding %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
 	}
 	// In a loop, the binding still holds the value of the previous pass. It
-	// is freed here unless the function has deferred work, which may have
-	// captured that pass's cell and reads it when the function returns.
-	if len(c.defers) == 0 {
-		if err := c.dropLocal(id); err != nil {
-			return err
-		}
+	// is freed here, unless deferred work may read that pass's cell when
+	// the function returns: see pinLocals.
+	if len(c.defers) > 0 && !c.inDefer && c.pinned[id] {
+		err = c.retire(id)
+	} else {
+		err = c.dropLocal(id)
+	}
+	if err != nil {
+		return err
 	}
 	if v.boxed {
 		p := c.alloc(v.typ)
@@ -900,26 +921,11 @@ func (c *fnCtx) boxedLocals() []bool {
 			mark(capture.Local)
 		}
 	}
-	var scanBlock func(b *air.Block)
-	var scanExpr func(e *air.Expr)
-	scanBlock = func(b *air.Block) {
-		for i := range b.Stmts {
-			st := &b.Stmts[i]
-			if st.Kind == air.StmtDefer {
-				c.defers = append(c.defers, st)
-			}
-			scanExpr(st.Value)
-			scanExpr(st.Expr)
-			scanExpr(st.Target)
-			scanExpr(st.Condition)
-			scanBlock(&st.Body)
+	walkBlock(&c.fn.Body, func(st *air.Stmt) {
+		if st.Kind == air.StmtDefer {
+			c.defers = append(c.defers, st)
 		}
-		scanExpr(b.Result)
-	}
-	scanExpr = func(e *air.Expr) {
-		if e == nil {
-			return
-		}
+	}, func(e *air.Expr) {
 		switch e.Kind {
 		case air.ExprMutRef:
 			if p, ok := e.Payload.(*air.ReferenceExprPayload); ok && p != nil && p.Mode == air.AddressablePlace {
@@ -938,62 +944,7 @@ func (c *fnCtx) boxedLocals() []bool {
 				}
 			}
 		}
-		scanExpr(e.Target)
-		for i := range e.Args {
-			scanExpr(&e.Args[i])
-		}
-		switch p := e.Payload.(type) {
-		case *air.BinaryExprPayload:
-			if p != nil {
-				scanExpr(p.Left)
-				scanExpr(p.Right)
-			}
-		case *air.BlockExprPayload:
-			if p != nil {
-				scanBlock(&p.Body)
-			}
-		case *air.IfExprPayload:
-			if p != nil {
-				scanExpr(p.Condition)
-				scanBlock(&p.Then)
-				scanBlock(&p.Else)
-			}
-		case *air.MatchExprPayload:
-			if p != nil {
-				for i := range p.Arms {
-					scanBlock(&p.Arms[i].Body)
-				}
-			}
-		case *air.MaybeMatchExprPayload:
-			if p != nil {
-				scanBlock(&p.Some)
-				scanBlock(&p.None)
-			}
-		case *air.TryExprPayload:
-			if p != nil {
-				scanBlock(&p.Catch)
-			}
-		case *air.AggregateExprPayload:
-			if p != nil {
-				for i := range p.Entries {
-					scanExpr(&p.Entries[i].Key)
-					scanExpr(&p.Entries[i].Value)
-				}
-				for i := range p.Fields {
-					scanExpr(&p.Fields[i].Value)
-				}
-			}
-		case *air.SelectExprPayload:
-			if p != nil {
-				for i := range p.Cases {
-					scanExpr(p.Cases[i].Channel)
-					scanExpr(p.Cases[i].Value)
-					scanBlock(&p.Cases[i].Body)
-				}
-			}
-		}
-	}
-	scanBlock(&c.fn.Body)
+	})
 	if len(c.defers) > 0 {
 		// A deferred body may read any binding in scope when it finally runs.
 		for i := range boxed {
@@ -1001,6 +952,86 @@ func (c *fnCtx) boxedLocals() []bool {
 		}
 	}
 	return boxed
+}
+
+// walkBlock calls stmt for every statement in b and expr for every
+// expression, including those nested in other statements and expressions.
+func walkBlock(b *air.Block, stmt func(*air.Stmt), expr func(*air.Expr)) {
+	for i := range b.Stmts {
+		walkStmt(&b.Stmts[i], stmt, expr)
+	}
+	walkExpr(b.Result, stmt, expr)
+}
+
+func walkStmt(st *air.Stmt, stmt func(*air.Stmt), expr func(*air.Expr)) {
+	stmt(st)
+	walkExpr(st.Value, stmt, expr)
+	walkExpr(st.Expr, stmt, expr)
+	walkExpr(st.Target, stmt, expr)
+	walkExpr(st.Condition, stmt, expr)
+	walkBlock(&st.Body, stmt, expr)
+}
+
+func walkExpr(e *air.Expr, stmt func(*air.Stmt), expr func(*air.Expr)) {
+	if e == nil {
+		return
+	}
+	expr(e)
+	walkExpr(e.Target, stmt, expr)
+	for i := range e.Args {
+		walkExpr(&e.Args[i], stmt, expr)
+	}
+	block := func(b *air.Block) { walkBlock(b, stmt, expr) }
+	switch p := e.Payload.(type) {
+	case *air.BinaryExprPayload:
+		if p != nil {
+			walkExpr(p.Left, stmt, expr)
+			walkExpr(p.Right, stmt, expr)
+		}
+	case *air.BlockExprPayload:
+		if p != nil {
+			block(&p.Body)
+		}
+	case *air.IfExprPayload:
+		if p != nil {
+			walkExpr(p.Condition, stmt, expr)
+			block(&p.Then)
+			block(&p.Else)
+		}
+	case *air.MatchExprPayload:
+		if p != nil {
+			for i := range p.Arms {
+				block(&p.Arms[i].Body)
+			}
+		}
+	case *air.MaybeMatchExprPayload:
+		if p != nil {
+			block(&p.Some)
+			block(&p.None)
+		}
+	case *air.TryExprPayload:
+		if p != nil {
+			block(&p.Catch)
+		}
+	case *air.AggregateExprPayload:
+		if p != nil {
+			for i := range p.Entries {
+				walkExpr(&p.Entries[i].Key, stmt, expr)
+				walkExpr(&p.Entries[i].Value, stmt, expr)
+			}
+			for i := range p.Fields {
+				walkExpr(&p.Fields[i].Value, stmt, expr)
+			}
+		}
+	case *air.SelectExprPayload:
+		if p != nil {
+			for i := range p.Cases {
+				walkExpr(p.Cases[i].Channel, stmt, expr)
+				walkExpr(p.Cases[i].Value, stmt, expr)
+				block(&p.Cases[i].Body)
+			}
+		}
+	}
 }
 
 // placeRoot finds the local that holds a place expression's storage inline.

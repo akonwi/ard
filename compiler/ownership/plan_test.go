@@ -234,7 +234,7 @@ fn double(n: Int) Int {
 					return
 				}
 				adapters++
-				if got := facts.OwningClosures[e]; got != tt.owning {
+				if got := facts.Owning[e]; got != tt.owning {
 					t.Errorf("adapter owns what it adapts = %v, want %v", got, tt.owning)
 				}
 				if got := facts.Temporaries[e]; got != tt.temporary {
@@ -244,6 +244,127 @@ fn double(n: Int) Int {
 			if adapters != 1 {
 				t.Fatalf("found %d adapters, want 1", adapters)
 			}
+		})
+	}
+}
+
+// A new value that nothing takes is freed when its statement is done, also
+// when it is the value of a conditional or of `try`, or is put in a trait
+// value or a dynamically typed value only for the statement.
+func TestPlanWrappedTemporaries(t *testing.T) {
+	const prelude = `trait Shape {
+  fn area() Int
+}
+
+struct Strip {
+  cells: [Int],
+}
+
+impl Shape for Strip {
+  fn area() Int {
+    self.cells.size()
+  }
+}
+
+fn build(n: Int) [Int] {
+  [n]
+}
+
+fn parse(n: Int) [Int]!Str {
+  Result::ok([n])
+}
+
+fn count(xs: [Int]) Int {
+  xs.size()
+}
+
+fn measure(shape: Shape) Int {
+  shape.area()
+}
+
+fn show(value: Any) Int {
+  1
+}
+`
+	tests := []struct {
+		name string
+		body string
+		// temporaries and owning count the expressions of each kind that
+		// the plan marks.
+		temporaries map[air.ExprKind]int
+		owning      map[air.ExprKind]int
+	}{
+		{
+			name:        "arms of a conditional read in place",
+			body:        "let xs = [n]\n  let size = count(match n > 0 {\n    true => build(n),\n    false => xs,\n  })\n  Result::ok(size)",
+			temporaries: map[air.ExprKind]int{air.ExprCall: 1},
+		},
+		{
+			name:        "value of try that nothing takes",
+			body:        "try parse(n)\n  Result::ok(0)",
+			temporaries: map[air.ExprKind]int{air.ExprTryResult: 1},
+		},
+		{
+			name: "value of try that is bound",
+			body: "let xs = try parse(n)\n  Result::ok(xs.size())",
+		},
+		{
+			name:        "new value lent as a trait value",
+			body:        "Result::ok(measure(Strip{cells: [n]}))",
+			temporaries: map[air.ExprKind]int{air.ExprTraitUpcast: 1},
+			owning:      map[air.ExprKind]int{air.ExprTraitUpcast: 1},
+		},
+		{
+			name: "binding lent as a trait value",
+			body: "let strip = Strip{cells: [n]}\n  Result::ok(measure(strip) + strip.cells.size())",
+		},
+		{
+			name:        "new value lent as a dynamically typed value",
+			body:        "Result::ok(show(build(n)))",
+			temporaries: map[air.ExprKind]int{air.ExprInterfaceConversion: 1},
+			owning:      map[air.ExprKind]int{air.ExprInterfaceConversion: 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, prelude+"\nfn work(n: Int) Int!Str {\n  "+tt.body+"\n}\n")
+			diagnostics, plan := CheckWithPlan(program, Options{})
+			if len(diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+			}
+			var work *air.Function
+			for i := range program.Functions {
+				if program.Functions[i].Name == "work" {
+					work = &program.Functions[i]
+				}
+			}
+			if work == nil || plan.Functions[work] == nil {
+				t.Fatal("no plan for work")
+			}
+			facts := plan.Functions[work]
+			temporaries, owning := map[air.ExprKind]int{}, map[air.ExprKind]int{}
+			eachExpr(&work.Body, func(e *air.Expr) {
+				if facts.Temporaries[e] {
+					temporaries[e.Kind]++
+				}
+				if facts.Owning[e] {
+					owning[e.Kind]++
+				}
+			})
+			compare := func(what string, got, want map[air.ExprKind]int) {
+				for kind, n := range want {
+					if got[kind] != n {
+						t.Errorf("%s of kind %d = %d, want %d", what, kind, got[kind], n)
+					}
+				}
+				for kind, n := range got {
+					if _, ok := want[kind]; !ok {
+						t.Errorf("unexpected %d %s of kind %d", n, what, kind)
+					}
+				}
+			}
+			compare("temporaries", temporaries, tt.temporaries)
+			compare("owning values", owning, tt.owning)
 		})
 	}
 }

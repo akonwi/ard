@@ -9,19 +9,28 @@ import (
 // channelElem returns the element type of a channel-typed expression,
 // looking through a reference.
 func (c *fnCtx) channelElem(e *air.Expr) (*Type, error) {
-	elem, _, err := c.referent(e.Type)
+	id, err := c.channelElemID(e)
 	if err != nil {
 		return nil, err
+	}
+	return c.l.nt(id)
+}
+
+// channelElemID is channelElem for the element's AIR type.
+func (c *fnCtx) channelElemID(e *air.Expr) (air.TypeID, error) {
+	elem, _, err := c.referent(e.Type)
+	if err != nil {
+		return air.NoType, err
 	}
 	info, err := c.l.tt.info(elem)
 	if err != nil {
-		return nil, err
+		return air.NoType, err
 	}
 	switch info.Kind {
 	case air.TypeChannel, air.TypeReceiver, air.TypeSender:
-		return c.l.nt(info.Elem)
+		return info.Elem, nil
 	}
-	return nil, fmt.Errorf("native: %s is not a channel", info.Name)
+	return air.NoType, fmt.Errorf("native: %s is not a channel", info.Name)
 }
 
 func (c *fnCtx) concurrency(e *air.Expr) (Temp, error) {
@@ -119,6 +128,8 @@ func (c *fnCtx) selectExpr(e *air.Expr) (Temp, error) {
 	count := c.constInt(c.l.u64, int64(len(channelArms)+1))
 	arms := c.rt("ard_alloc", c.bin(BinMul, c.sizeOf(armT), count))
 	slots := map[int]Temp{}
+	// unused frees, once an arm is chosen, the values no arm body will see.
+	var unused []func(chosen Temp) error
 	for n, i := range channelArms {
 		arm := &p.Cases[i]
 		elemT, err := c.channelElem(arm.Channel)
@@ -141,6 +152,26 @@ func (c *fnCtx) selectExpr(e *air.Expr) (Temp, error) {
 			value = c.zero(elemT)
 			slots[i] = value
 		}
+		if c.drops != nil {
+			elem, err := c.channelElemID(arm.Channel)
+			if err != nil {
+				return NoTemp, err
+			}
+			// A value that was to be sent is left over when another arm is
+			// chosen; a received value is, when its arm does not bind it.
+			leftover := CmpNe
+			if arm.Kind != air.SelectArmSend {
+				leftover = CmpEq
+			}
+			if arm.Kind == air.SelectArmSend || !arm.HasBind {
+				index, held := int64(n), value
+				unused = append(unused, func(chosen Temp) error {
+					return c.ifThen(c.cmp(leftover, chosen, c.constInt(c.l.i64, index)), func() error {
+						return c.dropAt(elem, c.addrOf(held))
+					})
+				})
+			}
+		}
 		entry := c.elemAddr(arms, armT, c.constInt(c.l.i64, int64(n)))
 		c.store(c.fieldAddr(entry, armT, 0), channel)
 		c.store(c.fieldAddr(entry, armT, 1), c.addrOf(value))
@@ -151,6 +182,23 @@ func (c *fnCtx) selectExpr(e *air.Expr) (Temp, error) {
 		defaultFlag = 1
 	}
 	chosen := c.rt("ard_select", arms, c.constInt(c.l.i64, int64(len(channelArms))), c.constInt(c.l.u8, defaultFlag))
+	// Whether each receiving arm got a value is read out of the table here,
+	// so the table can be freed before an arm body runs and perhaps returns.
+	received := map[int]Temp{}
+	for n, i := range channelArms {
+		if p.Cases[i].HasBind {
+			entry := c.elemAddr(arms, armT, c.constInt(c.l.i64, int64(n)))
+			received[i] = c.load(c.fieldAddr(entry, armT, 3), c.l.u8)
+		}
+	}
+	if c.drops != nil {
+		c.rt("ard_free", arms)
+		for _, free := range unused {
+			if err := free(chosen); err != nil {
+				return NoTemp, err
+			}
+		}
+	}
 	for n, i := range channelArms {
 		arm := &p.Cases[i]
 		index := c.constInt(c.l.i64, int64(n))
@@ -161,8 +209,7 @@ func (c *fnCtx) selectExpr(e *air.Expr) (Temp, error) {
 					return err
 				}
 				bound := c.zero(v.typ)
-				entry := c.elemAddr(arms, armT, index)
-				c.setField(bound, maybeSome, c.load(c.fieldAddr(entry, armT, 3), c.l.u8))
+				c.setField(bound, maybeSome, received[i])
 				c.setField(bound, maybeValue, slots[i])
 				if err := c.bindLocal(arm.BindLocal, bound); err != nil {
 					return err

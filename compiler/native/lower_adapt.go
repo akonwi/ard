@@ -57,7 +57,7 @@ func (c *fnCtx) discardResult(e *air.Expr) (Temp, error) {
 	env := c.alloc(envT)
 	c.store(c.fieldAddr(env, envT, envDrop), c.null())
 	c.store(c.fieldAddr(env, envT, adapterOriginal), original)
-	if c.drops != nil && c.drops.OwningClosures[e] {
+	if c.drops != nil && c.drops.Owning[e] {
 		// The adapter holds the only copy of the original, so it frees it.
 		c.store(c.fieldAddr(env, envT, envDrop), c.funcAddr(c.l.adapterDropFn()))
 	}

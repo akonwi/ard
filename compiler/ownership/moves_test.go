@@ -604,6 +604,47 @@ fn main() {
 }`,
 			want: []string{"2: `xs` cannot be moved: it belongs to the caller"},
 		},
+		{
+			name: "try takes a result whose error owns storage",
+			body: `fn parse(n: Int) [Int]!Str {
+  Result::ok([n])
+}
+
+fn twice(n: Int) Int!Str {
+  let outcome = parse(n)
+  let first = (try outcome).size()
+  Result::ok(first + (try outcome).size())
+}`,
+			want: []string{"8: `outcome` is used after it was moved [7: moved here: unwrapped by `try`, which returns its error]"},
+		},
+		{
+			name: "a channel is still usable after it is stored or captured",
+			body: `struct Pipe {
+  out: Chan<Int>,
+}
+
+fn link(n: Int) Int {
+  let ch = Chan::new<Int>(1)
+  let pipe = Pipe{out: ch}
+  let later = fn() Int {
+    ch.recv().or(0)
+  }
+  ch.send(n)
+  pipe.out.recv().or(0) + later()
+}`,
+		},
+		{
+			name: "try reads an optional in place",
+			body: `fn find(n: Int) [Int]? {
+  Maybe::new([n])
+}
+
+fn twice(n: Int) Int? {
+  let found = find(n)
+  let first = (try found).size()
+  Maybe::new(first + (try found).size())
+}`,
+		},
 	}
 	offset := strings.Count(bagDecl, "\n")
 	for _, tt := range tests {

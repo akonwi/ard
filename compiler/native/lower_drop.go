@@ -64,9 +64,11 @@ type FunctionDrops struct {
 	// Boxes holds the bindings bound once to `&mut` of a new value. Each
 	// owns the cell that value lives in.
 	Boxes map[air.LocalID]bool
-	// OwningClosures holds the creations of closures that outlive the call
-	// they are made in, and so own what they captured.
-	OwningClosures map[*air.Expr]bool
+	// Owning holds the expressions that make a value around another and own
+	// what they hold: a closure that outlives the call it is made in, an
+	// adapted function, and a trait value or dynamically typed value made
+	// from a value that is new or taken.
+	Owning map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, that it takes a copy of.
 	CaptureCopies map[*air.Expr]map[int]bool
@@ -182,22 +184,104 @@ func (c *fnCtx) dropLocal(id air.LocalID) error {
 		return nil
 	}
 	if err := c.ifThen(c.cmp(CmpNe, v.temp, c.null()), func() error {
-		if box {
-			if err := c.dropBox(pointee, v.temp, false); err != nil {
-				return err
-			}
-		}
-		if c.owns(id) {
-			if err := c.dropAt(v.air, v.temp); err != nil {
-				return err
-			}
-		}
-		c.rt("ard_free", v.temp)
-		return nil
+		return c.dropCell(id, v.temp)
 	}); err != nil {
 		return err
 	}
 	c.emit(Instr{Op: OpCopy, Dst: v.temp, A: c.null()})
+	return nil
+}
+
+// dropCell frees a cell that a boxed binding lived in, with what it holds.
+func (c *fnCtx) dropCell(id air.LocalID, cell Temp) error {
+	if pointee, box := c.ownsBox(id); box {
+		if err := c.dropBox(pointee, cell, false); err != nil {
+			return err
+		}
+	}
+	if c.owns(id) {
+		if err := c.dropAt(c.locals[id].air, cell); err != nil {
+			return err
+		}
+	}
+	c.rt("ard_free", cell)
+	return nil
+}
+
+// Deferred work reads the bindings it mentions when the function returns,
+// and sees each as it was bound when the defer statement ran. So a binding
+// that deferred work mentions keeps the cell of every pass through a loop
+// until the function returns: binding it again retires the old cell to a
+// list, and the function frees the list's cells once deferred work is done.
+// A binding no deferred work mentions is freed when it is bound again, as in
+// any other function.
+
+// pinLocals finds the bindings that deferred work mentions and gives each
+// one that owns its cell a list for the cells it retires.
+func (c *fnCtx) pinLocals() {
+	c.pinned = make([]bool, len(c.locals))
+	pin := func(id air.LocalID) {
+		if id >= 0 && int(id) < len(c.pinned) {
+			c.pinned[id] = true
+		}
+	}
+	for _, st := range c.defers {
+		walkStmt(st, func(inner *air.Stmt) {
+			pin(inner.Local)
+			pin(inner.ValueLocal)
+		}, func(e *air.Expr) {
+			switch p := e.Payload.(type) {
+			case *air.LocalExprPayload:
+				if p != nil {
+					pin(p.Local)
+				}
+			case *air.CallExprPayload:
+				if p != nil && e.Kind == air.ExprMakeClosure {
+					for _, local := range p.CaptureLocals {
+						pin(local)
+					}
+				}
+			}
+		})
+	}
+	c.retired = map[air.LocalID]Temp{}
+	for i := range c.locals {
+		if id := air.LocalID(i); c.pinned[i] && c.ownsCell(id) {
+			c.retired[id] = c.zero(c.l.listT)
+		}
+	}
+}
+
+// retire keeps the cell a pinned binding holds, as the binding is bound
+// again, to be freed when the function returns.
+func (c *fnCtx) retire(id air.LocalID) error {
+	list, ok := c.retired[id]
+	if !ok {
+		return nil
+	}
+	cell := c.locals[id].temp
+	return c.ifThen(c.cmp(CmpNe, cell, c.null()), func() error {
+		c.rt("ard_list_push", c.addrOf(list), c.addrOf(cell), c.sizeOf(c.l.ptr), c.leafOf(c.l.ptr))
+		return nil
+	})
+}
+
+// dropRetired frees every retired cell and the lists that held them.
+func (c *fnCtx) dropRetired() error {
+	for i := range c.locals {
+		id := air.LocalID(i)
+		list, ok := c.retired[id]
+		if !ok {
+			continue
+		}
+		cells := c.getField(list, listPtr)
+		if err := c.countTo(c.getField(list, listLen), func(n Temp) error {
+			return c.dropCell(id, c.load(c.elemAddr(cells, c.l.ptr, n), c.l.ptr))
+		}); err != nil {
+			return err
+		}
+		c.rt("ard_free", cells)
+	}
 	return nil
 }
 
@@ -362,6 +446,30 @@ func (l *lowerer) dropFn(id air.TypeID) (string, error) {
 		c.rt("ard_str_free", c.load(value, t))
 	case air.TypeFunction:
 		c.rt("ard_env_free", c.getField(c.load(value, t), closureEnv))
+	case air.TypeChannel, air.TypeReceiver, air.TypeSender:
+		// The last value that refers to a channel frees it, along with
+		// whatever was sent and never received.
+		elements := c.null()
+		if owns, err := l.ownsStorage(info.Elem); err != nil {
+			return "", err
+		} else if owns {
+			fn, err := l.dropFn(info.Elem)
+			if err != nil {
+				return "", err
+			}
+			elements = c.funcAddr(fn)
+		}
+		c.rt("ard_chan_release", c.load(value, t), elements)
+	case air.TypeTraitObject:
+		object := c.load(value, t)
+		if err := c.dropBoxed(c.getField(object, traitVtable), tableDrop, c.getField(object, traitData)); err != nil {
+			return "", err
+		}
+	case air.TypeAny:
+		any := c.load(value, t)
+		if err := c.dropBoxed(c.getField(any, anyType), anyDrop, c.getField(any, anyData)); err != nil {
+			return "", err
+		}
 	case air.TypeList:
 		elemT, err := l.nt(info.Elem)
 		if err != nil {
@@ -489,4 +597,50 @@ func (l *lowerer) envDropFn(child *instance) (string, error) {
 	c.rt("ard_free", env)
 	c.emit(Instr{Op: OpReturn, A: NoTemp})
 	return name, nil
+}
+
+// A trait value and a dynamically typed value each hold the address of a
+// value whose type is not known where they are freed. Each carries a table
+// whose first slot frees what it holds.
+
+// dropBoxed calls the function in a table's slot on the value a trait value
+// or dynamically typed value holds. A zeroed value has no table and holds
+// nothing.
+func (c *fnCtx) dropBoxed(table Temp, slot int, data Temp) error {
+	return c.ifThen(c.cmp(CmpNe, table, c.null()), func() error {
+		c.callPtr(c.tableSlot(table, slot), &Sig{Params: []*Type{c.l.ptr}}, data)
+		return nil
+	})
+}
+
+// boxDropFn returns the function `void drop(ptr data)` that frees a value
+// of the type along with the storage it was put in.
+func (l *lowerer) boxDropFn(id air.TypeID) (string, error) {
+	if name, ok := l.boxDrops[id]; ok {
+		return name, nil
+	}
+	info, err := l.tt.info(id)
+	if err != nil {
+		return "", err
+	}
+	name := l.symbol("ard_drop_boxed", info.Name)
+	l.boxDrops[id] = name
+	c, f := l.derived(name, "frees a "+info.Name+" and the storage holding it", 1, nil)
+	if err := c.dropAt(id, f.Params[0]); err != nil {
+		return "", err
+	}
+	c.rt("ard_free", f.Params[0])
+	c.emit(Instr{Op: OpReturn, A: NoTemp})
+	return name, nil
+}
+
+// dropNothingFn returns the function used where the value held belongs to
+// something else, or where nothing is freed at all.
+func (l *lowerer) dropNothingFn() string {
+	if l.dropNothing == "" {
+		l.dropNothing = "ard_drop_nothing"
+		c, _ := l.derived(l.dropNothing, "frees nothing", 1, nil)
+		c.emit(Instr{Op: OpReturn, A: NoTemp})
+	}
+	return l.dropNothing
 }

@@ -1261,6 +1261,9 @@ typedef struct ard_chan {
   int64_t cap, len, head;
   uint8_t *buffer;
   uint8_t closed;
+  // handles counts the values that refer to the channel, in a program that
+  // frees its values. A collected program never reads it.
+  int64_t handles;
   waiter *recvq, *recvq_tail;
   waiter *sendq, *sendq_tail;
 } ard_chan;
@@ -1396,8 +1399,26 @@ void *ard_chan_new(int64_t capacity, size_t elem_size, uint8_t leaf) {
   ard_chan *c = ard_alloc(sizeof *c);
   c->elem_size = elem_size ? elem_size : 1;
   c->cap = capacity;
+  c->handles = 1;
   if (capacity > 0) c->buffer = alloc_elems((size_t)capacity, c->elem_size, leaf);
   return c;
+}
+
+void *ard_chan_retain(void *chan) {
+  if (chan) ((ard_chan *)chan)->handles++;
+  return chan;
+}
+
+void ard_chan_release(void *chan, void (*drop)(void *)) {
+  ard_chan *c = chan;
+  if (!c || --c->handles > 0) return;
+  // A fiber waiting on the channel holds a handle to it, so nothing waits
+  // here. What is left is whatever was sent and never received.
+  for (int64_t i = 0; drop && i < c->len; i++) {
+    drop(c->buffer + (size_t)((c->head + i) % c->cap) * c->elem_size);
+  }
+  if (c->buffer) ard_free(c->buffer);
+  ard_free(c);
 }
 
 static void enqueue(waiter **head, waiter **tail, waiter *w) {

@@ -86,6 +86,8 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_write":                {"rs", 'v', false},
 	"ard_async_start":          {"pp", 'v', false},
 	"ard_chan_new":             {"izb", 'p', false},
+	"ard_chan_retain":          {"p", 'p', false},
+	"ard_chan_release":         {"pp", 'v', false},
 	"ard_chan_send":            {"pp", 'v', false},
 	"ard_chan_recv":            {"pp", 'b', false},
 	"ard_chan_close":           {"p", 'v', false},

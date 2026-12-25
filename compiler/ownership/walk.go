@@ -149,7 +149,8 @@ func wraps(kind air.ExprKind) bool {
 	switch kind {
 	case air.ExprMakeMaybeSome, air.ExprMakeMaybeNew, air.ExprMakeResultOk, air.ExprMakeResultErr,
 		air.ExprUnionWrap, air.ExprTraitUpcast, air.ExprTraitRefProject, air.ExprToAny,
-		air.ExprInterfaceConversion, air.ExprDiscardingFunctionCoercion:
+		air.ExprInterfaceConversion, air.ExprDiscardingFunctionCoercion, air.ExprChannelNarrow:
+		// A narrowed channel is the same channel.
 		return true
 	}
 	return false

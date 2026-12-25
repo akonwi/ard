@@ -1,0 +1,129 @@
+use go:fmt
+use go:strconv
+
+trait Shape {
+  fn area() Int
+
+  fn name() Str
+}
+
+struct Square {
+  side: Int,
+  tags: [Str],
+}
+
+struct Strip {
+  cells: [Int],
+}
+
+impl Shape for Square {
+  fn area() Int {
+    self.side * self.side
+  }
+
+  fn name() Str {
+    "square-{self.side}"
+  }
+}
+
+impl Shape for Strip {
+  fn area() Int {
+    self.cells.size()
+  }
+
+  fn name() Str {
+    "strip"
+  }
+}
+
+struct Frame {
+  label: Str,
+  inside: Shape,
+}
+
+struct Missing {
+  what: Str,
+}
+
+impl Error for Missing {
+  fn error() Str {
+    "missing {self.what}"
+  }
+}
+
+fn find(n: Int) Int!Error {
+  match n % 2 == 0 {
+    true => Result::err(Missing{what: "item-{n}"}),
+    false => Result::ok(n),
+  }
+}
+
+fn measure(shape: Shape) Int {
+  shape.area() + shape.name().size()
+}
+
+fn pick(n: Int) Shape {
+  match n % 2 == 0 {
+    true => Square{side: n, tags: ["even", "{n}"]},
+    false => Strip{cells: [n, n, n]},
+  }
+}
+
+fn check(n: Int) Int!Error {
+  match n % 3 == 0 {
+    true => Result::err(Error::new("bad-{n}")),
+    false => Result::ok(n),
+  }
+}
+
+fn show(value: Any) Int {
+  1
+}
+
+fn main() {
+  mut total = 0
+  for round in 1000 {
+    // A trait value owns the value it was made from.
+    let one = pick(round)
+    total =+ measure(one)
+    total =+ measure(Square{side: 2, tags: ["temp"]})
+
+    // In a collection, and replaced.
+    mut shapes: [Shape] = [pick(1), pick(2)]
+    let all = &mut shapes
+    all.push(pick(round))
+    all.set(0, pick(4))
+    for shape in shapes {
+      total =+ shape.area()
+    }
+
+    // An error is a trait value holding its message.
+    total =+ match check(round) {
+      ok(n) => n,
+      err(e) => e.error().size(),
+    }
+
+    // A value that is lent keeps its owner.
+    let lent = Square{side: 3, tags: ["lent-{round}"]}
+    total =+ measure(lent) + lent.tags.size()
+    let cells = [round, round]
+    total =+ show(cells) + cells.size()
+
+    // A trait value inside another value.
+    let frame = Frame{label: "frame-{round}", inside: pick(round + 1)}
+    total =+ measure(frame.inside) + frame.label.size()
+
+    // Errors of a declared type, and from the runtime.
+    total =+ match find(round) {
+      ok(n) => n,
+      err(e) => e.error().size(),
+    }
+    total =+ match strconv::Atoi("x{round}") {
+      ok(n) => n,
+      err(e) => e.error().size(),
+    }
+
+    total =+ show([round, round]) + show("text-{round}")
+  }
+  fmt::Println(total)
+}
