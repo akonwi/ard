@@ -1,10 +1,11 @@
-# 0090: Adopt single-owner values for the native target
+# 0090: Adopt single-owner values for native programs without a collector
 
 ## Status
 
-Proposed. Nothing in this ADR is implemented in the checker. The native target
-(`compiler/native`) still runs on a tracing collector, and `ard ownership`
-measures existing code against the rules below without enforcing them.
+Proposed. The checker does not enforce anything in this ADR, and there is no
+way yet to turn the collector off. `ard ownership` measures existing code
+against the rules below, and `ard ownership --check` reports violations of the
+move rules, without affecting a build.
 
 ## Context
 
@@ -23,7 +24,7 @@ Ard's current semantics assume a collector:
 - Pointers cross `async::start` freely (ADR 0033).
 - Values can form cycles.
 
-The goals for the native target are no tracing collector and, as far as
+The first goal for the native target was no tracing collector and, as far as
 possible, no runtime cost for memory management. Three models were compared:
 
 | Model | Language change | Runtime cost |
@@ -32,16 +33,38 @@ possible, no runtime cost for memory management. Three models were compared:
 | Reference counting everywhere | None; cycles leak | A count update on most pointer copies |
 | Single ownership with checked borrows | Large | None |
 
+Measuring existing projects against single ownership (see Measurement) showed
+how much code the model rejects, and benchmarks showed the collector is not
+the cost it was assumed to be: with the native collector, 9 of 11 benchmark
+programs run faster than on the Go target, and peak memory is between level
+with Go's and about twice it, apart from programs with very many fibers. The goal was therefore revised on 2026-12-24. The collector
+stays, on three conditions:
+
+- Ard keeps its semantics, or improves on the parts that only mirror Go.
+- Native programs match or exceed the Go target's performance.
+- The collector is the default, and the language has enough features to manage
+  memory by hand and to turn the collector off.
+
+Single ownership is how the third condition is met.
+
 Go interoperability is not a constraint on this decision. The native target
 excludes Go, so Go-returned pointers and Go callees that retain arguments are
 out of scope.
 
 ## Decision
 
-On the native target, every value has exactly one owner and is freed when its
-owner goes out of scope. `&T` and `&mut T` become borrows that the checker
-proves cannot outlive the storage they point at. There are no lifetime
-annotations.
+A native program is collected by default and keeps Ard's current semantics:
+ADR 0057 and ADR 0073 apply unchanged, and nothing below is enforced.
+
+A native program may turn the collector off. In such a program every value
+has exactly one owner and is freed when its owner goes out of scope. `&T` and
+`&mut T` become borrows that the checker proves cannot outlive the storage
+they point at. There are no lifetime annotations. The rest of this section
+describes a program without a collector.
+
+A program that satisfies these rules is meant to behave the same with the
+collector on: once a list has one owner, whether two bindings would have
+shared its storage can no longer be observed.
 
 ### Values
 
@@ -63,8 +86,9 @@ names.push("ada")
 
 ### Moves and copies
 
-Taking a value that owns storage moves it when that is the binding's last use.
-Any other use is an error until the program writes `.copy()`.
+Binding, storing, or returning a value that owns storage moves it when that is
+the binding's last use. Any other use is an error until the program writes
+`.copy()`.
 
 ```ard
 let a = [1, 2]
@@ -73,14 +97,29 @@ let c = b.copy()   // b is still used below
 b.size()
 ```
 
-Passing a value to a by-value parameter follows the same rule: the argument
-moves at its last use and needs `.copy()` otherwise. The callee owns the
-parameter and may store or return it. A function that only reads takes `&T`,
-and the caller keeps the value.
+`.copy()` is a method the compiler provides. It makes a deep copy, and exists
+on a type when every part of the type can be copied:
+
+| Type | `.copy()` |
+| --- | --- |
+| Lists, maps, structs, tuples, unions, `Maybe`, `Result`, `own T` | Yes, when their contents can be copied |
+| Numbers, `Bool`, `Str`, enums | Yes; it returns the value |
+| `&T`, `&mut T`, function values, `Any`, trait values, the counted type | No |
+
+Channels are handles to shared queues and copy implicitly.
+
+### Parameters
+
+A parameter borrows its argument. The caller keeps the value, and the callee
+may read it but may not store it, return it, or pass it to a parameter that
+takes ownership.
+
+A parameter declared `move` takes ownership of its argument. The argument
+moves under the rule above: at its last use, or after `.copy()`.
 
 ```ard
-fn total(xs: &[Int]) Int { ... }       // reads: caller keeps xs
-fn keep(mut self, xs: [Int]) { ... }   // stores: caller gives xs up
+fn total(xs: [Int]) Int { ... }           // reads: the caller keeps xs
+fn keep(mut self, move xs: [Int]) { ... } // stores: the caller gives xs up
 ```
 
 What a call does to its arguments is therefore read from the signature and
@@ -90,10 +129,10 @@ A method borrows its receiver: `fn` reads it and `fn mut` writes it. A method
 cannot move `self` or a field out of it.
 
 A value cannot be moved out of storage the binding does not own outright: a
-field of another binding, the target of a pointer, a module binding, the
-element a `for` loop is visiting, or a closure's capture. Those need `.copy()`.
-A name bound by a pattern is part of the matched value, so moving it moves
-the matched binding.
+parameter that is not `move`, a field of another binding, the target of a
+pointer, a module binding, the element a `for` loop is visiting, or a
+closure's capture. Those need `.copy()`. A name bound by a pattern is part of
+the matched value, so moving it moves the matched binding.
 
 ### Borrows
 
@@ -125,19 +164,19 @@ with its holder. It changes where the bytes live, not who may keep them.
 A closure that is called before the function it was passed to returns may
 capture borrows and `mut` bindings as it does today.
 
-A function-typed parameter is assumed to stay within the call. This holds for
-declared functions, function types, and trait methods, so a callback passed to
-`map` or `each` needs no annotation. A parameter whose closure is kept past
-the call is written `own fn`, matching `own T`. The checker rejects a body
-that stores an unmarked closure parameter. A struct field of function type
-always owns its closure, so the marker appears only on parameters.
+A function-typed parameter follows the parameter rule: unless it is declared
+`move`, its closure stays within the call. This holds for declared functions,
+function types, and trait methods, so a callback passed to `map` or `each`
+needs no annotation. The checker rejects a body that stores a closure
+parameter that is not `move`. A struct field of function type always owns its
+closure.
 
 ```ard
-fn each(xs: &[Int], f: fn(Int)) { ... }               // f stays in the call
-fn on_click(mut self, handler: own fn(Event)) { ... } // handler is kept
+fn each(xs: [Int], f: fn(Int)) { ... }                 // f stays in the call
+fn on_click(mut self, move handler: fn(Event)) { ... } // handler is kept
 ```
 
-A closure that is stored, returned, passed to an `own fn` parameter, or started
+A closure that is stored, returned, passed to a `move` parameter, or started
 as a fiber owns what it captures. A captured `mut` binding moves into it, so the creator and any other
 closure can no longer use that binding.
 
@@ -159,12 +198,16 @@ Two tools are provided, chosen per data structure:
 
 ### Scope
 
-These rules apply to projects that target `native`. Projects that target `go`
-keep ADR 0057 and ADR 0073 unchanged.
+These rules apply to native programs that turn the collector off. Collected
+native programs and projects that target `go` keep ADR 0057 and ADR 0073
+unchanged.
+
+`move` and `.copy()` are accepted everywhere. In a collected program `move`
+changes nothing, and `.copy()` returns a value that shares no storage with its
+source. `own T` and the counted type belong to programs without a collector.
 
 Building one source tree for both targets is not a goal. A project picks a
-target, so the native-only spellings (`own T`, `.copy()`, the counted type,
-lists and maps as plain values) do not need Go-target support.
+target.
 
 ## Measurement
 
@@ -187,11 +230,8 @@ the non-test sources of five projects on 2026-12-24:
 The first five rows have no direct equivalent under the model. The next two
 and the last keep their meaning after a local edit.
 
-The by-value parameter row counts functions that are already correct under the
-rule that a by-value parameter is owned by the callee. The edit that rule
-causes falls elsewhere: a function that takes a list or map by value and only
-reads it should take `&T`, or its callers give the value up. The report does
-not count those yet.
+The by-value parameter row counts the functions that would declare that
+parameter `move`.
 
 Constructs the model accepts unchanged, in cooper's library: 1,098 pointer
 parameters, 45 closures that stay within the call, and 119 `&mut []` builders
@@ -212,30 +252,49 @@ Reading the counts:
 
 Move checking is implemented as `ard ownership <file.ard>... --check`. It
 reports use after move and moves out of storage the binding does not own, and
-is not part of a build. Over the same sources it reports 419 errors in
-cooper's library, 34 in dram, and 10 in migrate. Most are a list or map
-passed by value and used again, or read out of a field into a binding.
+is not part of a build. Until `move` has a source spelling the checker treats
+every parameter as a borrow, so each parameter a function keeps is reported.
+Over the top-level sources of three projects it reports:
+
+| | cooper | dram | migrate |
+| --- | ---: | ---: | ---: |
+| Parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
+| Parameters borrow unless `move` | 149 | 13 | 1 |
+
+Of cooper's 149, 81 read a list or map out of a field or pointer into a
+binding, and 55 keep a parameter and would be fixed by declaring it `move`.
 
 ## Consequences
 
-- The native target needs no tracing collector and no stack scanning. Generated
-  code frees values at scope exit.
-- Fibers can later run on several cores without data races on Ard values.
-- List building gets shorter: the `&mut []` pattern becomes a `mut` binding.
-- Programs built from pointer graphs must be restructured around handle tables
-  or use the counted type. Cooper is the known case.
-- Every implicit copy of a list or map becomes visible as `.copy()`.
+- Existing programs keep working on the native target, because the collector
+  is the default.
+- A program without a collector needs no stack scanning and frees values at
+  scope exit.
+- The native target carries two memory models. The collector, the checker for
+  these rules, and the code that frees values all have to be maintained.
+- Fibers in a program without a collector can later run on several cores
+  without data races on Ard values. Collected programs do not get this.
+- Without a collector, list building gets shorter (the `&mut []` pattern
+  becomes a `mut` binding), every implicit copy of a list or map becomes
+  visible as `.copy()`, and programs built from pointer graphs must be
+  restructured around handle tables or use the counted type. Cooper is the
+  known case.
 - The checker gains move checking, borrow checking, and escape inference for
   closures, with diagnostics for each.
-- A library is written for one target. Existing Go-target libraries have to be
-  ported, not just recompiled, to be used from a native project.
-- Until the checker enforces these rules, the native target keeps its
-  collector.
+- A library that satisfies these rules can be used by both kinds of program.
+  A library that relies on the collector cannot be used without one.
 
 ## Open questions
 
-- **`.copy()`.** Ard has no copy method on lists, maps, or the structs that
-  hold them. The checker's fix cannot be written until it exists.
+- **Turning the collector off.** Whether it is a project setting or something
+  finer, such as a module or a region of code, and what a collected program
+  may call in code written without one.
+- **`move` spelling.** Whether the marker goes before the parameter name or
+  before its type, how it is written in a function type, and whether a call
+  site marks the argument it gives up. The examples here write it before the
+  name and leave call sites unmarked.
+- **Parameter and `&T`.** A parameter of type `T` and one of type `&T` both
+  let the callee read the caller's value. Whether both remain.
 - **Element access.** `list.at(i)` and `map.get(k)` return a new value today.
   For an element that owns storage that is a hidden copy; it becomes either a
   borrow or an explicit copy.

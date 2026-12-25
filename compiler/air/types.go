@@ -183,6 +183,10 @@ type Param struct {
 	Name string
 	Type TypeID
 	ABI  ABIParamMode
+	// Move marks a parameter whose argument the callee takes ownership of
+	// (ADR 0090). Lowering does not set it yet: the source spelling is not
+	// settled, so only the ownership checker reads it.
+	Move bool
 }
 
 type Local struct {

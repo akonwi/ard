@@ -25,7 +25,8 @@ type Diagnostic struct {
 // it moves a value out of storage it does not own.
 //
 // A value that owns storage moves when it is bound, stored, returned, passed
-// to a by-value parameter, or captured by a closure that outlives the call.
+// to a `move` parameter, or captured by a closure that outlives the call. An
+// argument for any other parameter stays with the caller.
 // Positions are those of the enclosing statement.
 //
 // Check does not yet cover the rest of ADR 0090: it does not check that
@@ -179,8 +180,9 @@ type mover struct {
 	state  *moveState
 
 	aliases map[air.LocalID]alias
-	// borrowed names the bindings whose storage belongs to a caller for the
-	// whole body: a method's receiver and what a closure captures.
+	// borrowed names the owner of each binding whose storage belongs to a
+	// caller for the whole body: a method's receiver, a parameter that is
+	// not `move`, and what a closure captures.
 	borrowed map[air.LocalID]string
 	defs     map[air.LocalID][]*air.Expr
 	fibers   map[*air.Expr]bool
@@ -189,6 +191,13 @@ type mover struct {
 	// reported at its first later use only.
 	reported map[reportedMove]bool
 }
+
+// The owners a borrowed binding can belong to, as diagnostics name them.
+const (
+	borrowedReceiver = "the method's receiver"
+	borrowedParam    = "the caller"
+	borrowedCapture  = "the enclosing function"
+)
 
 type reportedMove struct {
 	local air.LocalID
@@ -201,11 +210,16 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
 	}
-	if fn.Kind == air.FunctionMethod && len(fn.Signature.Params) > 0 {
-		m.borrowed[0] = "the method's receiver"
+	for i, param := range fn.Signature.Params {
+		switch {
+		case i == 0 && fn.Kind == air.FunctionMethod:
+			m.borrowed[0] = borrowedReceiver
+		case !param.Move:
+			m.borrowed[air.LocalID(i)] = borrowedParam
+		}
 	}
 	for _, capture := range fn.Captures {
-		m.borrowed[capture.Local] = "the enclosing function"
+		m.borrowed[capture.Local] = borrowedCapture
 	}
 	eachStmt(&fn.Body, func(st *air.Stmt) {
 		if st.Kind == air.StmtLet || st.Kind == air.StmtAssign {
@@ -591,36 +605,31 @@ func (m *mover) expr(e *air.Expr, how string) {
 	}
 }
 
-// call walks a call. An argument for a by-value parameter is taken by the
-// callee; a method's receiver is borrowed.
+// call walks a call. The callee takes an argument only when the parameter is
+// declared `move`; every other argument, a method's receiver included, stays
+// with the caller. A call through a function value or a trait method has no
+// declaration to read, so it takes nothing.
 func (m *mover) call(e *air.Expr) {
 	m.expr(e.Target, "")
-	into := "passed to a function value"
-	receiver := -1
+	var callee *air.Function
 	var order []int
 	switch payload := e.Payload.(type) {
 	case *air.CallExprPayload:
 		if payload != nil && e.Kind == air.ExprCall {
 			order = payload.ArgOrder
-			if callee := m.a.functionByID(payload.Function); callee != nil {
-				into = fmt.Sprintf("passed to `%s`", callee.Name)
-				if callee.Kind == air.FunctionMethod {
-					receiver = 0
-				}
-			}
+			callee = m.a.functionByID(payload.Function)
 		}
 	case *air.TraitExprPayload:
 		if payload != nil {
 			order = payload.ArgOrder
-			into = "passed to a trait method"
 		}
 	}
 	arg := func(i int) {
-		if i == receiver {
-			m.expr(&e.Args[i], "")
-			return
+		how := ""
+		if callee != nil && i < len(callee.Signature.Params) && callee.Signature.Params[i].Move {
+			how = fmt.Sprintf("passed to `%s`", callee.Name)
 		}
-		m.expr(&e.Args[i], into)
+		m.expr(&e.Args[i], how)
 	}
 	if len(order) == len(e.Args) {
 		for _, i := range order {
@@ -749,8 +758,11 @@ func (m *mover) take(local air.LocalID, how string) {
 		return
 	}
 	if from, ok := m.borrowed[local]; ok {
-		m.report(fmt.Sprintf("`%s` cannot be moved: it belongs to %s", name, from),
-			fmt.Sprintf("write `%s.copy()`", name), air.SourcePos{}, "")
+		help := fmt.Sprintf("write `%s.copy()`", name)
+		if from == borrowedParam {
+			help += fmt.Sprintf(", or declare the parameter `move` so the caller gives `%s` up", name)
+		}
+		m.report(fmt.Sprintf("`%s` cannot be moved: it belongs to %s", name, from), help, air.SourcePos{}, "")
 		return
 	}
 	if a, ok := m.aliases[local]; ok {

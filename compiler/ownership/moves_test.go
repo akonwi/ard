@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/akonwi/ard/compiler/air"
 )
 
 // moveLines renders diagnostics as "line: message" lines, followed by the
@@ -20,6 +22,32 @@ func moveLines(diagnostics []Diagnostic) []string {
 	return lines
 }
 
+// markMove declares the named parameters, written "function.parameter", as
+// `move` parameters. The source spelling is not settled, so tests set the
+// flag on the lowered program.
+func markMove(t *testing.T, program *air.Program, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		fnName, paramName, _ := strings.Cut(name, ".")
+		found := false
+		for i := range program.Functions {
+			fn := &program.Functions[i]
+			if fn.Name != fnName {
+				continue
+			}
+			for j := range fn.Signature.Params {
+				if fn.Signature.Params[j].Name == paramName {
+					fn.Signature.Params[j].Move = true
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("no parameter %s", name)
+		}
+	}
+}
+
 const bagDecl = `struct Bag {
   items: [Int],
 }
@@ -34,6 +62,11 @@ fn sum(xs: [Int]) Int {
   xs.size()
 }
 
+// The test marks xs as a move parameter.
+fn take(xs: [Int]) Int {
+  xs.size()
+}
+
 fn peek(xs: &[Int]) Int {
   xs.size()
 }
@@ -45,7 +78,9 @@ func TestCheckMoves(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
-		want []string
+		// moves lists parameters to declare `move`, besides take's.
+		moves []string
+		want  []string
 	}{
 		{
 			name: "a binding moves at its last use",
@@ -77,13 +112,21 @@ func TestCheckMoves(t *testing.T) {
 			want: []string{"4: `a` is used after it was moved [3: moved here: bound to `b`]"},
 		},
 		{
-			name: "a by-value argument is taken by the callee",
+			name: "an argument stays with the caller",
 			body: `fn main() {
   let a = [1, 2]
   sum(a)
   a.size()
 }`,
-			want: []string{"4: `a` is used after it was moved [3: moved here: passed to `sum`]"},
+		},
+		{
+			name: "a move parameter takes its argument",
+			body: `fn main() {
+  let a = [1, 2]
+  take(a)
+  a.size()
+}`,
+			want: []string{"4: `a` is used after it was moved [3: moved here: passed to `take`]"},
 		},
 		{
 			name: "a borrowed argument stays with the caller",
@@ -126,20 +169,20 @@ fn main() {
 			body: `fn main() {
   let a = [1, 2]
   if a.size() > 1 {
-    sum(a)
+    take(a)
   }
   a.size()
 }`,
-			want: []string{"6: `a` is used after it was moved [4: moved here: passed to `sum`]"},
+			want: []string{"6: `a` is used after it was moved [4: moved here: passed to `take`]"},
 		},
 		{
 			name: "a move on every branch with no later use",
 			body: `fn main() {
   let a = [1, 2]
   if a.size() > 1 {
-    sum(a)
+    take(a)
   } else {
-    sum(a)
+    take(a)
   }
 }`,
 		},
@@ -149,11 +192,11 @@ fn main() {
   let a = [1, 2]
   mut i = 0
   while i < 2 {
-    sum(a)
+    take(a)
     i = i + 1
   }
 }`,
-			want: []string{"5: `a` was moved in an earlier pass through this loop [5: moved here: passed to `sum`]"},
+			want: []string{"5: `a` was moved in an earlier pass through this loop [5: moved here: passed to `take`]"},
 		},
 		{
 			name: "a binding made inside the loop is new on each pass",
@@ -161,7 +204,7 @@ fn main() {
   mut i = 0
   while i < 2 {
     let a = [i]
-    sum(a)
+    take(a)
     i = i + 1
   }
 }`,
@@ -173,7 +216,7 @@ fn main() {
   mut i = 0
   while i < 2 {
     if i == 1 {
-      sum(a)
+      take(a)
       break
     }
     i = i + 1
@@ -232,12 +275,12 @@ fn main() {
 			body: `fn main() {
   let m = Maybe::new([1, 2])
   match m {
-    xs => sum(xs),
+    xs => take(xs),
     _ => 0,
   }
   m.is_some()
 }`,
-			want: []string{"7: `m` is used after it was moved [4: moved here: passed to `sum`]"},
+			want: []string{"7: `m` is used after it was moved [4: moved here: passed to `take`]"},
 		},
 		{
 			name: "a pattern binding over a field cannot be moved",
@@ -248,7 +291,7 @@ fn main() {
 fn main() {
   let box = Box{inner: Maybe::new([1])}
   match box.inner {
-    xs => sum(xs),
+    xs => take(xs),
     _ => 0,
   }
 }`,
@@ -259,7 +302,7 @@ fn main() {
 			body: `fn main() {
   let rows = [[1], [2]]
   for row in rows {
-    sum(row)
+    take(row)
   }
 }`,
 			want: []string{"4: `row` cannot be moved out of the collection being iterated"},
@@ -269,10 +312,10 @@ fn main() {
 			body: `fn main() {
   let a = [1, 2]
   for x in a {
-    sum(a)
+    take(a)
   }
 }`,
-			want: []string{"3: `a` was moved in an earlier pass through this loop [4: moved here: passed to `sum`]"},
+			want: []string{"3: `a` was moved in an earlier pass through this loop [4: moved here: passed to `take`]"},
 		},
 		{
 			name: "a closure called during the call borrows what it captures",
@@ -304,7 +347,7 @@ fn main() {
 
 fn main() {
   let a = [1, 2]
-  apply(fn() Int { sum(a) })
+  apply(fn() Int { take(a) })
 }`,
 			want: []string{"7: `a` cannot be moved: it belongs to the enclosing function"},
 		},
@@ -315,7 +358,7 @@ fn main() {
   defer {
     peek(&a)
   }
-  sum(a)
+  take(a)
 }`,
 			want: []string{"6: `a` is moved while deferred work still uses it [3: deferred here]"},
 		},
@@ -339,16 +382,48 @@ fn main() {
 			want: []string{"5: `xs` is used after it was moved [4: moved here: bound to `out`]"},
 		},
 		{
-			name: "returning a parameter moves it",
+			name: "a parameter cannot be returned",
 			body: `fn keep(xs: [Int]) [Int] {
   xs
 }`,
+			want: []string{"2: `xs` cannot be moved: it belongs to the caller"},
+		},
+		{
+			name: "a parameter cannot be stored",
+			body: `fn wrap(xs: [Int]) Bag {
+  Bag{items: xs}
+}`,
+			want: []string{"2: `xs` cannot be moved: it belongs to the caller"},
+		},
+		{
+			name: "a move parameter can be returned",
+			body: `fn keep(xs: [Int]) [Int] {
+  xs
+}`,
+			moves: []string{"keep.xs"},
+		},
+		{
+			name: "a move parameter is gone once it is passed on",
+			body: `fn keep(xs: [Int]) Int {
+  take(xs)
+  xs.size()
+}`,
+			moves: []string{"keep.xs"},
+			want:  []string{"3: `xs` is used after it was moved [2: moved here: passed to `take`]"},
+		},
+		{
+			name: "a parameter cannot be passed on to a move parameter",
+			body: `fn relay(xs: [Int]) Int {
+  take(xs)
+}`,
+			want: []string{"2: `xs` cannot be moved: it belongs to the caller"},
 		},
 	}
 	offset := strings.Count(bagDecl, "\n")
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			program := lowerForTest(t, bagDecl+tt.body)
+			markMove(t, program, append([]string{"take.xs"}, tt.moves...)...)
 			diagnostics := Check(program, Options{})
 			for i := range diagnostics {
 				diagnostics[i].Pos.Line -= int32(offset)
