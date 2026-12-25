@@ -46,15 +46,23 @@ func (p *nativeProgram) buildOptions(options native.BuildOptions) native.BuildOp
 	return options
 }
 
+// nativeLoadOptions are the options a program is checked with for the native
+// target: `use go:` resolves against the target's built-in host packages, and
+// `ard/` modules the target implements itself are found.
+func nativeLoadOptions(buildOptions checker.BuildOptions) frontend.LoadOptions {
+	return frontend.LoadOptions{
+		Build:         buildOptions,
+		GoResolver:    native.NewHostResolver(),
+		TargetModules: native.Modules(),
+	}
+}
+
 // loadNativeProgram checks a program for the native target, where `use go:`
 // resolves against the target's built-in host packages instead of the Go
 // toolchain. A project that turns the collector off is also held to the
 // ownership rules of ADR 0090; violations are written to diagnosticsOut.
 func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions checker.BuildOptions) (*nativeProgram, error) {
-	loaded, err := frontend.LoadModuleWithOptions(inputPath, frontend.LoadOptions{
-		Build:      buildOptions,
-		GoResolver: native.NewHostResolver(),
-	})
+	loaded, err := frontend.LoadModuleWithOptions(inputPath, nativeLoadOptions(buildOptions))
 	if err != nil {
 		return nil, err
 	}

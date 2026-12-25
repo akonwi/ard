@@ -61,6 +61,17 @@ func (c *fnCtx) hostCall(e *air.Expr) (Temp, error) {
 			return nil
 		})
 		return result, err
+	case "ard/rt.sleep":
+		d, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		c.rt("ard_sleep", d)
+		return c.zeroOf(e.Type)
+	case "ard/rt.clock_monotonic":
+		return c.rt("ard_clock_monotonic"), nil
+	case "ard/rt.clock_wall":
+		return c.rt("ard_clock_wall"), nil
 	case "strings.TrimSpace":
 		s, err := c.expr(&e.Args[0])
 		if err != nil {

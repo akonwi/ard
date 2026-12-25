@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/ownership"
@@ -197,10 +198,82 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 	}
 }
 
+// Two thousand fibers that each sleep for 50ms would take 100 seconds in turn if a
+// sleeping fiber kept its thread. On one thread they must still all sleep at
+// the same time.
+func TestSleepingFibersShareAThread(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	source, err := os.ReadFile(filepath.Join("testdata", "cases", "sleeps.ard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := frontendForTest("main.ard", string(source))
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	binary := filepath.Join(t.TempDir(), "program")
+	if err := Build(program, BuildOptions{Output: binary}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	for _, threads := range []string{"1", "4"} {
+		cmd := exec.Command(binary)
+		cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+		start := time.Now()
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s threads: %v\n%s", threads, err, output)
+		}
+		if took := time.Since(start); took > 10*time.Second {
+			t.Fatalf("%s threads: took %s", threads, took)
+		}
+	}
+}
+
+// A fiber that sleeps will wake, so the fibers waiting on it are not
+// deadlocked; once nothing sleeps any more, they are.
+func TestDeadlockAfterSleepIsReported(t *testing.T) {
+	_, stderr, err := runNativeProcess(t, `
+use ard/async
+use ard/time
+
+fn main() {
+  let never = Chan::new<Int>()
+  async::start(fn() {
+    time::sleep(30 * time::millisecond)
+  })
+  let _ = never.recv()
+}
+`)
+	if err == nil || !strings.Contains(stderr, "all fibers are asleep - deadlock!") {
+		t.Fatalf("want a deadlock panic, got err=%v stderr=%q", err, stderr)
+	}
+}
+
 func TestGoPackagesAreRejected(t *testing.T) {
 	_, err := frontendForTest("main.ard", "use go:os\n\nfn main() {\n  os::Exit(1)\n}\n")
 	if err == nil || !strings.Contains(err.Error(), "os") {
 		t.Fatalf("want an unavailable-package diagnostic, got %v", err)
+	}
+}
+
+// The runtime functions under the target's own modules belong to those
+// modules. A program has no spelling that imports them.
+func TestRuntimeIsNotImportable(t *testing.T) {
+	tests := []struct {
+		name string
+		use  string
+	}{
+		{name: "as the module the target's modules import", use: "use ard/rt"},
+		{name: "as a host package", use: "use go:ard/rt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := tt.use + "\n\nfn main() {\n  rt::sleep(1)\n}\n"
+			if _, err := frontendForTest("rt.ard", src); err == nil {
+				t.Fatal("expected the import to be rejected")
+			}
+		})
 	}
 }
 
@@ -286,7 +359,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 18
+	programs := 19
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

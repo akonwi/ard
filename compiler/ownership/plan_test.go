@@ -285,6 +285,12 @@ fn measure(shape: Shape) Int {
 fn show(value: Any) Int {
   1
 }
+
+fn ticker(n: Int) Chan<Int> {
+  let ticks = Chan::new<Int>(1)
+  ticks.send(n)
+  ticks
+}
 `
 	tests := []struct {
 		name string
@@ -317,6 +323,15 @@ fn show(value: Any) Int {
 		{
 			name: "binding lent as a trait value",
 			body: "let strip = Strip{cells: [n]}\n  Result::ok(measure(strip) + strip.cells.size())",
+		},
+		{
+			name:        "channel made for one arm of a select",
+			body:        "select {\n    ticker(n).recv() => Result::ok(1),\n    _ => Result::ok(0),\n  }",
+			temporaries: map[air.ExprKind]int{air.ExprCall: 1},
+		},
+		{
+			name: "binding waited on by an arm of a select",
+			body: "let ticks = ticker(n)\n  select {\n    ticks.recv() => Result::ok(1),\n    _ => Result::ok(0),\n  }",
 		},
 		{
 			name:        "new value lent as a dynamically typed value",

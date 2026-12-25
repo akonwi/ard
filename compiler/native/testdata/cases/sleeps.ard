@@ -1,0 +1,74 @@
+use ard/async
+use ard/time
+
+use go:fmt
+
+fn main() {
+  // Fibers wake in the order of their times, not the order they started in.
+  let order = Chan::new<Int>(8)
+  for i in 0..4 {
+    async::start(fn() {
+      time::sleep((5 - i) * 40 * time::millisecond)
+      order.send(i)
+    })
+  }
+  for i in 0..4 {
+    fmt::Println(order.recv().or(-1))
+  }
+
+  // A sleeping fiber holds no thread, so these all sleep at once.
+  let done = Chan::new<Int>(64)
+  let fibers = 2000
+  for i in fibers {
+    async::start(fn() {
+      time::sleep(50 * time::millisecond)
+      done.send(1)
+    })
+  }
+  mut woke = 0
+  for i in fibers {
+    woke =+ done.recv().or(0)
+  }
+  fmt::Println(woke)
+
+  // A program whose only fiber sleeps is waiting, not stuck.
+  time::sleep(10 * time::millisecond)
+  time::sleep(0)
+  fmt::Println("awake")
+
+  // Time is read from the clock and compared.
+  let start = time::now()
+  time::sleep(20 * time::millisecond)
+  let took = time::since(start)
+  let later = time::now()
+  fmt::Println(took >= 20 * time::millisecond, took < 30 * time::second)
+  fmt::Println(
+    later.after(start),
+    start.before(later),
+    later.before(start),
+    later.sub(start) >= took,
+  )
+  fmt::Println(start.add(time::second).sub(start) == time::second, later.unix() > 1700000000)
+  fmt::Println(
+    later.unix_milli() / 1000 == later.unix(),
+    later.unix_nano() / time::second == later.unix(),
+  )
+  fmt::Println(
+    time::hour == 60 * time::minute,
+    time::minute == 60 * time::second,
+    time::microsecond == 1000 * time::nanosecond,
+  )
+
+  // A wait gives up when its time runs out.
+  let never = Chan::new<Int>()
+  let timeout = time::after(20 * time::millisecond)
+  select {
+    never.recv() => fmt::Println("a value"),
+    let at = timeout.recv() => {
+      match at {
+        fired => fmt::Println("timed out", fired.after(later)),
+        _ => fmt::Println("closed"),
+      }
+    },
+  }
+}

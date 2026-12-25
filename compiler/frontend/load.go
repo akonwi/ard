@@ -26,6 +26,8 @@ type LoadOptions struct {
 	// with the Go toolchain; a target that has no Go toolchain supplies its
 	// own.
 	GoResolver checker.GoPackageResolver
+	// TargetModules are the `ard/` modules the target implements itself.
+	TargetModules *checker.TargetModules
 }
 
 func LoadModule(inputPath string) (*LoadResult, error) {
@@ -80,7 +82,7 @@ func LoadModuleWithOptions(inputPath string, options LoadOptions) (*LoadResult, 
 		packages.UseProjectCToolchain(projectInfo)
 		goResolver = packages
 	}
-	c := checker.New(relPath, program, moduleResolver, checker.CheckOptions{GoResolver: goResolver})
+	c := checker.New(relPath, program, moduleResolver, checker.CheckOptions{GoResolver: goResolver, TargetModules: options.TargetModules})
 	c.Check()
 	if len(c.Diagnostics()) > 0 {
 		displayRoot, err := os.Getwd()

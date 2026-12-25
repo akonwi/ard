@@ -141,6 +141,13 @@ typedef struct ard_select_arm {
 } ard_select_arm;
 
 void ard_async_start(void *fn, void *env); // fn is uint8_t (*)(void *env)
+// ard_sleep parks the calling fiber for at least the given time. Its thread
+// runs other fibers meanwhile.
+void ard_sleep(int64_t nanoseconds);
+// Nanoseconds on a clock that only moves forward, and nanoseconds since the
+// start of 1970 in UTC by the system's clock.
+int64_t ard_clock_monotonic(void);
+int64_t ard_clock_wall(void);
 void *ard_chan_new(int64_t capacity, size_t elem_size, uint8_t leaf);
 // A program that frees its values counts the handles to each channel.
 // ard_chan_retain adds one and returns the channel; ard_chan_release takes

@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
@@ -61,7 +62,7 @@ func parseOwnershipArgs(args []string) (ownershipArgs, error) {
 func reportOwnership(out io.Writer, args ownershipArgs) error {
 	collector := ownership.NewCollector(ownership.Options{})
 	for _, input := range args.Inputs {
-		loaded, err := frontend.LoadModule(input)
+		loaded, err := loadForOwnership(input)
 		if err != nil {
 			return fmt.Errorf("%s: %w", input, err)
 		}
@@ -80,6 +81,19 @@ func reportOwnership(out io.Writer, args ownershipArgs) error {
 	return nil
 }
 
+// loadForOwnership loads a program the way its project builds it. A project
+// that turns the collector off is built for the native target, so it is
+// checked against that target's modules; any other is checked as usual.
+func loadForOwnership(input string) (*frontend.LoadResult, error) {
+	resolver, err := checker.NewModuleResolverWithOptions(filepath.Dir(input), checker.BuildOptions{})
+	if err == nil {
+		if project := resolver.GetProjectInfo(); project != nil && project.NoCollector {
+			return frontend.LoadModuleWithOptions(input, nativeLoadOptions(checker.BuildOptions{}))
+		}
+	}
+	return frontend.LoadModule(input)
+}
+
 func ownershipProject(loaded *frontend.LoadResult) ownership.Project {
 	if loaded.ProjectInfo == nil {
 		return ownership.Project{}
@@ -93,7 +107,7 @@ func checkOwnership(out io.Writer, args ownershipArgs) (int, error) {
 	seen := map[ownership.Diagnostic]bool{}
 	var found []ownership.Diagnostic
 	for _, input := range args.Inputs {
-		loaded, err := frontend.LoadModule(input)
+		loaded, err := loadForOwnership(input)
 		if err != nil {
 			return 0, fmt.Errorf("%s: %w", input, err)
 		}

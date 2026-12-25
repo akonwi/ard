@@ -25,6 +25,7 @@ func frontendWithOptions(filename, src string, options checker.CheckOptions) (*a
 		return nil, fmt.Errorf("parse: %v", res.Errors[0])
 	}
 	options.GoResolver = NewHostResolver()
+	options.TargetModules = Modules()
 	options.Platform = platform.Platform{OS: "darwin", Arch: "arm64"}
 	c := checker.New(filename, res.Program, nil, options)
 	c.Check()

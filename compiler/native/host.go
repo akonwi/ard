@@ -98,3 +98,17 @@ func stringsPackage() *checker.GoPackage {
 	hostFunc(pkg, "HasSuffix", checker.Bool, checker.ForeignResultDirect, s, checker.Parameter{Name: "suffix", Type: checker.Str})
 	return pkg
 }
+
+// runtimePackage declares what the target's own `ard/` modules are built
+// on: the runtime functions that have no Ard source. Only those modules can
+// import it, as `use ard/rt`; programs use the modules.
+func runtimePackage() *checker.GoPackage {
+	pkg := newHostPackage(runtimePackagePath)
+	pkg.TypesName = "rt"
+	hostFunc(pkg, "sleep", checker.Void, checker.ForeignResultDirect, checker.Parameter{Name: "nanoseconds", Type: checker.Int})
+	hostFunc(pkg, "clock_monotonic", checker.Int, checker.ForeignResultDirect)
+	hostFunc(pkg, "clock_wall", checker.Int, checker.ForeignResultDirect)
+	return pkg
+}
+
+const runtimePackagePath = "ard/rt"

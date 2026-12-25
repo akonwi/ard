@@ -18,6 +18,11 @@ type CheckOptions struct {
 	// GoResolver overrides the project-aware go/packages resolver created for
 	// checked programs that import Go.
 	GoResolver GoPackageResolver
+	// TargetModules are the `ard/` modules the target implements itself.
+	TargetModules *TargetModules
+	// inTargetModule is set while one of the target's own modules is checked;
+	// it is what lets that module import the target's runtime package.
+	inTargetModule bool
 	// DisableAsync denies ard/async imports in embedded scripts.
 	DisableAsync bool
 	// RecordSpans makes the checker record a position-indexed table of

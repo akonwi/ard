@@ -52,6 +52,14 @@ Nothing preempts a fiber that does neither.
 When every worker is asleep and no fiber is ready, the program stops with
 the same deadlock message as before.
 
+### Sleeping
+
+A fiber that sleeps parks until its time comes, and its thread runs other
+fibers meanwhile. One thread that runs no fibers waits for the earliest time
+and makes that fiber ready. Workers are not given this job, because a
+program whose workers are all busy would then wake nobody. A program with a
+sleeping fiber is not deadlocked.
+
 ### Channels
 
 A channel has its own lock. A fiber that must wait parks while still holding
@@ -107,10 +115,13 @@ owner, which takes it when it next runs out.
 
 ## Open questions
 
-- **Blocking input and output.** A fiber waiting on a socket or a file must
-  not hold a thread. The usual answers are a poller that idle workers wait
-  in, and handing a blocking call to a spare thread. Which one, and how it
-  appears in the standard library, is not decided.
+- **Blocking input and output.** A call that waits blocks its fiber and
+  returns when it is done, as it does on the Go target. A fiber waiting on a
+  socket or a file must not hold a thread while it does. Sockets and pipes
+  can wait in a poller, on the thread that already waits for timers; a call
+  the poller cannot watch is handed to a spare thread. Neither is built, and
+  the rest of the standard library that sits on them is not designed.
+  Sleeping is reachable as `time::sleep` in `ard/time` (ADR 0092).
 - **Preemption.** The safepoint at the end of a loop pass could also make a
   long-running fiber give way. Nothing asks it to yet.
 - **What may cross into a fiber** when the collector is off.
@@ -121,3 +132,4 @@ owner, which takes it when it next runs out.
 ## Related
 
 - ADR 0090: Adopt single-owner values for native programs without a collector
+- ADR 0092: Write the native target's standard modules in Ard

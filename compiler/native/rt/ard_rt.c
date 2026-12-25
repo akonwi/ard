@@ -1661,6 +1661,9 @@ static int threads_started;
 static _Atomic int nstarted = 1, nidle, nspinning;
 static pthread_mutex_t sched_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sched_wake = PTHREAD_COND_INITIALIZER;
+// The number of fibers waiting for a time to come. They are in no queue, but
+// they will be, so a program that has any is not deadlocked.
+static _Atomic int64_t sleeping;
 
 // bury takes the fibers that have finished off the list of the worker that
 // started them. It runs on that worker's thread, in a fiber, so the
@@ -1967,8 +1970,12 @@ static fiber *find_work(worker *w) {
     int found = run_len(w) > 0 || atomic_load(&shared_len) > 0 || any_stealable(w, now);
     if (!found && atomic_load(&nidle) == atomic_load(&nstarted)) {
       // Nothing is running, so no fiber can be made ready any more.
-      if (!any_queued()) ard_panic_cstr("all fibers are asleep - deadlock!");
-      found = 1;
+      // The count of sleeping fibers is read before the queues: a fiber
+      // that wakes is queued before it stops counting as asleep, so one
+      // that is missing from the count is in a queue by now.
+      int64_t asleep = atomic_load(&sleeping);
+      if (any_queued()) found = 1;
+      else if (asleep == 0) ard_panic_cstr("all fibers are asleep - deadlock!");
     }
     if (!found && any_queued()) {
       // A fiber is queued that may not be taken yet. If its worker stays
@@ -2154,6 +2161,130 @@ void ard_async_start(void *fn, void *env) {
   link_fiber(self(), f);
   if (!threads_started) start_workers();
   ready(f);
+}
+
+// ---------------------------------------------------------------------------
+// Timers
+//
+// A fiber that sleeps parks until its time comes. The times are kept in a
+// heap, and one thread, which runs no fibers, waits for the earliest of
+// them and makes its fiber ready. Workers are not asked to do this, because
+// a program whose workers are all busy would then wake nobody.
+// ---------------------------------------------------------------------------
+
+typedef struct timer {
+  uint64_t at; // on the clock now_ns reads
+  fiber *f;
+} timer;
+
+static pthread_mutex_t timers_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t timers_changed = PTHREAD_COND_INITIALIZER;
+static timer *timers;
+static size_t timers_len, timers_cap;
+static int timer_thread_started;
+
+static void timers_push(timer t) {
+  if (timers_len == timers_cap) {
+    timers_cap = timers_cap ? timers_cap * 2 : 64;
+    timers = realloc(timers, timers_cap * sizeof *timers);
+    if (!timers) ard_panic_cstr("out of memory");
+  }
+  size_t i = timers_len++;
+  for (; i > 0 && timers[(i - 1) / 2].at > t.at; i = (i - 1) / 2) timers[i] = timers[(i - 1) / 2];
+  timers[i] = t;
+}
+
+static timer timers_pop(void) {
+  timer first = timers[0], last = timers[--timers_len];
+  size_t i = 0;
+  for (;;) {
+    size_t child = 2 * i + 1;
+    if (child >= timers_len) break;
+    if (child + 1 < timers_len && timers[child + 1].at < timers[child].at) child++;
+    if (timers[child].at >= last.at) break;
+    timers[i] = timers[child];
+    i = child;
+  }
+  if (timers_len > 0) timers[i] = last;
+  return first;
+}
+
+static void *timer_main(void *arg) {
+  (void)arg;
+  pthread_mutex_lock(&timers_lock);
+  for (;;) {
+    uint64_t now = now_ns();
+    fiber *due = NULL, *last = NULL;
+    int64_t count = 0;
+    while (timers_len > 0 && timers[0].at <= now) {
+      fiber *f = timers_pop().f;
+      if (last) last->next = f;
+      else due = f;
+      last = f;
+      count++;
+    }
+    if (due) {
+      pthread_mutex_unlock(&timers_lock);
+      // Queued before the count goes down, so a worker that finds nothing
+      // to run never sees a program with neither.
+      shared_put(due, last, count);
+      atomic_fetch_sub(&sleeping, count);
+      // One worker is woken, and it wakes the next if there is more than
+      // it can run.
+      wake_one();
+      pthread_mutex_lock(&timers_lock);
+      continue;
+    }
+    if (timers_len == 0) {
+      pthread_cond_wait(&timers_changed, &timers_lock);
+      continue;
+    }
+    // The wait is given a time of day, so the time left is carried over
+    // from the clock the timers are kept on.
+    uint64_t left = timers[0].at - now;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += (time_t)(left / 1000000000u);
+    until.tv_nsec += (long)(left % 1000000000u);
+    if (until.tv_nsec >= 1000000000) {
+      until.tv_nsec -= 1000000000;
+      until.tv_sec++;
+    }
+    pthread_cond_timedwait(&timers_changed, &timers_lock, &until);
+  }
+  return NULL;
+}
+
+int64_t ard_clock_monotonic(void) { return (int64_t)now_ns(); }
+
+int64_t ard_clock_wall(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  return (int64_t)t.tv_sec * 1000000000 + (int64_t)t.tv_nsec;
+}
+
+static void unlock_timers(void *arg) {
+  (void)arg;
+  pthread_mutex_unlock(&timers_lock);
+}
+
+void ard_sleep(int64_t nanoseconds) {
+  if (nanoseconds <= 0) return;
+  timer t = {now_ns() + (uint64_t)nanoseconds, self()->current};
+  pthread_mutex_lock(&timers_lock);
+  if (!timer_thread_started) {
+    timer_thread_started = 1;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, timer_main, NULL) != 0) ard_panic_cstr("could not start a thread");
+    pthread_detach(thread);
+  }
+  timers_push(t);
+  atomic_fetch_add(&sleeping, 1);
+  // Only an earlier time than the one being waited for changes the wait.
+  if (timers[0].f == t.f) pthread_cond_signal(&timers_changed);
+  // The lock is held until this fiber's stack is no longer in use, so the
+  // timer thread cannot make the fiber ready before then.
+  park(unlock_timers, NULL);
 }
 
 // ---------------------------------------------------------------------------

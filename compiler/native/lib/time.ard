@@ -1,0 +1,83 @@
+use ard/async
+use ard/rt
+
+// A length of time is an Int that counts nanoseconds. These are the units to
+// build one from: `50 * time::millisecond`.
+let nanosecond = 1
+let microsecond = 1000
+let millisecond = 1000000
+let second = 1000000000
+let minute = 60000000000
+let hour = 3600000000000
+
+// A point in time.
+struct Time {
+  // Nanoseconds since the start of 1970 in UTC, by the system's clock, which
+  // can be set forward or back.
+  unix_nanos: Int,
+  // Nanoseconds on a clock that only moves forward. Differences between
+  // times are taken on this clock, so they are right even when the system's
+  // clock was changed in between.
+  elapsed: Int,
+}
+
+impl Time {
+  // Seconds since the start of 1970 in UTC.
+  fn unix() Int {
+    self.unix_nanos / second
+  }
+
+  // Milliseconds since the start of 1970 in UTC.
+  fn unix_milli() Int {
+    self.unix_nanos / millisecond
+  }
+
+  // Nanoseconds since the start of 1970 in UTC.
+  fn unix_nano() Int {
+    self.unix_nanos
+  }
+
+  // The time that is `duration` later, or earlier if it is negative.
+  fn add(duration: Int) Time {
+    Time{unix_nanos: self.unix_nanos + duration, elapsed: self.elapsed + duration}
+  }
+
+  // How long after `earlier` this time is.
+  fn sub(earlier: Time) Int {
+    self.elapsed - earlier.elapsed
+  }
+
+  fn before(other: Time) Bool {
+    self.elapsed < other.elapsed
+  }
+
+  fn after(other: Time) Bool {
+    self.elapsed > other.elapsed
+  }
+}
+
+// The time it is.
+fn now() Time {
+  Time{unix_nanos: rt::clock_wall(), elapsed: rt::clock_monotonic()}
+}
+
+// How long ago `start` was.
+fn since(start: Time) Int {
+  rt::clock_monotonic() - start.elapsed
+}
+
+// Waits for `duration`. Only the calling fiber waits: its thread runs other
+// fibers meanwhile.
+fn sleep(duration: Int) {
+  rt::sleep(duration)
+}
+
+// A channel that is sent the time once `duration` has passed.
+fn after(duration: Int) Chan<Time> {
+  let fired = Chan::new<Time>(1)
+  async::start(fn() {
+    rt::sleep(duration)
+    fired.send(now())
+  })
+  fired
+}

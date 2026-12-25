@@ -888,7 +888,9 @@ func (m *mover) expr(e *air.Expr, how string) {
 			for i := range payload.Cases {
 				arm := &payload.Cases[i]
 				branches = append(branches, m.branch(func() {
-					m.expr(arm.Channel, "")
+					// An arm may wait on a channel made for the purpose,
+					// such as a timer's, which nothing else holds.
+					m.operand(arm.Channel)
 					m.expr(arm.Value, "sent on a channel")
 					if arm.HasBind {
 						delete(m.state.moved, arm.BindLocal)
