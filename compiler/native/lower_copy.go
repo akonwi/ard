@@ -13,8 +13,8 @@ import (
 // place on the value at the address it is given.
 
 // ownsStorage reports whether a value of the type refers to storage that a
-// deep copy has to duplicate. Strings are immutable and channels are shared
-// by design, so neither counts.
+// deep copy has to duplicate and that its owner frees. Channels are shared by
+// design and do not count.
 func (l *lowerer) ownsStorage(id air.TypeID) (bool, error) {
 	return l.ownsStorageIn(id, map[air.TypeID]bool{})
 }
@@ -43,6 +43,10 @@ func (l *lowerer) ownsStorageIn(id air.TypeID, visiting map[air.TypeID]bool) (bo
 	switch info.Kind {
 	case air.TypeList, air.TypeMap:
 		return true, nil
+	case air.TypeStr:
+		// A collected program shares a string's bytes between copies. A
+		// program that frees its values gives each copy bytes of its own.
+		return l.drops != nil, nil
 	case air.TypeFixedArray, air.TypeMaybe:
 		return any(info.Elem)
 	case air.TypeResult:
@@ -111,6 +115,8 @@ func (l *lowerer) copyFn(id air.TypeID) (string, error) {
 	value := f.Params[0]
 
 	switch info.Kind {
+	case air.TypeStr:
+		c.store(value, c.rt("ard_str_dup", c.load(value, t)))
 	case air.TypeList:
 		elemT, err := l.nt(info.Elem)
 		if err != nil {
@@ -187,4 +193,24 @@ func (l *lowerer) copyFn(id air.TypeID) (string, error) {
 	}
 	c.emit(Instr{Op: OpReturn, A: NoTemp})
 	return name, nil
+}
+
+// ownElements gives a new list its own copies of elements that were copied
+// into it byte for byte from another collection, in a program that frees its
+// values. Without that, the list and the collection would both free them.
+func (c *fnCtx) ownElements(listType air.TypeID, list Temp) error {
+	if c.l.drops == nil {
+		return nil
+	}
+	info, err := c.info(listType)
+	if err != nil {
+		return err
+	}
+	elemT, err := c.l.nt(info.Elem)
+	if err != nil {
+		return err
+	}
+	return c.countTo(c.getField(list, listLen), func(i Temp) error {
+		return c.copyAt(info.Elem, c.elemAddr(c.getField(list, listPtr), elemT, i))
+	})
 }

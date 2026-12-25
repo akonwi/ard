@@ -3,8 +3,8 @@
 ## Status
 
 Proposed. A project can turn the collector off, and its program then frees
-lists, maps, and the values that hold them as their owners finish with them.
-It does not free everything yet; see "Not yet freed" below.
+strings, lists, maps, and the values that hold them as their owners finish
+with them. It does not free everything yet; see "Not yet freed" below.
 
 Implemented so far:
 
@@ -42,12 +42,11 @@ Not yet checked:
 
 Not yet freed:
 
-- Strings. How a string is freed is an open question below.
 - Closures and what they capture, and trait and `Any` values.
 - A value that is never bound to a binding, such as a list built in an
   argument position.
 - The element a list or map entry held before it was overwritten.
-- Anything in a generic function, or in a function with deferred work.
+- Anything in a function with deferred work.
 - A value lives until its binding is rebound or its function returns, which
   can be later than the end of the block that declared it.
 
@@ -134,7 +133,16 @@ names.push("ada")
 ```
 
 `Str` is immutable, so a copy can never be observed to differ from its source.
-`Str` values copy implicitly.
+`Str` values copy implicitly, and so does any value that holds strings but no
+list, map, or other storage. The copy is a real one: where such a value is
+read out of the binding, field, or collection that keeps it and bound,
+stored, returned, or given to an `own` parameter, the taker gets bytes of its
+own. Each string therefore has one owner and is freed with it. Reading a
+string in place, such as passing it to a parameter that is not `own`, copies
+nothing.
+
+A value whose type is a type parameter moves, like one that owns storage: a
+generic function is checked once for every type it may be used with.
 
 ### Moves and copies
 
@@ -340,9 +348,9 @@ reported. Over the top-level sources of three projects:
 | --- | ---: | ---: | ---: |
 | Move rules, parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
 | Move rules, parameters borrow unless `own` | 149 | 13 | 1 |
-| Move and borrow rules | 542 | 22 | 10 |
+| Move and borrow rules | 544 | 22 | 9 |
 
-Of the 574 errors in the last row, 239 are a borrow stored in a field, a
+Of the 575 errors in the last row, 239 are a borrow stored in a field, a
 struct, or a collection, 69 are a borrow captured by a closure or fiber that
 outlives the call, 49 are a borrow converted to `Any`, and 36 are a function
 returning a pointer to a value it creates. Only 13 are a value read while it
@@ -377,9 +385,10 @@ today.
   then call in code written without one.
 - **Parameter and `&T`.** A parameter of type `T` and one of type `&T` both
   let the callee read the caller's value. Whether both remain.
-- **Strings.** `Str` copies implicitly, so several values can share one
-  string's bytes, and none of them is its single owner. Freeing a string
-  needs either a count on the bytes or a copy of them on every implicit copy.
+- **Copying in generic code.** `.copy()` is rejected on a value whose type is
+  a type parameter, and such a value moves, so a generic function cannot keep
+  an element it reads from a collection. It needs a way to say that a type
+  parameter can be copied.
 - **Element access.** `list.at(i)` and `map.get(k)` hand out an element that
   still belongs to its collection. The checker lets it be read in place and
   requires `.copy()` to keep it. Whether these should return a borrow in

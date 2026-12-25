@@ -215,11 +215,12 @@ func TestProgramsWithoutCollector(t *testing.T) {
 		t.Skip("no C compiler available")
 	}
 	// liveAtExit bounds the objects each program may still hold when it
-	// exits. Strings, closures, and values never bound to a binding are not
-	// freed yet, and each program creates a known number of those.
+	// exits. Closures and values never bound to a binding are not freed yet,
+	// and two of the programs create a known number of those.
 	liveAtExit := map[string]int{
 		"lists":   4,
 		"exits":   4,
+		"strings": 6,
 		"shapes":  2*301 + 4,
 		"borrows": 2*1001 + 4,
 	}
@@ -256,7 +257,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				}
 				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
 				for fn, facts := range plan.Functions {
-					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves}
+					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies}
 				}
 				binary := filepath.Join(t.TempDir(), "program")
 				if err := Build(program, BuildOptions{Output: binary, Debug: debug, NoCollector: true, Drops: drops}); err != nil {

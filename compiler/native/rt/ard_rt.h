@@ -51,6 +51,12 @@ int64_t ard_int_mod(int64_t a, int64_t b);
 
 // ---- strings ----
 ard_str ard_str_concat(ard_str a, ard_str b);
+// ard_str_dup returns a string with bytes of its own, and ard_str_free
+// releases one. Both are for programs built without the collector, where
+// every string value owns its bytes. A string literal's bytes are part of
+// the program and are never freed.
+ard_str ard_str_dup(ard_str s);
+void ard_str_free(ard_str s);
 uint8_t ard_str_eq(ard_str a, ard_str b);
 int64_t ard_str_cmp(ard_str a, ard_str b);
 uint64_t ard_str_hash(ard_str s);

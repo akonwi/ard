@@ -462,6 +462,43 @@ fn fill(sink: Sink) Int {
 }`,
 		},
 		{
+			name: "a value of a type parameter moves like one that owns storage",
+			body: `fn twice(own item: $T) [$T] {
+  let first = item
+  [first, item]
+}
+
+fn main() {
+  twice(1).size()
+}`,
+			want: []string{"3: `item` is used after it was moved [2: moved here: bound to `first`]"},
+		},
+		{
+			name: "a generic function cannot keep an element it reads",
+			body: `fn first(xs: [$T], fallback: $T) $T {
+  xs.at(0).or(fallback)
+}
+
+fn main() {
+  first([1], 2)
+}`,
+			want: []string{
+				"2: an element cannot be moved out of the collection it is read from",
+				"2: `fallback` cannot be moved: it belongs to the caller",
+			},
+		},
+		{
+			name: "a generic function may pass a value through",
+			body: `fn wrap(own item: $T) [$T] {
+  [item]
+}
+
+fn main() {
+  let a = [1]
+  wrap(move a).size() + wrap(1).size()
+}`,
+		},
+		{
 			name: "a copy leaves the binding in place",
 			body: `fn main() {
   let a = [1, 2]

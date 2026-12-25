@@ -191,6 +191,54 @@ func (t *typeFacts) computeOwnsStorage(id air.TypeID) bool {
 	return false
 }
 
+// holds reports whether a value of the type contains a value of kind without
+// going through a pointer, a list, or a map: directly, or inside an optional,
+// a result, a tuple, a union, a fixed array, or a struct.
+func (t *typeFacts) holds(id air.TypeID, kind air.TypeKind) bool {
+	return t.holdsIn(id, kind, map[air.TypeID]bool{})
+}
+
+func (t *typeFacts) holdsIn(id air.TypeID, kind air.TypeKind, visiting map[air.TypeID]bool) bool {
+	info := t.info(id)
+	if info == nil || visiting[id] {
+		return false
+	}
+	if info.Kind == kind {
+		return true
+	}
+	visiting[id] = true
+	defer delete(visiting, id)
+	any := func(ids ...air.TypeID) bool {
+		for _, part := range ids {
+			if t.holdsIn(part, kind, visiting) {
+				return true
+			}
+		}
+		return false
+	}
+	switch info.Kind {
+	case air.TypeMaybe, air.TypeFixedArray:
+		return any(info.Elem)
+	case air.TypeResult:
+		return any(info.Value, info.Error)
+	case air.TypeTuple:
+		return any(info.Elems...)
+	case air.TypeUnion:
+		for _, member := range info.Members {
+			if any(member.Type) {
+				return true
+			}
+		}
+	case air.TypeStruct:
+		for _, field := range info.Fields {
+			if any(field.Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // name renders a type for a finding's detail.
 func (t *typeFacts) name(id air.TypeID) string {
 	return t.nameAt(id, 0)

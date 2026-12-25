@@ -124,7 +124,21 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		return c.rt("ard_str_concat", left, right), nil
+		joined := c.rt("ard_str_concat", left, right)
+		if c.l.drops != nil {
+			// A piece that was built only to be joined, such as a number's
+			// text or an earlier join, has no owner to free it.
+			built := func(operand *air.Expr) bool {
+				return operand.Kind == air.ExprStrConcat || operand.Kind == air.ExprToStr
+			}
+			if built(p.Left) {
+				c.rt("ard_str_free", left)
+			}
+			if built(p.Right) {
+				c.rt("ard_str_free", right)
+			}
+		}
+		return joined, nil
 	case air.ExprToStr:
 		v, err := c.expr(e.Target)
 		if err != nil {
@@ -439,7 +453,11 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		return c.deepCopy(e.Type, v)
+		id, err := c.cty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.deepCopy(id, v)
 	case air.ExprListToList:
 		ptr, length, elemT, err := c.elements(e.Target)
 		if err != nil {
@@ -449,7 +467,8 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		c.setField(view, listPtr, ptr)
 		c.setField(view, listLen, length)
 		c.setField(view, listCap, length)
-		return c.rt("ard_list_copy", view, c.sizeOf(elemT), c.leafOf(elemT)), nil
+		list := c.rt("ard_list_copy", view, c.sizeOf(elemT), c.leafOf(elemT))
+		return list, c.ownElements(e.Type, list)
 
 	// ---- maps ----
 	case air.ExprMakeMap:
@@ -543,7 +562,10 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 			c.rt("ard_list_push", c.addrOf(keys), key, c.sizeOf(keyT), c.leafOf(keyT))
 			return nil
 		})
-		return keys, err
+		if err != nil {
+			return NoTemp, err
+		}
+		return keys, c.ownElements(e.Type, keys)
 	}
 	return NoTemp, errNotHandled
 }
@@ -650,6 +672,11 @@ func (c *fnCtx) toStr(info *air.TypeInfo, v Temp) (Temp, error) {
 	t := c.typeOf(v)
 	switch info.Kind {
 	case air.TypeStr:
+		if c.l.drops != nil {
+			// Every other case makes a new string, and the caller treats
+			// the result as one.
+			return c.rt("ard_str_dup", v), nil
+		}
 		return v, nil
 	case air.TypeFloat64:
 		return c.rt("ard_str_from_float", v), nil

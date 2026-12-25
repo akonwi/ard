@@ -1,0 +1,85 @@
+use go:fmt
+
+struct Person {
+  name: Str,
+  nick: Str?,
+  tags: [Str],
+}
+
+fn label(n: Int) Str {
+  "person-{n}-of-{n * 2}"
+}
+
+fn make(n: Int) Person {
+  Person{
+    name: label(n),
+    nick: Maybe::new("p{n}"),
+    tags: ["a{n}", "b{n}", "static"],
+  }
+}
+
+fn keep(own name: Str) Int {
+  name.size()
+}
+
+fn longest(names: [Str]) Str {
+  mut best = ""
+  for name in names {
+    if name.size() > best.size() {
+      best = name
+    }
+  }
+  best
+}
+
+fn wrap(own item: $T) [$T] {
+  [item]
+}
+
+fn main() {
+  mut total = 0
+  for round in 2000 {
+    // A string read out of a struct is a copy with bytes of its own.
+    let person = make(round)
+    let name = person.name
+    let again = name
+    total =+ name.size() + again.size() + person.name.size()
+    total =+ keep(move name)
+    total =+ keep(person.name)
+
+    // Optional strings, matched and unwrapped.
+    let nick = person.nick.or("none")
+    total =+ nick.size()
+    total =+ match person.nick {
+      n => n.size(),
+      _ => 0,
+    }
+
+    // Strings in lists: read in place, read out, and copied whole.
+    let first = person.tags.at(0).or("")
+    let tags = person.tags.copy()
+    let best = longest(person.tags)
+    total =+ first.size() + tags.size() + best.size()
+
+    // Assigning and building strings frees what they replace.
+    mut text = "start"
+    text = text + "-{round}"
+    text = text.trim()
+    text = text.replace("start", "s")
+    total =+ text.size()
+
+    // Maps keyed by strings, and the list of their keys.
+    mut ages: [Str: Int] = [:]
+    let book = &mut ages
+    book.set(label(round), round)
+    book.set("fixed", 1)
+    let keys = ages.keys()
+    total =+ keys.size() + ages.get("fixed").or(0)
+
+    // Through a generic function, and a copy of a whole struct.
+    let wrapped = wrap(label(round))
+    let twin = person.copy()
+    total =+ wrapped.size() + twin.name.size() + twin.tags.size()
+  }
+  fmt::Println(total)
+}

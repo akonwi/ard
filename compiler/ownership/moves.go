@@ -55,6 +55,15 @@ type FunctionPlan struct {
 	// part of another binding's. Whatever an owner still holds when the
 	// function returns is the function's to free.
 	Owners map[air.LocalID]bool
+	// Copies holds the expressions whose value is copied where it is taken,
+	// because its type copies implicitly: it holds strings and nothing else
+	// that owns storage. The expression reads the value out of a binding or
+	// a collection that keeps it, so the taker needs strings of its own.
+	Copies map[*air.Expr]bool
+	// CaptureCopies maps the creation of a closure that outlives the call to
+	// the captures, by position, whose value copies implicitly. The closure
+	// keeps a copy, because the binding it read is freed without it.
+	CaptureCopies map[*air.Expr]map[int]bool
 	// Moves maps an expression that gives bindings up to those bindings. The
 	// expression is the read of a binding whose value is taken, or the
 	// creation of a closure that outlives the call and takes what it
@@ -231,6 +240,10 @@ type mover struct {
 	// shared holds every binding that was at some point bound to part of
 	// another binding's value, so it never owned what it held.
 	shared map[air.LocalID]bool
+	// copies holds the expressions whose value is copied as it is taken, and
+	// captureCopies the captures an outliving closure copies.
+	copies        map[*air.Expr]bool
+	captureCopies map[*air.Expr]map[int]bool
 }
 
 // The owners a borrowed binding can belong to, as diagnostics name them.
@@ -250,7 +263,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -275,10 +288,11 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Moves: m.moves}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies}
 	for i := range m.fn.Locals {
 		local := air.LocalID(i)
-		if _, callers := m.borrowed[local]; callers || m.shared[local] || !m.movable(m.fn.Locals[i].Type) {
+		holds := m.movable(m.fn.Locals[i].Type) || m.implicit(m.fn.Locals[i].Type)
+		if _, callers := m.borrowed[local]; callers || m.shared[local] || !holds {
 			continue
 		}
 		if int(local) < len(m.fn.Signature.Params) || isSourceBinding(m.fn, local) {
@@ -308,9 +322,28 @@ func (m *mover) localName(local air.LocalID) string {
 	return "?"
 }
 
-// movable reports whether a value of the type is moved when it is taken.
+// movable reports whether a value of the type is moved when it is taken. A
+// value whose type is a type parameter is moved too: the type it stands for
+// may own storage, and the body is checked once for all of them.
 func (m *mover) movable(id air.TypeID) bool {
-	return m.a.types.ownsStorage(id) && !m.a.types.isPointer(id)
+	types := m.a.types
+	return (types.ownsStorage(id) || types.holds(id, air.TypeParam)) && !types.isPointer(id)
+}
+
+// implicit reports whether a value of the type is copied when it is taken:
+// it holds a string, and nothing that would make it move instead.
+func (m *mover) implicit(id air.TypeID) bool {
+	types := m.a.types
+	return !m.movable(id) && !types.isPointer(id) && types.holds(id, air.TypeStr)
+}
+
+// taken records that the value of e is taken by something that keeps it,
+// when e reads the value from where it stays. A value that copies implicitly
+// is copied there.
+func (m *mover) taken(e *air.Expr, how string) {
+	if how != "" && m.implicit(e.Type) {
+		m.copies[e] = true
+	}
 }
 
 func (m *mover) setPos(pos air.SourcePos) {
@@ -541,10 +574,12 @@ func (m *mover) expr(e *air.Expr, how string) {
 			m.take(local, how)
 			m.at = nil
 		} else {
+			m.taken(e, how)
 			m.read(local)
 		}
 		return
 	case air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+		m.taken(e, how)
 		if how != "" && m.movable(e.Type) {
 			m.at = e
 			taken := m.takePlace(e, how)
@@ -557,7 +592,17 @@ func (m *mover) expr(e *air.Expr, how string) {
 		// Each of these hands out elements that still belong to the
 		// collection they were read from. A `for` loop's own element reads
 		// are bound in place; see bind.
-		if how != "" && m.movable(e.Type) {
+		handed := e.Type
+		if e.Kind == air.ExprMapKeys || e.Kind == air.ExprListToList {
+			// The list is new; what it holds are the collection's elements.
+			handed = air.NoType
+			if info := m.a.types.info(e.Type); info != nil {
+				handed = info.Elem
+			}
+		} else {
+			m.taken(e, how)
+		}
+		if how != "" && m.movable(handed) {
 			m.report("an element cannot be moved out of the collection it is read from",
 				"write `.copy()` on the element", air.SourcePos{}, "")
 			eachChild(e, read, readBlock)
@@ -819,6 +864,12 @@ func (m *mover) closure(e *air.Expr) {
 			if capture.Mode == air.CaptureSlot || m.movable(capture.Type) {
 				m.take(local, how)
 				continue
+			}
+			if m.implicit(capture.Type) {
+				if m.captureCopies[e] == nil {
+					m.captureCopies[e] = map[int]bool{}
+				}
+				m.captureCopies[e][i] = true
 			}
 		}
 		m.read(local)

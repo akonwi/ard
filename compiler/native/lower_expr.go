@@ -9,7 +9,22 @@ import (
 
 // expr lowers an expression and returns the temp holding its value. A Void
 // expression yields a unit byte.
+// expr lowers an expression. In a program that frees its values, a value
+// that copies implicitly is copied here when the ownership check found that
+// something takes it from the place that keeps it.
 func (c *fnCtx) expr(e *air.Expr) (Temp, error) {
+	v, err := c.exprValue(e)
+	if err != nil || c.drops == nil || !c.drops.Copies[e] {
+		return v, err
+	}
+	id, err := c.cty(e.Type)
+	if err != nil {
+		return NoTemp, err
+	}
+	return c.deepCopy(id, v)
+}
+
+func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 	switch e.Kind {
 	case air.ExprConstVoid:
 		return c.constInt(c.l.u8, 0), nil
@@ -565,6 +580,12 @@ func (c *fnCtx) makeClosure(e *air.Expr) (Temp, error) {
 				value = v.temp
 			} else if value, err = c.loadLocal(p.CaptureLocals[i]); err != nil {
 				return NoTemp, err
+			} else if c.drops != nil && c.drops.CaptureCopies[e][i] {
+				// The closure outlives the binding it read, so it gets its
+				// own copy of a value that copies implicitly.
+				if value, err = c.deepCopy(c.locals[p.CaptureLocals[i]].air, value); err != nil {
+					return NoTemp, err
+				}
 			}
 			if c.typeOf(value) != envT.Fields[i].Type {
 				return NoTemp, fmt.Errorf("native: capture %s is %s, want %s", capture.Name, c.typeOf(value), envT.Fields[i].Type)

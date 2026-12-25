@@ -540,9 +540,27 @@ static ard_str str_new(const void *data, int64_t len) {
 
 static ard_str str_cstr(const char *s) { return str_new(s, (int64_t)strlen(s)); }
 
+// own_bytes makes sure a string that a runtime function is about to return
+// does not share bytes with one of its arguments. A collected program lets
+// the two share; one that frees its values needs each to own its bytes.
+static ard_str own_bytes(ard_str s) {
+#ifdef ARD_NO_COLLECTOR
+  return s.len > 0 ? str_new(s.ptr, s.len) : (ard_str){(const uint8_t *)"", 0};
+#else
+  return s;
+#endif
+}
+
+ard_str ard_str_dup(ard_str s) { return s.len > 0 ? str_new(s.ptr, s.len) : s; }
+
+void ard_str_free(ard_str s) {
+  // Only bytes from the allocator are freed: a literal's are in the program.
+  if (s.ptr && unit_lookup((uintptr_t)s.ptr)) ard_free((void *)s.ptr);
+}
+
 ard_str ard_str_concat(ard_str a, ard_str b) {
-  if (a.len == 0) return b;
-  if (b.len == 0) return a;
+  if (a.len == 0) return own_bytes(b);
+  if (b.len == 0) return own_bytes(a);
   uint8_t *p = alloc_bytes((size_t)(a.len + b.len));
   memcpy(p, a.ptr, (size_t)a.len);
   memcpy(p + a.len, b.ptr, (size_t)b.len);
@@ -700,13 +718,13 @@ uint8_t ard_str_ends_with(ard_str s, ard_str suffix) {
 }
 
 ard_str ard_str_replace(ard_str s, ard_str old, ard_str with, int64_t limit) {
-  if (limit == 0 || old.len == 0) return s;
+  if (limit == 0 || old.len == 0) return own_bytes(s);
   int64_t count = 0;
   for (int64_t i = 0; (i = str_index(s, old, i)) >= 0; i += old.len) {
     count++;
     if (limit > 0 && count == limit) break;
   }
-  if (count == 0) return s;
+  if (count == 0) return own_bytes(s);
   int64_t len = s.len + count * (with.len - old.len);
   if (len == 0) return (ard_str){(const uint8_t *)"", 0};
   uint8_t *out = alloc_bytes((size_t)len), *w = out;
@@ -749,11 +767,11 @@ ard_str ard_str_trim(ard_str s) {
     if (at + width != end || !is_space_rune(r)) break;
     end = at;
   }
-  return (ard_str){s.ptr + start, end - start};
+  return own_bytes((ard_str){s.ptr + start, end - start});
 }
 
 ard_str ard_str_slice(ard_str s, int64_t start, int64_t end) {
-  return (ard_str){s.ptr + start, end - start};
+  return own_bytes((ard_str){s.ptr + start, end - start});
 }
 
 uint8_t ard_str_at(ard_str s, int64_t index, int32_t *out) {

@@ -23,10 +23,13 @@ import (
 // A value therefore lives until its binding is rebound or the function
 // returns, which can be later than the end of the block that declared it.
 //
-// Not freed yet: strings, closures and what they capture, trait and `Any`
-// values, a value that is never bound to a binding, the old element when a
-// list or map entry is overwritten, and anything in a generic function or a
-// function with deferred work.
+// A string is owned like any other value here: a value that holds one has
+// bytes of its own, copied when the value is read out of the place that keeps
+// it. That is what lets a string be freed with its owner.
+//
+// Not freed yet: closures and what they capture, trait and `Any` values, a value that is never bound to a binding, the old element when a
+// list or map entry is overwritten, and anything in a function with deferred
+// work.
 
 // DropPlan says which bindings own their values in a program that frees
 // values instead of collecting them.
@@ -38,6 +41,12 @@ type DropPlan struct {
 type FunctionDrops struct {
 	// Owners holds the bindings that own the value they are bound to.
 	Owners map[air.LocalID]bool
+	// Copies holds the expressions whose value is copied as it is taken,
+	// because its type copies implicitly.
+	Copies map[*air.Expr]bool
+	// CaptureCopies maps the creation of a closure that outlives the call to
+	// the captures, by position, that it takes a copy of.
+	CaptureCopies map[*air.Expr]map[int]bool
 	// Moves maps an expression to the bindings it gives up: the read of a
 	// binding whose value is taken, or the creation of a closure that takes
 	// what it captures.
@@ -45,11 +54,11 @@ type FunctionDrops struct {
 }
 
 // dropsFor returns the plan a function instance is lowered with, or nil when
-// its values are not freed. A generic function is lowered once per set of
-// type arguments, and the ownership check does not follow a value whose type
-// is a parameter, so its plan cannot be trusted.
+// its values are not freed. A generic function has one plan for all of its
+// instances: the ownership check treats a value of a parameter's type as
+// owning storage, and each instance frees it only if its type really does.
 func (l *lowerer) dropsFor(inst *instance) *FunctionDrops {
-	if l.drops == nil || inst.env != nil || len(inst.fn.TypeParams) > 0 {
+	if l.drops == nil {
 		return nil
 	}
 	return l.drops.Functions[inst.fn]
@@ -174,6 +183,8 @@ func (l *lowerer) dropFn(id air.TypeID) (string, error) {
 	value := f.Params[0]
 
 	switch info.Kind {
+	case air.TypeStr:
+		c.rt("ard_str_free", c.load(value, t))
 	case air.TypeList:
 		elemT, err := l.nt(info.Elem)
 		if err != nil {
