@@ -37,8 +37,36 @@ type Diagnostic struct {
 // as freely copyable, and it treats the result of an element read such as
 // `list.at(i)` as a new value.
 func Check(program *air.Program, options Options) []Diagnostic {
+	diagnostics, _ := CheckWithPlan(program, options)
+	return diagnostics
+}
+
+// Plan records, for a program that passes Check, which bindings own their
+// values and where each is given up. A target that frees values instead of
+// collecting them builds on it.
+type Plan struct {
+	Functions map[*air.Function]*FunctionPlan
+}
+
+// FunctionPlan is the Plan of one function.
+type FunctionPlan struct {
+	// Owners holds the bindings that own the value they are bound to: a
+	// binding the program declares or an `own` parameter, whose value is not
+	// part of another binding's. Whatever an owner still holds when the
+	// function returns is the function's to free.
+	Owners map[air.LocalID]bool
+	// Moves maps an expression that gives bindings up to those bindings. The
+	// expression is the read of a binding whose value is taken, or the
+	// creation of a closure that outlives the call and takes what it
+	// captures. A binding has no value to free after it is given up.
+	Moves map[*air.Expr][]air.LocalID
+}
+
+// CheckWithPlan is Check, also returning the program's Plan. The plan is only
+// meaningful when there are no diagnostics.
+func CheckWithPlan(program *air.Program, options Options) ([]Diagnostic, *Plan) {
 	a := newAnalysis(program, options, nil)
-	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}}
+	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}}}
 	for i := range program.Functions {
 		fn := &program.Functions[i]
 		module := a.moduleByID(fn.Module)
@@ -58,13 +86,14 @@ func Check(program *air.Program, options Options) []Diagnostic {
 		}
 		return x.Pos.Col < y.Pos.Col
 	})
-	return c.diagnostics
+	return c.diagnostics, c.plan
 }
 
 type moveCheck struct {
 	a           *analysis
 	diagnostics []Diagnostic
 	seen        map[Diagnostic]bool
+	plan        *Plan
 }
 
 func (c *moveCheck) add(d Diagnostic) {
@@ -195,6 +224,13 @@ type mover struct {
 	reported map[reportedMove]bool
 	// takes lists the bindings moved at each statement, for the borrow check.
 	takes map[air.SourcePos][]air.LocalID
+	// at is the expression being walked when it can give a binding up, and
+	// moves records what each such expression gives up.
+	at    *air.Expr
+	moves map[*air.Expr][]air.LocalID
+	// shared holds every binding that was at some point bound to part of
+	// another binding's value, so it never owned what it held.
+	shared map[air.LocalID]bool
 }
 
 // The owners a borrowed binding can belong to, as diagnostics name them.
@@ -214,7 +250,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -234,6 +270,28 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 	})
 	m.block(&fn.Body, "returned")
 	checkBorrows(m)
+	c.plan.Functions[fn] = m.plan()
+}
+
+// plan summarizes the walk for a target that frees values.
+func (m *mover) plan() *FunctionPlan {
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Moves: m.moves}
+	for i := range m.fn.Locals {
+		local := air.LocalID(i)
+		if _, callers := m.borrowed[local]; callers || m.shared[local] || !m.movable(m.fn.Locals[i].Type) {
+			continue
+		}
+		if int(local) < len(m.fn.Signature.Params) || isSourceBinding(m.fn, local) {
+			plan.Owners[local] = true
+		}
+	}
+	return plan
+}
+
+// share records that local is bound to part of another binding's value.
+func (m *mover) share(local air.LocalID, a alias) {
+	m.aliases[local] = a
+	m.shared[local] = true
 }
 
 func (m *mover) report(message, help string, related air.SourcePos, note string) {
@@ -297,7 +355,7 @@ func (m *mover) stmt(st *air.Stmt) {
 		m.expr(st.Target, "")
 		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
 			delete(m.state.moved, local)
-			m.aliases[local] = alias{from: "the map being iterated"}
+			m.share(local, alias{from: "the map being iterated"})
 		}
 		m.loop(nil, &st.Body)
 	case air.StmtBreak:
@@ -327,14 +385,14 @@ func (m *mover) bind(local air.LocalID, value *air.Expr) {
 	switch value.Kind {
 	case air.ExprListAt, air.ExprMapKeyAt, air.ExprMapValueAt:
 		// A `for` loop binds its variable to an element in place.
-		m.aliases[local] = alias{from: "the collection being iterated"}
+		m.share(local, alias{from: "the collection being iterated"})
 		return
 	}
 	if isSourceBinding(m.fn, local) {
 		return
 	}
 	if a, ok := m.aliasOf(value); ok {
-		m.aliases[local] = a
+		m.share(local, a)
 	}
 }
 
@@ -348,6 +406,8 @@ func (m *mover) aliasOf(e *air.Expr) (alias, bool) {
 		return alias{root: local, hasRoot: true}, true
 	}
 	switch e.Kind {
+	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:
+		return alias{from: "the collection it was read from"}, true
 	case air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
 		root := placeRoot(e)
 		if root.Kind == air.ExprLoadGlobal {
@@ -477,17 +537,36 @@ func (m *mover) expr(e *air.Expr, how string) {
 			return
 		}
 		if how != "" && m.movable(e.Type) {
+			m.at = e
 			m.take(local, how)
+			m.at = nil
 		} else {
 			m.read(local)
 		}
 		return
 	case air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
-		if how != "" && m.movable(e.Type) && m.takePlace(e, how) {
+		if how != "" && m.movable(e.Type) {
+			m.at = e
+			taken := m.takePlace(e, how)
+			m.at = nil
+			if taken {
+				return
+			}
+		}
+	case air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeys, air.ExprListToList:
+		// Each of these hands out elements that still belong to the
+		// collection they were read from. A `for` loop's own element reads
+		// are bound in place; see bind.
+		if how != "" && m.movable(e.Type) {
+			m.report("an element cannot be moved out of the collection it is read from",
+				"write `.copy()` on the element", air.SourcePos{}, "")
+			eachChild(e, read, readBlock)
 			return
 		}
 	case air.ExprMakeClosure:
+		m.at = e
 		m.closure(e)
+		m.at = nil
 		return
 	case air.ExprAsyncStart:
 		for i := range e.Args {
@@ -717,7 +796,7 @@ func (m *mover) bindPattern(local air.LocalID, subject *air.Expr) {
 	delete(m.state.moved, local)
 	delete(m.aliases, local)
 	if a, ok := m.aliasOf(subject); ok {
-		m.aliases[local] = a
+		m.share(local, a)
 	}
 }
 
@@ -808,6 +887,9 @@ func (m *mover) take(local air.LocalID, how string) {
 	}
 	m.state.moved[local] = moveSite{pos: m.pos, how: how}
 	m.takes[m.pos] = append(m.takes[m.pos], local)
+	if m.at != nil {
+		m.moves[m.at] = append(m.moves[m.at], local)
+	}
 }
 
 // takePlace handles a value taken out of a field, an element, a pointer, or a

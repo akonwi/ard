@@ -284,7 +284,10 @@ fn main() {
     take(move a)
   }
 }`,
-			want: []string{"3: `a` was moved in an earlier pass through this loop [4: moved here: passed to `take`]"},
+			want: []string{
+				"3: `a` was moved in an earlier pass through this loop [4: moved here: passed to `take`]",
+				"4: `a` is moved while the loop or match that is reading it still borrows it [3: borrowed here]",
+			},
 		},
 		{
 			name: "a closure called during the call borrows what it captures",
@@ -404,6 +407,59 @@ fn fill(sink: Sink) Int {
   n + a.size()
 }`,
 			want: []string{"9: `a` is used after it was moved [8: moved here: passed to `put`]"},
+		},
+		{
+			name: "an element read cannot be kept",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  let first = rows.at(0).or([])
+  first.size()
+}`,
+			want: []string{"3: an element cannot be moved out of the collection it is read from"},
+		},
+		{
+			name: "an element read can be kept as a copy",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  let first = rows.at(0).or([]).copy()
+  take(rows.at(1).expect("row").copy())
+  first.size()
+}`,
+		},
+		{
+			name: "an element read can be used in place",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  sum(rows.at(0).or([])) + rows.at(1).expect("row").size()
+}`,
+		},
+		{
+			name: "a matched element cannot be moved",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  match rows.at(0) {
+    row => take(move row),
+    _ => 0,
+  }
+}`,
+			want: []string{"4: `row` cannot be moved out of the collection it was read from"},
+		},
+		{
+			name: "a map value read cannot be kept",
+			body: `fn main() {
+  let scores = ["ada": [1]]
+  let ada = scores.get("ada").or([])
+  ada.size()
+}`,
+			want: []string{"3: an element cannot be moved out of the collection it is read from"},
+		},
+		{
+			name: "plain elements are read freely",
+			body: `fn main() {
+  let xs = [1, 2]
+  let first = xs.at(0).or(0)
+  first + xs.size()
+}`,
 		},
 		{
 			name: "a copy leaves the binding in place",

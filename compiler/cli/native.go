@@ -35,6 +35,15 @@ type nativeProgram struct {
 	// noCollector is set when the program's project turns the garbage
 	// collector off in ard.toml.
 	noCollector bool
+	// drops says what such a program frees and where.
+	drops *native.DropPlan
+}
+
+// buildOptions returns the options the program is built with.
+func (p *nativeProgram) buildOptions(options native.BuildOptions) native.BuildOptions {
+	options.NoCollector = p.noCollector
+	options.Drops = p.drops
+	return options
 }
 
 // loadNativeProgram checks a program for the native target, where `use go:`
@@ -62,24 +71,36 @@ func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions 
 	loadedProgram := &nativeProgram{program: program}
 	if project := loaded.ProjectInfo; project != nil && project.NoCollector {
 		loadedProgram.noCollector = true
-		if err := enforceOwnership(diagnosticsOut, program, project.RootPath); err != nil {
+		plan, err := enforceOwnership(diagnosticsOut, program, project.RootPath)
+		if err != nil {
 			return nil, err
 		}
+		loadedProgram.drops = dropPlan(plan)
 	}
 	return loadedProgram, nil
 }
 
+// dropPlan hands the ownership check's findings to the native target.
+func dropPlan(plan *ownership.Plan) *native.DropPlan {
+	drops := &native.DropPlan{Functions: make(map[*air.Function]*native.FunctionDrops, len(plan.Functions))}
+	for fn, facts := range plan.Functions {
+		drops.Functions[fn] = &native.FunctionDrops{Owners: facts.Owners, Moves: facts.Moves}
+	}
+	return drops
+}
+
 // enforceOwnership fails when program breaks the ownership rules, after
-// writing each violation to out.
-func enforceOwnership(out io.Writer, program *air.Program, root string) error {
-	found := ownership.Check(program, ownership.Options{Root: root})
+// writing each violation to out. A program that follows them gets the plan of
+// what it owns.
+func enforceOwnership(out io.Writer, program *air.Program, root string) (*ownership.Plan, error) {
+	found, plan := ownership.CheckWithPlan(program, ownership.Options{Root: root})
 	if len(found) == 0 {
-		return nil
+		return plan, nil
 	}
 	if err := diagnostics.Render(out, ownershipDiagnostics(found), diagnostics.FileSourceProvider()); err != nil {
-		return err
+		return nil, err
 	}
-	return diagnostics.AlreadyReported(fmt.Errorf("%d ownership errors", len(found)))
+	return nil, diagnostics.AlreadyReported(fmt.Errorf("%d ownership errors", len(found)))
 }
 
 func buildNativeBinary(inputPath, outputPath string, buildOptions checker.BuildOptions) error {
@@ -90,7 +111,7 @@ func buildNativeBinary(inputPath, outputPath string, buildOptions checker.BuildO
 	if err != nil {
 		return err
 	}
-	return native.Build(loaded.program, native.BuildOptions{Output: outputPath, Debug: !buildOptions.Release, NoCollector: loaded.noCollector})
+	return native.Build(loaded.program, loaded.buildOptions(native.BuildOptions{Output: outputPath, Debug: !buildOptions.Release}))
 }
 
 // runNativeProgram builds a program into a temporary directory and runs it,
@@ -106,7 +127,7 @@ func runNativeProgram(inputPath string, programArgs []string) (int, error) {
 	}
 	defer os.RemoveAll(dir)
 	binary := filepath.Join(dir, "program")
-	if err := native.Build(loaded.program, native.BuildOptions{Output: binary, NoCollector: loaded.noCollector}); err != nil {
+	if err := native.Build(loaded.program, loaded.buildOptions(native.BuildOptions{Output: binary})); err != nil {
 		return 1, err
 	}
 	cmd := exec.Command(binary, programArgs...)

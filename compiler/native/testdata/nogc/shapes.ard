@@ -1,0 +1,97 @@
+use go:fmt
+
+struct Leaf {
+  values: [Int],
+}
+
+struct Tree {
+  label: Int,
+  children: [Tree],
+  extra: Leaf?,
+}
+
+type Shape = Int | Leaf
+
+fn leaf(n: Int) Leaf {
+  Leaf{values: [n, n + 1, n + 2]}
+}
+
+fn tree(depth: Int) Tree {
+  match depth == 0 {
+    true => {
+      Tree{
+        label: 0,
+        children: [],
+        extra: Maybe::new(leaf(1)),
+      }
+    },
+    false => {
+      Tree{
+        label: depth,
+        children: [tree(depth - 1), tree(depth - 1)],
+        extra: Maybe::new(),
+      }
+    },
+  }
+}
+
+fn weight(t: Tree) Int {
+  mut total = 1
+  for child in t.children {
+    total =+ weight(child)
+  }
+  match t.extra {
+    extra => total + extra.values.size(),
+    _ => total,
+  }
+}
+
+fn checked(n: Int) Leaf!Str {
+  match n % 3 == 0 {
+    true => Result::err("multiple of three"),
+    false => Result::ok(leaf(n)),
+  }
+}
+
+fn measure(shape: Shape) Int {
+  match shape {
+    Int(n) => n,
+    Leaf(l) => l.values.size(),
+  }
+}
+
+fn main() {
+  mut total = 0
+  for round in 300 {
+    // A struct that contains itself, with optional parts.
+    let t = tree(4)
+    let copied = t.copy()
+    total =+ weight(t) + weight(copied)
+
+    // Tuples, optionals, results and unions that hold lists.
+    let pair = (round, leaf(round))
+    let _, second = pair.copy()
+    total =+ second.values.size()
+    let some: Leaf? = Maybe::new(leaf(round))
+    let none: Leaf? = Maybe::new()
+    total =+ some.is_some().to_str().size() + none.is_none().to_str().size()
+    let result = checked(round)
+    total =+ match result.is_ok() {
+      true => 1,
+      false => 2,
+    }
+    let shape: Shape = leaf(round)
+    let number: Shape = round
+    total =+ measure(shape) + measure(number)
+
+    // Maps of lists and lists of maps.
+    mut by_id: [Int: Leaf] = [:]
+    let ids = &mut by_id
+    for i in 20 {
+      ids.set(i, leaf(i))
+    }
+    let table = [by_id.copy(), by_id.copy()]
+    total =+ table.size() + by_id.size()
+  }
+  fmt::Println(total)
+}

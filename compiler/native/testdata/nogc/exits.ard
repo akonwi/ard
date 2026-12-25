@@ -1,0 +1,72 @@
+use go:fmt
+
+fn build(n: Int) [Int] {
+  mut out: [Int] = []
+  let grow = &mut out
+  for i in n {
+    grow.push(i)
+  }
+  out
+}
+
+fn parse(n: Int) [Int]!Str {
+  match n % 4 == 0 {
+    true => Result::err("no"),
+    false => Result::ok(build(n)),
+  }
+}
+
+// Leaves through `try` while holding two lists.
+fn both(n: Int) Int!Str {
+  let held = build(10)
+  let first = try parse(n)
+  let also_held = build(5)
+  let second = try parse(n + 1)
+  Result::ok(held.size() + first.size() + also_held.size() + second.size())
+}
+
+// Breaks out of a loop while holding a list bound inside it.
+fn search(limit: Int) Int {
+  mut found = 0
+  for i in limit {
+    let candidate = build(i)
+    if candidate.size() > 7 {
+      found = candidate.size()
+      break
+    }
+  }
+  found
+}
+
+// Gives a list away on one branch only.
+fn keep(own xs: [Int]) Int {
+  xs.size()
+}
+
+fn sometimes(n: Int) Int {
+  let xs = build(n)
+  match n % 2 == 0 {
+    true => keep(move xs),
+    false => n,
+  }
+}
+
+// A matched value that is moved out through its binding.
+fn unwrap(n: Int) Int {
+  let maybe: [Int]? = Maybe::new(build(n))
+  match maybe {
+    xs => keep(move xs),
+    _ => 0,
+  }
+}
+
+fn main() {
+  mut total = 0
+  for round in 2000 {
+    total =+ both(round).or(0 - 1)
+    total =+ search(20)
+    total =+ sometimes(round % 9)
+    total =+ unwrap(round % 5)
+  }
+  fmt::Println(total)
+}

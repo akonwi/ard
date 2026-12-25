@@ -1,0 +1,56 @@
+use go:fmt
+
+struct Counter {
+  seen: [Int],
+}
+
+impl Counter {
+  fn mut add(n: Int) {
+    self.seen.push(n)
+  }
+
+  fn total() Int {
+    mut sum = 0
+    for n in self.seen {
+      sum =+ n
+    }
+    sum
+  }
+}
+
+fn each(xs: [Int], f: fn(Int)) {
+  for x in xs {
+    f(x)
+  }
+}
+
+fn fill(counter: &mut Counter, n: Int) {
+  for i in n {
+    counter.add(i)
+  }
+}
+
+fn main() {
+  mut total = 0
+  for round in 1000 {
+    // A binding that is borrowed for writing lives in a cell of its own.
+    mut counter = Counter{seen: []}
+    fill(&mut counter, 20)
+    total =+ counter.total()
+
+    // A closure that stays in the call borrows what it captures.
+    mut collected: [Int] = []
+    let sink = &mut collected
+    each([1, 2, 3, round], fn(x) {
+      sink.push(x * 2)
+    })
+    total =+ collected.size()
+
+    // Replacing a field frees what it held.
+    mut other = Counter{seen: [1, 2, 3]}
+    let writer = &mut other
+    writer.seen = [round]
+    total =+ other.total()
+  }
+  fmt::Println(total)
+}

@@ -24,12 +24,19 @@ type BuildOptions struct {
 	// NoCollector builds a program that never runs the garbage collector,
 	// for a project that turns it off (ADR 0090).
 	NoCollector bool
+	// Drops makes the program free its values as the plan says. It is only
+	// meaningful together with NoCollector.
+	Drops *DropPlan
 }
 
 // GenerateSources lowers a program and returns the files of its native
 // build: the generated translation unit and the runtime.
 func GenerateSources(program *air.Program) (map[string][]byte, error) {
-	lowered, err := Lower(program)
+	return generateSources(program, nil)
+}
+
+func generateSources(program *air.Program, drops *DropPlan) (map[string][]byte, error) {
+	lowered, err := LowerWithDrops(program, drops)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +57,7 @@ func Build(program *air.Program, options BuildOptions) error {
 	if options.Output == "" {
 		return fmt.Errorf("native: no output path")
 	}
-	files, err := GenerateSources(program)
+	files, err := generateSources(program, options.Drops)
 	if err != nil {
 		return err
 	}
@@ -86,6 +93,9 @@ func Build(program *air.Program, options BuildOptions) error {
 	}
 	if options.NoCollector {
 		args = append(args, "-DARD_NO_COLLECTOR")
+		if options.Debug {
+			args = append(args, "-DARD_POISON_FREED")
+		}
 	}
 	output, err := filepath.Abs(options.Output)
 	if err != nil {

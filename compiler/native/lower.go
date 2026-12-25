@@ -9,6 +9,12 @@ import (
 
 // Lower translates a checked AIR program into NIR.
 func Lower(program *air.Program) (*Program, error) {
+	return LowerWithDrops(program, nil)
+}
+
+// LowerWithDrops lowers a program that frees its values as drops says,
+// instead of leaving them to the collector. A nil plan frees nothing.
+func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
 	if program == nil {
 		return nil, fmt.Errorf("native: nil program")
 	}
@@ -16,6 +22,7 @@ func Lower(program *air.Program) (*Program, error) {
 		return nil, fmt.Errorf("native: program has no main function")
 	}
 	l := newLowerer(program)
+	l.drops = drops
 	if err := l.lowerGlobals(); err != nil {
 		return nil, err
 	}
@@ -57,6 +64,9 @@ type lowerer struct {
 	eqByType   map[air.TypeID]string
 	hashByType map[air.TypeID]string
 	copyByType map[air.TypeID]string
+	dropByType map[air.TypeID]string
+	// drops is set for a program that frees its values; see lower_drop.go.
+	drops      *DropPlan
 	showByType map[air.TypeID]string
 	vtables    map[air.ImplID]string
 	refThunks  map[string]string
@@ -106,6 +116,7 @@ func newLowerer(program *air.Program) *lowerer {
 		eqByType:   map[air.TypeID]string{},
 		hashByType: map[air.TypeID]string{},
 		copyByType: map[air.TypeID]string{},
+		dropByType: map[air.TypeID]string{},
 		showByType: map[air.TypeID]string{},
 		vtables:    map[air.ImplID]string{},
 		refThunks:  map[string]string{},
@@ -515,9 +526,16 @@ func (l *lowerer) lowerInstance(inst *instance) error {
 	for _, t := range sig.Params {
 		f.Params = append(f.Params, c.temp(t))
 	}
+	c.drops = l.dropsFor(inst)
 	if err := c.declareLocals(); err != nil {
 		return err
 	}
+	if len(c.defers) > 0 {
+		// A deferred body keeps the cells of the bindings in scope when it
+		// was registered, so a function with defers frees nothing yet.
+		c.drops = nil
+	}
+	c.clearOwners()
 	if err := c.bindParams(); err != nil {
 		return err
 	}

@@ -53,7 +53,15 @@ func (c *fnCtx) expr(e *air.Expr) (Temp, error) {
 	case air.ExprEnumVariant:
 		return c.constInt(c.l.i64, int64(e.Payload.(*air.EnumExprPayload).Discriminant)), nil
 	case air.ExprLoadLocal:
-		return c.loadLocal(e.Payload.(*air.LocalExprPayload).Local)
+		v, err := c.loadLocal(e.Payload.(*air.LocalExprPayload).Local)
+		if err != nil || c.drops == nil || len(c.drops.Moves[e]) == 0 {
+			return v, err
+		}
+		// The value is taken, so it is copied out before its binding is
+		// cleared.
+		taken := c.copyOf(v)
+		c.giveUp(e, false)
+		return taken, nil
 	case air.ExprLoadGlobal:
 		t, err := c.ty(e.Type)
 		if err != nil {
@@ -161,7 +169,12 @@ func (c *fnCtx) expr(e *air.Expr) (Temp, error) {
 	case air.ExprFunctionRef:
 		return c.functionRef(e)
 	case air.ExprMakeClosure:
-		return c.makeClosure(e)
+		closure, err := c.makeClosure(e)
+		if err != nil {
+			return NoTemp, err
+		}
+		c.giveUp(e, true)
+		return closure, nil
 	case air.ExprCallClosure:
 		return c.callClosure(e)
 	case air.ExprTraitUpcast, air.ExprTraitRefProject:

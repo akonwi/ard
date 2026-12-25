@@ -270,6 +270,53 @@ fn main() {
 }`,
 		},
 		{
+			name: "a list cannot be changed while a loop walks it",
+			body: `fn main() {
+  mut a = [1, 2]
+  for x in a {
+    grow(&mut a)
+  }
+}`,
+			want: []string{"4: `a` is borrowed for writing while the loop or match that is reading it still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a list can be changed once the loop over it is done",
+			body: `fn main() {
+  mut a = [1, 2]
+  mut n = 0
+  for x in a {
+    n =+ x
+  }
+  grow(&mut a)
+  n
+}`,
+		},
+		{
+			name: "a list cannot be walked while it is borrowed for writing",
+			body: `fn main() {
+  mut a = [1, 2]
+  let w = &mut a
+  for x in a {
+    grow(w)
+  }
+}`,
+			want: []string{"4: `a` is read while `w` still borrows it for writing [3: borrowed for writing here]"},
+		},
+		{
+			name: "a matched value cannot be changed while its binding is in use",
+			body: `fn main() {
+  mut maybe: [Int]? = Maybe::new([1])
+  match maybe {
+    xs => {
+      maybe = Maybe::new()
+      read(&xs)
+    },
+    _ => 0,
+  }
+}`,
+			want: []string{"5: `maybe` is assigned while `xs` still borrows it [3: borrowed here]"},
+		},
+		{
 			name: "a closure that stays in the call borrows what it captures",
 			body: `fn main() {
   mut a = [1]

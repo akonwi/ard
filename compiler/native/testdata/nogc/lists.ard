@@ -1,0 +1,53 @@
+use go:fmt
+
+struct Bag {
+  items: [Int],
+  tags: [Int: [Int]],
+}
+
+fn build(n: Int) [Int] {
+  mut out: [Int] = []
+  let grow = &mut out
+  for i in n {
+    grow.push(i)
+  }
+  out
+}
+
+fn sum(xs: [Int]) Int {
+  mut total = 0
+  for x in xs {
+    total =+ x
+  }
+  total
+}
+
+fn consume(own xs: [Int]) Int {
+  sum(xs)
+}
+
+fn wrap(own xs: [Int]) Bag {
+  mut tags: [Int: [Int]] = [:]
+  let t = &mut tags
+  t.set(1, [1, 2, 3])
+  t.set(2, [4])
+  Bag{items: xs, tags: tags}
+}
+
+fn main() {
+  mut total = 0
+  for round in 1000 {
+    let xs = build(100)
+    let ys = xs.copy()
+    total =+ sum(xs)
+    total =+ consume(move ys)
+    let bag = wrap(move xs)
+    total =+ bag.items.size() + bag.tags.size()
+    mut again = build(3)
+    again = build(4)
+    total =+ again.size()
+    let rows = [build(2), build(3)]
+    total =+ rows.size()
+  }
+  fmt::Println(total)
+}

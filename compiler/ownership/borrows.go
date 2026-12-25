@@ -28,8 +28,8 @@ import (
 //   - a binding is in use up to the last place that mentions it, even on a
 //     path that assigns it first.
 //
-// It does not yet see two things: a borrow derived from another borrow does
-// not freeze the one it came from, and iterating a list does not borrow it.
+// It does not yet see that a borrow derived from another borrow freezes the
+// one it came from.
 
 // loan is a borrow of the binding root, or of the part of it that path
 // selects. Borrows of two different fields of one binding do not overlap.
@@ -366,6 +366,17 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 	return result, fresh
 }
 
+// inPlace returns the loan a binding takes when it is bound to the value of
+// e without owning it: a borrow for reading of the binding e names, or of
+// the part of it e selects.
+func (b *borrowCheck) inPlace(e *air.Expr) loans {
+	root, path, ok := place(e)
+	if !ok || b.holder(b.localType(root)) || !b.m.movable(e.Type) {
+		return nil
+	}
+	return loans{loan{root: root, path: path}: b.pos}
+}
+
 // callOperands lists a call's receiver and arguments.
 func (b *borrowCheck) callOperands(e *air.Expr) []*air.Expr {
 	operands := make([]*air.Expr, 0, len(e.Args)+1)
@@ -416,7 +427,7 @@ func (b *borrowCheck) borrower(holder air.LocalID) string {
 	if isSourceBinding(b.m.fn, holder) {
 		return "`" + b.name(holder) + "`"
 	}
-	return "an earlier borrow"
+	return "the loop or match that is reading it"
 }
 
 func (b *borrowCheck) note(mutable bool) string {
@@ -488,10 +499,20 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 	switch st.Kind {
 	case air.StmtLet:
 		carried, _ := b.loansOf(st.Value)
+		if !isSourceBinding(b.m.fn, st.Local) {
+			// A binding the compiler makes for a value it reads in place,
+			// such as the list a `for` loop walks, borrows that value for as
+			// long as it is used.
+			carried = carried.add(b.inPlace(st.Value))
+		}
 		if len(carried) > 0 {
 			b.held[st.Local] = carried
 		} else {
 			delete(b.held, st.Local)
+		}
+	case air.StmtForMap:
+		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
+			b.held[local] = b.held[local].add(b.inPlace(st.Target))
 		}
 	case air.StmtAssign:
 		if !b.holder(b.localType(st.Local)) {
@@ -550,6 +571,21 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	case air.ExprMakeClosure:
 		b.closure(e)
 		return
+	case air.ExprMatch:
+		// A name bound by a pattern is part of the matched value.
+		if payload, _ := e.Payload.(*air.MatchExprPayload); payload != nil {
+			for i := range payload.Arms {
+				for _, binding := range payload.Arms[i].Bindings {
+					if subject := matchSubject(e, payload, binding.Var); subject != nil {
+						b.held[binding.Local] = b.held[binding.Local].add(b.inPlace(subject))
+					}
+				}
+			}
+		}
+	case air.ExprMatchMaybe:
+		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
+			b.held[payload.SomeLocal] = b.held[payload.SomeLocal].add(b.inPlace(e.Target))
+		}
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
 		b.call(e)
 	case air.ExprToAny, air.ExprInterfaceConversion:

@@ -38,6 +38,9 @@ void *ard_alloc(size_t size);
 // ard_alloc_leaf does the same for data that holds no pointers. The
 // collector never looks inside a leaf, which makes large ones cheap to keep.
 void *ard_alloc_leaf(size_t size);
+// ard_free releases one object by the address ard_alloc returned. It is for
+// programs built without the collector.
+void ard_free(void *p);
 void ard_gc_collect(void);
 int64_t ard_gc_live_bytes(void);
 int64_t ard_gc_cycles(void);
@@ -95,6 +98,8 @@ int64_t ard_map_len(void *map);
 // ard_map_copy returns a map with the same entries in the same order. Keys
 // and values are copied as plain bytes.
 void *ard_map_copy(void *map);
+// ard_map_free releases a map's storage, not the keys and values in it.
+void ard_map_free(void *map);
 void *ard_map_get(void *map, const void *key); // value slot or NULL
 void ard_map_set(void *map, const void *key, const void *value);
 uint8_t ard_map_delete(void *map, const void *key);

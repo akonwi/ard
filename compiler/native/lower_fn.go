@@ -32,6 +32,9 @@ type fnCtx struct {
 	defers    []*air.Stmt
 	deferList Temp
 	inDefer   bool
+
+	// drops is set when the function frees its values; see lower_drop.go.
+	drops *FunctionDrops
 }
 
 func newFnCtx(l *lowerer, inst *instance, f *Func) *fnCtx {
@@ -410,6 +413,11 @@ func (c *fnCtx) leave(value Temp) error {
 			return err
 		}
 	}
+	if !c.inDefer {
+		if err := c.dropOwners(); err != nil {
+			return err
+		}
+	}
 	c.emit(Instr{Op: OpReturn, A: value})
 	return nil
 }
@@ -447,6 +455,10 @@ func (c *fnCtx) bindLocal(id air.LocalID, value Temp) error {
 	if c.typeOf(value) != v.typ {
 		return fmt.Errorf("native: internal type mismatch binding %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
 	}
+	// In a loop, the binding still holds the value of the previous pass.
+	if err := c.dropLocal(id); err != nil {
+		return err
+	}
 	if v.boxed {
 		p := c.alloc(v.typ)
 		c.store(p, value)
@@ -464,6 +476,16 @@ func (c *fnCtx) storeLocal(id air.LocalID, value Temp) error {
 	}
 	if c.typeOf(value) != v.typ {
 		return fmt.Errorf("native: internal type mismatch assigning %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
+	}
+	if c.owns(id) {
+		// The value being replaced is freed; the binding and its cell stay.
+		addr := v.temp
+		if !v.boxed {
+			addr = c.addrOf(v.temp)
+		}
+		if err := c.dropAt(v.air, addr); err != nil {
+			return err
+		}
 	}
 	if v.boxed {
 		c.store(v.temp, value)
@@ -636,7 +658,20 @@ func (c *fnCtx) stmt(st *air.Stmt) error {
 		if st.Field < 0 || st.Field >= len(structT.Fields) || structT.Fields[st.Field].Type != c.typeOf(value) {
 			return fmt.Errorf("native: invalid field assignment %s", st.FieldName)
 		}
-		c.store(c.fieldAddr(base, structT, st.Field), value)
+		field := c.fieldAddr(base, structT, st.Field)
+		if c.l.drops != nil {
+			// The field owned its old value, which nothing else can reach.
+			info, err := c.l.tt.info(elem)
+			if err != nil {
+				return err
+			}
+			if st.Field < len(info.Fields) {
+				if err := c.dropAt(info.Fields[st.Field].Type, field); err != nil {
+					return err
+				}
+			}
+		}
+		c.store(field, value)
 		return nil
 	case air.StmtSetPointee:
 		target, err := c.expr(st.Target)
@@ -649,6 +684,15 @@ func (c *fnCtx) stmt(st *air.Stmt) error {
 		}
 		if c.typeOf(target) != c.l.ptr {
 			return fmt.Errorf("native: assignment through a trait reference is not supported yet")
+		}
+		if c.l.drops != nil {
+			if pointee, isRef, err := c.referent(st.Target.Type); err != nil {
+				return err
+			} else if isRef {
+				if err := c.dropAt(pointee, target); err != nil {
+					return err
+				}
+			}
 		}
 		c.store(target, value)
 		return nil

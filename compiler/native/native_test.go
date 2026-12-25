@@ -2,11 +2,15 @@ package native
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/ownership"
 )
 
 // runNative compiles Ard source with the native target and returns what the
@@ -193,10 +197,90 @@ func TestCollectorCanBeTurnedOff(t *testing.T) {
 			if stdout.String() != string(want) {
 				t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 			}
-			idle := stderr.String() == "ard: 0 collections\n"
+			idle := strings.HasPrefix(stderr.String(), "ard: 0 collections,")
 			if !strings.HasPrefix(stderr.String(), "ard: ") || idle == tt.collects {
 				t.Fatalf("stderr = %q, want collections: %v", stderr.String(), tt.collects)
 			}
 		})
+	}
+}
+
+// TestProgramsWithoutCollector builds each program under testdata/nogc the
+// way a project with the collector off is built: checked against the
+// ownership rules, then freeing its values as the check's plan says. Each
+// program runs many rounds of allocation, so a value that is not freed shows
+// up as thousands of live objects, and one freed twice stops the program.
+func TestProgramsWithoutCollector(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	// liveAtExit bounds the objects each program may still hold when it
+	// exits. Strings, closures, and values never bound to a binding are not
+	// freed yet, and each program creates a known number of those.
+	liveAtExit := map[string]int{
+		"lists":   4,
+		"exits":   4,
+		"shapes":  2*301 + 4,
+		"borrows": 2*1001 + 4,
+	}
+	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) != len(liveAtExit) {
+		t.Fatalf("found %d programs, want %d", len(sources), len(liveAtExit))
+	}
+	for _, path := range sources {
+		name := strings.TrimSuffix(filepath.Base(path), ".ard")
+		for _, debug := range []bool{true, false} {
+			mode := "release"
+			if debug {
+				mode = "debug"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				source, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := os.ReadFile(strings.TrimSuffix(path, ".ard") + ".out")
+				if err != nil {
+					t.Fatal(err)
+				}
+				program, err := frontendForTest("main.ard", string(source))
+				if err != nil {
+					t.Fatalf("frontend: %v", err)
+				}
+				found, plan := ownership.CheckWithPlan(program, ownership.Options{})
+				if len(found) != 0 {
+					t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
+				}
+				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
+				for fn, facts := range plan.Functions {
+					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves}
+				}
+				binary := filepath.Join(t.TempDir(), "program")
+				if err := Build(program, BuildOptions{Output: binary, Debug: debug, NoCollector: true, Drops: drops}); err != nil {
+					t.Fatalf("build: %v", err)
+				}
+				cmd := exec.Command(binary)
+				cmd.Env = append(os.Environ(), "ARD_GC_TRACE=1")
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout = &stdout
+				cmd.Stderr = &stderr
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+				}
+				if stdout.String() != string(want) {
+					t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+				}
+				var collections, live int
+				if _, err := fmt.Sscanf(stderr.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
+					t.Fatalf("stderr = %q: %v", stderr.String(), err)
+				}
+				if collections != 0 || live > liveAtExit[name] {
+					t.Fatalf("%d collections and %d objects live at exit, want 0 and at most %d", collections, live, liveAtExit[name])
+				}
+			})
+		}
 	}
 }

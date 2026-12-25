@@ -80,6 +80,7 @@ typedef struct block {
   uint8_t *mark;        // small: one byte per slot; large: one byte
   uint8_t *alloc;       // small: one byte per slot, 1 when allocated
   size_t live;          // small: allocated slot count
+  uint8_t listed;       // small: reachable from its class's list of blocks to allocate from
   uint8_t *data;
 } block;
 
@@ -115,6 +116,8 @@ static size_t roots_count, roots_cap;
 // This is the rule Go uses by default, including the 4 MiB floor.
 #define GC_MIN_THRESHOLD ((size_t)4 << 20)
 static size_t bytes_since_gc, gc_threshold = GC_MIN_THRESHOLD, live_bytes;
+// live_objects counts the objects allocated and not yet freed or swept.
+static int64_t live_objects;
 static int64_t gc_cycles;
 
 static void **mark_stack;
@@ -254,11 +257,13 @@ static void *allocate(size_t size, int leaf, int raw) {
     int cls = size_class(size);
     block *b = class_blocks[leaf][cls];
     while (b && !b->free_list) {
+      b->listed = 0;
       class_blocks[leaf][cls] = b = b->next;
     }
     if (!b) {
       b = new_small_block(cls, leaf);
       b->next = NULL;
+      b->listed = 1;
       class_blocks[leaf][cls] = b;
     }
     void **slot = b->free_list;
@@ -266,6 +271,7 @@ static void *allocate(size_t size, int leaf, int raw) {
     size_t index = (size_t)((uint8_t *)slot - b->data) / b->obj_size;
     b->alloc[index] = 1;
     b->live++;
+    live_objects++;
     if (!raw) memset(slot, 0, b->obj_size);
     return slot;
   }
@@ -281,7 +287,66 @@ static void *allocate(size_t size, int leaf, int raw) {
   if (!raw) memset(b->data, 0, units * BLOCK_SIZE);
   for (size_t i = 0; i < units; i++) unit_insert((uintptr_t)b->data + i * BLOCK_SIZE, b);
   track_block(b);
+  live_objects++;
   return b->data;
+}
+
+// ard_free releases one object, given the address ard_alloc returned for it.
+// Only a program that manages its own memory calls it; freeing an object
+// twice, or one that was never allocated, is a fault in the compiler and
+// stops the program.
+void ard_free(void *p) {
+  if (!p) return;
+  block *b = unit_lookup((uintptr_t)p);
+  if (!b) ard_panic_cstr("internal error: freed memory that was not allocated");
+  if (b->kind == 1) {
+    if (p != (void *)b->data) ard_panic_cstr("internal error: freed the middle of an object");
+    for (size_t i = 0; i < all_count; i++) {
+      if (all_blocks[i] == b) {
+        all_blocks[i] = all_blocks[--all_count];
+        break;
+      }
+    }
+    for (size_t u = 0; u < b->span; u++) unit_remove((uintptr_t)b->data + u * BLOCK_SIZE);
+    free(b->data);
+    free(b->mark);
+    free(b);
+    live_objects--;
+    return;
+  }
+  size_t offset = (size_t)((uint8_t *)p - b->data);
+  size_t index = offset / b->obj_size;
+  if (offset % b->obj_size != 0) ard_panic_cstr("internal error: freed the middle of an object");
+  if (!b->alloc[index]) ard_panic_cstr("internal error: freed an object twice");
+  b->alloc[index] = 0;
+  b->live--;
+  live_objects--;
+#ifdef ARD_POISON_FREED
+  // Debug builds overwrite freed memory, so a read of it gives values that
+  // are plainly wrong instead of the ones that happened to be left there.
+  memset(p, 0xDD, b->obj_size);
+#endif
+  void **slot = p;
+  *slot = b->free_list;
+  b->free_list = slot;
+  if (!b->listed) {
+    // The block was full, so allocation had stopped looking at it.
+    int cls = size_class(b->obj_size);
+    b->next = class_blocks[b->leaf][cls];
+    b->listed = 1;
+    class_blocks[b->leaf][cls] = b;
+  }
+}
+
+// release frees storage that a collection has replaced. A collected program
+// leaves it to the collector, because another copy of the collection may
+// still use it.
+static void release(void *p) {
+#ifdef ARD_NO_COLLECTOR
+  ard_free(p);
+#else
+  (void)p;
+#endif
 }
 
 void *ard_alloc(size_t size) { return allocate(size, 0, 0); }
@@ -366,6 +431,7 @@ static void sweep(void) {
       free(b->data);
       free(b->mark);
       free(b);
+      live_objects--;
       continue;
     }
     b->free_list = NULL;
@@ -376,6 +442,7 @@ static void sweep(void) {
         b->live++;
         continue;
       }
+      if (b->alloc[s]) live_objects--;
       b->alloc[s] = 0;
       void **slot = (void **)(b->data + s * b->obj_size);
       *slot = b->free_list;
@@ -392,6 +459,7 @@ static void sweep(void) {
     live += b->live * b->obj_size;
     int cls = size_class(b->obj_size);
     b->next = class_blocks[b->leaf][cls];
+    b->listed = 1;
     class_blocks[b->leaf][cls] = b;
     all_blocks[kept++] = b;
   }
@@ -425,7 +493,7 @@ static void fibers_init(void *base);
 // With ARD_GC_TRACE set in the environment, a program reports how many
 // collections it ran when it exits.
 static void gc_report(void) {
-  fprintf(stderr, "ard: %lld collections\n", (long long)gc_cycles);
+  fprintf(stderr, "ard: %lld collections, %lld objects live\n", (long long)gc_cycles, (long long)live_objects);
 }
 
 void ard_rt_init(void *base) {
@@ -787,14 +855,18 @@ static void list_grow(ard_list *list, int64_t need, size_t elem_size, uint8_t le
   list->cap = cap;
 }
 
+// A list operation that replaces the storage copies the new element in
+// before releasing the old storage, because the element may live in it.
+
 void ard_list_push(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf) {
+  void *replaced = NULL;
   if (list->len == list->cap) {
-    // elem may point into the storage being replaced; the old storage stays
-    // valid until the next collection, and this frame still references it.
+    replaced = list->ptr;
     list_grow(list, list->len + 1, elem_size, leaf);
   }
   memcpy((uint8_t *)list->ptr + (size_t)list->len * elem_size, elem, elem_size);
   list->len++;
+  release(replaced);
 }
 
 void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf) {
@@ -802,9 +874,11 @@ void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size, uint8_
   uint8_t *grown = alloc_elems((size_t)cap, elem_size, leaf);
   memcpy(grown, elem, elem_size);
   if (list->len) memcpy(grown + elem_size, list->ptr, (size_t)list->len * elem_size);
+  void *replaced = list->ptr;
   list->ptr = grown;
   list->len = cap;
   list->cap = cap;
+  release(replaced);
 }
 
 ard_list ard_list_copy(ard_list list, size_t elem_size, uint8_t leaf) {
@@ -892,6 +966,16 @@ void *ard_map_new(size_t key_size, size_t value_size, uint8_t leaf, ard_hash_fn 
 
 int64_t ard_map_len(void *map) { return map ? ((ard_map *)map)->live : 0; }
 
+// ard_map_free releases a map's own storage. The keys and values it holds are
+// the caller's to free first.
+void ard_map_free(void *map) {
+  ard_map *m = map;
+  if (!m) return;
+  ard_free(m->entries);
+  ard_free(m->index);
+  ard_free(m);
+}
+
 void *ard_map_copy(void *map) {
   ard_map *from = map;
   if (!from) return NULL;
@@ -927,6 +1011,8 @@ static void map_rebuild(ard_map *m, int64_t entry_cap) {
   }
   int64_t index_cap = 8;
   while (index_cap < entry_cap * 2) index_cap *= 2;
+  release(m->entries);
+  release(m->index);
   m->entries = entries;
   m->used = used;
   m->entry_cap = entry_cap;

@@ -2,16 +2,19 @@
 
 ## Status
 
-Proposed. A project can turn the collector off, but such a program does not
-free memory yet: nothing it allocates is released until it exits. Generating
-the code that frees a value when its owner goes out of scope is the next
-step.
+Proposed. A project can turn the collector off, and its program then frees
+lists, maps, and the values that hold them as their owners finish with them.
+It does not free everything yet; see "Not yet freed" below.
 
 Implemented so far:
 
 - `[native] collector = false` in `ard.toml` turns the collector off for a
   project. A native build of that project fails on any violation of the move
   and borrow rules, and the program it produces never runs a collection.
+- Such a program frees a value when the binding that owns it is bound or
+  assigned again, when a field or pointee holding it is replaced, and when
+  the owning function returns. A binding that gave its value up frees
+  nothing. A list or map also releases its old storage when it grows.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
@@ -32,12 +35,21 @@ Implemented so far:
 Not yet checked:
 
 - A borrow derived from another borrow does not freeze the one it came from.
-- Iterating a list does not borrow it, so changing it inside the loop is not
-  reported.
 - A function value is treated as freely copyable.
 - A `mut` binding cannot yet be changed in place: the checker shared with the
   Go target still requires a `&mut` pointer for that, which is the rule this
   ADR lifts.
+
+Not yet freed:
+
+- Strings. How a string is freed is an open question below.
+- Closures and what they capture, and trait and `Any` values.
+- A value that is never bound to a binding, such as a list built in an
+  argument position.
+- The element a list or map entry held before it was overwritten.
+- Anything in a generic function, or in a function with deferred work.
+- A value lives until its binding is rebound or its function returns, which
+  can be later than the end of the block that declared it.
 
 ## Context
 
@@ -125,6 +137,10 @@ names.push("ada")
 `Str` values copy implicitly.
 
 ### Moves and copies
+
+A value read out of a list or a map with `at` or `get` still belongs to the
+collection. It can be read in place, but keeping it, by binding, storing, or
+returning it, needs `.copy()`.
 
 Binding, storing, or returning a value that owns storage moves it when that is
 the binding's last use. Any other use is an error until the program writes
@@ -324,9 +340,9 @@ reported. Over the top-level sources of three projects:
 | --- | ---: | ---: | ---: |
 | Move rules, parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
 | Move rules, parameters borrow unless `own` | 149 | 13 | 1 |
-| Move and borrow rules | 541 | 19 | 5 |
+| Move and borrow rules | 542 | 22 | 10 |
 
-Of the 565 errors in the last row, 239 are a borrow stored in a field, a
+Of the 574 errors in the last row, 239 are a borrow stored in a field, a
 struct, or a collection, 69 are a borrow captured by a closure or fiber that
 outlives the call, 49 are a borrow converted to `Any`, and 36 are a function
 returning a pointer to a value it creates. Only 13 are a value read while it
@@ -361,9 +377,13 @@ today.
   then call in code written without one.
 - **Parameter and `&T`.** A parameter of type `T` and one of type `&T` both
   let the callee read the caller's value. Whether both remain.
-- **Element access.** `list.at(i)` and `map.get(k)` return a new value today.
-  For an element that owns storage that is a hidden copy; it becomes either a
-  borrow or an explicit copy.
+- **Strings.** `Str` copies implicitly, so several values can share one
+  string's bytes, and none of them is its single owner. Freeing a string
+  needs either a count on the bytes or a copy of them on every implicit copy.
+- **Element access.** `list.at(i)` and `map.get(k)` hand out an element that
+  still belongs to its collection. The checker lets it be read in place and
+  requires `.copy()` to keep it. Whether these should return a borrow in
+  their type, rather than a value the checker treats specially, is open.
 - **Function values.** A closure that owns its captures is itself a value
   with one owner. The checker treats function values as freely copyable.
 - **Private state.** Dram and cooper hide state by storing a pointer in an
