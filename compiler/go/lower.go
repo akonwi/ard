@@ -2701,14 +2701,24 @@ func (l *lowerer) lowerStmt(fn air.Function, stmt air.Stmt) ([]ast.Stmt, error) 
 		if err != nil {
 			return nil, err
 		}
-		if len(condition.stmts) != 0 {
-			return nil, fmt.Errorf("while conditions with setup statements are not supported yet")
-		}
 		body, err := l.lowerBlock(fn, stmt.Body, air.NoType)
 		if err != nil {
 			return nil, err
 		}
-		return []ast.Stmt{l.labelLoopBreaks(&ast.ForStmt{Cond: condition.expr, Body: body}, body)}, nil
+		if len(condition.stmts) == 0 {
+			return []ast.Stmt{l.labelLoopBreaks(&ast.ForStmt{Cond: condition.expr, Body: body}, body)}, nil
+		}
+		// The lowered condition has setup statements that must run before each
+		// evaluation. Emit an unconditional loop that runs the setup, exits when
+		// the condition is false, then runs the original body.
+		loopBody := &ast.BlockStmt{List: make([]ast.Stmt, 0, len(condition.stmts)+1+len(body.List))}
+		loopBody.List = append(loopBody.List, condition.stmts...)
+		loopBody.List = append(loopBody.List, &ast.IfStmt{
+			Cond: &ast.UnaryExpr{Op: token.NOT, X: condition.expr},
+			Body: &ast.BlockStmt{List: []ast.Stmt{&ast.BranchStmt{Tok: token.BREAK}}},
+		})
+		loopBody.List = append(loopBody.List, body.List...)
+		return []ast.Stmt{l.labelLoopBreaks(&ast.ForStmt{Body: loopBody}, loopBody)}, nil
 	case air.StmtForMap:
 		if stmt.Target == nil {
 			return nil, fmt.Errorf("map for statement missing target")
@@ -2716,9 +2726,6 @@ func (l *lowerer) lowerStmt(fn air.Function, stmt air.Stmt) ([]ast.Stmt, error) 
 		target, err := l.lowerExpr(fn, *stmt.Target)
 		if err != nil {
 			return nil, err
-		}
-		if len(target.stmts) != 0 {
-			return nil, fmt.Errorf("map for targets with setup statements are not supported yet")
 		}
 		keyName := l.localName(fn, stmt.Local)
 		valueName := l.localName(fn, stmt.ValueLocal)
@@ -2733,7 +2740,9 @@ func (l *lowerer) lowerStmt(fn air.Function, stmt air.Stmt) ([]ast.Stmt, error) 
 			&ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{l.ident(valueName)}},
 		}, body.List...)
 		rangeStmt := &ast.RangeStmt{Key: l.ident(keyName), Value: l.ident(valueName), Tok: token.DEFINE, X: target.expr, Body: body}
-		return []ast.Stmt{l.labelLoopBreaks(rangeStmt, body)}, nil
+		out := append([]ast.Stmt{}, target.stmts...)
+		out = append(out, l.labelLoopBreaks(rangeStmt, body))
+		return out, nil
 	case air.StmtBreak:
 		return []ast.Stmt{&ast.BranchStmt{Tok: token.BREAK}}, nil
 	case air.StmtDefer:
