@@ -4599,6 +4599,8 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 			return fl.lowerUnary(ExprToStr, typeID, e.Subject)
 		}
 		return nil, fmt.Errorf("unsupported AIR Int method %d", e.Kind)
+	case *checker.Copy:
+		return fl.lowerUnary(ExprCopy, typeID, e.Subject)
 	case *checker.ScalarMethod:
 		if e.Kind == checker.ScalarToStr {
 			return fl.lowerUnary(ExprToStr, typeID, e.Subject)

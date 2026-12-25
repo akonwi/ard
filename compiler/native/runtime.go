@@ -72,6 +72,7 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_list_sort":            {"lzbpp", 'v', false},
 	"ard_map_new":              {"zzbpp", 'p', false},
 	"ard_map_len":              {"p", 'i', false},
+	"ard_map_copy":             {"p", 'p', false},
 	"ard_map_get":              {"pp", 'p', false},
 	"ard_map_set":              {"ppp", 'v', false},
 	"ard_map_delete":           {"pp", 'b', false},

@@ -92,6 +92,51 @@ func (c *executionControl) cloneValue(v Value) Value {
 	return CloneValue(v)
 }
 
+// deepCopy returns a copy of v that shares no storage with it: `v.copy()`.
+// Unlike cloneValue it duplicates list and map storage, at every depth. The
+// checker only allows it on values made of scalars, strings, lists, maps,
+// structs, tuples, unions, Maybe, Result, and channels; anything without
+// storage of its own is returned as it is.
+func (c *executionControl) deepCopy(v Value) Value {
+	if v.Obj == nil {
+		return v
+	}
+	copyAll := func(values []Value) []Value {
+		out := c.allocValues(len(values))
+		for i, value := range values {
+			out[i] = c.deepCopy(value)
+		}
+		return out
+	}
+	switch v.Kind {
+	case ValList:
+		c.allocate(memoryObject)
+		return NewListVal(copyAll(v.Obj.(*ListVal).Elems))
+	case ValMap:
+		entries := v.Obj.(*MapVal).Entries
+		c.allocate(memoryObject)
+		c.allocateItems(uint64(len(entries)), memoryMapEntry)
+		out := &MapVal{Entries: make(map[MapKey]Value, len(entries))}
+		for key, value := range entries {
+			out.Entries[key] = c.deepCopy(value)
+		}
+		return Value{Kind: ValMap, Obj: out}
+	case ValStruct:
+		src := v.Obj.(*StructVal)
+		c.allocate(memoryObject)
+		return Value{Kind: ValStruct, Num: v.Num, Obj: &StructVal{TypeID: src.TypeID, Fields: copyAll(src.Fields)}}
+	case ValTuple:
+		c.allocate(memoryObject)
+		return Value{Kind: ValTuple, Obj: &TupleVal{Elems: copyAll(v.Obj.(*TupleVal).Elems)}}
+	case ValMaybe, ValResult, ValUnion:
+		// Each keeps its payload in a cell of its own.
+		cell := c.allocValue()
+		*cell = c.deepCopy(*v.Obj.(*Value))
+		return Value{Kind: v.Kind, Num: v.Num, Obj: cell}
+	}
+	return v
+}
+
 // Match CloneValue's copy semantics: list backing arrays and reference cells
 // remain shared, while struct and tuple payloads are copied recursively.
 func (c *executionControl) chargeClone(v Value) {

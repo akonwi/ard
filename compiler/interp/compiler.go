@@ -1304,6 +1304,11 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			return err
 		}
 		c.emit(OpListToList, 0, 0, 0)
+	case air.ExprCopy:
+		if err := c.compileExpr(e.Target); err != nil {
+			return err
+		}
+		c.emit(OpDeepCopy, 0, 0, 0)
 
 	// Maps
 	case air.ExprMakeMap:

@@ -1036,6 +1036,8 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 				cp[i] = vm.control.cloneValue(e)
 			}
 			stack[sp-1] = NewListVal(cp)
+		case OpDeepCopy:
+			stack[sp-1] = control.deepCopy(stack[sp-1].Deref())
 
 		// Maps
 		case OpMakeMap:

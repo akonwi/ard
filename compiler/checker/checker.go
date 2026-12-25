@@ -10045,6 +10045,12 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				if call, ok := c.checkFunctionFieldCall(subj, s.Method, s.GetLocation(), expectedReturn); ok {
 					return call
 				}
+				if copied, ok := c.checkCopy(subj, s.Method); ok {
+					if copied == nil {
+						return nil
+					}
+					return copied
+				}
 				// A foreign named scalar with no Go method of this name falls back
 				// to its underlying primitive's methods (e.g. EventTitle.to_str()).
 				// Real Go methods on the named type still win above.

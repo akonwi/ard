@@ -1,0 +1,190 @@
+package native
+
+import (
+	"fmt"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+// `value.copy()` is a deep copy. It starts from a plain copy of the value,
+// which still shares every list buffer and map with the original, and then
+// replaces each piece of storage the copy refers to with a duplicate. The
+// replacement is generated per type as `void copy(ptr value)`, working in
+// place on the value at the address it is given.
+
+// ownsStorage reports whether a value of the type refers to storage that a
+// deep copy has to duplicate. Strings are immutable and channels are shared
+// by design, so neither counts.
+func (l *lowerer) ownsStorage(id air.TypeID) (bool, error) {
+	return l.ownsStorageIn(id, map[air.TypeID]bool{})
+}
+
+func (l *lowerer) ownsStorageIn(id air.TypeID, visiting map[air.TypeID]bool) (bool, error) {
+	info, err := l.tt.info(id)
+	if err != nil {
+		return false, err
+	}
+	any := func(ids ...air.TypeID) (bool, error) {
+		// A type that reaches itself does so through a list or a map, which
+		// has already answered the question.
+		if visiting[id] {
+			return false, nil
+		}
+		visiting[id] = true
+		defer delete(visiting, id)
+		for _, part := range ids {
+			owns, err := l.ownsStorageIn(part, visiting)
+			if err != nil || owns {
+				return owns, err
+			}
+		}
+		return false, nil
+	}
+	switch info.Kind {
+	case air.TypeList, air.TypeMap:
+		return true, nil
+	case air.TypeFixedArray, air.TypeMaybe:
+		return any(info.Elem)
+	case air.TypeResult:
+		return any(info.Value, info.Error)
+	case air.TypeTuple:
+		return any(info.Elems...)
+	case air.TypeStruct:
+		fields := make([]air.TypeID, len(info.Fields))
+		for i, field := range info.Fields {
+			fields[i] = field.Type
+		}
+		return any(fields...)
+	case air.TypeUnion:
+		members := make([]air.TypeID, len(info.Members))
+		for i, member := range info.Members {
+			members[i] = member.Type
+		}
+		return any(members...)
+	}
+	return false, nil
+}
+
+// deepCopy returns a copy of v, a value of the AIR type id, that shares no
+// storage with it.
+func (c *fnCtx) deepCopy(id air.TypeID, v Temp) (Temp, error) {
+	out := c.copyOf(v)
+	if err := c.copyAt(id, c.addrOf(out)); err != nil {
+		return NoTemp, err
+	}
+	return out, nil
+}
+
+// copyAt duplicates the storage that the value at addr refers to.
+func (c *fnCtx) copyAt(id air.TypeID, addr Temp) error {
+	owns, err := c.l.ownsStorage(id)
+	if err != nil || !owns {
+		return err
+	}
+	fn, err := c.l.copyFn(id)
+	if err != nil {
+		return err
+	}
+	c.call(fn, nil, addr)
+	return nil
+}
+
+// copyFn returns the function `void copy(ptr value)` for a concrete type
+// that owns storage.
+func (l *lowerer) copyFn(id air.TypeID) (string, error) {
+	if name, ok := l.copyByType[id]; ok {
+		return name, nil
+	}
+	info, err := l.tt.info(id)
+	if err != nil {
+		return "", err
+	}
+	t, err := l.nt(id)
+	if err != nil {
+		return "", err
+	}
+	name := l.symbol("ard_copy", info.Name)
+	// Registered before the body is built, so a type that contains itself
+	// calls the function being generated.
+	l.copyByType[id] = name
+	c, f := l.derived(name, "copy for "+info.Name, 1, nil)
+	value := f.Params[0]
+
+	switch info.Kind {
+	case air.TypeList:
+		elemT, err := l.nt(info.Elem)
+		if err != nil {
+			return "", err
+		}
+		list := c.rt("ard_list_copy", c.load(value, t), c.sizeOf(elemT), c.leafOf(elemT))
+		c.store(value, list)
+		err = c.countTo(c.getField(list, listLen), func(i Temp) error {
+			return c.copyAt(info.Elem, c.elemAddr(c.getField(list, listPtr), elemT, i))
+		})
+		if err != nil {
+			return "", err
+		}
+	case air.TypeMap:
+		m := c.rt("ard_map_copy", c.load(value, t))
+		c.store(value, m)
+		// A key's copy is equal to the key, so it keeps its place in the map.
+		err := c.eachEntry(m, func(key, entry Temp) error {
+			if err := c.copyAt(info.Key, key); err != nil {
+				return err
+			}
+			return c.copyAt(info.Value, entry)
+		})
+		if err != nil {
+			return "", err
+		}
+	case air.TypeFixedArray:
+		err := c.countTo(c.constInt(l.i64, int64(info.Length)), func(i Temp) error {
+			return c.copyAt(info.Elem, c.elemAddr(value, t.Elem, i))
+		})
+		if err != nil {
+			return "", err
+		}
+	case air.TypeStruct:
+		for i, field := range info.Fields {
+			if err := c.copyAt(field.Type, c.fieldAddr(value, t, i)); err != nil {
+				return "", err
+			}
+		}
+	case air.TypeTuple:
+		for i, elem := range info.Elems {
+			if err := c.copyAt(elem, c.fieldAddr(value, t, i)); err != nil {
+				return "", err
+			}
+		}
+	case air.TypeMaybe:
+		err := c.ifThen(c.load(c.fieldAddr(value, t, maybeSome), l.u8), func() error {
+			return c.copyAt(info.Elem, c.fieldAddr(value, t, maybeValue))
+		})
+		if err != nil {
+			return "", err
+		}
+	case air.TypeResult:
+		err := c.ifElse(c.load(c.fieldAddr(value, t, resultOk), l.u8),
+			func() error { return c.copyAt(info.Value, c.fieldAddr(value, t, resultValue)) },
+			func() error { return c.copyAt(info.Error, c.fieldAddr(value, t, resultError)) })
+		if err != nil {
+			return "", err
+		}
+	case air.TypeUnion:
+		tag := c.load(c.fieldAddr(value, t, unionTag), l.u32)
+		payloadT := t.Fields[unionPayload].Type
+		payload := c.fieldAddr(value, t, unionPayload)
+		for i, member := range info.Members {
+			err := c.ifThen(c.cmp(CmpEq, tag, c.constInt(l.u32, int64(member.Tag))), func() error {
+				return c.copyAt(member.Type, c.fieldAddr(payload, payloadT, i))
+			})
+			if err != nil {
+				return "", err
+			}
+		}
+	default:
+		return "", fmt.Errorf("native: values of type %s cannot be copied", info.Name)
+	}
+	c.emit(Instr{Op: OpReturn, A: NoTemp})
+	return name, nil
+}

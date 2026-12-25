@@ -98,6 +98,7 @@ const (
 	DiagnosticCodeDuplicateArgument             DiagnosticCode = "duplicate_argument"
 	DiagnosticCodeNamedArgumentsUnsupported     DiagnosticCode = "named_arguments_unsupported"
 	DiagnosticCodeOwnershipMarker               DiagnosticCode = "ownership_marker"
+	DiagnosticCodeInvalidCopy                   DiagnosticCode = "invalid_copy"
 	DiagnosticCodeInvalidFunctionTypeArgs       DiagnosticCode = "invalid_function_type_arguments"
 	DiagnosticCodeStaticFunctionNotTopLevel     DiagnosticCode = "static_function_not_top_level"
 	DiagnosticCodeTestNotTopLevel               DiagnosticCode = "test_not_top_level"

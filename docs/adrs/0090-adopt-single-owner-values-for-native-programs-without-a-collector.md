@@ -2,14 +2,17 @@
 
 ## Status
 
-Proposed. There is no way yet to turn the collector off, `.copy()` does not
-exist, and a build enforces none of the rules below.
+Proposed. There is no way yet to turn the collector off, and a build enforces
+none of the rules below.
 
 Implemented so far:
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
   must be written `move name`, and `move` may mark nothing else.
+- `.copy()` works on the Go and native targets and in the interpreter. The Go
+  target copies by reflection at run time; the native target generates a
+  copier per type.
 - `ard ownership` measures existing code against the rules, and
   `ard ownership --check` reports violations of the move rules. Neither
   affects a build.
@@ -111,9 +114,15 @@ on a type when every part of the type can be copied:
 | --- | --- |
 | Lists, maps, structs, tuples, unions, `Maybe`, `Result`, `own T` | Yes, when their contents can be copied |
 | Numbers, `Bool`, `Str`, enums | Yes; it returns the value |
-| `&T`, `&mut T`, function values, `Any`, trait values, the counted type | No |
+| `&T`, `&mut T`, function values, `Any`, trait values, slices, Go types, the counted type | No |
 
-Channels are handles to shared queues and copy implicitly.
+Channels are handles to shared queues and copy implicitly: a copy of a value
+that holds a channel holds the same channel.
+
+Called on a pointer, `.copy()` copies the value it points at. A type that
+declares its own method named `copy` keeps that method. A value whose type is
+an unsolved type parameter cannot be copied, because the type it stands for
+might not be copyable.
 
 ### Parameters
 

@@ -509,8 +509,50 @@ func (l *lowerer) lowerUnionDecls(typ air.TypeInfo) ([]ast.Decl, error) {
 		}
 		decls = append(decls, wrapDecl, unwrapDecl)
 	}
-	decls = append(decls, l.unionMarshalJSONDecl(typ))
+	copyDecl, err := l.unionCopyDecl(typ)
+	if err != nil {
+		return nil, err
+	}
+	decls = append(decls, copyDecl, l.unionMarshalJSONDecl(typ))
 	return decls, nil
+}
+
+// unionCopyDecl declares ArdCopy on a union packed into slot banks. The
+// runtime's deep copy (`value.copy()`) cannot see what the banks hold, so it
+// asks the union to unpack its member, copy that, and pack the copy:
+//
+//	func (u U) ArdCopy() any {
+//		switch u.ArdTag {
+//		case 1:
+//			return ArdWrap_U_1(ardrt.Copy[M1](u.ArdMember_1()))
+//		...
+//		}
+//		return u
+//	}
+func (l *lowerer) unionCopyDecl(typ air.TypeInfo) (*ast.FuncDecl, error) {
+	recv := "u"
+	var cases []ast.Stmt
+	for _, member := range typ.Members {
+		memberType, err := l.goType(member.Type)
+		if err != nil {
+			return nil, err
+		}
+		read := &ast.CallExpr{Fun: &ast.SelectorExpr{X: l.ident(recv), Sel: l.ident(unionMemberAccessorName(member))}}
+		copied := &ast.CallExpr{Fun: &ast.IndexExpr{X: l.runtimeQualified("Copy"), Index: memberType}, Args: []ast.Expr{read}}
+		cases = append(cases, &ast.CaseClause{
+			List: []ast.Expr{intLit(int(member.Tag))},
+			Body: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{&ast.CallExpr{Fun: l.ident(unionWrapFuncName(l.typeName(typ), member)), Args: []ast.Expr{copied}}}}},
+		})
+	}
+	return &ast.FuncDecl{
+		Recv: &ast.FieldList{List: []*ast.Field{{Names: []*ast.Ident{l.ident(recv)}, Type: l.ident(l.typeName(typ))}}},
+		Name: l.ident("ArdCopy"),
+		Type: &ast.FuncType{Params: &ast.FieldList{}, Results: &ast.FieldList{List: []*ast.Field{{Type: l.ident("any")}}}},
+		Body: &ast.BlockStmt{List: []ast.Stmt{
+			&ast.SwitchStmt{Tag: &ast.SelectorExpr{X: l.ident(recv), Sel: l.ident("ArdTag")}, Body: &ast.BlockStmt{List: cases}},
+			&ast.ReturnStmt{Results: []ast.Expr{l.ident(recv)}},
+		}},
+	}, nil
 }
 
 type unionPackCursor struct {

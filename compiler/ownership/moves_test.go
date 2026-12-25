@@ -365,6 +365,48 @@ fn main() {
 			want: []string{"2: `xs` cannot be moved: it belongs to the caller"},
 		},
 		{
+			name: "a copy leaves the binding in place",
+			body: `fn main() {
+  let a = [1, 2]
+  let b = a.copy()
+  take(a.copy())
+  a.size() + b.size()
+}`,
+		},
+		{
+			name: "a field can be copied out",
+			body: `fn main() {
+  let bag = Bag{items: [1]}
+  let items = bag.items.copy()
+  take(bag.items.copy())
+  bag.total() + items.size()
+}`,
+		},
+		{
+			name: "a parameter can be kept as a copy",
+			body: `fn wrap(xs: [Int]) Bag {
+  Bag{items: xs.copy()}
+}`,
+		},
+		{
+			name: "a loop element can be kept as a copy",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  for row in rows {
+    take(row.copy())
+  }
+}`,
+		},
+		{
+			name: "a copy of a moved binding is still a use",
+			body: `fn main() {
+  let a = [1, 2]
+  take(move a)
+  a.copy().size()
+}`,
+			want: []string{"4: `a` is used after it was moved [3: moved here: passed to `take`]"},
+		},
+		{
 			name: "a closure can keep its own parameter",
 			body: `fn main() {
   let hold = fn(own xs: [Int]) [Int] {

@@ -3013,6 +3013,22 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return loweredExpr{stmts: target.stmts, expr: &ast.CallExpr{Fun: traitType, Args: []ast.Expr{target.expr}}}, nil
 	case air.ExprCallTrait:
 		return l.lowerTraitCall(fn, expr)
+	case air.ExprCopy:
+		if expr.Target == nil {
+			return loweredExpr{}, fmt.Errorf("copy missing target")
+		}
+		target, err := l.lowerExpr(fn, *expr.Target)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		resultType, err := l.goType(expr.Type)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		// The type argument is explicit so that a union member copied as its
+		// union stays a value of the union type.
+		copyFn := &ast.IndexExpr{X: l.runtimeQualified("Copy"), Index: resultType}
+		return loweredExpr{stmts: target.stmts, expr: &ast.CallExpr{Fun: copyFn, Args: []ast.Expr{target.expr}}}, nil
 	case air.ExprToStr:
 		if expr.Target == nil {
 			return loweredExpr{}, fmt.Errorf("to_str missing target")

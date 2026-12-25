@@ -137,6 +137,7 @@ const (
 	OpListTruncate  // to = pop(); listRef = pop(); clamp, zero tail, shrink len keeping cap
 	OpListSort      // cmp = pop(); listRef = pop(); sort using closure cmp
 	OpListToList    // copy list
+	OpDeepCopy      // replace the top of the stack with a deep copy (`.copy()`)
 
 	// Maps
 	OpMakeMap     // pop A key/value pairs (2*A values), push MapVal

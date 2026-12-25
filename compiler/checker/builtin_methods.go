@@ -70,6 +70,8 @@ func BuiltinMethodInfo(node Expression) (receiver Type, name string, ok bool) {
 		receiver, name = m.Subject.Type(), maybeMethodNames[m.Kind]
 	case *ResultMethod:
 		receiver, name = m.Subject.Type(), resultMethodNames[m.Kind]
+	case *Copy:
+		receiver, name = m.Subject.Type(), copyMethodName
 	default:
 		return nil, "", false
 	}
@@ -88,6 +90,12 @@ func BuiltinMethodDef(receiver Type, name string) *FunctionDef {
 	// fallback methods, matching instance-method resolution in the checker.
 	if def, ok := receiver.get(name).(*FunctionDef); ok {
 		return def
+	}
+	if name == copyMethodName {
+		if value := derefMutableRef(receiver); copyBlocker(value) == nil {
+			return &FunctionDef{Name: name, ReturnType: value}
+		}
+		return nil
 	}
 	fallback := derefMutableRef(receiver)
 	if foreign, ok := fallback.(*ForeignType); ok && foreign.Pointer {
@@ -114,6 +122,13 @@ func BuiltinMemberNames(receiver Type) []string {
 		}
 		for _, name := range names {
 			table[name] = true
+		}
+	}
+	// `copy` is offered on the builtin types that hold storage. Every other
+	// copyable type accepts it too, but there it only returns the value.
+	collectCopy := func(t Type) {
+		if copyBlocker(t) == nil {
+			collect(copyMethodName)
 		}
 	}
 	switch receiver {
@@ -159,20 +174,24 @@ func BuiltinMemberNames(receiver Type) []string {
 			}
 		case *List:
 			collect(listMemberNames...)
+			collectCopy(receiver)
 		case *Slice:
 			collect(sliceMemberNames...)
 		case *Map:
 			for _, name := range mapMethodNames {
 				collect(name)
 			}
+			collectCopy(receiver)
 		case *Maybe:
 			for _, name := range maybeMethodNames {
 				collect(name)
 			}
+			collectCopy(receiver)
 		case *Result:
 			for _, name := range resultMethodNames {
 				collect(name)
 			}
+			collectCopy(receiver)
 		}
 	}
 	if table == nil {

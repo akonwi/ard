@@ -56,6 +56,7 @@ type lowerer struct {
 	globalsT   *Type
 	eqByType   map[air.TypeID]string
 	hashByType map[air.TypeID]string
+	copyByType map[air.TypeID]string
 	showByType map[air.TypeID]string
 	vtables    map[air.ImplID]string
 	refThunks  map[string]string
@@ -104,6 +105,7 @@ func newLowerer(program *air.Program) *lowerer {
 		instances:  map[string]*instance{},
 		eqByType:   map[air.TypeID]string{},
 		hashByType: map[air.TypeID]string{},
+		copyByType: map[air.TypeID]string{},
 		showByType: map[air.TypeID]string{},
 		vtables:    map[air.ImplID]string{},
 		refThunks:  map[string]string{},

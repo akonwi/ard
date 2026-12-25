@@ -879,6 +879,22 @@ void *ard_map_new(size_t key_size, size_t value_size, uint8_t leaf, ard_hash_fn 
 
 int64_t ard_map_len(void *map) { return map ? ((ard_map *)map)->live : 0; }
 
+void *ard_map_copy(void *map) {
+  ard_map *from = map;
+  if (!from) return NULL;
+  ard_map *m = ard_alloc(sizeof *m);
+  *m = *from;
+  if (from->entry_cap > 0) {
+    m->entries = alloc_elems((size_t)from->entry_cap, from->entry_size, from->leaf);
+    memcpy(m->entries, from->entries, (size_t)from->used * from->entry_size);
+  }
+  if (from->index_cap > 0) {
+    m->index = alloc_elems((size_t)from->index_cap, sizeof *m->index, 1);
+    memcpy(m->index, from->index, (size_t)from->index_cap * sizeof *m->index);
+  }
+  return m;
+}
+
 static void map_index_insert(ard_map *m, uint64_t hash, int64_t position) {
   uint64_t mask = (uint64_t)m->index_cap - 1;
   uint64_t i = hash & mask;

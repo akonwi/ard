@@ -92,6 +92,9 @@ _Noreturn void ard_index_panic(int64_t index, int64_t len);
 // neither the key type nor the value type holds pointers.
 void *ard_map_new(size_t key_size, size_t value_size, uint8_t leaf, ard_hash_fn hash, ard_eq_fn eq);
 int64_t ard_map_len(void *map);
+// ard_map_copy returns a map with the same entries in the same order. Keys
+// and values are copied as plain bytes.
+void *ard_map_copy(void *map);
 void *ard_map_get(void *map, const void *key); // value slot or NULL
 void ard_map_set(void *map, const void *key, const void *value);
 uint8_t ard_map_delete(void *map, const void *key);

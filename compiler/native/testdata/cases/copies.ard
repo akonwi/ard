@@ -1,0 +1,170 @@
+use go:fmt
+
+struct Point {
+  x: Int,
+  y: Int,
+}
+
+struct Path {
+  name: Str,
+  points: [Point],
+  tags: [Str: [Int]],
+  first: Point?,
+  rows: [[Int]],
+}
+
+struct Tree {
+  label: Str,
+  children: [Tree],
+}
+
+struct Bag {
+  items: [Int],
+}
+
+struct Box {
+  item: $T,
+}
+
+type Value = Int | Str | Bag
+
+fn sum(xs: [Int]) Int {
+  mut total = 0
+  for x in xs {
+    total =+ x
+  }
+  total
+}
+
+fn weight(tree: Tree) Int {
+  mut total = 1
+  for child in tree.children {
+    total =+ weight(child)
+  }
+  total
+}
+
+fn describe(value: Value) Str {
+  match value {
+    Int(n) => "int {n}",
+    Str(s) => "str {s}",
+    Bag(bag) => "bag {sum(bag.items)}",
+  }
+}
+
+fn main() {
+  // A list copy has its own storage.
+  mut a = [1, 2, 3]
+  let a_ref = &mut a
+  mut b = a_ref.copy()
+  let b_ref = &mut b
+  b_ref.push(4)
+  a_ref.set(0, 10)
+  fmt::Println(sum(a), sum(b), a.size(), b.size())
+
+  // Nested lists are copied all the way down.
+  mut rows = [[1, 2], [3]]
+  let rows_ref = &mut rows
+  let rows_copy = rows_ref.copy()
+  mut first_row = rows_ref.at(0).expect("row")
+  let first_ref = &mut first_row
+  first_ref.set(0, 100)
+  fmt::Println(sum(rows.at(0).expect("row")), sum(rows_copy.at(0).expect("row")))
+
+  // Maps, with list values.
+  mut scores_map: [Str: [Int]] = [:]
+  let scores = &mut scores_map
+  scores.set("ada", [1, 2])
+  scores.set("bob", [3])
+  mut copied_map = scores.copy()
+  let copied = &mut copied_map
+  copied.set("cy", [9])
+  mut ada = scores.get("ada").expect("ada")
+  let ada_ref = &mut ada
+  ada_ref.push(50)
+  fmt::Println(
+    scores.size(),
+    copied.size(),
+    sum(scores.get("ada").expect("ada")),
+    sum(copied.get("ada").expect("ada")),
+  )
+  for name, values in copied_map {
+    fmt::Println(name, sum(values))
+  }
+
+  // Structs holding collections, optionals and other structs.
+  mut tags: [Str: [Int]] = [:]
+  let tags_ref = &mut tags
+  tags_ref.set("t", [7])
+  mut path_value = Path{
+    name: "p",
+    points: [Point{x: 1, y: 2}],
+    tags: tags,
+    first: Maybe::new(Point{x: 5, y: 6}),
+    rows: [[1]],
+  }
+  let path = &mut path_value
+  let path_copy = path.copy()
+  mut points = path.points
+  let points_ref = &mut points
+  points_ref.push(Point{x: 3, y: 4})
+  tags_ref.set("u", [8])
+  fmt::Println(
+    path.points.size(),
+    path_copy.points.size(),
+    path.tags.size(),
+    path_copy.tags.size(),
+    path_copy.name,
+  )
+  fmt::Println(path_copy.first.expect("first").x, sum(path_copy.rows.at(0).expect("row")))
+
+  // A struct that contains itself through a list.
+  mut leaves = [Tree{label: "leaf", children: []}]
+  let leaves_ref = &mut leaves
+  let tree = Tree{label: "root", children: leaves}
+  let tree_copy = tree.copy()
+  leaves_ref.push(Tree{label: "late", children: []})
+  fmt::Println(weight(tree), weight(tree_copy), tree_copy.children.at(0).expect("child").label)
+
+  // Tuples, optionals, results and unions.
+  mut inner = [1, 2]
+  let inner_ref = &mut inner
+  let pair = (1, inner)
+  let pair_copy = pair.copy()
+  let maybe: [Int]? = Maybe::new(inner)
+  let maybe_copy = maybe.copy()
+  let none: [Int]? = Maybe::new()
+  let none_copy = none.copy()
+  let ok: [Int]!Str = Result::ok(inner)
+  let ok_copy = ok.copy()
+  let failed: [Int]!Str = Result::err("nope")
+  let failed_copy = failed.copy()
+  let value: Value = Bag{items: inner}
+  let value_copy = value.copy()
+  let text: Value = "hello"
+  inner_ref.push(40)
+  let _, pair_list = pair_copy
+  fmt::Println(
+    sum(inner),
+    sum(pair_list),
+    sum(maybe_copy.or([])),
+    none_copy.is_none(),
+    sum(ok_copy.or([])),
+  )
+  fmt::Println(failed_copy.is_err(), describe(value_copy), describe(text.copy()), describe(value))
+
+  // A generic struct, and a copy taken through a pointer.
+  mut boxed = [1, 2]
+  let boxed_ref = &mut boxed
+  let box = Box{item: boxed}
+  let box_copy = box.copy()
+  let through = boxed_ref.copy()
+  boxed_ref.set(0, 30)
+  fmt::Println(sum(box.item), sum(box_copy.item), sum(through))
+
+  // Plain values copy to themselves.
+  let n = 7
+  let s = "text"
+  let p = Point{x: 1, y: 2}
+  fmt::Println(n.copy(), s.copy(), p.copy().y)
+}

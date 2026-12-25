@@ -434,6 +434,12 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 			return c.assign(result, c.some(t, view))
 		})
 		return result, err
+	case air.ExprCopy:
+		v, err := c.expr(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.deepCopy(e.Type, v)
 	case air.ExprListToList:
 		ptr, length, elemT, err := c.elements(e.Target)
 		if err != nil {
