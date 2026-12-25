@@ -1,0 +1,23 @@
+echo: hello 1
+true true
+echo: hello 2
+true true
+echo: hello 3
+true true
+served 3
+large 8388608
+crowd 9900 100
+acceptors 40
+waiting read: the socket is closed
+by name: found
+the address is not of the form host:port
+nodename nor servname provided, or not known
+the address is not of the form host:port
+Address already in use
+Invalid argument
+write to a closed connection failed: true
+the socket is closed
+the socket is closed
+true
+the socket is closed
+Connection refused

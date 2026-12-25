@@ -1,0 +1,101 @@
+use ard/rt
+
+// Connections over TCP.
+//
+// An address is a host and a port, "example.com:80" or "127.0.0.1:8080". A
+// host that is an IPv6 address is written in brackets, "[::1]:8080".
+//
+// A call that has to wait, for a connection to arrive or for bytes to come
+// in, makes only its own fiber wait. Its thread runs other fibers meanwhile.
+
+// Waits for connections to arrive at an address.
+struct Listener {
+  handle: Int,
+}
+
+// One end of a connection.
+struct Conn {
+  handle: Int,
+}
+
+// Starts listening at `address`. Without a host, ":8080", it listens on
+// every address of the machine. With port 0 the system picks a free port,
+// which `Listener.address` then tells.
+fn listen(address: Str) Listener!Str {
+  let handle = rt::net_listen(address)
+  match handle < 0 {
+    true => Result::err(rt::net_error_text(handle)),
+    false => Result::ok(Listener{handle: handle}),
+  }
+}
+
+// Connects to whatever is listening at `address`.
+fn dial(address: Str) Conn!Str {
+  let handle = rt::net_dial(address)
+  match handle < 0 {
+    true => Result::err(rt::net_error_text(handle)),
+    false => Result::ok(Conn{handle: handle}),
+  }
+}
+
+impl Listener {
+  // Waits for the next connection. It fails once the listener is closed,
+  // which is how a fiber that is waiting here is told to stop.
+  fn accept() Conn!Str {
+    let handle = rt::net_accept(self.handle)
+    match handle < 0 {
+      true => Result::err(rt::net_error_text(handle)),
+      false => Result::ok(Conn{handle: handle}),
+    }
+  }
+
+  // The address being listened at.
+  fn address() Str {
+    rt::net_address(self.handle)
+  }
+
+  // Stops listening. Connections already accepted stay open.
+  fn close() {
+    rt::net_close(self.handle)
+  }
+}
+
+impl Conn {
+  // Waits until bytes have come in and returns them, at most `max`. It
+  // returns as soon as there are any, so often fewer than `max`. An empty
+  // string means the other end has finished sending.
+  fn read(max: Int) Str!Str {
+    let data = rt::net_read(self.handle, max)
+    let status = rt::net_status()
+    match status < 0 {
+      true => Result::err(rt::net_error_text(status)),
+      false => Result::ok(data),
+    }
+  }
+
+  // Sends all of `data`, waiting for as long as the other end takes to
+  // make room for it.
+  fn write(data: Str) Void!Str {
+    let status = rt::net_write(self.handle, data)
+    match status < 0 {
+      true => Result::err(rt::net_error_text(status)),
+      false => Result::ok(()),
+    }
+  }
+
+  // Ends the connection. A fiber waiting in `read` or `write` on it fails,
+  // as does any call made on it afterwards.
+  fn close() {
+    rt::net_close(self.handle)
+  }
+
+  // The address of this end of the connection.
+  fn local_address() Str {
+    rt::net_address(self.handle)
+  }
+
+  // The address of the other end.
+  fn remote_address() Str {
+    rt::net_peer(self.handle)
+  }
+}

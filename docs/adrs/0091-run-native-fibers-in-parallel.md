@@ -117,11 +117,11 @@ owner, which takes it when it next runs out.
 
 - **Blocking input and output.** A call that waits blocks its fiber and
   returns when it is done, as it does on the Go target. A fiber waiting on a
-  socket or a file must not hold a thread while it does. Sockets and pipes
-  can wait in a poller, on the thread that already waits for timers; a call
-  the poller cannot watch is handed to a spare thread. Neither is built, and
-  the rest of the standard library that sits on them is not designed.
-  Sleeping is reachable as `time::sleep` in `ard/time` (ADR 0092).
+  socket or a file must not hold a thread while it does. Sockets wait in a
+  poller (ADR 0093), and sleeping is reachable as `time::sleep` in
+  `ard/time` (ADR 0092). A call the poller cannot watch, such as reading a
+  file, is to be handed to a spare thread; that is not built, and the
+  modules that sit on it are not designed.
 - **Preemption.** The safepoint at the end of a loop pass could also make a
   long-running fiber give way. Nothing asks it to yet.
 - **What may cross into a fiber** when the collector is off.
@@ -133,3 +133,4 @@ owner, which takes it when it next runs out.
 
 - ADR 0090: Adopt single-owner values for native programs without a collector
 - ADR 0092: Write the native target's standard modules in Ard
+- ADR 0093: Wait for native sockets in a poller

@@ -16,6 +16,9 @@ func (c *fnCtx) hostCall(e *air.Expr) (Temp, error) {
 	if p.Spread != nil {
 		return NoTemp, fmt.Errorf("native: spread arguments are not supported yet")
 	}
+	if p.Namespace == runtimePackagePath {
+		return c.runtimeModuleCall(e, p.Symbol)
+	}
 	name := p.Namespace + "." + p.Symbol
 	switch name {
 	case "fmt.Println", "fmt.Print", "fmt.Sprint", "fmt.Sprintln":
@@ -61,17 +64,6 @@ func (c *fnCtx) hostCall(e *air.Expr) (Temp, error) {
 			return nil
 		})
 		return result, err
-	case "ard/rt.sleep":
-		d, err := c.expr(&e.Args[0])
-		if err != nil {
-			return NoTemp, err
-		}
-		c.rt("ard_sleep", d)
-		return c.zeroOf(e.Type)
-	case "ard/rt.clock_monotonic":
-		return c.rt("ard_clock_monotonic"), nil
-	case "ard/rt.clock_wall":
-		return c.rt("ard_clock_wall"), nil
 	case "strings.TrimSpace":
 		s, err := c.expr(&e.Args[0])
 		if err != nil {
@@ -91,6 +83,24 @@ func (c *fnCtx) hostCall(e *air.Expr) (Temp, error) {
 		return c.rt(fn, args[0], args[1]), nil
 	}
 	return NoTemp, fmt.Errorf("native: Go function %s is not available on the native target", name)
+}
+
+// runtimeModuleCall lowers a call to a function of `ard/rt`, which is a
+// call to the runtime function of the same signature.
+func (c *fnCtx) runtimeModuleCall(e *air.Expr, name string) (Temp, error) {
+	symbol, ok := runtimeModuleFuncs[name]
+	if !ok {
+		return NoTemp, fmt.Errorf("native: the runtime has no function %s", name)
+	}
+	args, err := c.exprs(e.Args, nil)
+	if err != nil {
+		return NoTemp, err
+	}
+	if runtimeFuncs[symbol].ret == 'v' {
+		c.rt(symbol, args...)
+		return c.zeroOf(e.Type)
+	}
+	return c.rt(symbol, args...), nil
 }
 
 // okResult builds a successful Result of the given AIR type.

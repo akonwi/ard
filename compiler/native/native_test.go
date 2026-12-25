@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,26 @@ func expectOutput(t *testing.T, source, want string) {
 	}
 }
 
+// socketPrograms are the test programs that open sockets. The runtime has
+// a poller for the systems socketsSupported names, and on the others every
+// socket call reports that it is not supported.
+var socketPrograms = map[string]bool{"sockets": true, "socket_churn": true, "net": true}
+
+func socketsSupported() bool {
+	switch runtime.GOOS {
+	case "darwin", "freebsd", "netbsd", "openbsd", "dragonfly":
+		return true
+	}
+	return false
+}
+
+func skipWithoutSockets(t *testing.T, program string) {
+	t.Helper()
+	if socketPrograms[program] && !socketsSupported() {
+		t.Skipf("the native runtime has no socket poller for %s yet", runtime.GOOS)
+	}
+}
+
 func TestSamples(t *testing.T) {
 	for _, name := range []string{"fibonacci", "traits", "type-unions", "collections", "nullables", "escape-sequences", "fizzbuzz", "maps", "loops", "variables", "grades", "temperatures", "lights", "async"} {
 		t.Run(name, func(t *testing.T) {
@@ -84,6 +105,7 @@ func TestCases(t *testing.T) {
 	for _, path := range sources {
 		name := strings.TrimSuffix(filepath.Base(path), ".ard")
 		t.Run(name, func(t *testing.T) {
+			skipWithoutSockets(t, name)
 			source, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -159,9 +181,10 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
-	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers"}
+	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn"}
 	for _, name := range programs {
 		t.Run(name, func(t *testing.T) {
+			skipWithoutSockets(t, name)
 			path := filepath.Join("testdata", "cases", name)
 			source, err := os.ReadFile(path + ".ard")
 			if err != nil {
@@ -179,8 +202,14 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 			if err := Build(program, BuildOptions{Output: binary}); err != nil {
 				t.Fatalf("build: %v", err)
 			}
+			// A closed connection keeps its port for half a minute, so the
+			// programs that open hundreds are run fewer times.
+			runs := 5
+			if socketPrograms[name] {
+				runs = 2
+			}
 			for _, threads := range []string{"1", "2", "3", "32"} {
-				for run := 0; run < 5; run++ {
+				for run := 0; run < runs; run++ {
 					cmd := exec.Command(binary)
 					cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
 					var stdout, stderr bytes.Buffer
@@ -277,6 +306,23 @@ func TestRuntimeIsNotImportable(t *testing.T) {
 	}
 }
 
+// Each function of `ard/rt` is a runtime function, declared to the checker
+// by that function's signature.
+func TestRuntimeModuleFunctionsAreRuntimeFunctions(t *testing.T) {
+	pkg := runtimePackage()
+	for name, symbol := range runtimeModuleFuncs {
+		sig, ok := runtimeFuncs[symbol]
+		if !ok {
+			t.Errorf("%s names %s, which is not a runtime function", name, symbol)
+			continue
+		}
+		declared := pkg.Functions[name]
+		if declared == nil || len(declared.Parameters) != len(sig.params) {
+			t.Errorf("%s is declared as %v, want %d parameters", name, declared, len(sig.params))
+		}
+	}
+}
+
 func TestIntegersFormatAsDecimal(t *testing.T) {
 	tests := []struct {
 		name string
@@ -359,7 +405,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 19
+	programs := 20
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)
@@ -375,6 +421,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				mode = "debug"
 			}
 			t.Run(name+"/"+mode, func(t *testing.T) {
+				skipWithoutSockets(t, name)
 				source, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)

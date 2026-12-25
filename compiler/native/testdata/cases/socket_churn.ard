@@ -1,0 +1,81 @@
+use ard/async
+use ard/net
+use ard/time
+
+use go:fmt
+
+// Connections are closed from one fiber while others read and write them,
+// and each closed socket's place is taken by the next one opened. Every
+// call has to return, and none may reach a socket other than its own.
+
+// Reads until the connection ends, one way or the other, and returns how
+// many bytes came that were not the connection's own mark.
+fn stray(conn: net::Conn, mark: Str) Int {
+  mut wrong = 0
+  mut more = true
+  while more {
+    match conn.read(256) {
+      ok(data) => {
+        if data.size() == 0 {
+          more = false
+        } else {
+          wrong =+ data.replace_all(mark, "").size()
+        }
+      },
+      err(e) => { more = false },
+    }
+  }
+  wrong
+}
+
+fn round(number: Int, pairs: Int) Int {
+  let listener = net::listen("127.0.0.1:0").expect("listen")
+  let finished = Chan::new<Int>(pairs)
+  mut pair = 0
+  while pair < pairs {
+    let n = pair
+    let client = net::dial(listener.address()).expect("dial")
+    let server = listener.accept().expect("accept")
+    let mark = "<{number}.{n}>"
+    async::start(fn() {
+      finished.send(stray(client, mark))
+    })
+    async::start(fn() {
+      mut sent = 0
+      mut open = true
+      while open and sent < 10 {
+        match server.write(mark) {
+          ok(nothing) => time::sleep(n % 3 * 200 * time::microsecond),
+          err(e) => { open = false },
+        }
+        sent =+ 1
+      }
+      server.close()
+    })
+    async::start(fn() {
+      time::sleep(n % 5 * 300 * time::microsecond)
+      client.close()
+    })
+    pair =+ 1
+  }
+  mut wrong = 0
+  while pair > 0 {
+    match finished.recv() {
+      n => { wrong =+ n },
+      _ => (),
+    }
+    pair =- 1
+  }
+  listener.close()
+  wrong
+}
+
+fn main() {
+  mut wrong = 0
+  mut rounds = 0
+  while rounds < 20 {
+    wrong =+ round(rounds, 10)
+    rounds =+ 1
+  }
+  fmt::Println("rounds", rounds, "stray bytes", wrong)
+}

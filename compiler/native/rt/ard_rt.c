@@ -6,7 +6,11 @@
 
 #include <alloca.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <sched.h>
 #include <setjmp.h>
@@ -16,6 +20,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 // ---------------------------------------------------------------------------
@@ -119,6 +124,7 @@ typedef struct fiber {
   struct fiber *dead_next;           // its home worker's list of finished fibers
   uint8_t finished;                  // the fiber has returned; its stack is gone
   uint8_t running;                   // set by the collector while it scans
+  int64_t io_status;                 // how the fiber's last read from a socket ended
 } fiber;
 
 struct worker {
@@ -183,6 +189,10 @@ struct worker {
   // its fiber's stack is in use.
   _Atomic int safe;
   void *safe_sp;
+
+  // Where a read from a socket lands before it is copied into a string.
+  uint8_t *io_buffer;
+  size_t io_buffer_size;
 } __attribute__((aligned(128)));
 
 static worker *workers;
@@ -2286,6 +2296,708 @@ void ard_sleep(int64_t nanoseconds) {
   // timer thread cannot make the fiber ready before then.
   park(unlock_timers, NULL);
 }
+
+// ---------------------------------------------------------------------------
+// Sockets
+//
+// Every socket is non-blocking. A call that cannot go on parks its fiber,
+// and one thread, the poller, which runs no fibers, waits for the system to
+// say which sockets can be read or written and makes their fibers ready.
+//
+// A program names a socket by a handle, not by its descriptor: the system
+// gives a closed descriptor's number to the next socket opened, so a fiber
+// still holding the number would read someone else's connection. A handle
+// is a slot in a table together with the slot's generation, which changes
+// each time the slot is given out, so a handle to a closed socket is
+// refused. The descriptor itself is closed when the last call using it has
+// returned.
+// ---------------------------------------------------------------------------
+
+// What a call returns in place of a handle when it fails: the system's
+// error number, negated, or one of these.
+#define NET_CLOSED (-1000001)
+#define NET_UNSUPPORTED (-1000002)
+#define NET_BAD_ADDRESS (-1000003)
+#define NET_TOO_MANY (-1000004)
+// An address that could not be looked up: this less the resolver's code.
+#define NET_LOOKUP (-2000000)
+
+static const char *net_error_name(int64_t status) {
+  switch (status) {
+  case NET_CLOSED:
+    return "the socket is closed";
+  case NET_UNSUPPORTED:
+    return "sockets are not supported on this system yet";
+  case NET_BAD_ADDRESS:
+    return "the address is not of the form host:port";
+  case NET_TOO_MANY:
+    return "too many sockets are open";
+  }
+  return NULL;
+}
+
+int64_t ard_net_status(void) { return self()->current->io_status; }
+
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+
+#include <sys/event.h>
+
+#define IO_READ 0
+#define IO_WRITE 1
+#define IO_READY ((uintptr_t)1)
+// The most a single read returns.
+#define READ_MAX ((int64_t)1 << 20)
+
+// io_turn lets one fiber at a time read a socket, and one write it. The
+// system reports that a socket became readable once, however much there is
+// to read, so two fibers waiting for the same report could leave one of
+// them waiting with data at hand.
+typedef struct io_turn {
+  spinlock lock;
+  uint8_t taken;
+  fiber *first, *last;
+} io_turn;
+
+typedef struct sock {
+  int fd;
+  uint32_t index; // of its slot in the table
+  // Changes each time the slot is given out. It is never 0, so a handle is
+  // never 0 either.
+  _Atomic uint32_t generation;
+  // One while the socket is open, and one more for each call using it. The
+  // descriptor is closed when it reaches 0.
+  _Atomic int32_t refs;
+  _Atomic uint8_t closing;
+  // For reading and for writing: 0, IO_READY once the system has reported
+  // the socket ready, or the fiber waiting for that report.
+  _Atomic uintptr_t waiting[2];
+  io_turn turn[2];
+  struct sock *next_free;
+} sock;
+
+#define SOCK_CHUNK 256
+#define SOCK_CHUNKS 4096
+
+// Slots are made a chunk at a time and never freed, so a stale handle
+// always finds a slot to be refused by.
+static sock *_Atomic sock_chunks[SOCK_CHUNKS];
+static _Atomic uint32_t sock_slots;
+static sock *sock_free;
+static pthread_mutex_t socks_lock = PTHREAD_MUTEX_INITIALIZER;
+static int poller_fd = -1;
+
+static int64_t net_error(int code) { return -(int64_t)code; }
+
+// io_unblock marks a socket ready and returns the fiber that was waiting
+// for that, if one was.
+static fiber *io_unblock(sock *s, int mode) {
+  uintptr_t state = atomic_load(&s->waiting[mode]);
+  for (;;) {
+    if (state == IO_READY) return NULL;
+    if (atomic_compare_exchange_weak(&s->waiting[mode], &state, IO_READY)) return (fiber *)state;
+  }
+}
+
+static void *poller_main(void *arg) {
+  (void)arg;
+  struct kevent events[64];
+  for (;;) {
+    int n = kevent(poller_fd, NULL, 0, events, 64, NULL);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      ard_panic_cstr("waiting for sockets failed");
+    }
+    fiber *first = NULL, *last = NULL;
+    int64_t count = 0;
+    for (int i = 0; i < n; i++) {
+      // The slot may have been given to another socket since the report
+      // was made. Its fiber then finds nothing to do and waits again.
+      sock *s = events[i].udata;
+      int reported = events[i].filter == EVFILT_WRITE ? IO_WRITE : IO_READ;
+      // A socket whose other end is gone is reported as readable only, and
+      // a fiber waiting to write to it has to be told as well.
+      int both = reported == IO_READ && (events[i].flags & EV_EOF);
+      for (int mode = IO_READ; mode <= IO_WRITE; mode++) {
+        if (mode != reported && !both) continue;
+        fiber *f = io_unblock(s, mode);
+        if (!f) continue;
+        f->next = NULL;
+        if (last) last->next = f;
+        else first = f;
+        last = f;
+        count++;
+      }
+    }
+    if (first) {
+      // Queued before the count goes down; see timer_main.
+      shared_put(first, last, count);
+      atomic_fetch_sub(&sleeping, count);
+      wake_one();
+    }
+  }
+  return NULL;
+}
+
+// poller_start makes the poller the first time a socket is opened.
+static int poller_start(void) {
+  int err = 0;
+  pthread_mutex_lock(&socks_lock);
+  if (poller_fd < 0) {
+    int fd = kqueue();
+    pthread_t thread;
+    if (fd < 0) {
+      err = errno;
+    } else {
+      poller_fd = fd;
+      err = pthread_create(&thread, NULL, poller_main, NULL);
+      if (err) {
+        poller_fd = -1;
+        close(fd);
+      } else {
+        pthread_detach(thread);
+      }
+    }
+  }
+  pthread_mutex_unlock(&socks_lock);
+  return err;
+}
+
+static void sock_put(sock *s) {
+  if (atomic_fetch_sub(&s->refs, 1) != 1) return;
+  // Closing the descriptor also ends the poller's interest in it.
+  close(s->fd);
+  uint32_t generation = (atomic_load(&s->generation) + 1) & 0x7fffffff;
+  atomic_store(&s->generation, generation ? generation : 1);
+  pthread_mutex_lock(&socks_lock);
+  s->next_free = sock_free;
+  sock_free = s;
+  pthread_mutex_unlock(&socks_lock);
+}
+
+// sock_get returns the open socket a handle names, held until sock_put, or
+// NULL if the handle is not one or its socket has been closed.
+static sock *sock_get(int64_t handle) {
+  if (handle <= 0) return NULL;
+  uint32_t index = (uint32_t)handle, generation = (uint32_t)(handle >> 32);
+  if (index >= atomic_load(&sock_slots)) return NULL;
+  sock *s = &atomic_load(&sock_chunks[index / SOCK_CHUNK])[index % SOCK_CHUNK];
+  int32_t refs = atomic_load(&s->refs);
+  do {
+    if (refs <= 0) return NULL;
+  } while (!atomic_compare_exchange_weak(&s->refs, &refs, refs + 1));
+  // Looked at with the socket held, so the slot cannot be given out again
+  // in between.
+  if (atomic_load(&s->generation) != generation || atomic_load(&s->closing)) {
+    sock_put(s);
+    return NULL;
+  }
+  return s;
+}
+
+// sock_slot returns a slot that holds no socket, or NULL when the table is
+// full.
+static sock *sock_slot(void) {
+  pthread_mutex_lock(&socks_lock);
+  sock *s = sock_free;
+  if (s) {
+    sock_free = s->next_free;
+  } else {
+    uint32_t index = atomic_load(&sock_slots);
+    sock *chunk = NULL;
+    if (index % SOCK_CHUNK != 0) {
+      chunk = atomic_load(&sock_chunks[index / SOCK_CHUNK]);
+    } else if (index / SOCK_CHUNK < SOCK_CHUNKS && (chunk = calloc(SOCK_CHUNK, sizeof *chunk))) {
+      atomic_store(&sock_chunks[index / SOCK_CHUNK], chunk);
+    }
+    if (chunk) {
+      s = &chunk[index % SOCK_CHUNK];
+      s->index = index;
+      atomic_store(&s->generation, 1);
+      atomic_store(&sock_slots, index + 1);
+    }
+  }
+  pthread_mutex_unlock(&socks_lock);
+  return s;
+}
+
+// sock_shut ends a socket the caller holds: calls waiting on it return, and
+// calls made from now on are refused. It returns 0 if the socket was ended
+// already.
+static int sock_shut(sock *s) {
+  uint8_t closing = 0;
+  if (!atomic_compare_exchange_strong(&s->closing, &closing, 1)) return 0;
+  for (int mode = IO_READ; mode <= IO_WRITE; mode++) {
+    fiber *f = io_unblock(s, mode);
+    if (!f) continue;
+    ready(f);
+    atomic_fetch_sub(&sleeping, 1);
+  }
+  sock_put(s); // it is no longer open
+  return 1;
+}
+
+// sock_open takes over a descriptor: it makes it non-blocking, gives it a
+// slot, and has the poller watch it. The socket comes back held, as from
+// sock_get, with its handle in *handle. On failure the descriptor is closed
+// and *handle is the error.
+static sock *sock_open(int fd, int64_t *handle) {
+  int err = poller_start();
+  int flags = err ? -1 : fcntl(fd, F_GETFL);
+  if (!err && (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0))
+    err = errno;
+  // Writing to a connection the other end closed is an error to report,
+  // not a signal that ends the program.
+  int on = 1;
+  if (!err && setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) < 0) err = errno;
+  sock *s = err ? NULL : sock_slot();
+  if (!s) {
+    close(fd);
+    *handle = err ? net_error(err) : NET_TOO_MANY;
+    return NULL;
+  }
+  s->fd = fd;
+  atomic_store(&s->closing, 0);
+  atomic_store(&s->waiting[IO_READ], 0);
+  atomic_store(&s->waiting[IO_WRITE], 0);
+  // Open, and held by the caller.
+  atomic_store(&s->refs, 2);
+  // The poller reports each change once, and reports how the socket stands
+  // when it is added.
+  struct kevent changes[2];
+  EV_SET(&changes[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, s);
+  EV_SET(&changes[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, s);
+  if (kevent(poller_fd, changes, 2, NULL, 0, NULL) < 0) {
+    *handle = net_error(errno);
+    sock_shut(s);
+    sock_put(s);
+    return NULL;
+  }
+  *handle = (int64_t)atomic_load(&s->generation) << 32 | s->index;
+  return s;
+}
+
+static void unlock_spin(void *lock) { spin_unlock(lock); }
+
+static void io_take(sock *s, int mode) {
+  io_turn *t = &s->turn[mode];
+  spin_lock(&t->lock);
+  if (!t->taken) {
+    t->taken = 1;
+    spin_unlock(&t->lock);
+    return;
+  }
+  fiber *f = self()->current;
+  f->next = NULL;
+  if (t->last) t->last->next = f;
+  else t->first = f;
+  t->last = f;
+  // Resumed by io_give, which hands the turn over.
+  park(unlock_spin, &t->lock);
+}
+
+static void io_give(sock *s, int mode) {
+  io_turn *t = &s->turn[mode];
+  spin_lock(&t->lock);
+  fiber *f = t->first;
+  if (f) {
+    t->first = f->next;
+    if (!t->first) t->last = NULL;
+  } else {
+    t->taken = 0;
+  }
+  spin_unlock(&t->lock);
+  if (f) ready(f);
+}
+
+typedef struct io_parked {
+  _Atomic uintptr_t *slot;
+  fiber *f;
+} io_parked;
+
+// io_commit runs once the waiting fiber's stack is no longer in use, and
+// only then lets the poller see the fiber.
+static void io_commit(void *arg) {
+  // On the fiber's stack, so it is read before the fiber can be resumed.
+  io_parked parked = *(io_parked *)arg;
+  uintptr_t state = 0;
+  if (atomic_compare_exchange_strong(parked.slot, &state, (uintptr_t)parked.f)) return;
+  // The report came while the fiber was being parked.
+  atomic_store(parked.slot, 0);
+  ready(parked.f);
+  atomic_fetch_sub(&sleeping, 1);
+}
+
+// io_wait returns when the socket may be ready. The caller holds the turn
+// for mode, tries its call again, and waits again if there was nothing to
+// do after all.
+static void io_wait(sock *s, int mode) {
+  _Atomic uintptr_t *slot = &s->waiting[mode];
+  uintptr_t state = IO_READY;
+  if (atomic_compare_exchange_strong(slot, &state, 0)) return;
+  io_parked parked = {slot, self()->current};
+  // A fiber waiting for a socket is not deadlocked, as one asleep is not.
+  atomic_fetch_add(&sleeping, 1);
+  park(io_commit, &parked);
+  // Cleared before the call is tried again, so a report that comes after
+  // this is one the next wait sees.
+  atomic_store(slot, 0);
+}
+
+// blocking runs a call that may take long without holding up a collection:
+// the worker counts as stopped for as long as the call runs. The call must
+// not touch anything the collector manages.
+__attribute__((noinline)) static void blocking_stopped(void (*call)(void *), void *arg) {
+  worker *w = self();
+  volatile uintptr_t marker = 0;
+  w->safe_sp = (void *)&marker;
+  atomic_store(&w->safe, 1);
+  call(arg);
+  leave_safe(w);
+}
+
+__attribute__((noinline)) static void blocking(void (*call)(void *), void *arg) {
+  jmp_buf registers;
+  setjmp(registers);
+  __builtin_unwind_init();
+  blocking_stopped(call, arg);
+  __asm__ volatile("" : : "r"(&registers) : "memory");
+}
+
+typedef struct lookup {
+  const char *host, *port;
+  struct addrinfo hints, *found;
+  int code;
+} lookup;
+
+static void lookup_run(void *arg) {
+  lookup *l = arg;
+  l->code = getaddrinfo(l->host, l->port, &l->hints, &l->found);
+}
+
+// resolve turns "host:port" into addresses to bind or connect to. *any is
+// set when no host was given. It returns 0 or an error.
+static int64_t resolve(ard_str address, int to_listen, struct addrinfo **found, int *any) {
+  char host[256], port[16];
+  int64_t colon = address.len;
+  while (colon > 0 && address.ptr[colon - 1] != ':') colon--;
+  if (colon == 0) return NET_BAD_ADDRESS;
+  const uint8_t *h = address.ptr;
+  int64_t host_len = colon - 1, port_len = address.len - colon;
+  if (host_len >= 2 && h[0] == '[' && h[host_len - 1] == ']') {
+    h++;
+    host_len -= 2;
+  } else if (memchr(h, ':', (size_t)host_len)) {
+    // An IPv6 address is written in brackets, to tell its colons from the
+    // one before the port.
+    return NET_BAD_ADDRESS;
+  }
+  if (host_len >= (int64_t)sizeof host || port_len == 0 || port_len >= (int64_t)sizeof port) return NET_BAD_ADDRESS;
+  if (memchr(h, 0, (size_t)host_len) || memchr(address.ptr + colon, 0, (size_t)port_len)) return NET_BAD_ADDRESS;
+  memcpy(host, h, (size_t)host_len);
+  host[host_len] = 0;
+  memcpy(port, address.ptr + colon, (size_t)port_len);
+  port[port_len] = 0;
+
+  lookup l = {.host = host_len ? host : NULL, .port = port};
+  l.hints.ai_family = AF_UNSPEC;
+  l.hints.ai_socktype = SOCK_STREAM;
+  l.hints.ai_flags = AI_NUMERICSERV | AI_NUMERICHOST | (to_listen ? AI_PASSIVE : 0);
+  // A host given as numbers needs no lookup, and nothing waits for it.
+  lookup_run(&l);
+  if (l.code == EAI_NONAME && l.host) {
+    l.hints.ai_flags &= ~AI_NUMERICHOST;
+    blocking(lookup_run, &l);
+  }
+  if (l.code == EAI_SYSTEM) return net_error(errno);
+  if (l.code) return NET_LOOKUP - (l.code < 0 ? -l.code : l.code);
+  *found = l.found;
+  *any = !l.host;
+  return 0;
+}
+
+static void no_delay(int fd) {
+  // Small writes go out as they are made, not held back to be joined.
+  int on = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+}
+
+static int64_t listen_on(struct addrinfo *ai, int both_families) {
+  int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+  if (fd < 0) return net_error(errno);
+  int on = 1, off = 0;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+  if (both_families) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
+  if (bind(fd, ai->ai_addr, ai->ai_addrlen) < 0 || listen(fd, SOMAXCONN) < 0) {
+    int err = errno;
+    close(fd);
+    return net_error(err);
+  }
+  int64_t handle;
+  sock *s = sock_open(fd, &handle);
+  if (s) sock_put(s);
+  return handle;
+}
+
+int64_t ard_net_listen(ard_str address) {
+  struct addrinfo *found;
+  int any;
+  int64_t result = resolve(address, 1, &found, &any);
+  if (result) return result;
+  result = net_error(EADDRNOTAVAIL);
+  // With no host given, an IPv6 socket that also takes IPv4 connections is
+  // tried first, so the port is listened on for both.
+  for (int pass = 0; pass < 2 && result < 0; pass++) {
+    for (struct addrinfo *ai = found; ai && result < 0; ai = ai->ai_next) {
+      int v6 = ai->ai_family == AF_INET6;
+      if (any ? v6 != (pass == 0) : pass != 0) continue;
+      result = listen_on(ai, any && v6);
+    }
+  }
+  freeaddrinfo(found);
+  return result;
+}
+
+static int64_t dial_to(struct addrinfo *ai) {
+  int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+  if (fd < 0) return net_error(errno);
+  int64_t handle;
+  sock *s = sock_open(fd, &handle);
+  if (!s) return handle;
+  int err = 0;
+  if (connect(fd, ai->ai_addr, ai->ai_addrlen) < 0) {
+    if (errno != EINPROGRESS && errno != EINTR) err = errno;
+    // The connection is made, or has failed, when the socket can be
+    // written. A wait can end early, so each is checked.
+    while (!err) {
+      io_wait(s, IO_WRITE);
+      socklen_t size = sizeof err;
+      if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size) < 0) err = errno;
+      if (err) break;
+      struct sockaddr_storage peer;
+      size = sizeof peer;
+      if (getpeername(fd, (struct sockaddr *)&peer, &size) == 0) break;
+      if (errno != ENOTCONN) err = errno;
+    }
+  }
+  if (err) {
+    sock_shut(s);
+    sock_put(s);
+    return net_error(err);
+  }
+  no_delay(fd);
+  sock_put(s);
+  return handle;
+}
+
+int64_t ard_net_dial(ard_str address) {
+  struct addrinfo *found;
+  int any;
+  int64_t result = resolve(address, 0, &found, &any);
+  if (result) return result;
+  result = net_error(EADDRNOTAVAIL);
+  for (struct addrinfo *ai = found; ai && result < 0; ai = ai->ai_next) result = dial_to(ai);
+  freeaddrinfo(found);
+  return result;
+}
+
+int64_t ard_net_accept(int64_t handle) {
+  sock *s = sock_get(handle);
+  if (!s) return NET_CLOSED;
+  int64_t result;
+  io_take(s, IO_READ);
+  for (;;) {
+    if (atomic_load(&s->closing)) {
+      result = NET_CLOSED;
+      break;
+    }
+    int fd = accept(s->fd, NULL, NULL);
+    if (fd >= 0) {
+      sock *conn = sock_open(fd, &result);
+      if (conn) {
+        no_delay(fd);
+        sock_put(conn);
+      }
+      break;
+    }
+    // A connection that was dropped while it waited is not the listener's
+    // failure.
+    if (errno == EINTR || errno == ECONNABORTED) continue;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      io_wait(s, IO_READ);
+      continue;
+    }
+    result = net_error(errno);
+    break;
+  }
+  io_give(s, IO_READ);
+  sock_put(s);
+  return result;
+}
+
+ard_str ard_net_read(int64_t handle, int64_t max) {
+  ard_str text = {(const uint8_t *)"", 0};
+  int64_t status = 0;
+  sock *s = max > 0 ? sock_get(handle) : NULL;
+  if (!s) {
+    self()->current->io_status = max > 0 ? NET_CLOSED : net_error(EINVAL);
+    return text;
+  }
+  if (max > READ_MAX) max = READ_MAX;
+  io_take(s, IO_READ);
+  for (;;) {
+    if (atomic_load(&s->closing)) {
+      status = NET_CLOSED;
+      break;
+    }
+    // Read into the worker's buffer, so that the string made is as long as
+    // what arrived and no longer. The fiber stays on this worker until the
+    // bytes are copied out.
+    worker *w = self();
+    if (w->io_buffer_size < (size_t)max) {
+      free(w->io_buffer);
+      w->io_buffer = malloc((size_t)max);
+      if (!w->io_buffer) ard_panic_cstr("out of memory");
+      w->io_buffer_size = (size_t)max;
+    }
+    ssize_t n = recv(s->fd, w->io_buffer, (size_t)max, 0);
+    if (n >= 0) {
+      text = str_new(w->io_buffer, (int64_t)n);
+      break;
+    }
+    if (errno == EINTR) continue;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      io_wait(s, IO_READ);
+      continue;
+    }
+    status = net_error(errno);
+    break;
+  }
+  io_give(s, IO_READ);
+  sock_put(s);
+  self()->current->io_status = status;
+  return text;
+}
+
+int64_t ard_net_write(int64_t handle, ard_str data) {
+  sock *s = sock_get(handle);
+  if (!s) return NET_CLOSED;
+  int64_t status = 0;
+  const uint8_t *p = data.ptr;
+  int64_t left = data.len;
+  io_take(s, IO_WRITE);
+  while (left > 0) {
+    if (atomic_load(&s->closing)) {
+      status = NET_CLOSED;
+      break;
+    }
+    ssize_t n = send(s->fd, p, (size_t)left, 0);
+    if (n >= 0) {
+      p += n;
+      left -= n;
+      continue;
+    }
+    if (errno == EINTR) continue;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      io_wait(s, IO_WRITE);
+      continue;
+    }
+    status = net_error(errno);
+    break;
+  }
+  io_give(s, IO_WRITE);
+  sock_put(s);
+  return status;
+}
+
+int64_t ard_net_close(int64_t handle) {
+  sock *s = sock_get(handle);
+  if (!s) return NET_CLOSED;
+  int64_t status = sock_shut(s) ? 0 : NET_CLOSED;
+  sock_put(s);
+  return status;
+}
+
+static ard_str sock_address(int64_t handle, int peer) {
+  ard_str none = {(const uint8_t *)"", 0};
+  sock *s = sock_get(handle);
+  if (!s) return none;
+  struct sockaddr_storage addr;
+  socklen_t size = sizeof addr;
+  struct sockaddr *sa = (struct sockaddr *)&addr;
+  int failed = peer ? getpeername(s->fd, sa, &size) : getsockname(s->fd, sa, &size);
+  sock_put(s);
+  char host[NI_MAXHOST], port[NI_MAXSERV], text[NI_MAXHOST + NI_MAXSERV + 4];
+  if (failed || getnameinfo(sa, size, host, sizeof host, port, sizeof port, NI_NUMERICHOST | NI_NUMERICSERV) != 0)
+    return none;
+  snprintf(text, sizeof text, addr.ss_family == AF_INET6 ? "[%s]:%s" : "%s:%s", host, port);
+  return str_cstr(text);
+}
+
+ard_str ard_net_address(int64_t handle) { return sock_address(handle, 0); }
+ard_str ard_net_peer(int64_t handle) { return sock_address(handle, 1); }
+
+ard_str ard_net_error_text(int64_t status) {
+  const char *name = net_error_name(status);
+  if (name) return str_cstr(name);
+  if (status <= NET_LOOKUP) return str_cstr(gai_strerror((int)(NET_LOOKUP - status)));
+  char text[128];
+  if (strerror_r((int)-status, text, sizeof text) != 0) snprintf(text, sizeof text, "error %lld", (long long)-status);
+  return str_cstr(text);
+}
+
+#else
+
+// The poller is written for one system at a time. Until this one has its
+// own, every call says so.
+int64_t ard_net_listen(ard_str address) {
+  (void)address;
+  return NET_UNSUPPORTED;
+}
+
+int64_t ard_net_dial(ard_str address) {
+  (void)address;
+  return NET_UNSUPPORTED;
+}
+
+int64_t ard_net_accept(int64_t handle) {
+  (void)handle;
+  return NET_UNSUPPORTED;
+}
+
+ard_str ard_net_read(int64_t handle, int64_t max) {
+  (void)handle;
+  (void)max;
+  self()->current->io_status = NET_UNSUPPORTED;
+  return (ard_str){(const uint8_t *)"", 0};
+}
+
+int64_t ard_net_write(int64_t handle, ard_str data) {
+  (void)handle;
+  (void)data;
+  return NET_UNSUPPORTED;
+}
+
+int64_t ard_net_close(int64_t handle) {
+  (void)handle;
+  return NET_UNSUPPORTED;
+}
+
+ard_str ard_net_address(int64_t handle) {
+  (void)handle;
+  return (ard_str){(const uint8_t *)"", 0};
+}
+
+ard_str ard_net_peer(int64_t handle) {
+  (void)handle;
+  return (ard_str){(const uint8_t *)"", 0};
+}
+
+ard_str ard_net_error_text(int64_t status) {
+  const char *name = net_error_name(status);
+  return str_cstr(name ? name : "unknown error");
+}
+
+#endif
 
 // ---------------------------------------------------------------------------
 // Channels

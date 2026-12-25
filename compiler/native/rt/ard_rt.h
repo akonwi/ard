@@ -162,6 +162,35 @@ void ard_chan_close(void *chan);
 // returns the arm's index, or -1 when no arm is ready and has_default is set.
 int64_t ard_select(ard_select_arm *arms, int64_t count, uint8_t has_default);
 
+// ---- sockets ----
+// A socket is named by a handle, which is greater than 0. A call that waits
+// parks its fiber; its thread runs other fibers meanwhile. Where a handle
+// or 0 is returned, a failure is a number less than 0 that
+// ard_net_error_text describes.
+//
+// An address is "host:port", with an IPv6 host in brackets. Without a host,
+// ard_net_listen listens on every address of the machine and ard_net_dial
+// connects to the machine itself.
+int64_t ard_net_listen(ard_str address);
+int64_t ard_net_dial(ard_str address);
+int64_t ard_net_accept(int64_t handle);
+// ard_net_read returns up to max bytes as soon as any have arrived, and an
+// empty string once the other end has finished sending. An empty string is
+// also returned on failure, so ard_net_status is read after each call: it
+// is 0 or the failure of the calling fiber's last read.
+ard_str ard_net_read(int64_t handle, int64_t max);
+int64_t ard_net_status(void);
+// ard_net_write returns once every byte is written, or with the failure.
+int64_t ard_net_write(int64_t handle, ard_str data);
+// ard_net_close ends the socket. Calls waiting on it fail, as do calls made
+// with the handle afterwards.
+int64_t ard_net_close(int64_t handle);
+// The address a socket is bound to, and the one it is connected to. Empty
+// when there is none.
+ard_str ard_net_address(int64_t handle);
+ard_str ard_net_peer(int64_t handle);
+ard_str ard_net_error_text(int64_t status);
+
 // ---- I/O ----
 void ard_write(int fd, ard_str s);
 

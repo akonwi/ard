@@ -99,16 +99,55 @@ func stringsPackage() *checker.GoPackage {
 	return pkg
 }
 
-// runtimePackage declares what the target's own `ard/` modules are built
-// on: the runtime functions that have no Ard source. Only those modules can
+// runtimePackagePath is how the target's own `ard/` modules import the
+// runtime functions that have no Ard source.
+const runtimePackagePath = "ard/rt"
+
+// runtimeModuleFuncs names the runtime function behind each function of
+// `ard/rt`. Their signatures are the runtime functions' own (runtimeFuncs),
+// so a function is added here and there, and nowhere else.
+var runtimeModuleFuncs = map[string]string{
+	"sleep":           "ard_sleep",
+	"clock_monotonic": "ard_clock_monotonic",
+	"clock_wall":      "ard_clock_wall",
+	"net_listen":      "ard_net_listen",
+	"net_dial":        "ard_net_dial",
+	"net_accept":      "ard_net_accept",
+	"net_read":        "ard_net_read",
+	"net_status":      "ard_net_status",
+	"net_write":       "ard_net_write",
+	"net_close":       "ard_net_close",
+	"net_address":     "ard_net_address",
+	"net_peer":        "ard_net_peer",
+	"net_error_text":  "ard_net_error_text",
+}
+
+// runtimePackage declares `ard/rt`. Only the target's own modules can
 // import it, as `use ard/rt`; programs use the modules.
 func runtimePackage() *checker.GoPackage {
 	pkg := newHostPackage(runtimePackagePath)
 	pkg.TypesName = "rt"
-	hostFunc(pkg, "sleep", checker.Void, checker.ForeignResultDirect, checker.Parameter{Name: "nanoseconds", Type: checker.Int})
-	hostFunc(pkg, "clock_monotonic", checker.Int, checker.ForeignResultDirect)
-	hostFunc(pkg, "clock_wall", checker.Int, checker.ForeignResultDirect)
+	for name, symbol := range runtimeModuleFuncs {
+		sig := runtimeFuncs[symbol]
+		params := make([]checker.Parameter, len(sig.params))
+		for i := range params {
+			params[i] = checker.Parameter{Name: fmt.Sprintf("a%d", i), Type: runtimeModuleType(sig.params[i])}
+		}
+		hostFunc(pkg, name, runtimeModuleType(sig.ret), checker.ForeignResultDirect, params...)
+	}
 	return pkg
 }
 
-const runtimePackagePath = "ard/rt"
+// runtimeModuleType is the Ard type of a runtime signature code. The
+// functions of `ard/rt` take and return only these.
+func runtimeModuleType(code byte) checker.Type {
+	switch code {
+	case 'i':
+		return checker.Int
+	case 's':
+		return checker.Str
+	case 'v':
+		return checker.Void
+	}
+	panic(fmt.Sprintf("native: runtime signature code %q has no Ard type", code))
+}
