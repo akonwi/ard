@@ -236,8 +236,22 @@ func (c *fnCtx) loop(body func() error) error {
 	return nil
 }
 
+// leafOf is the runtime's leaf argument for storage that holds values of
+// the given types: 1 when none of them can contain a pointer.
+func (c *fnCtx) leafOf(types ...*Type) Temp {
+	for _, t := range types {
+		if t.HoldsPointers() {
+			return c.constInt(c.l.u8, 0)
+		}
+	}
+	return c.constInt(c.l.u8, 1)
+}
+
 func (c *fnCtx) alloc(t *Type) Temp {
-	return c.rt("ard_alloc", c.sizeOf(t))
+	if t.HoldsPointers() {
+		return c.rt("ard_alloc", c.sizeOf(t))
+	}
+	return c.rt("ard_alloc_leaf", c.sizeOf(t))
 }
 
 // box copies v into fresh collector-managed storage and returns its address.
@@ -349,7 +363,7 @@ func (c *fnCtx) registerDefer(st *air.Stmt) error {
 	for i := range c.locals {
 		c.store(c.elemAddr(record, c.l.ptr, c.constInt(c.l.i64, int64(i+1))), c.locals[i].temp)
 	}
-	c.rt("ard_list_push", c.addrOf(c.deferList), c.addrOf(record), c.sizeOf(c.l.ptr))
+	c.rt("ard_list_push", c.addrOf(c.deferList), c.addrOf(record), c.sizeOf(c.l.ptr), c.leafOf(c.l.ptr))
 	return nil
 }
 

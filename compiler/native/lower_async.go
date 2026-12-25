@@ -46,7 +46,7 @@ func (c *fnCtx) concurrency(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		return c.rt("ard_chan_new", capacity, c.sizeOf(elemT)), nil
+		return c.rt("ard_chan_new", capacity, c.sizeOf(elemT), c.leafOf(elemT)), nil
 	case air.ExprChannelNarrow:
 		channel, _, err := c.through(&e.Args[0])
 		return channel, err

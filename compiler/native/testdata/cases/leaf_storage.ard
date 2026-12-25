@@ -1,0 +1,126 @@
+use go:fmt
+
+struct Point {
+  x: Int,
+  y: Int,
+}
+
+struct Named {
+  at: Point,
+  name: Str,
+}
+
+type Value = Int | Str
+
+fn describe(value: Value) Str {
+  match value {
+    Int(n) => "int {n}",
+    Str(s) => "str {s}",
+  }
+}
+
+// Allocates enough to make the collector run several times.
+fn churn(rounds: Int) Int {
+  mut kept = 0
+  for round in 1..rounds {
+    mut junk: [Str] = []
+    let list = &mut junk
+    for i in 1..2000 {
+      list.push("junk-{round}-{i}")
+    }
+    kept = junk.size()
+  }
+  kept
+}
+
+fn main() {
+  // Storage that holds no pointers.
+  mut ints: [Int] = []
+  mut points: [Point] = []
+  mut maybes: [Int?] = []
+  mut squares_map: [Int: Int] = [:]
+  let squares = &mut squares_map
+  // Storage that does, next to it.
+  mut names: [Str] = []
+  mut named: [Named] = []
+  mut nested: [[Int]] = []
+  mut values: [Value] = []
+  mut labels_map: [Int: Str] = [:]
+  let labels = &mut labels_map
+  mut lengths_map: [Str: Int] = [:]
+  let lengths = &mut lengths_map
+
+  let ints_ref = &mut ints
+  let points_ref = &mut points
+  let maybes_ref = &mut maybes
+  let names_ref = &mut names
+  let named_ref = &mut named
+  let nested_ref = &mut nested
+  let values_ref = &mut values
+  for i in 1..3000 {
+    ints_ref.push(i * 3)
+    points_ref.push(Point{x: i, y: i * 2})
+    maybes_ref.push(Maybe::new(i))
+    squares.set(i, i * i)
+    names_ref.push("name-{i}")
+    named_ref.push(Named{at: Point{x: i, y: i}, name: "named-{i}"})
+    nested_ref.push([i, i + 1, i + 2])
+    match i % 2 == 0 {
+      true => values_ref.push(i),
+      false => values_ref.push("odd-{i}"),
+    }
+    labels.set(i, "label-{i}")
+    lengths.set("key-{i}", i)
+  }
+
+  let numbers = Chan::new<Int>(64)
+  let words = Chan::new<Str>(64)
+  for i in 1..64 {
+    numbers.send(i)
+    words.send("word-{i}")
+  }
+
+  let kept = churn(60)
+
+  mut int_sum = 0
+  for n in ints {
+    int_sum =+ n
+  }
+  mut point_sum = 0
+  for p in points {
+    point_sum =+ p.x + p.y
+  }
+  mut maybe_sum = 0
+  for m in maybes {
+    maybe_sum =+ m.or(0)
+  }
+  mut nested_sum = 0
+  for row in nested {
+    for n in row {
+      nested_sum =+ n
+    }
+  }
+  mut number_sum = 0
+  mut word_size = 0
+  for i in 1..64 {
+    number_sum =+ numbers.recv().or(0)
+    word_size =+ words.recv().or("").size()
+  }
+
+  fmt::Println(kept, int_sum, point_sum, maybe_sum, nested_sum, number_sum, word_size)
+  fmt::Println(squares.get(2999).or(0), labels.get(2999).or(""), lengths.get("key-2999").or(0))
+  fmt::Println(
+    names.at(2999).or(""),
+    named.at(2999).expect("named").name,
+    named.at(0).expect("named").at.x,
+  )
+  fmt::Println(describe(values.at(2998).expect("value")), describe(values.at(2999).expect("value")))
+
+  ints_ref.sort(fn(a: Int, b: Int) Bool {
+    a > b
+  })
+  names_ref.sort(fn(a: Str, b: Str) Bool {
+    a.size() > b.size()
+  })
+  fmt::Println(ints.at(0).or(0), names.at(0).or(""))
+}

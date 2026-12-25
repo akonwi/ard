@@ -35,9 +35,8 @@ _Noreturn void ard_panic_cstr(const char *message);
 // ard_alloc returns zeroed, collector-managed memory. Pointers into the
 // middle of an allocation keep it alive.
 void *ard_alloc(size_t size);
-// ard_alloc_leaf returns collector-managed memory for data that holds no
-// pointers, such as the bytes of a string. The collector never looks inside
-// it, and it is not cleared.
+// ard_alloc_leaf does the same for data that holds no pointers. The
+// collector never looks inside a leaf, which makes large ones cheap to keep.
 void *ard_alloc_leaf(size_t size);
 void ard_gc_collect(void);
 int64_t ard_gc_live_bytes(void);
@@ -76,18 +75,22 @@ uint8_t ard_str_to_int(ard_str s, int64_t *out);
 uint8_t ard_str_to_float(ard_str s, double *out);
 
 // ---- lists ----
-ard_list ard_list_make(int64_t len, int64_t cap, size_t elem_size);
+// A leaf argument is 1 when the element type holds no pointers, so the
+// storage can be allocated as a leaf. It must be the same for every call on
+// one list.
+ard_list ard_list_make(int64_t len, int64_t cap, size_t elem_size, uint8_t leaf);
 // ard_list_push appends one element in place, growing storage as Go does.
-void ard_list_push(ard_list *list, const void *elem, size_t elem_size);
-void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size);
-ard_list ard_list_copy(ard_list list, size_t elem_size);
+void ard_list_push(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf);
+void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf);
+ard_list ard_list_copy(ard_list list, size_t elem_size, uint8_t leaf);
 void ard_list_swap(ard_list list, int64_t i, int64_t j, size_t elem_size);
-void ard_list_sort(ard_list list, size_t elem_size, ard_less_fn less, void *env);
+void ard_list_sort(ard_list list, size_t elem_size, uint8_t leaf, ard_less_fn less, void *env);
 _Noreturn void ard_index_panic(int64_t index, int64_t len);
 
 // ---- maps ----
-// Maps keep insertion order. A NULL map reads as empty.
-void *ard_map_new(size_t key_size, size_t value_size, ard_hash_fn hash, ard_eq_fn eq);
+// Maps keep insertion order. A NULL map reads as empty. leaf is 1 when
+// neither the key type nor the value type holds pointers.
+void *ard_map_new(size_t key_size, size_t value_size, uint8_t leaf, ard_hash_fn hash, ard_eq_fn eq);
 int64_t ard_map_len(void *map);
 void *ard_map_get(void *map, const void *key); // value slot or NULL
 void ard_map_set(void *map, const void *key, const void *value);
@@ -107,7 +110,7 @@ typedef struct ard_select_arm {
 } ard_select_arm;
 
 void ard_async_start(void *fn, void *env); // fn is uint8_t (*)(void *env)
-void *ard_chan_new(int64_t capacity, size_t elem_size);
+void *ard_chan_new(int64_t capacity, size_t elem_size, uint8_t leaf);
 void ard_chan_send(void *chan, const void *value);
 uint8_t ard_chan_recv(void *chan, void *out);
 void ard_chan_close(void *chan);

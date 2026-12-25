@@ -234,10 +234,10 @@ static void gc_maybe_collect(size_t size) {
   if (bytes_since_gc >= gc_threshold) ard_gc_collect();
 }
 
-// allocate returns memory for one object. A leaf object is never scanned, so
-// its memory is handed out as it is; everything else is cleared, because the
-// collector reads every word of it.
-static void *allocate(size_t size, int leaf) {
+// allocate returns memory for one object. A leaf object holds no pointers and
+// is never scanned. Memory is cleared unless raw is set, which only a leaf
+// may ask for: the collector reads every word of everything else.
+static void *allocate(size_t size, int leaf, int raw) {
   if (size == 0) size = 1;
   gc_maybe_collect(size);
   if (size <= SMALL_MAX) {
@@ -256,7 +256,7 @@ static void *allocate(size_t size, int leaf) {
     size_t index = (size_t)((uint8_t *)slot - b->data) / b->obj_size;
     b->alloc[index] = 1;
     b->live++;
-    if (!leaf) memset(slot, 0, b->obj_size);
+    if (!raw) memset(slot, 0, b->obj_size);
     return slot;
   }
   size_t units = (size + BLOCK_MASK) >> BLOCK_SHIFT;
@@ -268,14 +268,23 @@ static void *allocate(size_t size, int leaf) {
   b->span = units;
   b->data = block_memory(units);
   b->mark = xcalloc(1, 1);
-  if (!leaf) memset(b->data, 0, units * BLOCK_SIZE);
+  if (!raw) memset(b->data, 0, units * BLOCK_SIZE);
   for (size_t i = 0; i < units; i++) unit_insert((uintptr_t)b->data + i * BLOCK_SIZE, b);
   track_block(b);
   return b->data;
 }
 
-void *ard_alloc(size_t size) { return allocate(size, 0); }
-void *ard_alloc_leaf(size_t size) { return allocate(size, 1); }
+void *ard_alloc(size_t size) { return allocate(size, 0, 0); }
+void *ard_alloc_leaf(size_t size) { return allocate(size, 1, 0); }
+
+// alloc_bytes returns uncleared leaf memory for a caller that writes all of
+// it, such as the bytes of a new string.
+static void *alloc_bytes(size_t size) { return allocate(size, 1, 1); }
+
+// alloc_elems returns cleared storage for count elements.
+static void *alloc_elems(size_t count, size_t elem_size, uint8_t leaf) {
+  return allocate(count * elem_size, leaf != 0, 0);
+}
 
 static void mark_push(void *start, size_t size) {
   if (mark_top + 2 > mark_cap) {
@@ -440,7 +449,7 @@ int64_t ard_int_mod(int64_t a, int64_t b) {
 
 static ard_str str_new(const void *data, int64_t len) {
   if (len == 0) return (ard_str){(const uint8_t *)"", 0};
-  uint8_t *p = ard_alloc_leaf((size_t)len);
+  uint8_t *p = alloc_bytes((size_t)len);
   memcpy(p, data, (size_t)len);
   return (ard_str){p, len};
 }
@@ -450,7 +459,7 @@ static ard_str str_cstr(const char *s) { return str_new(s, (int64_t)strlen(s)); 
 ard_str ard_str_concat(ard_str a, ard_str b) {
   if (a.len == 0) return b;
   if (b.len == 0) return a;
-  uint8_t *p = ard_alloc_leaf((size_t)(a.len + b.len));
+  uint8_t *p = alloc_bytes((size_t)(a.len + b.len));
   memcpy(p, a.ptr, (size_t)a.len);
   memcpy(p + a.len, b.ptr, (size_t)b.len);
   return (ard_str){p, a.len + b.len};
@@ -487,7 +496,7 @@ static ard_str str_from_digits(uint64_t magnitude, int negative) {
   } while (magnitude);
   if (negative) *--p = '-';
   size_t len = (size_t)(end - p);
-  uint8_t *out = ard_alloc_leaf(len);
+  uint8_t *out = alloc_bytes(len);
   memcpy(out, p, len);
   return (ard_str){out, (int64_t)len};
 }
@@ -616,7 +625,7 @@ ard_str ard_str_replace(ard_str s, ard_str old, ard_str with, int64_t limit) {
   if (count == 0) return s;
   int64_t len = s.len + count * (with.len - old.len);
   if (len == 0) return (ard_str){(const uint8_t *)"", 0};
-  uint8_t *out = ard_alloc_leaf((size_t)len), *w = out;
+  uint8_t *out = alloc_bytes((size_t)len), *w = out;
   int64_t pos = 0;
   for (int64_t n = 0; n < count; n++) {
     int64_t at = str_index(s, old, pos);
@@ -679,13 +688,13 @@ uint8_t ard_str_at(ard_str s, int64_t index, int32_t *out) {
 }
 
 ard_list ard_str_bytes(ard_str s) {
-  ard_list out = ard_list_make(s.len, s.len, 1);
+  ard_list out = ard_list_make(s.len, s.len, 1, 1);
   if (s.len) memcpy(out.ptr, s.ptr, (size_t)s.len);
   return out;
 }
 
 ard_list ard_str_runes(ard_str s) {
-  ard_list out = ard_list_make(0, s.len, sizeof(int32_t));
+  ard_list out = ard_list_make(0, s.len, sizeof(int32_t), 1);
   int32_t *runes = out.ptr;
   for (int64_t pos = 0; pos < s.len;) {
     int width;
@@ -699,7 +708,7 @@ ard_str ard_str_from_bytes(ard_list bytes) { return str_new(bytes.ptr, bytes.len
 
 ard_str ard_str_from_runes(ard_list runes) {
   if (runes.len == 0) return (ard_str){(const uint8_t *)"", 0};
-  uint8_t *out = ard_alloc_leaf((size_t)runes.len * 4);
+  uint8_t *out = alloc_bytes((size_t)runes.len * 4);
   int64_t len = 0;
   const int32_t *r = runes.ptr;
   for (int64_t i = 0; i < runes.len; i++) len += utf8_encode(r[i], out + len);
@@ -740,15 +749,15 @@ uint8_t ard_str_to_float(ard_str s, double *out) {
 // Lists
 // ---------------------------------------------------------------------------
 
-ard_list ard_list_make(int64_t len, int64_t cap, size_t elem_size) {
+ard_list ard_list_make(int64_t len, int64_t cap, size_t elem_size, uint8_t leaf) {
   if (len < 0) ard_panic_cstr("list size must not be negative");
   if (cap < len) cap = len;
   ard_list out = {NULL, len, cap};
-  if (cap > 0) out.ptr = ard_alloc((size_t)cap * elem_size);
+  if (cap > 0) out.ptr = alloc_elems((size_t)cap, elem_size, leaf);
   return out;
 }
 
-static void list_grow(ard_list *list, int64_t need, size_t elem_size) {
+static void list_grow(ard_list *list, int64_t need, size_t elem_size, uint8_t leaf) {
   // Go's growth rule: double small slices, grow large ones by about 1.25x.
   int64_t cap = list->cap;
   if (need > cap * 2) cap = need;
@@ -756,25 +765,25 @@ static void list_grow(ard_list *list, int64_t need, size_t elem_size) {
   else
     while (cap < need) cap += (cap + 3 * 256) / 4;
   if (cap < 4) cap = 4;
-  void *grown = ard_alloc((size_t)cap * elem_size);
+  void *grown = alloc_elems((size_t)cap, elem_size, leaf);
   if (list->len) memcpy(grown, list->ptr, (size_t)list->len * elem_size);
   list->ptr = grown;
   list->cap = cap;
 }
 
-void ard_list_push(ard_list *list, const void *elem, size_t elem_size) {
+void ard_list_push(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf) {
   if (list->len == list->cap) {
     // elem may point into the storage being replaced; the old storage stays
     // valid until the next collection, and this frame still references it.
-    list_grow(list, list->len + 1, elem_size);
+    list_grow(list, list->len + 1, elem_size, leaf);
   }
   memcpy((uint8_t *)list->ptr + (size_t)list->len * elem_size, elem, elem_size);
   list->len++;
 }
 
-void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size) {
+void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf) {
   int64_t cap = list->len + 1;
-  uint8_t *grown = ard_alloc((size_t)cap * elem_size);
+  uint8_t *grown = alloc_elems((size_t)cap, elem_size, leaf);
   memcpy(grown, elem, elem_size);
   if (list->len) memcpy(grown + elem_size, list->ptr, (size_t)list->len * elem_size);
   list->ptr = grown;
@@ -782,8 +791,8 @@ void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size) {
   list->cap = cap;
 }
 
-ard_list ard_list_copy(ard_list list, size_t elem_size) {
-  ard_list out = ard_list_make(list.len, list.len, elem_size);
+ard_list ard_list_copy(ard_list list, size_t elem_size, uint8_t leaf) {
+  ard_list out = ard_list_make(list.len, list.len, elem_size, leaf);
   if (list.len) memcpy(out.ptr, list.ptr, (size_t)list.len * elem_size);
   return out;
 }
@@ -818,11 +827,11 @@ static void merge_sort(uint8_t *items, uint8_t *scratch, int64_t n, size_t size,
   while (i < mid) memcpy(items + (size_t)k++ * size, scratch + (size_t)i++ * size, size);
 }
 
-void ard_list_sort(ard_list list, size_t elem_size, ard_less_fn less, void *env) {
+void ard_list_sort(ard_list list, size_t elem_size, uint8_t leaf, ard_less_fn less, void *env) {
   if (list.len < 2) return;
   // The scratch buffer is collector-managed so elements stay reachable while
   // the comparison callback allocates.
-  uint8_t *scratch = ard_alloc((size_t)(list.len / 2 + 1) * elem_size);
+  uint8_t *scratch = alloc_elems((size_t)(list.len / 2 + 1), elem_size, leaf);
   merge_sort(list.ptr, scratch, list.len, elem_size, less, env);
 }
 
@@ -835,6 +844,7 @@ void ard_list_sort(ard_list list, size_t elem_size, ard_less_fn less, void *env)
 
 typedef struct ard_map {
   size_t key_size, value_size, entry_size;
+  uint8_t leaf; // neither keys nor values hold pointers
   ard_hash_fn hash;
   ard_eq_fn eq;
   uint8_t *entries;  // [state:8 bytes][key][value] per entry, 8-aligned
@@ -853,11 +863,12 @@ static uint8_t *map_entry(ard_map *m, int64_t i) { return m->entries + (size_t)i
 static uint8_t *entry_key(uint8_t *e) { return e + MAP_HEADER; }
 static uint8_t *entry_value(ard_map *m, uint8_t *e) { return e + MAP_HEADER + align8(m->key_size); }
 
-void *ard_map_new(size_t key_size, size_t value_size, ard_hash_fn hash, ard_eq_fn eq) {
+void *ard_map_new(size_t key_size, size_t value_size, uint8_t leaf, ard_hash_fn hash, ard_eq_fn eq) {
   ard_map *m = ard_alloc(sizeof *m);
   m->key_size = key_size;
   m->value_size = value_size;
   m->entry_size = MAP_HEADER + align8(key_size) + align8(value_size);
+  m->leaf = leaf;
   m->hash = hash;
   m->eq = eq;
   return m;
@@ -874,7 +885,7 @@ static void map_index_insert(ard_map *m, uint64_t hash, int64_t position) {
 
 static void map_rebuild(ard_map *m, int64_t entry_cap) {
   // Compact deleted entries away, preserving insertion order.
-  uint8_t *entries = ard_alloc((size_t)entry_cap * m->entry_size);
+  uint8_t *entries = alloc_elems((size_t)entry_cap, m->entry_size, m->leaf);
   int64_t used = 0;
   for (int64_t i = 0; i < m->used; i++) {
     uint8_t *e = map_entry(m, i);
@@ -887,7 +898,7 @@ static void map_rebuild(ard_map *m, int64_t entry_cap) {
   m->entries = entries;
   m->used = used;
   m->entry_cap = entry_cap;
-  m->index = ard_alloc((size_t)index_cap * sizeof *m->index);
+  m->index = alloc_elems((size_t)index_cap, sizeof *m->index, 1);
   m->index_cap = index_cap;
   for (int64_t i = 0; i < used; i++) map_index_insert(m, m->hash(entry_key(map_entry(m, i))), i);
 }
@@ -1226,12 +1237,12 @@ void ard_async_start(void *fn, void *env) {
   ready(f);
 }
 
-void *ard_chan_new(int64_t capacity, size_t elem_size) {
+void *ard_chan_new(int64_t capacity, size_t elem_size, uint8_t leaf) {
   if (capacity < 0) ard_panic_cstr("channel capacity must not be negative");
   ard_chan *c = ard_alloc(sizeof *c);
   c->elem_size = elem_size ? elem_size : 1;
   c->cap = capacity;
-  if (capacity > 0) c->buffer = ard_alloc((size_t)capacity * c->elem_size);
+  if (capacity > 0) c->buffer = alloc_elems((size_t)capacity, c->elem_size, leaf);
   return c;
 }
 

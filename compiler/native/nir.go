@@ -61,6 +61,27 @@ func (t *Type) IsAggregate() bool {
 	return t.Kind == KindStruct || t.Kind == KindUnion || t.Kind == KindArray
 }
 
+// HoldsPointers reports whether a value of the type can contain an address.
+// Storage for a type that cannot is allocated as a leaf, which the collector
+// never scans.
+func (t *Type) HoldsPointers() bool {
+	switch t.Kind {
+	case KindPtr:
+		return true
+	case KindStruct, KindUnion:
+		for _, field := range t.Fields {
+			if field.Type.HoldsPointers() {
+				return true
+			}
+		}
+		return false
+	case KindArray:
+		return t.Elem.HoldsPointers()
+	default:
+		return false
+	}
+}
+
 // Bits is the width of an integer or float type.
 func (t *Type) Bits() int {
 	switch t.Kind {

@@ -244,7 +244,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 			return NoTemp, err
 		}
 		n := c.constInt(c.l.i64, int64(len(values)))
-		list := c.rt("ard_list_make", n, n, c.sizeOf(elemT))
+		list := c.rt("ard_list_make", n, n, c.sizeOf(elemT), c.leafOf(elemT))
 		if len(values) > 0 {
 			base := c.getField(list, listPtr)
 			for i, v := range values {
@@ -269,7 +269,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		return c.rt("ard_list_make", n, n, c.sizeOf(elemT)), nil
+		return c.rt("ard_list_make", n, n, c.sizeOf(elemT), c.leafOf(elemT)), nil
 	case air.ExprMakeFixedArray:
 		t, err := c.ty(e.Type)
 		if err != nil {
@@ -368,7 +368,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if e.Kind == air.ExprListPrepend {
 			name = "ard_list_prepend"
 		}
-		c.rt(name, addr, c.addrOf(c.copyOf(value)), c.sizeOf(elemT))
+		c.rt(name, addr, c.addrOf(c.copyOf(value)), c.sizeOf(elemT), c.leafOf(elemT))
 		return c.statusValue(e.Type, c.load(c.fieldAddr(addr, c.l.listT, listLen), c.l.i64), NoTemp)
 	case air.ExprListSwap:
 		list, info, err := c.through(e.Target)
@@ -408,7 +408,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		c.rt("ard_list_sort", list, c.sizeOf(elemT), c.funcAddr(adapter), c.addrOf(c.copyOf(less)))
+		c.rt("ard_list_sort", list, c.sizeOf(elemT), c.leafOf(elemT), c.funcAddr(adapter), c.addrOf(c.copyOf(less)))
 		return c.zeroOf(e.Type)
 	case air.ExprListSlice:
 		ptr, length, elemT, err := c.elements(e.Target)
@@ -443,7 +443,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		c.setField(view, listPtr, ptr)
 		c.setField(view, listLen, length)
 		c.setField(view, listCap, length)
-		return c.rt("ard_list_copy", view, c.sizeOf(elemT)), nil
+		return c.rt("ard_list_copy", view, c.sizeOf(elemT), c.leafOf(elemT)), nil
 
 	// ---- maps ----
 	case air.ExprMakeMap:
@@ -532,9 +532,9 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		keys := c.rt("ard_list_make", c.constInt(c.l.i64, 0), c.rt("ard_map_len", m), c.sizeOf(keyT))
+		keys := c.rt("ard_list_make", c.constInt(c.l.i64, 0), c.rt("ard_map_len", m), c.sizeOf(keyT), c.leafOf(keyT))
 		err = c.eachEntry(m, func(key, _ Temp) error {
-			c.rt("ard_list_push", c.addrOf(keys), key, c.sizeOf(keyT))
+			c.rt("ard_list_push", c.addrOf(keys), key, c.sizeOf(keyT), c.leafOf(keyT))
 			return nil
 		})
 		return keys, err
@@ -562,7 +562,7 @@ func (c *fnCtx) newMap(info *air.TypeInfo) (Temp, error) {
 	if err != nil {
 		return NoTemp, err
 	}
-	return c.rt("ard_map_new", c.sizeOf(keyT), c.sizeOf(valueT), c.funcAddr(hash), c.funcAddr(eq)), nil
+	return c.rt("ard_map_new", c.sizeOf(keyT), c.sizeOf(valueT), c.leafOf(keyT, valueT), c.funcAddr(hash), c.funcAddr(eq)), nil
 }
 
 // eachEntry runs body for every map entry in insertion order, passing the
