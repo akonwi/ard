@@ -64,12 +64,15 @@ Implemented so far:
   itself. The change counts as a write for the borrow rules, so it is an
   error while a borrow of the value, or a loop over it, is still in use. A
   project that keeps the collector still needs a `&mut` pointer (ADR 0073).
+- A pointer can be borrowed from like any other binding. A borrow made
+  through the pointer `p` (`&p.items`, a loop over `p.items`, a copy of `p`,
+  or a borrow returned by a call `p` was passed to) is a loan of `p` as well
+  as of what `p` borrowed. While it is in use nothing may be changed through
+  `p`, and if it is for writing nothing may be read through `p` either.
+  Passing `p` to a `&T` parameter only reads through it. Binding `p` to
+  another pointer ends the loans made through the old one.
 - `ard ownership` measures existing code against the rules, and
   `ard ownership --check` reports violations. Neither affects a build.
-
-Not yet checked:
-
-- A borrow derived from another borrow does not freeze the one it came from.
 
 Freed later than it could be:
 

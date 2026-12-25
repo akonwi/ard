@@ -187,6 +187,10 @@ type Param struct {
 	// its argument (ADR 0090). Targets ignore it; the ownership checker
 	// reads it.
 	Own bool
+	// ReadOnly marks a parameter declared `&T`: the callee cannot change
+	// what it points at. A `&mut T` parameter has the same Type. Targets
+	// ignore it; the ownership checker reads it.
+	ReadOnly bool
 }
 
 type Local struct {

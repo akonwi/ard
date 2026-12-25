@@ -495,6 +495,99 @@ fn main() {
 }`,
 			want: []string{"6: `a` is changed while `grow` still borrows it for writing [3: borrowed for writing here]"},
 		},
+		{
+			name: "a borrow made through a pointer stops changes through the pointer",
+			body: `fn work(bag: &mut Bag) Int {
+  let items = &bag.items
+  bag.add(1)
+  read(items)
+}`,
+			want: []string{"3: what `bag` points at is used for writing while `items` still borrows it [2: borrowed here]"},
+		},
+		{
+			name: "a borrow made through a pointer stops an in-place change through the pointer",
+			body: `fn work(bag: &mut Bag) Int {
+  let items = &bag.items
+  bag.items.push(1)
+  read(items)
+}`,
+			want: []string{"3: what `bag` points at is changed while `items` still borrows it [2: borrowed here]"},
+		},
+		{
+			name: "a pointer is usable again once the borrow made through it is done",
+			body: `fn work(bag: &mut Bag) Int {
+  let items = &bag.items
+  let n = read(items)
+  bag.add(n)
+  bag.items.size()
+}`,
+		},
+		{
+			name: "two borrows for writing cannot be made through one pointer",
+			body: `fn work(bag: &mut Bag) {
+  let a = &mut bag.items
+  let b = &mut bag.items
+  grow(a)
+  grow(b)
+}`,
+			want: []string{"3: what `bag` points at is borrowed for writing while `a` still borrows it for writing [2: borrowed for writing here]"},
+		},
+		{
+			name: "a loop over what a pointer points at stops changes through the pointer",
+			body: `fn work(bag: &mut Bag) {
+  for n in bag.items {
+    bag.items.push(n)
+  }
+}`,
+			want: []string{"3: what `bag` points at is changed while the loop or match that is reading it still borrows it [2: borrowed here]"},
+		},
+		{
+			name: "a copy of a pointer for writing stops uses of the pointer",
+			body: `fn work(bag: &mut Bag) Int {
+  let same = bag
+  bag.add(1)
+  same.total()
+}`,
+			want: []string{"3: what `bag` points at is used for writing while `same` still borrows it for writing [2: borrowed for writing here]"},
+		},
+		{
+			name: "copies of a pointer for reading can be used together",
+			body: `fn work(xs: &[Int]) Int {
+  let same = xs
+  read(xs) + read(same)
+}`,
+		},
+		{
+			name: "a pointer passed to a parameter that only reads is only read",
+			body: `fn work(xs: &mut [Int]) Int {
+  let same = &xs.*
+  read(xs) + read(same)
+}`,
+		},
+		{
+			name: "a pointer bound again on each pass is a new pointer",
+			body: `fn work(bags: [&mut Bag]) Int {
+  mut last = Maybe::new<&mut Bag>()
+  mut total = 0
+  for bag in bags {
+    total =+ bag.total()
+    last = Maybe::new<&mut Bag>(bag)
+  }
+  total
+}`,
+		},
+		{
+			name: "a function that returns no borrow passes none back",
+			body: `fn pick(f: fn() Int, xs: &[Int]) &[Int] {
+  xs
+}
+
+fn work(xs: &[Int]) &[Int] {
+  let local = [1]
+  let count = fn() Int { local.size() }
+  pick(count, xs)
+}`,
+		},
 	}
 	offset := strings.Count(borrowDecl, "\n")
 	for _, tt := range tests {

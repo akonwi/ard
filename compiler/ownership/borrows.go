@@ -20,6 +20,10 @@ import (
 // that holds it. In that span the borrowed binding may not be moved or
 // changed, and if the loan is for writing it may not be read either.
 //
+// AIR gives `&T` and `&mut T` one type. Whether a pointer can be written
+// through is worked out from where it comes from (see readOnly), and one of
+// unknown origin counts as writable.
+//
 // The check is deliberately coarse in three places, each of which can only
 // add errors, never hide one:
 //   - a binding keeps every loan it was ever assigned, so reassigning a
@@ -28,8 +32,11 @@ import (
 //   - a binding is in use up to the last place that mentions it, even on a
 //     path that assigns it first.
 //
-// It does not yet see that a borrow derived from another borrow freezes the
-// one it came from.
+// A pointer can itself be borrowed from. A borrow made through the pointer
+// `p`, such as `&p.items`, a loop over `p.items`, a copy of `p`, or the result
+// of a call `p` was passed to, is a loan of `p` as well as of what `p`
+// borrowed. While it is in use, nothing may be changed through `p`, and if
+// it is for writing nothing may be read through `p` either.
 
 // loan is a borrow of the binding root, or of the part of it that path
 // selects. Borrows of two different fields of one binding do not overlap.
@@ -56,6 +63,37 @@ func overlap(a, b string) bool {
 func place(e *air.Expr) (root air.LocalID, path string, ok bool) {
 	var fields []int
 	for e != nil && (e.Kind == air.ExprGetField || e.Kind == air.ExprTupleElem) && e.Target != nil {
+		payload, _ := e.Payload.(*air.FieldExprPayload)
+		if payload == nil {
+			return 0, "", false
+		}
+		fields = append(fields, payload.Field)
+		e = e.Target
+	}
+	root, ok = localOf(e)
+	if !ok {
+		return 0, "", false
+	}
+	var sb strings.Builder
+	for i := len(fields) - 1; i >= 0; i-- {
+		sb.WriteByte('.')
+		sb.WriteString(strconv.Itoa(fields[i]))
+	}
+	return root, sb.String(), true
+}
+
+// via is place for a chain that may also step through a pointer with `.*`:
+// it resolves what a pointer binding is used to reach.
+func via(e *air.Expr) (root air.LocalID, path string, ok bool) {
+	var fields []int
+	for e != nil && e.Target != nil {
+		if e.Kind == air.ExprDeref {
+			e = e.Target
+			continue
+		}
+		if e.Kind != air.ExprGetField && e.Kind != air.ExprTupleElem {
+			break
+		}
 		payload, _ := e.Payload.(*air.FieldExprPayload)
 		if payload == nil {
 			return 0, "", false
@@ -139,11 +177,19 @@ type borrowCheck struct {
 	// live is liveAfter for the statement being checked.
 	live localSet
 	pos  air.SourcePos
+	// readOnlyLocals remembers, for each pointer binding, whether it can
+	// only be read through.
+	readOnlyLocals map[air.LocalID]bool
+	// replaced is the binding the statement being checked assigns, when its
+	// new value does not depend on its old one. The loans its old value
+	// carried are done with once the new value is worked out, so they do not
+	// stand in the way of working it out. It is -1 otherwise.
+	replaced air.LocalID
 }
 
 // checkBorrows reports the borrow errors in the function m has walked.
 func checkBorrows(m *mover) {
-	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, held: map[air.LocalID]loans{}, pos: m.fn.Pos}
+	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, held: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1}
 	n := len(m.fn.Locals)
 	// Deferred work runs when the function exits, so what it mentions stays
 	// in use until then.
@@ -317,9 +363,14 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		if root, path, ok := place(e.Target); ok && !b.holder(b.localType(root)) {
 			return loans{loan{root: root, path: path, mutable: !payload.ReadOnly}: b.pos}, false
 		}
-		if root, ok := localOf(placeRoot(e.Target)); ok && b.holder(b.localType(root)) {
+		if root, path, ok := via(e.Target); ok && b.pointer(root) {
 			// A borrow of what a pointer points at is a borrow of whatever
-			// the pointer borrowed.
+			// the pointer borrowed, and of the pointer.
+			result = loans{}.add(b.held[root])
+			result[loan{root: root, path: path, mutable: !payload.ReadOnly}] = b.pos
+			return result, false
+		}
+		if root, ok := localOf(placeRoot(e.Target)); ok && b.holder(b.localType(root)) {
 			return b.carried(root), false
 		}
 		return nil, false
@@ -345,10 +396,15 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		// With no lifetime annotations, a returned borrow may come from any
 		// borrow the call was given.
 		for _, arg := range b.callOperands(e) {
-			if b.holder(arg.Type) {
-				inner, _ := b.loansOf(arg)
-				result = result.add(inner)
+			if !b.holder(arg.Type) {
+				continue
 			}
+			if info := b.m.a.types.info(arg.Type); info != nil && info.Kind == air.TypeFunction && !b.m.a.types.holdsPointer(info.Return) {
+				// A function that returns no borrow has none to pass back.
+				continue
+			}
+			inner, _ := b.loansOf(arg)
+			result = result.add(inner)
 		}
 		return result, false
 	}
@@ -370,11 +426,20 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 // e without owning it: a borrow for reading of the binding e names, or of
 // the part of it e selects.
 func (b *borrowCheck) inPlace(e *air.Expr) loans {
-	root, path, ok := place(e)
-	if !ok || b.holder(b.localType(root)) || !b.m.movable(e.Type) {
+	if !b.m.movable(e.Type) {
 		return nil
 	}
-	return loans{loan{root: root, path: path}: b.pos}
+	if root, path, ok := place(e); ok && !b.holder(b.localType(root)) {
+		return loans{loan{root: root, path: path}: b.pos}
+	}
+	if root, path, ok := via(e); ok && b.pointer(root) {
+		// The value is reached through a pointer: it is read from the
+		// pointer, and from whatever the pointer borrowed.
+		result := loans{}.add(b.held[root])
+		result[loan{root: root, path: path}] = b.pos
+		return result
+	}
+	return nil
 }
 
 // carried returns the loans a copy of the pointer or function value in local
@@ -383,10 +448,90 @@ func (b *borrowCheck) inPlace(e *air.Expr) loans {
 // is bound again or gives its value up.
 func (b *borrowCheck) carried(local air.LocalID) loans {
 	result := loans{}.add(b.held[local])
-	if b.m.boxes(local) {
+	switch {
+	case b.m.boxes(local):
 		result = result.add(loans{loan{root: local}: b.pos})
+	case b.pointer(local):
+		// A copy of a pointer reaches what the pointer does, so the pointer
+		// is lent to it: for writing, unless it can only be read through.
+		result = result.add(loans{loan{root: local, mutable: !b.readOnly(local)}: b.pos})
 	}
 	return result
+}
+
+// rebound ends the loans of the pointer in local, as local is bound to
+// another pointer. What borrowed through the old pointer still carries the
+// loans that pointer did, and no longer has anything to do with local. A
+// binding that owns the cell it points at keeps its loans: binding it again
+// frees the cell they refer to.
+func (b *borrowCheck) rebound(local air.LocalID) {
+	if !b.pointer(local) || b.m.boxes(local) {
+		return
+	}
+	for _, carried := range b.held {
+		for key := range carried {
+			if key.root == local {
+				delete(carried, key)
+			}
+		}
+	}
+}
+
+// pointer reports whether local is a pointer binding, which can be borrowed
+// from as well as carry borrows.
+func (b *borrowCheck) pointer(local air.LocalID) bool {
+	return b.m.a.types.isPointer(b.localType(local))
+}
+
+// readOnly reports whether the pointer in local can only be read through:
+// it is a `&T` parameter, or every value it is bound to is a `&` borrow or
+// another such pointer. AIR gives `&T` and `&mut T` one type, so this is
+// worked out from where the pointer comes from; a pointer of unknown origin
+// counts as writable.
+func (b *borrowCheck) readOnly(local air.LocalID) bool {
+	if known, ok := b.readOnlyLocals[local]; ok {
+		return known
+	}
+	// A binding defined in terms of itself is writable unless shown not.
+	b.readOnlyLocals[local] = false
+	result := false
+	if params := b.m.fn.Signature.Params; local >= 0 && int(local) < len(params) {
+		result = params[local].ReadOnly
+	} else if defs := b.m.defs[local]; len(defs) > 0 {
+		result = true
+		for _, def := range defs {
+			result = result && b.readOnlyValue(def)
+		}
+	}
+	b.readOnlyLocals[local] = result
+	return result
+}
+
+func (b *borrowCheck) readOnlyValue(e *air.Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case air.ExprLoadLocal:
+		local, ok := localOf(e)
+		return ok && b.readOnly(local)
+	case air.ExprMutRef:
+		payload, _ := e.Payload.(*air.ReferenceExprPayload)
+		if payload == nil {
+			return false
+		}
+		return payload.ReadOnly || (payload.Mode == air.ExistingReference && b.readOnlyValue(e.Target))
+	}
+	return false
+}
+
+// subject names what a loan is of, for a message: a binding, or what a
+// pointer binding points at.
+func (b *borrowCheck) subject(root air.LocalID) string {
+	if b.pointer(root) && !b.m.boxes(root) {
+		return "what `" + b.name(root) + "` points at"
+	}
+	return "`" + b.name(root) + "`"
 }
 
 // callOperands lists a call's receiver and arguments.
@@ -418,7 +563,7 @@ func (b *borrowCheck) report(message, help string, related air.SourcePos, note s
 // writing when it only reads.
 func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool) (holder air.LocalID, made air.SourcePos, mutable, found bool) {
 	for local, carried := range b.held {
-		if !b.live.has(local) {
+		if !b.live.has(local) || local == b.replaced {
 			continue
 		}
 		for key, pos := range carried {
@@ -461,7 +606,7 @@ func (b *borrowCheck) used(root air.LocalID, path string, reads bool, what strin
 	if mutable {
 		borrows = "borrows it for writing"
 	}
-	b.report(fmt.Sprintf("`%s` is %s while %s still %s", b.name(root), what, b.borrower(holder), borrows),
+	b.report(fmt.Sprintf("%s is %s while %s still %s", b.subject(root), what, b.borrower(holder), borrows),
 		fmt.Sprintf("finish using the borrow first, or work on `%s.copy()`", b.name(root)), made, b.note(mutable))
 }
 
@@ -494,10 +639,31 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 		if st.Kind == air.StmtLet {
 			// Each pass through a loop declares the binding anew.
 			delete(b.held, st.Local)
+			b.rebound(st.Local)
+		}
+		if st.Kind == air.StmtAssign && !mentions(st.Value, st.Local) {
+			b.replaced = st.Local
 		}
 		for _, e := range []*air.Expr{st.Value, st.Expr, st.Target, st.Condition} {
+			if e == nil {
+				continue
+			}
+			switch {
+			case e == st.Value && (st.Kind == air.StmtLet || st.Kind == air.StmtAssign):
+				if local, ok := localOf(e); ok && b.pointer(local) {
+					// The binding gets a copy of the pointer.
+					b.handed(local, b.readOnly(local))
+					continue
+				}
+			case e == st.Target && (st.Kind == air.StmtSetField || st.Kind == air.StmtSetPointee):
+				if root, _, ok := via(e); ok && b.pointer(root) {
+					// Checked below as a change to the part it names.
+					continue
+				}
+			}
 			b.expr(e)
 		}
+		b.replaced = -1
 		if st.Kind != air.StmtDefer {
 			b.block(&st.Body)
 		}
@@ -528,6 +694,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 		}
 	case air.StmtForMap:
 		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
+			b.rebound(local)
 			b.held[local] = b.held[local].add(b.inPlace(st.Target))
 		}
 	case air.StmtAssign:
@@ -535,9 +702,10 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.used(st.Local, "", false, "assigned")
 		}
 		carried, _ := b.loansOf(st.Value)
+		b.rebound(st.Local)
 		b.held[st.Local] = b.held[st.Local].add(carried)
 	case air.StmtSetField, air.StmtSetPointee:
-		if root, path, ok := place(st.Target); ok && !b.holder(b.localType(root)) {
+		if root, path, ok := via(st.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
 			if st.Kind == air.StmtSetField {
 				path += "." + strconv.Itoa(st.Field)
 			}
@@ -561,9 +729,15 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	}
 	types := b.m.a.types
 	switch e.Kind {
-	case air.ExprLoadLocal, air.ExprGetField, air.ExprTupleElem:
-		if root, path, ok := place(e); ok {
-			if !b.holder(b.localType(root)) {
+	case air.ExprLoadLocal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+		if root, path, ok := via(e); ok {
+			switch {
+			case !b.holder(b.localType(root)):
+				b.used(root, path, true, "read")
+			case b.pointer(root):
+				// Something is read through the pointer. Where the pointer
+				// itself is copied or passed on, the statement or call that
+				// does so says what the copy may do: see handed.
 				b.used(root, path, true, "read")
 			}
 			return
@@ -579,8 +753,16 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				}
 				return
 			}
-			if _, ok := localOf(placeRoot(e.Target)); ok {
+			if root, path, ok := via(e.Target); ok && b.pointer(root) {
 				// A borrow made through a pointer is an access through it.
+				if payload.ReadOnly {
+					b.used(root, path, true, "borrowed")
+				} else {
+					b.used(root, path, false, "borrowed for writing")
+				}
+				return
+			}
+			if _, ok := localOf(placeRoot(e.Target)); ok {
 				return
 			}
 		}
@@ -592,6 +774,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		if payload, _ := e.Payload.(*air.MatchExprPayload); payload != nil {
 			for i := range payload.Arms {
 				for _, binding := range payload.Arms[i].Bindings {
+					b.rebound(binding.Local)
 					if subject := matchSubject(e, payload, binding.Var); subject != nil {
 						b.held[binding.Local] = b.held[binding.Local].add(b.inPlace(subject))
 					}
@@ -600,10 +783,22 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		}
 	case air.ExprMatchMaybe:
 		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
+			b.rebound(payload.SomeLocal)
 			b.held[payload.SomeLocal] = b.held[payload.SomeLocal].add(b.inPlace(e.Target))
 		}
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
 		b.call(e)
+		// A pointer passed to a parameter that only reads through it is
+		// only read through.
+		for i := range e.Args {
+			if local, ok := localOf(&e.Args[i]); ok && b.pointer(local) {
+				b.handed(local, b.readOnly(local) || b.readsThrough(e, i))
+				continue
+			}
+			b.expr(&e.Args[i])
+		}
+		b.expr(e.Target)
+		return
 	case air.ExprToAny, air.ExprInterfaceConversion:
 		if info := types.info(e.Type); info != nil && info.Kind == air.TypeAny {
 			operand := e.Target
@@ -619,7 +814,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	if changesInPlace(e.Kind) {
 		// The value is changed where it is held, which no borrow of it may
 		// be around to see.
-		if root, path, ok := place(e.Target); ok && !b.holder(b.localType(root)) {
+		if root, path, ok := via(e.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
 			b.used(root, path, false, "changed")
 			changed = true
 		}
@@ -657,6 +852,44 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	eachChild(e, b.expr, b.block)
 }
 
+// mentions reports whether e reads local anywhere.
+func mentions(e *air.Expr, local air.LocalID) bool {
+	found := false
+	eachExprIn(e, func(inner *air.Expr) {
+		if read, ok := localOf(inner); ok && read == local {
+			found = true
+		}
+		if payload, _ := inner.Payload.(*air.CallExprPayload); payload != nil && inner.Kind == air.ExprMakeClosure {
+			for _, captured := range payload.CaptureLocals {
+				found = found || captured == local
+			}
+		}
+	})
+	return found
+}
+
+// handed checks a use of the pointer in local as a value: it is copied, or
+// passed to a call. reads is set when what receives it can only read
+// through it.
+func (b *borrowCheck) handed(local air.LocalID, reads bool) {
+	if reads {
+		b.used(local, "", true, "read")
+		return
+	}
+	b.used(local, "", false, "used for writing")
+}
+
+// readsThrough reports whether argument i of a call goes to a parameter
+// declared `&T`. Only a call to a known function says.
+func (b *borrowCheck) readsThrough(e *air.Expr, i int) bool {
+	payload, _ := e.Payload.(*air.CallExprPayload)
+	if e.Kind != air.ExprCall || payload == nil {
+		return false
+	}
+	callee := b.m.a.functionByID(payload.Function)
+	return callee != nil && i < len(callee.Signature.Params) && callee.Signature.Params[i].ReadOnly
+}
+
 // stored reports a borrow put where it would outlive the call it was made in.
 func (b *borrowCheck) stored(value *air.Expr, into string) {
 	types := b.m.a.types
@@ -690,6 +923,10 @@ func (b *borrowCheck) closure(e *air.Expr) {
 				}
 				b.report(fmt.Sprintf("`%s` is a borrow, and %s cannot capture it", b.name(local), keeper),
 					"capture a copy of the value it points at", air.SourcePos{}, "")
+			}
+			if b.pointer(local) {
+				// The closure gets a copy of the pointer.
+				b.handed(local, b.readOnly(local))
 			}
 			continue
 		}
@@ -749,6 +986,11 @@ func (b *borrowCheck) returned(result *air.Expr) {
 		// A parameter or a capture belongs to the caller, and outlives the
 		// call.
 		if _, callers := b.m.borrowed[key.root]; callers || int(key.root) < len(b.m.fn.Signature.Params) {
+			continue
+		}
+		if b.pointer(key.root) && !b.m.boxes(key.root) {
+			// A loan of a pointer is a loan of what it borrowed, which is
+			// judged by its own entry.
 			continue
 		}
 		if !found || key.root < local {
