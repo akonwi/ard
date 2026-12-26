@@ -19,7 +19,7 @@ fn stray(conn: net::Conn, mark: Str) Int {
         if data.size() == 0 {
           more = false
         } else {
-          wrong =+ data.replace_all(mark, "").size()
+          wrong =+ Str::from(data).replace_all(mark, "").size()
         }
       },
       err(e) => { more = false },
@@ -44,7 +44,7 @@ fn round(number: Int, pairs: Int) Int {
       mut sent = 0
       mut open = true
       while open and sent < 10 {
-        match server.write(mark) {
+        match server.write(mark.bytes()) {
           ok(nothing) => time::sleep(n % 3 * 200 * time::microsecond),
           err(e) => { open = false },
         }

@@ -2892,13 +2892,13 @@ int64_t ard_net_accept(int64_t handle) {
   return result;
 }
 
-ard_str ard_net_read(int64_t handle, int64_t max) {
-  ard_str text = {(const uint8_t *)"", 0};
+ard_list ard_net_read(int64_t handle, int64_t max) {
+  ard_list bytes = {NULL, 0, 0};
   int64_t status = 0;
   sock *s = max > 0 ? sock_get(handle) : NULL;
   if (!s) {
     self()->current->io_status = max > 0 ? NET_CLOSED : net_error(EINVAL);
-    return text;
+    return bytes;
   }
   if (max > READ_MAX) max = READ_MAX;
   io_take(s, IO_READ);
@@ -2907,7 +2907,7 @@ ard_str ard_net_read(int64_t handle, int64_t max) {
       status = NET_CLOSED;
       break;
     }
-    // Read into the worker's buffer, so that the string made is as long as
+    // Read into the worker's buffer, so that the list made is as long as
     // what arrived and no longer. The fiber stays on this worker until the
     // bytes are copied out.
     worker *w = self();
@@ -2919,7 +2919,12 @@ ard_str ard_net_read(int64_t handle, int64_t max) {
     }
     ssize_t n = recv(s->fd, w->io_buffer, (size_t)max, 0);
     if (n >= 0) {
-      text = str_new(w->io_buffer, (int64_t)n);
+      if (n > 0) {
+        bytes = ard_list_make((int64_t)n, (int64_t)n, 1, 1);
+        // Making the list may have stopped for a collection, but not moved
+        // the fiber, so the buffer is still this worker's.
+        memcpy(bytes.ptr, w->io_buffer, (size_t)n);
+      }
       break;
     }
     if (errno == EINTR) continue;
@@ -2933,10 +2938,10 @@ ard_str ard_net_read(int64_t handle, int64_t max) {
   io_give(s, IO_READ);
   sock_put(s);
   self()->current->io_status = status;
-  return text;
+  return bytes;
 }
 
-int64_t ard_net_write(int64_t handle, ard_str data) {
+int64_t ard_net_write(int64_t handle, ard_list data) {
   sock *s = sock_get(handle);
   if (!s) return NET_CLOSED;
   int64_t status = 0;
@@ -3022,14 +3027,14 @@ int64_t ard_net_accept(int64_t handle) {
   return NET_UNSUPPORTED;
 }
 
-ard_str ard_net_read(int64_t handle, int64_t max) {
+ard_list ard_net_read(int64_t handle, int64_t max) {
   (void)handle;
   (void)max;
   self()->current->io_status = NET_UNSUPPORTED;
-  return (ard_str){(const uint8_t *)"", 0};
+  return (ard_list){NULL, 0, 0};
 }
 
-int64_t ard_net_write(int64_t handle, ard_str data) {
+int64_t ard_net_write(int64_t handle, ard_list data) {
   (void)handle;
   (void)data;
   return NET_UNSUPPORTED;

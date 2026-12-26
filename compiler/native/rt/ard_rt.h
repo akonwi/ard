@@ -192,14 +192,15 @@ int64_t ard_select(ard_select_arm *arms, int64_t count, uint8_t has_default);
 int64_t ard_net_listen(ard_str address);
 int64_t ard_net_dial(ard_str address);
 int64_t ard_net_accept(int64_t handle);
-// ard_net_read returns up to max bytes as soon as any have arrived, and an
-// empty string once the other end has finished sending. An empty string is
-// also returned on failure, so ard_net_status is read after each call: it
-// is 0 or the failure of the calling fiber's last read.
-ard_str ard_net_read(int64_t handle, int64_t max);
+// ard_net_read returns a list of up to max bytes as soon as any have
+// arrived, and an empty list once the other end has finished sending. An
+// empty list is also returned on failure, so ard_net_status is read after
+// each call: it is 0 or the failure of the calling fiber's last read.
+ard_list ard_net_read(int64_t handle, int64_t max);
 int64_t ard_net_status(void);
-// ard_net_write returns once every byte is written, or with the failure.
-int64_t ard_net_write(int64_t handle, ard_str data);
+// ard_net_write returns once every byte of the list is written, or with
+// the failure.
+int64_t ard_net_write(int64_t handle, ard_list data);
 // ard_net_close ends the socket. Calls waiting on it fail, as do calls made
 // with the handle afterwards.
 int64_t ard_net_close(int64_t handle);

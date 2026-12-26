@@ -63,8 +63,8 @@ impl Listener {
 impl Conn {
   // Waits until bytes have come in and returns them, at most `max`. It
   // returns as soon as there are any, so often fewer than `max`. An empty
-  // string means the other end has finished sending.
-  fn read(max: Int) Str!Str {
+  // list means the other end has finished sending.
+  fn read(max: Int) [Byte]!Str {
     let data = rt::net_read(self.handle, max)
     let status = rt::net_status()
     match status < 0 {
@@ -75,7 +75,7 @@ impl Conn {
 
   // Sends all of `data`, waiting for as long as the other end takes to
   // make room for it.
-  fn write(data: Str) Void!Str {
+  fn write(data: [Byte]) Void!Str {
     let status = rt::net_write(self.handle, data)
     match status < 0 {
       true => Result::err(rt::net_error_text(status)),

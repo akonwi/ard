@@ -60,10 +60,12 @@ TCP only.
   every address of the machine, for IPv4 and IPv6; port 0 lets the system
   pick a port.
 - `Listener`: `accept() Conn!Str`, `address() Str`, `close()`.
-- `Conn`: `read(max) Str!Str`, `write(data) Void!Str`, `close()`,
-  `local_address() Str`, `remote_address() Str`.
+- `Conn`: `read(max) [Byte]!Str`, `write(data: [Byte]) Void!Str`,
+  `close()`, `local_address() Str`, `remote_address() Str`.
+- Data is carried as `[Byte]`. Text is turned into bytes with `.bytes()`
+  and back with `Str::from`.
 - `read` returns as soon as any bytes have arrived, at most `max`, and an
-  empty string once the other end has finished sending. `write` returns when
+  empty list once the other end has finished sending. `write` returns when
   all of `data` is sent.
 - Errors are the system's messages as `Str`.
 - Nothing in a signature marks a call that waits (ADR 0092).
@@ -72,13 +74,16 @@ TCP only.
 
 - A fiber per connection is the way to write a server, and an idle
   connection costs a parked fiber and no thread.
-- An echo workload (64 connections, 256,000 round trips) takes 1.52s against
-  Go's 1.46s on all cores, and 1.61s against 1.48s on one thread. On one
-  thread each wake-up goes from the poller thread to the worker, which Go
-  avoids by polling from its scheduler.
-- Bytes are carried in `Str`. Ard has no byte buffer type, and `read` makes
-  a new string each call; a program moving large amounts of data pays for
-  that.
+- An echo workload (64 connections, 256,000 round trips) took 1.52s against
+  Go's 1.46s on all cores when the machine was otherwise quiet, and 1.7s to
+  1.9s against Go's 1.3s when it was busy with other work: the runtime
+  loses more than Go does when its threads compete for processors. On one
+  thread it took 1.61s against 1.48s; there each wake-up goes from the
+  poller thread to the worker, which Go avoids by polling from its
+  scheduler.
+- `read` makes a new list each call. A program moving large amounts of
+  data would do better reading into a buffer it keeps; that is a later
+  addition to the module.
 - A read or write cannot be given a time limit, and a `select` cannot wait
   on a socket. A fiber that must give up closes the connection from another
   fiber.

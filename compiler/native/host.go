@@ -146,6 +146,9 @@ func runtimeModuleType(code byte) checker.Type {
 		return checker.Int
 	case 's':
 		return checker.Str
+	case 'l':
+		// The only list a runtime function takes or returns is one of bytes.
+		return checker.MakeList(checker.Byte)
 	case 'v':
 		return checker.Void
 	}

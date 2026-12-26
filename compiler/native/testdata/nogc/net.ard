@@ -18,7 +18,7 @@ fn answer(conn: net::Conn) {
         if data.size() == 0 {
           more = false
         } else {
-          conn.write("[{data}]").expect("write")
+          conn.write("[{Str::from(data)}]".bytes()).expect("write")
         }
       },
       err(e) => { more = false },
@@ -46,8 +46,8 @@ fn serve(listener: net::Listener, served: Chan<Int>) {
 
 fn ask(address: Str, text: Str) Message!Str {
   let conn = try net::dial(address)
-  try conn.write(text)
-  let reply = try conn.read(4096)
+  try conn.write(text.bytes())
+  let reply = Str::from(try conn.read(4096))
   let from = conn.remote_address()
   conn.close()
   Result::ok(Message{from: from, lines: [text, reply]})
