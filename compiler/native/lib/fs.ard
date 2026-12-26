@@ -1,6 +1,10 @@
 use ard/rt
 
-// Files and directories, named by their paths.
+// Files and directories.
+//
+// Most functions here name a file by its path and deal with all of it at
+// once. `open`, `create` and `open_append` give a `File` to read or write a
+// piece at a time.
 //
 // A call returns when it is done. Where waiting for the disk would hold up
 // other fibers, the call is made on a spare thread and only its own fiber
@@ -152,5 +156,92 @@ fn abs(path: Str) Str!Str {
   match status < 0 {
     true => Result::err(failure(path, status)),
     false => Result::ok(full),
+  }
+}
+
+// A file that is open, with a place in it where the next read or write
+// happens. It stays open until `close`.
+struct File {
+  handle: Int,
+}
+
+private fn opened(path: Str, handle: Int) File!Str {
+  match handle < 0 {
+    true => Result::err(failure(path, handle)),
+    false => Result::ok(File{handle: handle}),
+  }
+}
+
+private fn status_of(status: Int) Void!Str {
+  match status < 0 {
+    true => Result::err(rt::io_error_text(status)),
+    false => Result::ok(()),
+  }
+}
+
+private fn count_of(count: Int) Int!Str {
+  match count < 0 {
+    true => Result::err(rt::io_error_text(count)),
+    false => Result::ok(count),
+  }
+}
+
+// Opens a file to read it, from its start.
+fn open(path: Str) File!Str {
+  opened(path, rt::fs_open(path, 0))
+}
+
+// Opens a file to write and read it. The file is made if it is not there
+// and emptied if it is.
+fn create(path: Str) File!Str {
+  opened(path, rt::fs_open(path, 1))
+}
+
+// Opens a file to add to its end. The file is made if it is not there.
+// Every write goes after what the file holds, wherever `seek` has been.
+fn open_append(path: Str) File!Str {
+  opened(path, rt::fs_open(path, 2))
+}
+
+impl File {
+  // Reads on from where the file is at and returns the bytes, at most
+  // `max`. An empty list means the end of the file.
+  fn read(max: Int) [Byte]!Str {
+    let data = rt::fs_file_read(self.handle, max)
+    let status = rt::io_status()
+    match status < 0 {
+      true => Result::err(rt::io_error_text(status)),
+      false => Result::ok(data),
+    }
+  }
+
+  // Writes all of `data` where the file is at, over what is there.
+  fn write(data: [Byte]) Void!Str {
+    status_of(rt::fs_file_write(self.handle, data))
+  }
+
+  fn write_text(text: Str) Void!Str {
+    status_of(rt::fs_file_write_text(self.handle, text))
+  }
+
+  // Moves to `to` bytes from the start of the file.
+  fn seek(to: Int) Void!Str {
+    status_of(rt::fs_file_seek(self.handle, to))
+  }
+
+  // How many bytes from the start the file is at.
+  fn position() Int!Str {
+    count_of(rt::fs_file_position(self.handle))
+  }
+
+  // How many bytes the file holds.
+  fn size() Int!Str {
+    count_of(rt::fs_file_size(self.handle))
+  }
+
+  // Closes the file. It fails if something written could not be stored,
+  // and every call made on the file afterwards fails.
+  fn close() Void!Str {
+    status_of(rt::fs_file_close(self.handle))
   }
 }

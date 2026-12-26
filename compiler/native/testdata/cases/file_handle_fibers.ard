@@ -1,0 +1,112 @@
+use ard/async
+use ard/fs
+use ard/time
+
+use go:fmt
+
+// Fibers write and read files a piece at a time, and files are closed from
+// one fiber while another reads them. Every call has to return, each file
+// has to hold what its own fiber wrote, and a closed file's handle must
+// not reach the file opened after it.
+
+// Writes its own lines a piece at a time and reads them back in pieces of
+// another size. It returns how many bytes came back wrong.
+fn copy_out(worker: Int, lines: Int) Int {
+  let path = "pieces/{worker}.txt"
+  let out = fs::create(path).expect("create")
+  mut want = ""
+  mut line = 0
+  while line < lines {
+    let text = "<{worker}:{line}>"
+    out.write_text(text).expect("write")
+    want = "{want}{text}"
+    line =+ 1
+  }
+  out.close().expect("close")
+  let file = fs::open(path).expect("open")
+  mut got = ""
+  mut more = true
+  while more {
+    let piece = file.read(5 + worker).expect("read")
+    if piece.size() == 0 {
+      more = false
+    } else {
+      got = "{got}{Str::from(piece)}"
+    }
+  }
+  file.close().expect("close")
+  match got == want {
+    true => 0,
+    false => 1,
+  }
+}
+
+// Reads a file over and over until it is closed under it, and returns how
+// many bytes came that were not the file's own mark.
+fn stray(file: fs::File, mark: Str) Int {
+  mut wrong = 0
+  mut open = true
+  while open {
+    match file.seek(0) {
+      ok(_) => {
+        match file.read(64) {
+          ok(data) => { wrong =+ Str::from(data).replace_all(mark, "").size() },
+          err(e) => { open = false },
+        }
+      },
+      err(e) => { open = false },
+    }
+  }
+  wrong
+}
+
+fn main() {
+  fs::delete_dir("pieces").expect("clean")
+  fs::create_dir("pieces").expect("dir")
+  let workers = 16
+  let results = Chan::new<Int>(workers)
+  mut w = 0
+  while w < workers {
+    let id = w
+    async::start(fn() {
+      results.send(copy_out(id, 60))
+    })
+    w =+ 1
+  }
+  mut wrong = 0
+  w = 0
+  while w < workers {
+    wrong =+ results.recv().expect("result")
+    w =+ 1
+  }
+  fmt::Println("wrong files:", wrong)
+
+  // Each round opens a file, has a fiber read it, and closes it under the
+  // reader after a moment. The next round's file takes the closed one's
+  // place while that reader may still hold the old handle.
+  let strays = Chan::new<Int>(8)
+  mut round = 0
+  while round < 120 {
+    let n = round
+    let mark = "[{n}]"
+    let path = "pieces/shared{n}.txt"
+    let file = fs::create(path).expect("create")
+    file.write_text("{mark}{mark}{mark}{mark}").expect("write")
+    async::start(fn() {
+      strays.send(stray(file, mark))
+    })
+    async::start(fn() {
+      time::sleep(n % 5 * 100 * time::microsecond)
+      file.close().expect("close")
+    })
+    round =+ 1
+  }
+  mut stray_bytes = 0
+  round = 0
+  while round < 120 {
+    stray_bytes =+ strays.recv().expect("stray")
+    round =+ 1
+  }
+  fmt::Println("stray bytes:", stray_bytes)
+  fs::delete_dir("pieces").expect("clean")
+}

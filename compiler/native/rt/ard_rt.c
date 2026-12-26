@@ -2391,11 +2391,14 @@ void ard_sleep(int64_t nanoseconds) {
 #define NET_LOOKUP (-2000000)
 
 #define FS_NOT_TEXT (-1000005)
+#define FS_CLOSED (-1000006)
 
 static const char *io_error_name(int64_t status) {
   switch (status) {
   case FS_NOT_TEXT:
     return "the file is not text in UTF-8";
+  case FS_CLOSED:
+    return "the file is closed";
   case NET_CLOSED:
     return "the socket is closed";
   case NET_UNSUPPORTED:
@@ -3671,6 +3674,246 @@ ard_str ard_fs_abs(ard_str path) {
   if (len == 0) out[len++] = '/';
   f->io_status = 0;
   return str_new(out, (int64_t)len);
+}
+
+// An open file is named by a handle, as a socket is and for the same
+// reason: the system gives a closed descriptor's number to the next file
+// opened. A handle is a place in a table with the generation the place had
+// when it was given out. The descriptor is closed once the file has been
+// closed and the last call using it has returned.
+typedef struct open_file {
+  int fd;
+  uint32_t generation;
+  int users;     // calls that are using the descriptor
+  uint8_t open;  // given out and not closed yet
+  int32_t next;  // the next free place, less one
+} open_file;
+
+static spinlock files_lock;
+static open_file *files;
+static int32_t files_len, files_cap, files_free = -1;
+
+static int64_t file_add(int fd) {
+  spin_lock(&files_lock);
+  int32_t index = files_free;
+  if (index >= 0) {
+    files_free = files[index].next;
+  } else {
+    if (files_len == files_cap) {
+      int32_t cap = files_cap ? files_cap * 2 : 16;
+      open_file *grown = realloc(files, (size_t)cap * sizeof *files);
+      if (!grown) {
+        spin_unlock(&files_lock);
+        return io_error(ENOMEM);
+      }
+      memset(grown + files_cap, 0, (size_t)(cap - files_cap) * sizeof *files);
+      files = grown;
+      files_cap = cap;
+    }
+    index = files_len++;
+  }
+  open_file *f = &files[index];
+  f->fd = fd;
+  f->users = 0;
+  f->open = 1;
+  f->generation++;
+  int64_t handle = (int64_t)f->generation << 32 | (int64_t)(index + 1);
+  spin_unlock(&files_lock);
+  return handle;
+}
+
+// file_use returns the descriptor behind a handle for one call to use, or
+// -1 for a handle to a file that is closed. file_done ends the use.
+static int file_use(int64_t handle) {
+  int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
+  int fd = -1;
+  spin_lock(&files_lock);
+  if (handle > 0 && index >= 0 && index < files_len) {
+    open_file *f = &files[index];
+    if (f->open && f->generation == (uint32_t)(handle >> 32)) {
+      f->users++;
+      fd = f->fd;
+    }
+  }
+  spin_unlock(&files_lock);
+  return fd;
+}
+
+// file_release gives a place back once nothing uses it. It returns the
+// descriptor to close, or -1 while a call still uses it. The lock is held.
+static int file_release(int32_t index) {
+  open_file *f = &files[index];
+  if (f->open || f->users > 0) return -1;
+  int fd = f->fd;
+  f->fd = -1;
+  f->next = files_free;
+  files_free = index;
+  return fd;
+}
+
+static void file_done(int64_t handle) {
+  int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
+  spin_lock(&files_lock);
+  files[index].users--;
+  int fd = file_release(index);
+  spin_unlock(&files_lock);
+  // The file was closed while this call used it, so nobody waits to hear
+  // how closing it went.
+  if (fd >= 0) close(fd);
+}
+
+#define FS_READ 0
+#define FS_WRITE 1
+#define FS_APPEND 2
+
+typedef struct file_open {
+  const char *path;
+  int flags, fd, err;
+} file_open;
+
+static void file_open_run(void *arg) {
+  file_open *o = arg;
+  o->fd = open_retrying(o->path, o->flags, 0644);
+  if (o->fd < 0) o->err = errno;
+}
+
+int64_t ard_fs_open(ard_str path, int64_t mode) {
+  char name[PATH_MAX];
+  file_open o = {.path = name, .fd = -1};
+  switch (mode) {
+  case FS_READ:
+    o.flags = O_RDONLY;
+    break;
+  case FS_WRITE:
+    o.flags = O_RDWR | O_CREAT | O_TRUNC;
+    break;
+  case FS_APPEND:
+    o.flags = O_WRONLY | O_CREAT | O_APPEND;
+    break;
+  default:
+    return io_error(EINVAL);
+  }
+  o.err = c_path(path, name);
+  if (!o.err) offload(file_open_run, &o);
+  if (o.err) return io_error(o.err);
+  int64_t handle = file_add(o.fd);
+  if (handle < 0) close(o.fd);
+  return handle;
+}
+
+typedef struct file_io {
+  int fd;
+  uint8_t *data;
+  size_t len;
+  ssize_t done;
+  int err;
+} file_io;
+
+static void file_read_run(void *arg) {
+  file_io *io = arg;
+  do {
+    io->done = read(io->fd, io->data, io->len);
+  } while (io->done < 0 && errno == EINTR);
+  if (io->done < 0) io->err = errno;
+}
+
+static void file_write_all(void *arg) {
+  file_io *io = arg;
+  io->err = write_all(io->fd, io->data, io->len);
+}
+
+// The most one read asks for. The room is allocated before the read, so a
+// program that asks for more than it could use is given this much.
+#define FS_READ_MAX ((int64_t)1 << 30)
+
+ard_list ard_fs_file_read(int64_t handle, int64_t max) {
+  ard_list out = {NULL, 0, 0};
+  fiber *f = self()->current;
+  if (max <= 0) {
+    f->io_status = io_error(EINVAL);
+    return out;
+  }
+  if (max > FS_READ_MAX) max = FS_READ_MAX;
+  file_io io = {.fd = file_use(handle), .len = (size_t)max};
+  if (io.fd < 0) {
+    f->io_status = FS_CLOSED;
+    return out;
+  }
+  io.data = alloc_bytes(io.len);
+  offload(file_read_run, &io);
+  file_done(handle);
+  // The fiber may be on another thread by now.
+  self()->current->io_status = io_error(io.err);
+  if (io.err || io.done == 0) {
+    release(io.data);
+    return out;
+  }
+  return (ard_list){io.data, (int64_t)io.done, max};
+}
+
+static int64_t handle_write(int64_t handle, const uint8_t *data, int64_t len) {
+  file_io io = {.fd = file_use(handle), .data = (uint8_t *)data, .len = (size_t)len};
+  if (io.fd < 0) return FS_CLOSED;
+  if (len > 0) offload(file_write_all, &io);
+  file_done(handle);
+  return io_error(io.err);
+}
+
+int64_t ard_fs_file_write(int64_t handle, ard_list data) { return handle_write(handle, data.ptr, data.len); }
+
+int64_t ard_fs_file_write_text(int64_t handle, ard_str text) { return handle_write(handle, text.ptr, text.len); }
+
+int64_t ard_fs_file_seek(int64_t handle, int64_t to) {
+  if (to < 0) return io_error(EINVAL);
+  int fd = file_use(handle);
+  if (fd < 0) return FS_CLOSED;
+  int64_t status = lseek(fd, (off_t)to, SEEK_SET) < 0 ? io_error(errno) : 0;
+  file_done(handle);
+  return status;
+}
+
+int64_t ard_fs_file_position(int64_t handle) {
+  int fd = file_use(handle);
+  if (fd < 0) return FS_CLOSED;
+  off_t at = lseek(fd, 0, SEEK_CUR);
+  int64_t result = at < 0 ? io_error(errno) : (int64_t)at;
+  file_done(handle);
+  return result;
+}
+
+int64_t ard_fs_file_size(int64_t handle) {
+  int fd = file_use(handle);
+  if (fd < 0) return FS_CLOSED;
+  struct stat st;
+  int64_t result = fstat(fd, &st) != 0 ? io_error(errno) : (int64_t)st.st_size;
+  file_done(handle);
+  return result;
+}
+
+typedef struct file_close {
+  int fd, err;
+} file_close;
+
+static void file_close_run(void *arg) {
+  file_close *c = arg;
+  if (close(c->fd) != 0) c->err = errno;
+}
+
+int64_t ard_fs_file_close(int64_t handle) {
+  int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
+  file_close c = {-1, 0};
+  spin_lock(&files_lock);
+  if (handle <= 0 || index < 0 || index >= files_len || !files[index].open ||
+      files[index].generation != (uint32_t)(handle >> 32)) {
+    spin_unlock(&files_lock);
+    return FS_CLOSED;
+  }
+  files[index].open = 0;
+  c.fd = file_release(index);
+  spin_unlock(&files_lock);
+  // A call still using the file closes it when it is done.
+  if (c.fd >= 0) offload(file_close_run, &c);
+  return io_error(c.err);
 }
 
 // ---------------------------------------------------------------------------

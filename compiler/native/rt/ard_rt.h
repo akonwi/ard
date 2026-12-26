@@ -235,6 +235,22 @@ int64_t ard_fs_copy(ard_str from, ard_str to);
 int64_t ard_fs_make_dirs(ard_str path);
 // The names in a directory in order, a directory's with "/" after it.
 ard_list ard_fs_list(ard_str path);
+// An open file is named by a handle, which is greater than 0. mode is 0
+// to read, 1 to read and write a file that is made or emptied, and 2 to
+// add to the end of one that is made if missing.
+int64_t ard_fs_open(ard_str path, int64_t mode);
+// ard_fs_file_read returns up to max bytes from where the file is at, and
+// an empty list at its end or on failure, with the status left for
+// ard_io_status.
+ard_list ard_fs_file_read(int64_t handle, int64_t max);
+int64_t ard_fs_file_write(int64_t handle, ard_list data);
+int64_t ard_fs_file_write_text(int64_t handle, ard_str text);
+// Where the next read or write happens, counted in bytes from the start.
+int64_t ard_fs_file_seek(int64_t handle, int64_t to);
+int64_t ard_fs_file_position(int64_t handle);
+int64_t ard_fs_file_size(int64_t handle);
+// Calls made with the handle afterwards fail.
+int64_t ard_fs_file_close(int64_t handle);
 ard_str ard_fs_cwd(void);
 // The path from the root, with no ".", ".." or repeated "/" in it.
 ard_str ard_fs_abs(ard_str path);

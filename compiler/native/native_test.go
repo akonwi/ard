@@ -184,7 +184,7 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
-	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn", "file_fibers"}
+	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn", "file_fibers", "file_handle_fibers"}
 	for _, name := range programs {
 		t.Run(name, func(t *testing.T) {
 			skipWithoutSockets(t, name)

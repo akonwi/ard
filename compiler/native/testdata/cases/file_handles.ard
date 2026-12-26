@@ -1,0 +1,71 @@
+use ard/fs
+
+use go:fmt
+
+fn main() {
+  fs::delete_dir("handles").expect("clean")
+  fs::create_dir("handles").expect("dir")
+  let out = fs::create("handles/log.txt").expect("create")
+  for i in 1..5 {
+    out.write_text("line {i}\n").expect("write_text")
+  }
+  out.write([Byte::from(33), Byte::from(10)]).expect("write")
+  fmt::Println(out.position().expect("position"), out.size().expect("size"))
+
+  // A file opened to write can be read back from where it is moved to.
+  out.seek(5).expect("seek")
+  fmt::Println(Str::from(out.read(8).expect("read")))
+  out.seek(0).expect("seek")
+  out.write_text("LINE").expect("overwrite")
+  out.close().expect("close")
+
+  let adding = fs::open_append("handles/log.txt").expect("append")
+  adding.write_text("last\n").expect("add")
+  adding.close().expect("close")
+
+  // Read in pieces smaller than the file, to its end.
+  let file = fs::open("handles/log.txt").expect("open")
+  mut pieces = 0
+  mut text = ""
+  mut more = true
+  while more {
+    let piece = file.read(7).expect("read")
+    if piece.size() == 0 {
+      more = false
+    } else {
+      pieces =+ 1
+      text = "{text}{Str::from(piece)}"
+    }
+  }
+  fmt::Print(text)
+  fmt::Println(pieces, file.position().expect("position"))
+  match file.write_text("no") {
+    ok(_) => fmt::Println("wrote to a file opened to read"),
+    err(e) => fmt::Println(e),
+  }
+  file.close().expect("close")
+
+  // A closed file refuses every call, and so does one closed twice.
+  match file.read(4) {
+    ok(data) => fmt::Println("read a closed file"),
+    err(e) => fmt::Println(e),
+  }
+  match file.close() {
+    ok(_) => fmt::Println("closed twice"),
+    err(e) => fmt::Println(e),
+  }
+  // The next file opened takes the closed one's place, and the old handle
+  // still does not reach it.
+  let next = fs::open("handles/log.txt").expect("open")
+  match file.size() {
+    ok(n) => fmt::Println("reached another file"),
+    err(e) => fmt::Println(e),
+  }
+  fmt::Println(next.size().expect("size"))
+  next.close().expect("close")
+  match fs::open("handles/missing") {
+    ok(f) => fmt::Println("opened"),
+    err(e) => fmt::Println(e),
+  }
+  fs::delete_dir("handles").expect("clean")
+}

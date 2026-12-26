@@ -49,9 +49,9 @@ allocates, and the next fills what was allocated.
 
 ### `ard/fs`
 
-Every function names a file by its path and is done when it returns. The
-names are those of the module Ard had before the Go interop reset, with
-bytes added.
+Most functions name a file by its path, deal with all of it at once and
+are done when they return. The names are those of the module Ard had
+before the Go interop reset, with bytes added.
 
 - `read(path) Str!Str` and `read_bytes(path) [Byte]!Str`. `read` fails for a
   file that is not text in UTF-8.
@@ -67,6 +67,25 @@ bytes added.
 
 An error is the path and the system's message, such as
 `notes.txt: No such file or directory`.
+
+A `File` is a file that is open, to read or write a piece at a time:
+
+- `open(path)` to read, `create(path)` to write and read a file that is
+  made or emptied, `open_append(path)` to add to the end of one.
+- `File.read(max) [Byte]!Str` reads on from where the file is at; an empty
+  list is the end of the file, as it is the end of a connection.
+- `File.write(data: [Byte])` and `File.write_text(text: Str)`.
+- `File.seek(to)` moves to a number of bytes from the start;
+  `File.position()` and `File.size()` return `Int!Str`.
+- `File.close() Void!Str`, which fails if something written could not be
+  stored.
+
+A `File` holds a handle, not the system's descriptor, for the reason a
+socket does (ADR 0093): the system gives a closed descriptor's number to
+the next file opened. The handle carries the generation of its place in a
+table, so every call on a closed file fails with `the file is closed`, and
+the descriptor is closed when the last call using it has returned. Errors
+from a `File` are the system's message without the path.
 
 ### Ownership in the target's modules
 
@@ -88,10 +107,17 @@ a runtime function, counts as a new value that its caller owns.
 - While a worker is in a call, the program runs on one thread fewer. A
   program whose workers are all reading slow files runs its other fibers on
   the one worker that is kept free.
-- There is no open file to read or write a piece at a time. A file is read
-  whole into memory, and written whole. An open file with `read`, `write`
-  and `seek` is the next addition, and needs handles that are refused once
-  closed, as a socket's are.
+- Writing 300,000 lines to a `File` took 0.51s of processor time against
+  Go's 0.57s. Reading 1.3GB in pieces of 2KB took about a third more than
+  Go, and in pieces of 64KB up to a tenth more, all of it time in the
+  system.
+- Writes to a `File` go straight to the system, one call each. A program
+  that writes many small pieces pays for each; a writer that gathers them
+  is a later addition, as is reading a line at a time.
+- `File.read` makes a new list each call, of `max` bytes whatever comes
+  back, as `Conn.read` makes one.
+- A program that loses a `File` without closing it leaks the descriptor;
+  the collector does not close files.
 - No permissions, modification times or sizes without reading, no links,
   no temporary files, and no walking a tree of directories.
 - `copy` reads and writes in pieces; it does not use the system's faster
