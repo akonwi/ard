@@ -47,9 +47,16 @@ socket is opened.
   duration, so a collection does not wait for it, and other workers take the
   fibers queued behind it. A host given as numbers is not looked up.
 
-The poller uses kqueue, so sockets work on macOS and the BSDs. On other
-systems every call fails with "sockets are not supported on this system
-yet"; Linux needs the same poller written over epoll.
+The poller uses kqueue on macOS and the BSDs and epoll on Linux. What
+differs between them is kept to a handful of functions: making the poller,
+having it watch a socket, waiting for reports, and reading a report. Both
+are asked to report each change once. On any other system every call
+returns the error "sockets are not supported on this system yet".
+
+Linux was first run after the rest of the target was written. Besides the
+poller it showed that the collector missed the main function's own locals
+where a compiler made the program's entry part of `main`; the program now
+runs in a function that is never inlined there.
 
 ### `ard/net`
 

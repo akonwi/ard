@@ -88,7 +88,7 @@ var socketPrograms = map[string]bool{"sockets": true, "socket_churn": true, "soc
 
 func socketsSupported() bool {
 	switch runtime.GOOS {
-	case "darwin", "freebsd", "netbsd", "openbsd", "dragonfly":
+	case "darwin", "linux", "freebsd", "netbsd", "openbsd", "dragonfly":
 		return true
 	}
 	return false

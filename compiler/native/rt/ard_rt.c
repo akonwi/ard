@@ -2428,6 +2428,7 @@ void ard_sleep(int64_t nanoseconds) {
 // error number, negated, or one of these.
 #define NET_CLOSED (-1000001)
 #define NET_TIMED_OUT (-1000008)
+#define NET_UNKNOWN_NAME (-1000009)
 #define NET_UNSUPPORTED (-1000002)
 #define NET_BAD_ADDRESS (-1000003)
 #define NET_TOO_MANY (-1000004)
@@ -2448,6 +2449,8 @@ static const char *io_error_name(int64_t status) {
     return "the program has been waited for";
   case NET_TIMED_OUT:
     return "timed out";
+  case NET_UNKNOWN_NAME:
+    return "the host or port is not known";
   case NET_CLOSED:
     return "the socket is closed";
   case NET_UNSUPPORTED:
@@ -2465,7 +2468,11 @@ static int64_t io_error(int code) { return -(int64_t)code; }
 ard_str ard_io_error_text(int64_t status) {
   const char *name = io_error_name(status);
   if (name) return str_cstr(name);
-  if (status <= NET_LOOKUP) return str_cstr(gai_strerror((int)(NET_LOOKUP - status)));
+  if (status <= NET_LOOKUP) {
+    // The resolver's codes are below 0 on some systems and above on others.
+    int code = (int)(NET_LOOKUP - status);
+    return str_cstr(gai_strerror(EAI_NONAME < 0 ? -code : code));
+  }
   char text[128];
   if (strerror_r((int)-status, text, sizeof text) != 0) snprintf(text, sizeof text, "error %lld", (long long)-status);
   return str_cstr(text);
@@ -2493,12 +2500,95 @@ __attribute__((noinline)) static void blocking(void (*call)(void *), void *arg) 
   __asm__ volatile("" : : "r"(&registers) : "memory");
 }
 
+#define IO_READ 0
+#define IO_WRITE 1
+
+struct sock;
+
+// What differs between systems is how the poller is asked which sockets
+// are ready. Each system gives:
+//
+//   poll_event     one report from the system
+//   poller_make    makes the poller and returns its descriptor
+//   poller_watch   has the poller report each change of a socket once, and
+//                  how the socket stands when it is added
+//   poller_wait    waits for reports
+//   event_sock     the socket a report is about
+//   event_ready    whether it reports the socket ready to read, to write
+//   SEND_FLAGS     what a send is given so that a connection the other
+//                  end closed is an error to report, not a signal that
+//                  ends the program
+//   sock_prepare   whatever else a new socket needs for that
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
 
 #include <sys/event.h>
 
-#define IO_READ 0
-#define IO_WRITE 1
+typedef struct kevent poll_event;
+
+static int poller_make(void) { return kqueue(); }
+
+static int poller_watch(int poller, int fd, struct sock *s) {
+  struct kevent changes[2];
+  EV_SET(&changes[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, s);
+  EV_SET(&changes[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, s);
+  return kevent(poller, changes, 2, NULL, 0, NULL);
+}
+
+static int poller_wait(int poller, poll_event *events, int max) { return kevent(poller, NULL, 0, events, max, NULL); }
+
+static struct sock *event_sock(const poll_event *e) { return e->udata; }
+
+static int event_ready(const poll_event *e, int mode) {
+  if (e->filter == EVFILT_WRITE) return mode == IO_WRITE;
+  // A socket whose other end is gone is reported as readable only, and a
+  // fiber waiting to write to it has to be told as well.
+  return mode == IO_READ || (e->flags & EV_EOF);
+}
+
+#define SEND_FLAGS 0
+
+static int sock_prepare(int fd) {
+  int on = 1;
+  return setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+}
+
+#elif defined(__linux__)
+
+#include <sys/epoll.h>
+
+typedef struct epoll_event poll_event;
+
+static int poller_make(void) { return epoll_create1(EPOLL_CLOEXEC); }
+
+static int poller_watch(int poller, int fd, struct sock *s) {
+  struct epoll_event watch = {.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, .data.ptr = s};
+  return epoll_ctl(poller, EPOLL_CTL_ADD, fd, &watch);
+}
+
+static int poller_wait(int poller, poll_event *events, int max) { return epoll_wait(poller, events, max, -1); }
+
+static struct sock *event_sock(const poll_event *e) { return e->data.ptr; }
+
+static int event_ready(const poll_event *e, int mode) {
+  // A socket that has failed or whose other end is gone has every waiting
+  // fiber told, to find out what happened from its own call.
+  if (e->events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) return 1;
+  return (e->events & (mode == IO_READ ? EPOLLIN : EPOLLOUT)) != 0;
+}
+
+#define SEND_FLAGS MSG_NOSIGNAL
+
+static int sock_prepare(int fd) {
+  (void)fd;
+  return 0;
+}
+
+#else
+#define ARD_NO_POLLER
+#endif
+
+#ifndef ARD_NO_POLLER
+
 // The most a single read returns.
 #define READ_MAX ((int64_t)1 << 20)
 
@@ -2556,9 +2646,9 @@ static fiber *io_unblock(sock *s, int mode) {
 
 static void *poller_main(void *arg) {
   (void)arg;
-  struct kevent events[64];
+  poll_event events[64];
   for (;;) {
-    int n = kevent(poller_fd, NULL, 0, events, 64, NULL);
+    int n = poller_wait(poller_fd, events, 64);
     if (n < 0) {
       if (errno == EINTR) continue;
       ard_panic_cstr("waiting for sockets failed");
@@ -2568,13 +2658,9 @@ static void *poller_main(void *arg) {
     for (int i = 0; i < n; i++) {
       // The slot may have been given to another socket since the report
       // was made. Its fiber then finds nothing to do and waits again.
-      sock *s = events[i].udata;
-      int reported = events[i].filter == EVFILT_WRITE ? IO_WRITE : IO_READ;
-      // A socket whose other end is gone is reported as readable only, and
-      // a fiber waiting to write to it has to be told as well.
-      int both = reported == IO_READ && (events[i].flags & EV_EOF);
+      sock *s = event_sock(&events[i]);
       for (int mode = IO_READ; mode <= IO_WRITE; mode++) {
-        if (mode != reported && !both) continue;
+        if (!event_ready(&events[i], mode)) continue;
         fiber *f = io_unblock(s, mode);
         if (!f) continue;
         f->next = NULL;
@@ -2599,7 +2685,7 @@ static int poller_start(void) {
   int err = 0;
   pthread_mutex_lock(&socks_lock);
   if (poller_fd < 0) {
-    int fd = kqueue();
+    int fd = poller_make();
     pthread_t thread;
     if (fd < 0) {
       err = errno;
@@ -2701,10 +2787,7 @@ static sock *sock_open(int fd, int64_t *handle) {
   int flags = err ? -1 : fcntl(fd, F_GETFL);
   if (!err && (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0))
     err = errno;
-  // Writing to a connection the other end closed is an error to report,
-  // not a signal that ends the program.
-  int on = 1;
-  if (!err && setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) < 0) err = errno;
+  if (!err && sock_prepare(fd) < 0) err = errno;
   sock *s = err ? NULL : sock_slot();
   if (!s) {
     close(fd);
@@ -2717,12 +2800,7 @@ static sock *sock_open(int fd, int64_t *handle) {
   atomic_store(&s->waiting[IO_WRITE], 0);
   // Open, and held by the caller.
   atomic_store(&s->refs, 2);
-  // The poller reports each change once, and reports how the socket stands
-  // when it is added.
-  struct kevent changes[2];
-  EV_SET(&changes[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, s);
-  EV_SET(&changes[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, s);
-  if (kevent(poller_fd, changes, 2, NULL, 0, NULL) < 0) {
+  if (poller_watch(poller_fd, fd, s) < 0) {
     *handle = io_error(errno);
     sock_shut(s);
     sock_put(s);
@@ -2874,6 +2952,9 @@ static int64_t resolve(ard_str address, int to_listen, struct addrinfo **found, 
     blocking(lookup_run, &l);
   }
   if (l.code == EAI_SYSTEM) return io_error(errno);
+  // The failure a program is most likely to show someone is said the same
+  // way on every system.
+  if (l.code == EAI_NONAME || l.code == EAI_SERVICE) return NET_UNKNOWN_NAME;
   if (l.code) return NET_LOOKUP - (l.code < 0 ? -l.code : l.code);
   *found = l.found;
   *any = !l.host;
@@ -3077,7 +3158,7 @@ int64_t ard_net_write(int64_t handle, ard_list data, int64_t timeout) {
       status = NET_CLOSED;
       break;
     }
-    ssize_t n = send(s->fd, p, (size_t)left, 0);
+    ssize_t n = send(s->fd, p, (size_t)left, SEND_FLAGS);
     if (n >= 0) {
       p += n;
       left -= n;

@@ -11,7 +11,7 @@ acceptors 40
 waiting read: the socket is closed
 by name: found
 the address is not of the form host:port
-nodename nor servname provided, or not known
+the host or port is not known
 the address is not of the form host:port
 Address already in use
 Invalid argument

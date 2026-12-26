@@ -101,8 +101,9 @@ func Build(program *air.Program, options BuildOptions) error {
 	if err != nil {
 		return err
 	}
-	// The runtime runs fibers on several threads.
-	args = append(args, "-pthread", "-o", output, "main.c", "ard_rt.c")
+	// The runtime runs fibers on several threads. The math library is its
+	// own on some systems and has to be named after what uses it.
+	args = append(args, "-pthread", "-o", output, "main.c", "ard_rt.c", "-lm")
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer

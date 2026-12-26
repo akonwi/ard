@@ -68,16 +68,24 @@ func EmitC(p *Program) ([]byte, error) {
 			return nil, fmt.Errorf("emit %s: %w", f.Name, err)
 		}
 	}
+	// The collector looks through the main stack from where it is at up to
+	// an address taken in main. The program runs in a function of its own
+	// that is never made part of main, so that every frame of it lies below
+	// that address wherever a compiler puts main's own locals.
+	e.line("__attribute__((noinline)) static void ard_program(void) {")
+	if p.Init != "" {
+		e.line("  %s();", p.Init)
+	}
+	e.line("  %s();", p.Entry)
+	e.line("}")
+	e.line("")
 	e.line("int main(int argc, char **argv) {")
 	e.line("  ard_rt_init(__builtin_frame_address(0));")
 	e.line("  ard_rt_set_args(argc, argv);")
 	if p.RootsGlobal != "" {
 		e.line("  ard_rt_add_roots(&%s, sizeof %s);", p.RootsGlobal, p.RootsGlobal)
 	}
-	if p.Init != "" {
-		e.line("  %s();", p.Init)
-	}
-	e.line("  %s();", p.Entry)
+	e.line("  ard_program();")
 	e.line("  ard_exit(0);")
 	e.line("}")
 	return []byte(e.sb.String()), nil
