@@ -31,6 +31,7 @@ import (
 
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/ctoolchain"
+	"github.com/akonwi/ard/compiler/native"
 	"github.com/akonwi/ard/compiler/parse"
 	"github.com/akonwi/ard/compiler/platform"
 )
@@ -784,20 +785,28 @@ func (s *Snapshot) newModuleResolver(filePath string, target platform.Platform) 
 	return moduleResolver, relPath, nil
 }
 
+// nativeTarget is what a project's ard.toml names to be built for the
+// native target.
+const nativeTarget = "native"
+
 // check runs the checker for the file with snapshot overlays applied.
 func (s *Snapshot) check(filePath string, relPath string, program *parse.Program, parseErrors []parse.ParseError, moduleResolver *checker.ModuleResolver, sig string) (*FileAnalysis, error) {
 	projectInfo := moduleResolver.GetProjectInfo()
 	// Pre-scan this check's import closure for Go paths so the shared
 	// session is primed before checking begins (ADR 0044). The module
 	// resolver carries the snapshot overlays, so unsaved edits participate.
-	imports := checker.CollectForeignImports(moduleResolver, checker.GoImportScanEntry{Program: program, ModulePath: strings.TrimSuffix(relPath, ".ard")})
-	goResolver := s.engine.goResolverFor(projectInfo, moduleResolver, imports)
+	options := checker.CheckOptions{RecordSpans: true, HasParseErrors: len(parseErrors) > 0}
+	if projectInfo != nil && projectInfo.Target == nativeTarget {
+		// A project built for the native target has that target's modules
+		// and its stand-ins for Go packages, and no Go toolchain to ask.
+		options.GoResolver = native.NewHostResolver()
+		options.TargetModules = native.Modules()
+	} else {
+		imports := checker.CollectForeignImports(moduleResolver, checker.GoImportScanEntry{Program: program, ModulePath: strings.TrimSuffix(relPath, ".ard")})
+		options.GoResolver = s.engine.goResolverFor(projectInfo, moduleResolver, imports)
+	}
 
-	c := checker.New(relPath, program, moduleResolver, checker.CheckOptions{
-		GoResolver:     goResolver,
-		RecordSpans:    true,
-		HasParseErrors: len(parseErrors) > 0,
-	})
+	c := checker.New(relPath, program, moduleResolver, options)
 	c.Check()
 
 	module := c.Module()

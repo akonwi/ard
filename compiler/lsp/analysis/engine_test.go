@@ -1045,3 +1045,41 @@ func TestAnalysisFollowsTheGoEnvFile(t *testing.T) {
 		t.Fatal("analysis came from the cache after CGO_ENABLED changed in the go env file")
 	}
 }
+
+// The modules a target supplies are known in a project built for that
+// target, and unknown in any other.
+func TestAnalyzeGoesByTheProjectsTarget(t *testing.T) {
+	const source = "use ard/io\n\nfn main() {\n  io::print(\"hello\")\n}\n"
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\n"
+	tests := []struct {
+		name     string
+		manifest string
+		want     string
+	}{
+		{name: "a native project finds the native target's modules", manifest: manifest + "target = \"native\"\n"},
+		{name: "a go project does not", manifest: manifest + "target = \"go\"\n", want: "ard/io"},
+		{name: "a native project does not find go packages", manifest: manifest + "target = \"native\"\n", want: "net/http"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text := source
+			if tt.want == "net/http" {
+				text = "use go:net/http\n\nfn main() {\n  http::ListenAndServe(\":0\", ())\n}\n"
+			}
+			root := writeProject(t, map[string]string{"ard.toml": tt.manifest, "main.ard": text})
+			fa, err := NewWorkspace(NewEngine(root)).Snapshot().Analyze(filepath.Join(root, "main.ard"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" {
+				if len(fa.Diagnostics) != 0 {
+					t.Fatalf("unexpected diagnostics: %v", fa.Diagnostics)
+				}
+				return
+			}
+			if len(fa.Diagnostics) == 0 || !strings.Contains(fa.Diagnostics[0].Message, tt.want) {
+				t.Fatalf("diagnostics = %v, want one mentioning %q", fa.Diagnostics, tt.want)
+			}
+		})
+	}
+}

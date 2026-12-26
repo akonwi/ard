@@ -129,7 +129,7 @@ func Run(argv []string) int {
 				ReportError(os.Stderr, err)
 				return 1
 			}
-			if args.Target == targetNative {
+			if targetFor(args.Target, args.Input) == targetNative {
 				if args.Race {
 					ReportError(os.Stderr, fmt.Errorf("--race requires the go target"))
 					return 1
@@ -189,7 +189,7 @@ func Run(argv []string) int {
 				ReportError(os.Stderr, err)
 				return 1
 			}
-			if args.Target == targetNative {
+			if targetFor(args.Target, args.Input) == targetNative {
 				if args.Race {
 					ReportError(os.Stderr, fmt.Errorf("--race requires the go target"))
 					return 1
@@ -210,6 +210,10 @@ func Run(argv []string) int {
 			args, err := parseTestArgs(argv[2:])
 			if err != nil {
 				ReportError(os.Stderr, err)
+				return 1
+			}
+			if targetFor("", args.Input) == targetNative {
+				ReportError(os.Stderr, fmt.Errorf("ard test does not run on the native target yet"))
 				return 1
 			}
 			if !runGoTests(args) {
@@ -421,7 +425,8 @@ Flags:
   --no-source-map                    Report generated Go positions instead of Ard source (run, build, test)
   --cc <command>, --cxx <command>    C and C++ compilers for cgo, such as "zig cc -target x86_64-linux-gnu"
                                       (check, run, build, test)
-  --target native                    Experimental: compile without the Go toolchain (run, build)
+  --target <go|native>               Build for a target other than the one ard.toml names as its
+                                     target (run, build). native is experimental and needs no Go toolchain
 `)
 }
 
@@ -1092,7 +1097,7 @@ func dependencyManifestEntry(dep checker.DependencyInfo) string {
 }
 
 func check(inputPath string, options checker.BuildOptions) error {
-	_, err := frontend.LoadModuleWithOptions(inputPath, frontend.LoadOptions{Build: options})
+	_, err := frontend.LoadModuleWithOptions(inputPath, loadOptionsFor(inputPath, options))
 	return err
 }
 

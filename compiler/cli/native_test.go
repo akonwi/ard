@@ -125,3 +125,68 @@ func TestNativeProjectWithoutCollector(t *testing.T) {
 		})
 	}
 }
+
+const usesNativeModule = `use ard/io
+
+fn main() {
+  io::print("hello")
+}
+`
+
+// A project says which target it is built for in ard.toml, and the commands
+// that are not told otherwise go by that.
+func TestProjectTarget(t *testing.T) {
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\n"
+	tests := []struct {
+		name     string
+		manifest string
+		flag     string
+		want     string
+	}{
+		{name: "a project that names no target is built for go", manifest: manifest, want: targetGo},
+		{name: "a project that names go", manifest: manifest + "target = \"go\"\n", want: targetGo},
+		{name: "a project that names native", manifest: manifest + "target = \"native\"\n", want: targetNative},
+		{name: "the flag is used over the project's target", manifest: manifest + "target = \"native\"\n", flag: targetGo, want: targetGo},
+		{name: "the flag names native for a go project", manifest: manifest, flag: targetNative, want: targetNative},
+		{name: "a file in no project is built for go", want: targetGo},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tt.manifest != "" {
+				writeTestFile(t, filepath.Join(root, "ard.toml"), []byte(tt.manifest))
+			}
+			input := filepath.Join(root, "main.ard")
+			writeTestFile(t, input, []byte(usesNativeModule))
+			if got := targetFor(tt.flag, input); got != tt.want {
+				t.Fatalf("target = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// `ard check` finds the native target's modules in a project built for it,
+// and not in any other.
+func TestCheckGoesByTheProjectsTarget(t *testing.T) {
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\n"
+	tests := []struct {
+		name     string
+		manifest string
+		wantErr  bool
+	}{
+		{name: "a native project", manifest: manifest + "target = \"native\"\n"},
+		{name: "a go project", manifest: manifest + "target = \"go\"\n", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "ard.toml"), []byte(tt.manifest))
+			input := filepath.Join(root, "main.ard")
+			writeTestFile(t, input, []byte(usesNativeModule))
+			err := check(input, checker.BuildOptions{})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("check: %v, want an error: %v", err, tt.wantErr)
+			}
+		})
+	}
+}

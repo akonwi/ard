@@ -82,12 +82,13 @@ func reportOwnership(out io.Writer, args ownershipArgs) error {
 }
 
 // loadForOwnership loads a program the way its project builds it. A project
-// that turns the collector off is built for the native target, so it is
-// checked against that target's modules; any other is checked as usual.
+// that names the native target or turns the collector off is built for the
+// native target, so it is checked against that target's modules; any other
+// is checked as usual.
 func loadForOwnership(input string) (*frontend.LoadResult, error) {
 	resolver, err := checker.NewModuleResolverWithOptions(filepath.Dir(input), checker.BuildOptions{})
 	if err == nil {
-		if project := resolver.GetProjectInfo(); project != nil && project.NoCollector {
+		if project := resolver.GetProjectInfo(); project != nil && (project.NoCollector || project.Target == targetNative) {
 			return frontend.LoadModuleWithOptions(input, nativeLoadOptions(checker.BuildOptions{}))
 		}
 	}

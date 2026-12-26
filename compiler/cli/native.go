@@ -57,6 +57,43 @@ func nativeLoadOptions(buildOptions checker.BuildOptions) frontend.LoadOptions {
 	}
 }
 
+// targetFor returns the target a command works for: the one its --target
+// flag names, or else the one the project that holds inputPath names in its
+// ard.toml (`target = "native"`), or else go.
+func targetFor(flag string, inputPath string) string {
+	if flag != "" {
+		return flag
+	}
+	dir := inputPath
+	if info, err := os.Stat(inputPath); err != nil || !info.IsDir() {
+		dir = filepath.Dir(inputPath)
+	}
+	if projectTargetsNative(dir) {
+		return targetNative
+	}
+	return targetGo
+}
+
+// projectTargetsNative reports whether the project that holds dir says in
+// its ard.toml that it is built for the native target.
+func projectTargetsNative(dir string) bool {
+	resolver, err := checker.NewModuleResolverWithOptions(dir, checker.BuildOptions{})
+	if err != nil {
+		return false
+	}
+	project := resolver.GetProjectInfo()
+	return project != nil && project.Target == targetNative
+}
+
+// loadOptionsFor returns how a program at inputPath is checked when no
+// command has said which target it is for.
+func loadOptionsFor(inputPath string, buildOptions checker.BuildOptions) frontend.LoadOptions {
+	if targetFor("", inputPath) == targetNative {
+		return nativeLoadOptions(buildOptions)
+	}
+	return frontend.LoadOptions{Build: buildOptions}
+}
+
 // loadNativeProgram checks a program for the native target, where `use go:`
 // resolves against the target's built-in host packages instead of the Go
 // toolchain. A project that turns the collector off is also held to the

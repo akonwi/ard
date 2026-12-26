@@ -35,7 +35,11 @@ type ProjectInfo struct {
 	Build        manifest.BuildConfig
 	// NoCollector is set when the project's ard.toml turns the native
 	// target's garbage collector off (`[native] collector = false`).
-	NoCollector   bool
+	NoCollector bool
+	// Target is the target the project's ard.toml names (`target = "native"`),
+	// or empty when it names none. What a name means is for the commands
+	// that build the project to say.
+	Target        string
 	RootPackageID string
 	Packages      map[string]PackageInfo
 	// Platform is the explicit target platform for this invocation, as from
@@ -211,6 +215,7 @@ func FindProjectRoot(startPath string) (*ProjectInfo, error) {
 				Build:         document.Build,
 				Platforms:     document.Platforms,
 				NoCollector:   !document.Native.Collector,
+				Target:        document.Target,
 				RootPackageID: rootPackageID,
 				Packages:      packages,
 			}, nil
