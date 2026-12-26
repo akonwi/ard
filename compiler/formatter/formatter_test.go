@@ -484,6 +484,17 @@ func TestFormatInlineBreakMatchArms(t *testing.T) {
 	}
 }
 
+func TestFormatLoopsThatTakeItems(t *testing.T) {
+	input := "fn main() {\n  for own item in items {\n    keep(move item)\n  }\n  for own key, value in entries {\n    keep(move value)\n  }\n}\n"
+	formatted, err := Format([]byte(input), "test.ard")
+	if err != nil {
+		t.Fatalf("format: %v", err)
+	}
+	if string(formatted) != input {
+		t.Fatalf("formatted = %q, want unchanged %q", string(formatted), input)
+	}
+}
+
 func TestFormatMutRefMatchArmStaysInline(t *testing.T) {
 	// #formatter: a `=> mut <expr>` arm must not be wrapped into a block
 	// (`=> { mut x }`), since `mut x` cannot be a block's final expression.

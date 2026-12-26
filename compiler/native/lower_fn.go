@@ -694,6 +694,9 @@ func (c *fnCtx) stmtBody(st *air.Stmt) error {
 			}
 			return c.storeLocal(st.Local, value)
 		}
+		if st.Take && c.l.drops != nil && st.Value.Kind == air.ExprListAt {
+			return c.takeItem(st)
+		}
 		value, err := c.expr(st.Value)
 		if err != nil {
 			return err
@@ -737,8 +740,9 @@ func (c *fnCtx) stmtBody(st *air.Stmt) error {
 			return fmt.Errorf("native: invalid field assignment %s", st.FieldName)
 		}
 		field := c.fieldAddr(base, structT, st.Field)
-		if c.l.drops != nil {
+		if c.l.drops != nil && !st.Take {
 			// The field owned its old value, which nothing else can reach.
+			// A loop that took that value out owns it now.
 			info, err := c.l.tt.info(elem)
 			if err != nil {
 				return err
@@ -763,7 +767,7 @@ func (c *fnCtx) stmtBody(st *air.Stmt) error {
 		if c.typeOf(target) != c.l.ptr {
 			return fmt.Errorf("native: assignment through a trait reference is not supported yet")
 		}
-		if c.l.drops != nil {
+		if c.l.drops != nil && !st.Take {
 			if pointee, isRef, err := c.referent(st.Target.Type); err != nil {
 				return err
 			} else if isRef {

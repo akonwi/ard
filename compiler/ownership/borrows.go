@@ -773,10 +773,10 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.used(st.Local, "", false, "bound again")
 		}
 		carried, _ := b.loansOf(st.Value)
-		if !isSourceBinding(b.m.fn, st.Local) {
+		if !isSourceBinding(b.m.fn, st.Local) && !st.Take {
 			// A binding the compiler makes for a value it reads in place,
 			// such as the list a `for` loop walks, borrows that value for as
-			// long as it is used.
+			// long as it is used. A loop that takes the list borrows nothing.
 			carried = carried.add(b.inPlace(st.Value))
 		}
 		if len(carried) > 0 {
@@ -787,6 +787,9 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 	case air.StmtForMap:
 		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
 			b.rebound(local)
+			if st.Take {
+				continue
+			}
 			b.held[local] = b.held[local].add(b.inPlace(st.Target))
 		}
 	case air.StmtAssign:

@@ -777,7 +777,11 @@ func (p printer) renderRangeLoopDoc(node *parse.RangeLoop) doc {
 }
 
 func (p printer) renderForInLoopDoc(node *parse.ForInLoop) doc {
-	header := fmt.Sprintf("for %s", node.Cursor.Name)
+	header := "for "
+	if node.Own {
+		header += "own "
+	}
+	header += node.Cursor.Name
 	if node.Cursor2.Name != "" {
 		header += fmt.Sprintf(", %s", node.Cursor2.Name)
 	}

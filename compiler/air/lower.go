@@ -3854,10 +3854,15 @@ func (fl *functionLowerer) lowerForInList(loop *checker.ForInList) ([]Stmt, erro
 		visibleIndex = fl.defineLocal(loop.Index, intType, false)
 	}
 
-	stmts := []Stmt{
-		{Kind: StmtLet, Local: listLocal, Name: loop.Cursor + "$list", Type: list.Type, Value: list},
-		{Kind: StmtLet, Local: index, Name: indexName, Type: intType, Mutable: true, Value: &Expr{Kind: ExprConstInt, Type: intType, Payload: &TextExprPayload{Value: "0"}}},
+	stmts := []Stmt{{Kind: StmtLet, Local: listLocal, Name: loop.Cursor + "$list", Type: list.Type, Value: list, Take: loop.Own}}
+	if loop.Vacate != nil {
+		vacate, err := fl.lowerVacate(loop.Vacate)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, *vacate)
 	}
+	stmts = append(stmts, Stmt{Kind: StmtLet, Local: index, Name: indexName, Type: intType, Mutable: true, Value: &Expr{Kind: ExprConstInt, Type: intType, Payload: &TextExprPayload{Value: "0"}}})
 
 	body, err := fl.lowerNonProducingBlock(loop.Body.Stmts)
 	if err != nil {
@@ -3869,6 +3874,7 @@ func (fl *functionLowerer) lowerForInList(loop *checker.ForInList) ([]Stmt, erro
 		Name:  loop.Cursor,
 		Type:  listType.Elem,
 		Value: &Expr{Kind: ExprListAt, Type: listType.Elem, Target: loadLocal(list.Type, listLocal), Args: []Expr{*loadLocal(intType, index)}},
+		Take:  loop.Own,
 	}}
 	if loop.Index != "" {
 		iterationLocals = append(iterationLocals, Stmt{
@@ -3916,10 +3922,30 @@ func (fl *functionLowerer) lowerForInMap(loop *checker.ForInMap) ([]Stmt, error)
 		return nil, err
 	}
 
-	return []Stmt{
-		{Kind: StmtLet, Local: mapLocal, Name: loop.Key + "$map", Type: m.Type, Value: m},
-		{Kind: StmtForMap, Target: loadLocal(m.Type, mapLocal), Local: key, ValueLocal: value, Body: body},
-	}, nil
+	stmts := []Stmt{{Kind: StmtLet, Local: mapLocal, Name: loop.Key + "$map", Type: m.Type, Value: m, Take: loop.Own}}
+	if loop.Vacate != nil {
+		vacate, err := fl.lowerVacate(loop.Vacate)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, *vacate)
+	}
+	return append(stmts, Stmt{Kind: StmtForMap, Target: loadLocal(m.Type, mapLocal), Local: key, ValueLocal: value, Body: body, Take: loop.Own}), nil
+}
+
+// lowerVacate lowers the assignment that leaves an empty collection where a
+// `for own` loop has just taken one out of a field or from behind a
+// reference.
+func (fl *functionLowerer) lowerVacate(assignment *checker.Reassignment) (*Stmt, error) {
+	stmt, err := fl.lowerStmt(checker.Statement{Stmt: assignment})
+	if err != nil {
+		return nil, err
+	}
+	if stmt.Kind != StmtSetField && stmt.Kind != StmtSetPointee {
+		return nil, fmt.Errorf("a loop cannot take a collection out of this place")
+	}
+	stmt.Take = true
+	return stmt, nil
 }
 
 func (fl *functionLowerer) lowerForLoop(loop *checker.ForLoop) ([]Stmt, error) {

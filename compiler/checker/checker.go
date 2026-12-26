@@ -669,6 +669,28 @@ func (c *Checker) containerPermitsWrite(subject Expression) bool {
 	return c.isWritablePlace(subject)
 }
 
+// vacate returns the assignment that leaves `empty` where a `for own` loop
+// takes a collection out of another value: out of a field, or from behind a
+// reference. It returns nil for a collection that is a whole value, a
+// binding or one just made, which the loop takes as it is. ok is false, and
+// a diagnostic is reported, when the place cannot be written.
+func (c *Checker) vacate(collection Expression, empty Expression, source parse.Expression) (assignment *Reassignment, ok bool) {
+	var place Expression
+	switch e := collection.(type) {
+	case *InstanceProperty:
+		place = e
+	case *DerefExpr:
+		place = &DerefExpr{Operand: e.Operand, Place: true, _type: e._type}
+	default:
+		return nil, true
+	}
+	if !c.isWritablePlace(place) {
+		c.addDiagnostic(takenFromReadOnlyPlaceDiagnostic{Place: source.String(), Span: c.sourceSpan(source.GetLocation())}.build())
+		return nil, false
+	}
+	return &Reassignment{Target: place, Value: empty}, true
+}
+
 // isWritablePlace reports whether expr names storage that may be written: a
 // `mut` binding, a writable module or Go global, a field of a writable place,
 // or a place reached through a writable `&mut` pointer (ADR 0073).
@@ -4862,6 +4884,15 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 				return nil
 			}
 
+			if s.Own {
+				switch iterValue.Type().(type) {
+				case *List, *Map:
+				default:
+					c.addDiagnostic(nothingToTakeDiagnostic{Actual: iterValue.Type(), Span: c.sourceSpan(s.Iterable.GetLocation())}.build())
+					return nil
+				}
+			}
+
 			// Handle strings specifically
 			if iterValue.Type() == Str {
 				loop := &ForInStr{
@@ -4912,6 +4943,14 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 					Cursor: s.Cursor.Name,
 					Index:  s.Cursor2.Name,
 					List:   iterValue,
+					Own:    s.Own,
+				}
+				if s.Own {
+					vacate, ok := c.vacate(iterValue, &ListLiteral{_type: listType, ListType: listType}, s.Iterable)
+					if !ok {
+						return nil
+					}
+					loop.Vacate = vacate
 				}
 				cursorMutable := false // ADR 0073: only `mut` declarations create writable slots
 
@@ -4989,6 +5028,14 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 					Key: s.Cursor.Name,
 					Val: s.Cursor2.Name,
 					Map: iterable,
+					Own: s.Own,
+				}
+				if s.Own {
+					vacate, ok := c.vacate(iterable, &MapLiteral{_type: mapType, KeyType: mapType.Key(), ValueType: mapType.Value()}, s.Iterable)
+					if !ok {
+						return nil
+					}
+					loop.Vacate = vacate
 				}
 
 				valueMutable := false // ADR 0073: only `mut` declarations create writable slots

@@ -832,6 +832,25 @@ func (c *fnCtx) newMap(info *air.TypeInfo) (Temp, error) {
 	return c.rt("ard_map_new", c.sizeOf(keyT), c.sizeOf(valueT), c.leafOf(keyT, valueT), c.funcAddr(hash), c.funcAddr(eq)), nil
 }
 
+// takeItem binds a `for own` loop's variable to the item at its place in
+// the list the loop took. The place is left empty, so that the list does
+// not free the item with what is left of it: the binding owns it now. The
+// loop's condition has already checked the place is in the list.
+func (c *fnCtx) takeItem(st *air.Stmt) error {
+	ptr, _, elemT, err := c.elements(st.Value.Target)
+	if err != nil {
+		return err
+	}
+	index, err := c.expr(&st.Value.Args[0])
+	if err != nil {
+		return err
+	}
+	slot := c.elemAddr(ptr, elemT, index)
+	item := c.load(slot, elemT)
+	c.store(slot, c.zero(elemT))
+	return c.bindLocal(st.Local, item)
+}
+
 // eachEntry runs body for every map entry in insertion order, passing the
 // addresses of the entry's key and value.
 func (c *fnCtx) eachEntry(m Temp, body func(key, value Temp) error) error {
@@ -866,6 +885,9 @@ func (c *fnCtx) forMap(st *air.Stmt) error {
 	if err != nil {
 		return err
 	}
+	// A loop that takes its entries leaves each place in the map empty, so
+	// that the map does not free the key and value with what is left of it.
+	takes := st.Take && c.l.drops != nil
 	return c.eachEntry(m, func(key, value Temp) error {
 		if st.Local >= 0 {
 			if err := c.bindLocal(st.Local, c.load(key, keyT)); err != nil {
@@ -876,6 +898,10 @@ func (c *fnCtx) forMap(st *air.Stmt) error {
 			if err := c.bindLocal(st.ValueLocal, c.load(value, valueT)); err != nil {
 				return err
 			}
+		}
+		if takes {
+			c.store(key, c.zero(keyT))
+			c.store(value, c.zero(valueT))
 		}
 		_, _, err := c.block(&st.Body)
 		return err

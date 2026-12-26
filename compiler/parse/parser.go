@@ -954,6 +954,13 @@ func (p *parser) whileLoop() (Statement, error) {
 func (p *parser) forLoop() (Statement, error) {
 	forToken := p.previous()
 	// Try to parse a for-in loop by looking ahead
+	// `own` before the cursor's name marks a loop that takes what it walks.
+	// A cursor may still be called `own`: the word is a marker only when
+	// the name it marks follows.
+	var own *token
+	if next := p.peek2(); next != nil && next.kind != in && next.kind != comma {
+		own = p.matchContextualMarker("own")
+	}
 	current := p.peek()
 	if current.kind == identifier || p.isAllowedIdentifierKeyword(current.kind) {
 		// Look ahead to see if this is a for-in loop (variable followed by ',' or 'in')
@@ -994,6 +1001,9 @@ func (p *parser) forLoop() (Statement, error) {
 			}
 			endToken := p.previous()
 			if seq, ok := seq.(*RangeExpression); ok {
+				if own != nil {
+					p.addError(own, "A range has no items to take: write the loop without 'own'")
+				}
 				return &RangeLoop{
 					Cursor:  cursor,
 					Cursor2: cursor2,
@@ -1008,6 +1018,7 @@ func (p *parser) forLoop() (Statement, error) {
 			}
 
 			return &ForInLoop{
+				Own:      own != nil,
 				Cursor:   cursor,
 				Cursor2:  cursor2,
 				Iterable: seq,

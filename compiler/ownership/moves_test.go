@@ -571,6 +571,114 @@ fn main() {
 }`,
 		},
 		{
+			name: "a loop that takes its items gives each to the body",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  for own row in rows {
+    take(move row)
+  }
+}`,
+		},
+		{
+			name: "a list is gone once a loop has taken it",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  for own row in rows {
+    take(move row)
+  }
+  rows.size()
+}`,
+			want: []string{"6: `rows` is used after it was moved [3: moved here: taken by `for own`]"},
+		},
+		{
+			name: "a loop cannot take a list that belongs to the caller",
+			body: `fn each(rows: [[Int]]) {
+  for own row in rows {
+    take(move row)
+  }
+}`,
+			want: []string{"2: `rows` cannot be moved: it belongs to the caller"},
+		},
+		{
+			name: "a loop takes a list the caller gave up",
+			body: `fn each(own rows: [[Int]]) {
+  for own row in rows {
+    take(move row)
+  }
+}`,
+		},
+		{
+			name: "a loop takes a list out of a field and leaves the rest",
+			body: `struct Shelf {
+  rows: [[Int]],
+  name: Str,
+}
+
+fn each(own shelf: Shelf) Str {
+  mut mine = shelf
+  for own row in mine.rows {
+    take(move row)
+  }
+  mine.rows = [[3]]
+  mine.name
+}`,
+		},
+		{
+			name: "a loop takes a list from behind a reference",
+			body: `fn each(rows: &mut [[Int]]) {
+  for own row in rows {
+    take(move row)
+  }
+  rows.push([1])
+}`,
+		},
+		{
+			name: "a loop cannot take a list that a loop around it will want again",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  for n in 1..2 {
+    for own row in rows {
+      take(move row)
+    }
+  }
+}`,
+			want: []string{"4: `rows` was moved in an earlier pass through this loop [4: moved here: taken by `for own`]"},
+		},
+		{
+			name: "an item taken twice",
+			body: `fn main() {
+  for own row in [[1], [2]] {
+    take(move row)
+    take(move row)
+  }
+}`,
+			want: []string{"4: `row` is used after it was moved [3: moved here: passed to `take`]"},
+		},
+		{
+			name: "a loop takes the entries of a map",
+			body: `fn keep(own name: Str, own xs: [Int]) Int {
+  xs.size() + name.size()
+}
+
+fn main() {
+  let named: [Str: [Int]] = ["a": [1]]
+  for own name, xs in named {
+    keep(move name, move xs)
+  }
+}`,
+		},
+		{
+			name: "a map is gone once a loop has taken it",
+			body: `fn main() {
+  let named: [Str: [Int]] = ["a": [1]]
+  for own name, xs in named {
+    take(move xs)
+  }
+  named.size()
+}`,
+			want: []string{"6: `named` is used after it was moved [3: moved here: taken by `for own`]"},
+		},
+		{
 			name: "a loop element can be kept as a copy",
 			body: `fn main() {
   let rows = [[1], [2]]

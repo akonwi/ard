@@ -54,6 +54,16 @@ type Stmt struct {
 	Condition *Expr
 	Body      Block
 	Pos       SourcePos
+
+	// Take marks a statement of a loop that takes what it walks, `for own
+	// item in list`. On a StmtLet the binding takes its value out of where
+	// it is read: a binding, a field, what a reference points at, or an
+	// element of a list. On the StmtSetField or StmtSetPointee that follows
+	// such a StmtLet, the place written holds nothing, its value having
+	// been taken out. On a StmtForMap each key and value is taken out of
+	// the map. Only a target that frees values needs to look at it: one
+	// that collects them runs the statements as they stand.
+	Take bool
 }
 
 // ExprKind values are iota-assigned and NOT stable across compiler

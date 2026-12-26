@@ -419,6 +419,66 @@ func TestForInLoops(t *testing.T) {
 			},
 		},
 		{
+			name:  "Taking the items of a list",
+			input: `for own item in items {}`,
+			output: Program{
+				Imports: []Import{},
+				Statements: []Statement{
+					&ForInLoop{
+						Own:      true,
+						Cursor:   Identifier{Name: "item"},
+						Iterable: &Identifier{Name: "items"},
+						Body:     []Statement{},
+					},
+				},
+			},
+		},
+		{
+			name:  "Taking the entries of a map",
+			input: `for own key, val in map {}`,
+			output: Program{
+				Imports: []Import{},
+				Statements: []Statement{
+					&ForInLoop{
+						Own:      true,
+						Cursor:   Identifier{Name: "key"},
+						Cursor2:  Identifier{Name: "val"},
+						Iterable: &Identifier{Name: "map"},
+						Body:     []Statement{},
+					},
+				},
+			},
+		},
+		{
+			name:  "A cursor called own",
+			input: `for own in items {}`,
+			output: Program{
+				Imports: []Import{},
+				Statements: []Statement{
+					&ForInLoop{
+						Cursor:   Identifier{Name: "own"},
+						Iterable: &Identifier{Name: "items"},
+						Body:     []Statement{},
+					},
+				},
+			},
+		},
+		{
+			name:  "A cursor called own with an index",
+			input: `for own, i in items {}`,
+			output: Program{
+				Imports: []Import{},
+				Statements: []Statement{
+					&ForInLoop{
+						Cursor:   Identifier{Name: "own"},
+						Cursor2:  Identifier{Name: "i"},
+						Iterable: &Identifier{Name: "items"},
+						Body:     []Statement{},
+					},
+				},
+			},
+		},
+		{
 			name:  "Iterating over a list of struct literals",
 			input: `for shape in [Shape{height: 1, width: 2}, Shape{height: 2, width: 2}] {}`,
 			output: Program{

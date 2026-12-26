@@ -110,12 +110,61 @@ different types.
 A method borrows the value it is called on. It cannot move `self`, or a
 field out of it.
 
+## Taking the items of a list
+
+A `for` loop lends each item to its body. To keep the items, write `own`
+before the loop's variable. The loop then takes the list, and each item is
+the body's: to give away with `move`, or to leave, in which case it is freed
+as the loop moves on.
+
+```ard
+struct Node {
+  name: Str,
+  children: [Node],
+}
+
+fn renamed(own node: Node, prefix: Str) Node {
+  mut changed = node
+  changed.name = "{prefix}{changed.name}"
+  let children: &mut [Node] = &mut []
+  for own child in changed.children {
+    children.push(renamed(move child, prefix))
+  }
+  changed.children = children.*
+  changed
+}
+```
+
+Every node of the tree given is in the tree handed back. Nothing is copied.
+
+What the loop takes depends on where the list is:
+
+- A binding is moved, as it would be by `move`. It cannot be used after the
+  loop, and it has to be the function's to give: a parameter needs `own`.
+- A list that is part of another value, a field or what a `&mut` reference
+  points at, is taken out and an empty list is left in its place. That value
+  has to be one the function may change. This is how a method empties a list
+  it holds: `for own job in self.waiting`.
+- A list made where the loop is written, such as a call's result, is simply
+  the loop's.
+
+Leaving the loop early is fine. The items it did not reach are freed.
+
+A map is taken the same way, and gives up each key and value:
+
+```ard
+for own name, scores in by_name {
+  keep(move name, move scores)
+}
+```
+
 ## What cannot be moved
 
 A value cannot be moved out of something the binding does not own outright:
 a parameter that is not `own`, a field of another value, what a pointer
-points at, a module-level binding, the item a `for` loop is on, or what a
-closure captured. Those need `.copy()`.
+points at, a module-level binding, the item a plain `for` loop is on, or
+what a closure captured. Those need `.copy()`. A list or a map in a field
+can be taken whole by a `for own` loop, as above.
 
 ## Generic code
 

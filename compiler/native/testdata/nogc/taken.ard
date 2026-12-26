@@ -1,0 +1,180 @@
+use ard/io
+
+// A loop written `for own` takes the list or map it walks. Each item is the
+// body's: it may be given away, or left, and then the loop frees it. What the
+// loop has not reached when it is left early is freed with the collection.
+
+struct Node {
+  name: Str,
+  children: [Node],
+  marks: [Str: [Int]],
+}
+
+struct Queue {
+  waiting: [Str],
+}
+
+impl Queue {
+  fn mut drain() Int {
+    mut size = 0
+    for own name in self.waiting {
+      size =+ name.size()
+    }
+    size
+  }
+}
+
+fn leaf(name: Str) Node {
+  Node{
+    name: name,
+    children: [],
+    marks: [:],
+  }
+}
+
+fn tree(n: Int) Node {
+  Node{
+    name: "root {n}",
+    children: [
+      Node{
+        name: "branch {n}",
+        children: [leaf("twig {n}"), leaf("bud {n}")],
+        marks: ["cut": [n]],
+      },
+      leaf("stem {n}"),
+    ],
+    marks: ["seen": [n, n], "kept": [n]],
+  }
+}
+
+// A tree made over, reusing every node of the one given.
+fn renamed(own node: Node, prefix: Str) Node {
+  mut changed = node
+  changed.name = "{prefix}{changed.name}"
+  let children: &mut [Node] = &mut []
+  for own child in changed.children {
+    children.push(renamed(move child, prefix))
+  }
+  changed.children = children.*
+  changed
+}
+
+fn weight(node: Node) Int {
+  mut total = node.name.size()
+  for child in node.children {
+    total =+ weight(child)
+  }
+  for mark, values in node.marks {
+    total =+ mark.size() + values.size()
+  }
+  total
+}
+
+fn keep(shelf: &mut [[Int]], own values: [Int]) {
+  shelf.push(values)
+}
+
+fn emptied(items: &mut [Str]) Int {
+  mut size = 0
+  for own item in items {
+    size =+ item.size()
+  }
+  size
+}
+
+fn first_long(own words: [Str]) Str {
+  mut found = ""
+  for own word in words {
+    if word.size() > 4 {
+      found = word
+      break
+    }
+  }
+  found
+}
+
+fn length(word: Str) Int!Str {
+  match word.size() > 6 {
+    true => Result::err("too long: {word}"),
+    false => Result::ok(word.size()),
+  }
+}
+
+// `try` leaves the loop and the function: the item in hand and the ones
+// not reached are freed on the way out.
+fn lengths(own words: [Str]) Int!Str {
+  mut total = 0
+  for own word in words {
+    total =+ try length(word)
+  }
+  Result::ok(total)
+}
+
+fn round(n: Int) Int {
+  mut seen = 0
+
+  // Every node is moved into the new tree.
+  seen =+ weight(renamed(tree(n), "x"))
+
+  // Items that are left are freed, one at each pass.
+  for own word, i in ["one {n}", "two {n}", "three {n}"] {
+    seen =+ word.size() + i
+  }
+
+  // A loop left early: what it did not reach is freed with the list.
+  seen =+ first_long(["a", "bb", "longer {n}", "never {n}", "reached {n}"]).size()
+
+  seen =+ lengths(["ab", "cd {n}"]).or(0)
+  seen =+ lengths(["ab", "much too long {n}", "never {n}"]).or(1)
+
+  // Some items given away and some left.
+  let shelf: &mut [[Int]] = &mut []
+  let rows = [[n], [n, n], [n, n, n], [n]]
+  for own row in rows {
+    if row.size() > 1 {
+      keep(shelf, move row)
+    }
+  }
+  seen =+ shelf.size()
+
+  // The entries of a map, out of a field that is left empty and used again.
+  let node = &mut tree(n)
+  for own mark, values in node.marks {
+    seen =+ mark.size()
+    keep(shelf, move values)
+  }
+  seen =+ node.marks.size()
+  node.marks.set("again", [n])
+  seen =+ shelf.size()
+
+  // A list out of a field, which is left empty and filled again.
+  for own child in node.children {
+    seen =+ child.name.size()
+  }
+  seen =+ node.children.size()
+  node.children.push(leaf("late {n}"))
+
+  // Out of the receiver, and from behind a reference.
+  let queue = &mut Queue{waiting: ["ab {n}", "cde {n}"]}
+  seen =+ queue.drain()
+  seen =+ queue.waiting.size()
+  queue.waiting.push("f {n}")
+  let words: &mut [Str] = &mut ["four {n}", "five {n}"]
+  seen =+ emptied(words)
+  words.push("six {n}")
+  seen =+ words.size()
+
+  // A list of plain numbers has nothing to free, and is taken all the same.
+  for own number in [n, n + 1] {
+    seen =+ number % 3
+  }
+  seen
+}
+
+fn main() {
+  mut seen = 0
+  for n in 1..300 {
+    seen =+ round(n)
+  }
+  io::print("seen {seen}")
+}

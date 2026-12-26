@@ -283,6 +283,9 @@ type mover struct {
 	matched map[*air.Expr]bool
 	// owning holds the closures that outlive the call they are made in.
 	owning map[*air.Expr]bool
+	// kept holds the bindings the compiler made for the collection a `for
+	// own` loop took. Each owns what is left of it.
+	kept map[air.LocalID]bool
 }
 
 // The owners a borrowed binding can belong to, as diagnostics name them.
@@ -303,7 +306,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
 		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{},
-		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{},
+		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -345,7 +348,7 @@ func (m *mover) plan() *FunctionPlan {
 		if _, callers := m.borrowed[local]; callers || m.shared[local] || !holds {
 			continue
 		}
-		if int(local) < len(m.fn.Signature.Params) || isSourceBinding(m.fn, local) || m.holdsNewValues(local) {
+		if int(local) < len(m.fn.Signature.Params) || isSourceBinding(m.fn, local) || m.holdsNewValues(local) || m.kept[local] {
 			plan.Owners[local] = true
 		}
 	}
@@ -597,6 +600,10 @@ func (m *mover) stmt(st *air.Stmt) {
 	m.setPos(st.Pos)
 	switch st.Kind {
 	case air.StmtLet, air.StmtAssign:
+		if st.Take {
+			m.takeInto(st)
+			return
+		}
 		how := ""
 		if isSourceBinding(m.fn, st.Local) {
 			how = fmt.Sprintf("bound to `%s`", m.localName(st.Local))
@@ -612,14 +619,19 @@ func (m *mover) stmt(st *air.Stmt) {
 		m.expr(st.Target, "")
 		m.expr(st.Value, "stored in "+m.describe(st.Target))
 	case air.StmtWhile:
-		m.loop(st.Condition, &st.Body)
+		m.loop(st.Condition, &st.Body, nil)
 	case air.StmtForMap:
 		m.expr(st.Target, "")
 		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
 			delete(m.state.moved, local)
+			if st.Take {
+				// `for own` gives each key and value to the body.
+				delete(m.aliases, local)
+				continue
+			}
 			m.share(local, alias{from: "the map being iterated"})
 		}
-		m.loop(nil, &st.Body)
+		m.loop(nil, &st.Body, []air.LocalID{st.Local, st.ValueLocal})
 	case air.StmtBreak:
 		if len(m.loops) > 0 {
 			frame := m.loops[len(m.loops)-1]
@@ -636,6 +648,30 @@ func (m *mover) stmt(st *air.Stmt) {
 		m.expr(st.Condition, "")
 		m.block(&st.Body, "")
 	}
+}
+
+// takeInto walks a binding made by a `for own` loop, which takes its value
+// from where it is read.
+func (m *mover) takeInto(st *air.Stmt) {
+	switch st.Value.Kind {
+	case air.ExprListAt:
+		// An item, out of the list the loop took. The binding the program
+		// named owns it.
+		m.expr(st.Value, "")
+	case air.ExprGetField, air.ExprDeref:
+		// The collection, out of a field or from behind a reference. The
+		// statement that follows leaves an empty one there, so nothing is
+		// moved out of the value it was part of.
+		m.expr(st.Value, "")
+		m.kept[st.Local] = true
+	default:
+		// The collection, from a binding that is moved or from the
+		// expression that made it.
+		m.expr(st.Value, "taken by `for own`")
+		m.kept[st.Local] = true
+	}
+	delete(m.state.moved, st.Local)
+	delete(m.aliases, st.Local)
 }
 
 // bind records that local now holds value.
@@ -696,7 +732,10 @@ func (m *mover) named(local air.LocalID) bool {
 	return ok
 }
 
-func (m *mover) loop(condition *air.Expr, body *air.Block) {
+// loop walks a loop until another pass would find nothing new. bound lists
+// the bindings the loop itself binds anew on each pass, as a loop over a map
+// does its key and value.
+func (m *mover) loop(condition *air.Expr, body *air.Block, bound []air.LocalID) {
 	entry := m.state
 	frame := &loopFrame{}
 	m.loops = append(m.loops, frame)
@@ -708,6 +747,9 @@ func (m *mover) loop(condition *air.Expr, body *air.Block) {
 		frame.breaks = nil
 		m.expr(condition, "")
 		exit = m.state.clone()
+		for _, local := range bound {
+			delete(m.state.moved, local)
+		}
 		m.block(body, "")
 		for _, state := range frame.breaks {
 			exit.join(state)

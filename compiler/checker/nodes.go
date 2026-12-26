@@ -1207,6 +1207,13 @@ type ForInList struct {
 	Index  string
 	List   Expression
 	Body   *Block
+	// Own marks `for own item in list`: each item is the body's to keep,
+	// and the loop takes the list.
+	Own bool
+	// Vacate is set when the list a taking loop walks is part of another
+	// value, a field or what a reference points at. It assigns an empty
+	// list to that place, which the loop does as it takes the list out.
+	Vacate *Reassignment
 }
 
 func (f ForInList) NonProducing() {}
@@ -1216,6 +1223,9 @@ type ForInMap struct {
 	Val  string
 	Map  Expression
 	Body *Block
+	// Own and Vacate are as on ForInList.
+	Own    bool
+	Vacate *Reassignment
 }
 
 func (f ForInMap) NonProducing() {}

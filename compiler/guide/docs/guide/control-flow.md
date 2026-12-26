@@ -110,6 +110,21 @@ for mut i = 0; i <= 5; i =+ 1 {
 }
 ```
 
+#### Taking the Items
+
+`own` before the loop's variable says the loop takes the list, or the map, and
+that each item is the body's to keep:
+
+```ard
+for own job in self.waiting {
+  run(move job)
+}
+```
+
+It matters in a program built [without the collector](/advanced/ownership/),
+where a plain loop only lends each item. In any program, a list that is a
+field, or behind a `&mut` reference, is left empty by such a loop.
+
 ### While Loops
 
 ```ard

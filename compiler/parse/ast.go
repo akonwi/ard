@@ -673,6 +673,9 @@ func (r RangeLoop) String() string {
 
 type ForInLoop struct {
 	Location
+	// Own marks `for own item in list`: each item is the body's to keep,
+	// and the loop takes the collection it walks.
+	Own      bool
 	Cursor   Identifier
 	Cursor2  Identifier
 	Iterable Expression

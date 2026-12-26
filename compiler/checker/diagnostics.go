@@ -2031,6 +2031,41 @@ func (d unsupportedIterationDiagnostic) build() Diagnostic {
 	return diagnostic
 }
 
+// nothingToTakeDiagnostic reports `for own` over a value that is not a list
+// or a map.
+type nothingToTakeDiagnostic struct {
+	Actual Type
+	Span   SourceSpan
+}
+
+func (d nothingToTakeDiagnostic) build() Diagnostic {
+	message := fmt.Sprintf("Cannot take the items of a %s: only a list or a map gives up its items", formatTypeForDisplay(d.Actual))
+	diagnostic := newLabeledDiagnostic(Error, message, "Nothing to take", "Write the loop without `own` to read each item where it is.", DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("a `%s` has no items a loop can take", formatTypeForDisplay(d.Actual))})
+	diagnostic.Code = DiagnosticCodeUnsupportedIteration
+	return diagnostic
+}
+
+// takenFromReadOnlyPlaceDiagnostic reports `for own` over a collection that
+// is part of a value the function may not change. The loop leaves an empty
+// collection where it takes one out.
+type takenFromReadOnlyPlaceDiagnostic struct {
+	Place string
+	Span  SourceSpan
+}
+
+func (d takenFromReadOnlyPlaceDiagnostic) build() Diagnostic {
+	message := fmt.Sprintf("`for own` cannot take `%s`: it is not a writable place", d.Place)
+	return mutationDiagnostic(
+		DiagnosticCodeImmutableAssignment,
+		message,
+		"Take from a place that cannot change",
+		"A loop that takes a collection out of a field, or from behind a reference, leaves an empty one there. Bind the value with `mut`, or take it through a `&mut` reference.",
+		DiagnosticLabel{Span: d.Span, Message: "this cannot be written"},
+		nil,
+		"",
+	)
+}
+
 type invalidUnaryOperatorDiagnostic struct {
 	Operator      string
 	Operand       Type
