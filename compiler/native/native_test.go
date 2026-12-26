@@ -84,7 +84,7 @@ func expectOutput(t *testing.T, source, want string) {
 // socketPrograms are the test programs that open sockets. The runtime has
 // a poller for the systems socketsSupported names, and on the others every
 // socket call reports that it is not supported.
-var socketPrograms = map[string]bool{"sockets": true, "socket_churn": true, "net": true}
+var socketPrograms = map[string]bool{"sockets": true, "socket_churn": true, "socket_timeouts": true, "net": true}
 
 func socketsSupported() bool {
 	switch runtime.GOOS {
@@ -205,7 +205,7 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
-	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn", "file_fibers", "file_handle_fibers", "file_line_fibers"}
+	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn", "socket_timeouts", "file_fibers", "file_handle_fibers", "file_line_fibers"}
 	for _, name := range programs {
 		t.Run(name, func(t *testing.T) {
 			skipWithoutSockets(t, name)
@@ -649,6 +649,32 @@ fn main() {
 		if string(output) != want {
 			t.Fatalf("%s threads: output = %q, want %q", threads, output, want)
 		}
+	}
+}
+
+// Connecting to an address that does not answer gives up when its time is
+// up. A machine with no route there fails at once instead, which is no
+// fault of the time limit.
+func TestDialGivesUpWhenItsTimeIsUp(t *testing.T) {
+	if !socketsSupported() {
+		t.Skip("no poller for this system")
+	}
+	stdout := runNative(t, `use ard/io
+use ard/net
+use ard/time
+
+fn main() {
+  let start = time::now()
+  match net::dial("10.255.255.1:81", timeout: 200 * time::millisecond) {
+    ok(conn) => io::print("connected"),
+    err(e) => io::print(e),
+  }
+  io::print("{time::since(start) < 3 * time::second}")
+}
+`)
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 2 || lines[0] == "connected" || lines[1] != "true" {
+		t.Fatalf("stdout = %q, want a failure within three seconds", stdout)
 	}
 }
 

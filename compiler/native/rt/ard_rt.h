@@ -193,17 +193,19 @@ int64_t ard_select(ard_select_arm *arms, int64_t count, uint8_t has_default);
 // ard_net_listen listens on every address of the machine and ard_net_dial
 // connects to the machine itself.
 int64_t ard_net_listen(ard_str address);
-int64_t ard_net_dial(ard_str address);
-int64_t ard_net_accept(int64_t handle);
+// A call that takes a timeout waits no longer than that many nanoseconds
+// in all before it fails, and for as long as it takes with one below 0.
+int64_t ard_net_dial(ard_str address, int64_t timeout);
+int64_t ard_net_accept(int64_t handle, int64_t timeout);
 // ard_net_read returns a list of up to max bytes as soon as any have
 // arrived, and an empty list once the other end has finished sending. An
 // empty list is also returned on failure, so ard_io_status is read after
 // each call: it is 0 or the failure of the calling fiber's last read.
-ard_list ard_net_read(int64_t handle, int64_t max);
+ard_list ard_net_read(int64_t handle, int64_t max, int64_t timeout);
 int64_t ard_io_status(void);
 // ard_net_write returns once every byte of the list is written, or with
 // the failure.
-int64_t ard_net_write(int64_t handle, ard_list data);
+int64_t ard_net_write(int64_t handle, ard_list data, int64_t timeout);
 // ard_net_close ends the socket. Calls waiting on it fail, as do calls made
 // with the handle afterwards.
 int64_t ard_net_close(int64_t handle);

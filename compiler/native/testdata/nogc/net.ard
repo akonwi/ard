@@ -45,9 +45,9 @@ fn serve(listener: net::Listener, served: Chan<Int>) {
 }
 
 fn ask(address: Str, text: Str) Message!Str {
-  let conn = try net::dial(address)
+  let conn = try net::dial(address, timeout: 5 * time::second)
   try conn.write(text.bytes())
-  let reply = Str::from(try conn.read(4096))
+  let reply = Str::from(try conn.read(max: 4096, timeout: 5 * time::second))
   let from = conn.remote_address()
   conn.close()
   Result::ok(Message{from: from, lines: [text, reply]})

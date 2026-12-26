@@ -2258,42 +2258,78 @@ void ard_async_start(void *fn, void *env) {
 // a program whose workers are all busy would then wake nobody.
 // ---------------------------------------------------------------------------
 
+// A timer belongs to the fiber that waits for it and sits on that fiber's
+// stack, which stays as it is while the fiber is parked. A fiber that may
+// be woken by something else first takes its timer out of the heap before
+// it goes on.
 typedef struct timer {
   uint64_t at; // on the clock now_ns reads
   fiber *f;
+  // NULL for a fiber that sleeps. For one that waits for a socket until a
+  // time, where the fiber is while it waits: the timer wakes it only by
+  // taking it from there, as the poller would.
+  _Atomic uintptr_t *slot;
+  int64_t index; // its place in the heap, or -1 once it is out
 } timer;
 
 static pthread_mutex_t timers_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t timers_changed = PTHREAD_COND_INITIALIZER;
-static timer *timers;
+static timer **timers;
 static size_t timers_len, timers_cap;
 static int timer_thread_started;
 
-static void timers_push(timer t) {
+static void timers_place(size_t i, timer *t) {
+  timers[i] = t;
+  t->index = (int64_t)i;
+}
+
+// timers_settle puts a timer where it belongs, starting from a place that
+// is free for it.
+static void timers_settle(size_t i, timer *t) {
+  for (; i > 0 && timers[(i - 1) / 2]->at > t->at; i = (i - 1) / 2) timers_place(i, timers[(i - 1) / 2]);
+  for (;;) {
+    size_t child = 2 * i + 1;
+    if (child >= timers_len) break;
+    if (child + 1 < timers_len && timers[child + 1]->at < timers[child]->at) child++;
+    if (timers[child]->at >= t->at) break;
+    timers_place(i, timers[child]);
+    i = child;
+  }
+  timers_place(i, t);
+}
+
+static void timers_remove(timer *t) {
+  size_t i = (size_t)t->index;
+  t->index = -1;
+  timer *last = timers[--timers_len];
+  if (last != t) timers_settle(i, last);
+}
+
+static void *timer_main(void *arg);
+
+// timers_add starts a timer. The lock is held.
+static void timers_add(timer *t) {
+  if (!timer_thread_started) {
+    timer_thread_started = 1;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, timer_main, NULL) != 0) ard_panic_cstr("could not start a thread");
+    pthread_detach(thread);
+  }
   if (timers_len == timers_cap) {
     timers_cap = timers_cap ? timers_cap * 2 : 64;
     timers = realloc(timers, timers_cap * sizeof *timers);
     if (!timers) ard_panic_cstr("out of memory");
   }
-  size_t i = timers_len++;
-  for (; i > 0 && timers[(i - 1) / 2].at > t.at; i = (i - 1) / 2) timers[i] = timers[(i - 1) / 2];
-  timers[i] = t;
+  timers_settle(timers_len++, t);
+  // Only an earlier time than the one being waited for changes the wait.
+  if (timers[0] == t) pthread_cond_signal(&timers_changed);
 }
 
-static timer timers_pop(void) {
-  timer first = timers[0], last = timers[--timers_len];
-  size_t i = 0;
-  for (;;) {
-    size_t child = 2 * i + 1;
-    if (child >= timers_len) break;
-    if (child + 1 < timers_len && timers[child + 1].at < timers[child].at) child++;
-    if (timers[child].at >= last.at) break;
-    timers[i] = timers[child];
-    i = child;
-  }
-  if (timers_len > 0) timers[i] = last;
-  return first;
-}
+// What a socket's `waiting` holds besides a fiber: nothing, a report from
+// the system that the socket is ready, or word that the time a fiber gave
+// itself to wait is up.
+#define IO_READY ((uintptr_t)1)
+#define IO_TIMED_OUT ((uintptr_t)2)
 
 static void *timer_main(void *arg) {
   (void)arg;
@@ -2302,8 +2338,15 @@ static void *timer_main(void *arg) {
     uint64_t now = now_ns();
     fiber *due = NULL, *last = NULL;
     int64_t count = 0;
-    while (timers_len > 0 && timers[0].at <= now) {
-      fiber *f = timers_pop().f;
+    while (timers_len > 0 && timers[0]->at <= now) {
+      timer *t = timers[0];
+      timers_remove(t);
+      fiber *f = t->f;
+      // A fiber waiting for a socket may have been woken by a report since,
+      // and is then no longer where it waited.
+      uintptr_t waiting = (uintptr_t)f;
+      if (t->slot && !atomic_compare_exchange_strong(t->slot, &waiting, IO_TIMED_OUT)) continue;
+      f->next = NULL;
       if (last) last->next = f;
       else due = f;
       last = f;
@@ -2327,7 +2370,7 @@ static void *timer_main(void *arg) {
     }
     // The wait is given a time of day, so the time left is carried over
     // from the clock the timers are kept on.
-    uint64_t left = timers[0].at - now;
+    uint64_t left = timers[0]->at - now;
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec += (time_t)(left / 1000000000u);
@@ -2356,18 +2399,10 @@ static void unlock_timers(void *arg) {
 
 void ard_sleep(int64_t nanoseconds) {
   if (nanoseconds <= 0) return;
-  timer t = {now_ns() + (uint64_t)nanoseconds, self()->current};
+  timer t = {.at = now_ns() + (uint64_t)nanoseconds, .f = self()->current};
   pthread_mutex_lock(&timers_lock);
-  if (!timer_thread_started) {
-    timer_thread_started = 1;
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, timer_main, NULL) != 0) ard_panic_cstr("could not start a thread");
-    pthread_detach(thread);
-  }
-  timers_push(t);
+  timers_add(&t);
   atomic_fetch_add(&sleeping, 1);
-  // Only an earlier time than the one being waited for changes the wait.
-  if (timers[0].f == t.f) pthread_cond_signal(&timers_changed);
   // The lock is held until this fiber's stack is no longer in use, so the
   // timer thread cannot make the fiber ready before then.
   park(unlock_timers, NULL);
@@ -2392,6 +2427,7 @@ void ard_sleep(int64_t nanoseconds) {
 // What a call returns in place of a handle when it fails: the system's
 // error number, negated, or one of these.
 #define NET_CLOSED (-1000001)
+#define NET_TIMED_OUT (-1000008)
 #define NET_UNSUPPORTED (-1000002)
 #define NET_BAD_ADDRESS (-1000003)
 #define NET_TOO_MANY (-1000004)
@@ -2410,6 +2446,8 @@ static const char *io_error_name(int64_t status) {
     return "the file is closed";
   case PROCESS_WAITED:
     return "the program has been waited for";
+  case NET_TIMED_OUT:
+    return "timed out";
   case NET_CLOSED:
     return "the socket is closed";
   case NET_UNSUPPORTED:
@@ -2461,7 +2499,6 @@ __attribute__((noinline)) static void blocking(void (*call)(void *), void *arg) 
 
 #define IO_READ 0
 #define IO_WRITE 1
-#define IO_READY ((uintptr_t)1)
 // The most a single read returns.
 #define READ_MAX ((int64_t)1 << 20)
 
@@ -2486,7 +2523,7 @@ typedef struct sock {
   _Atomic int32_t refs;
   _Atomic uint8_t closing;
   // For reading and for writing: 0, IO_READY once the system has reported
-  // the socket ready, or the fiber waiting for that report.
+  // the socket ready, IO_TIMED_OUT, or the fiber waiting for that report.
   _Atomic uintptr_t waiting[2];
   io_turn turn[2];
   struct sock *next_free;
@@ -2510,7 +2547,10 @@ static fiber *io_unblock(sock *s, int mode) {
   uintptr_t state = atomic_load(&s->waiting[mode]);
   for (;;) {
     if (state == IO_READY) return NULL;
-    if (atomic_compare_exchange_weak(&s->waiting[mode], &state, IO_READY)) return (fiber *)state;
+    // A fiber whose time was up has been woken already, and still wants to
+    // know the socket is ready.
+    fiber *f = state == IO_TIMED_OUT ? NULL : (fiber *)state;
+    if (atomic_compare_exchange_weak(&s->waiting[mode], &state, IO_READY)) return f;
   }
 }
 
@@ -2728,35 +2768,64 @@ static void io_give(sock *s, int mode) {
 typedef struct io_parked {
   _Atomic uintptr_t *slot;
   fiber *f;
+  timer *until; // NULL for a wait with no limit
 } io_parked;
 
 // io_commit runs once the waiting fiber's stack is no longer in use, and
-// only then lets the poller see the fiber.
+// only then lets the poller see the fiber, and the timer thread its timer.
 static void io_commit(void *arg) {
   // On the fiber's stack, so it is read before the fiber can be resumed.
   io_parked parked = *(io_parked *)arg;
+  // The timer is started under the lock that the timer thread takes it
+  // out under, so the thread never finds a timer whose fiber is not yet
+  // where it waits.
+  if (parked.until) pthread_mutex_lock(&timers_lock);
   uintptr_t state = 0;
-  if (atomic_compare_exchange_strong(parked.slot, &state, (uintptr_t)parked.f)) return;
-  // The report came while the fiber was being parked.
-  atomic_store(parked.slot, 0);
-  ready(parked.f);
-  atomic_fetch_sub(&sleeping, 1);
+  if (atomic_compare_exchange_strong(parked.slot, &state, (uintptr_t)parked.f)) {
+    if (parked.until) timers_add(parked.until);
+  } else {
+    // The report came while the fiber was being parked.
+    atomic_store(parked.slot, 0);
+    ready(parked.f);
+    atomic_fetch_sub(&sleeping, 1);
+  }
+  if (parked.until) pthread_mutex_unlock(&timers_lock);
+}
+
+// io_deadline turns how long a call may wait into the time on the clock it
+// has until, or 0 for a call that may wait for good, which a time below 0
+// asks for.
+static uint64_t io_deadline(int64_t timeout) {
+  if (timeout < 0) return 0;
+  uint64_t until = now_ns() + (uint64_t)timeout;
+  return until ? until : 1;
 }
 
 // io_wait returns when the socket may be ready. The caller holds the turn
 // for mode, tries its call again, and waits again if there was nothing to
-// do after all.
-static void io_wait(sock *s, int mode) {
+// do after all. With a time to wait until, it returns 1 once that time has
+// come and the socket is still not ready.
+static int io_wait(sock *s, int mode, uint64_t until) {
   _Atomic uintptr_t *slot = &s->waiting[mode];
   uintptr_t state = IO_READY;
-  if (atomic_compare_exchange_strong(slot, &state, 0)) return;
-  io_parked parked = {slot, self()->current};
+  if (atomic_compare_exchange_strong(slot, &state, 0)) return 0;
+  if (until && now_ns() >= until) return 1;
+  timer limit = {.at = until, .f = self()->current, .slot = slot, .index = -1};
+  io_parked parked = {slot, limit.f, until ? &limit : NULL};
   // A fiber waiting for a socket is not deadlocked, as one asleep is not.
   atomic_fetch_add(&sleeping, 1);
   park(io_commit, &parked);
+  if (until) {
+    // The timer is on this stack, so it is out of the heap before this
+    // returns.
+    pthread_mutex_lock(&timers_lock);
+    if (limit.index >= 0) timers_remove(&limit);
+    pthread_mutex_unlock(&timers_lock);
+  }
   // Cleared before the call is tried again, so a report that comes after
-  // this is one the next wait sees.
-  atomic_store(slot, 0);
+  // this is one the next wait sees. A report that came with the time's end
+  // is still a report.
+  return atomic_exchange(slot, 0) == IO_TIMED_OUT;
 }
 
 typedef struct lookup {
@@ -2853,7 +2922,7 @@ int64_t ard_net_listen(ard_str address) {
   return result;
 }
 
-static int64_t dial_to(struct addrinfo *ai) {
+static int64_t dial_to(struct addrinfo *ai, uint64_t until) {
   int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
   if (fd < 0) return io_error(errno);
   int64_t handle;
@@ -2864,8 +2933,12 @@ static int64_t dial_to(struct addrinfo *ai) {
     if (errno != EINPROGRESS && errno != EINTR) err = errno;
     // The connection is made, or has failed, when the socket can be
     // written. A wait can end early, so each is checked.
+    int64_t timed_out = 0;
     while (!err) {
-      io_wait(s, IO_WRITE);
+      if (io_wait(s, IO_WRITE, until)) {
+        timed_out = NET_TIMED_OUT;
+        break;
+      }
       socklen_t size = sizeof err;
       if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size) < 0) err = errno;
       if (err) break;
@@ -2873,6 +2946,11 @@ static int64_t dial_to(struct addrinfo *ai) {
       size = sizeof peer;
       if (getpeername(fd, (struct sockaddr *)&peer, &size) == 0) break;
       if (errno != ENOTCONN) err = errno;
+    }
+    if (timed_out) {
+      sock_shut(s);
+      sock_put(s);
+      return timed_out;
     }
   }
   if (err) {
@@ -2885,20 +2963,24 @@ static int64_t dial_to(struct addrinfo *ai) {
   return handle;
 }
 
-int64_t ard_net_dial(ard_str address) {
+int64_t ard_net_dial(ard_str address, int64_t timeout) {
+  uint64_t until = io_deadline(timeout);
   struct addrinfo *found;
   int any;
   int64_t result = resolve(address, 0, &found, &any);
   if (result) return result;
   result = io_error(EADDRNOTAVAIL);
-  for (struct addrinfo *ai = found; ai && result < 0; ai = ai->ai_next) result = dial_to(ai);
+  // The time is for all the addresses together.
+  for (struct addrinfo *ai = found; ai && result < 0 && result != NET_TIMED_OUT; ai = ai->ai_next)
+    result = dial_to(ai, until);
   freeaddrinfo(found);
   return result;
 }
 
-int64_t ard_net_accept(int64_t handle) {
+int64_t ard_net_accept(int64_t handle, int64_t timeout) {
   sock *s = sock_get(handle);
   if (!s) return NET_CLOSED;
+  uint64_t until = io_deadline(timeout);
   int64_t result;
   io_take(s, IO_READ);
   for (;;) {
@@ -2919,8 +3001,9 @@ int64_t ard_net_accept(int64_t handle) {
     // failure.
     if (errno == EINTR || errno == ECONNABORTED) continue;
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      io_wait(s, IO_READ);
-      continue;
+      if (!io_wait(s, IO_READ, until)) continue;
+      result = NET_TIMED_OUT;
+      break;
     }
     result = io_error(errno);
     break;
@@ -2930,9 +3013,10 @@ int64_t ard_net_accept(int64_t handle) {
   return result;
 }
 
-ard_list ard_net_read(int64_t handle, int64_t max) {
+ard_list ard_net_read(int64_t handle, int64_t max, int64_t timeout) {
   ard_list bytes = {NULL, 0, 0};
   int64_t status = 0;
+  uint64_t until = io_deadline(timeout);
   sock *s = max > 0 ? sock_get(handle) : NULL;
   if (!s) {
     self()->current->io_status = max > 0 ? NET_CLOSED : io_error(EINVAL);
@@ -2967,8 +3051,9 @@ ard_list ard_net_read(int64_t handle, int64_t max) {
     }
     if (errno == EINTR) continue;
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      io_wait(s, IO_READ);
-      continue;
+      if (!io_wait(s, IO_READ, until)) continue;
+      status = NET_TIMED_OUT;
+      break;
     }
     status = io_error(errno);
     break;
@@ -2979,9 +3064,10 @@ ard_list ard_net_read(int64_t handle, int64_t max) {
   return bytes;
 }
 
-int64_t ard_net_write(int64_t handle, ard_list data) {
+int64_t ard_net_write(int64_t handle, ard_list data, int64_t timeout) {
   sock *s = sock_get(handle);
   if (!s) return NET_CLOSED;
+  uint64_t until = io_deadline(timeout);
   int64_t status = 0;
   const uint8_t *p = data.ptr;
   int64_t left = data.len;
@@ -2999,8 +3085,9 @@ int64_t ard_net_write(int64_t handle, ard_list data) {
     }
     if (errno == EINTR) continue;
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      io_wait(s, IO_WRITE);
-      continue;
+      if (!io_wait(s, IO_WRITE, until)) continue;
+      status = NET_TIMED_OUT;
+      break;
     }
     status = io_error(errno);
     break;
@@ -3046,26 +3133,30 @@ int64_t ard_net_listen(ard_str address) {
   return NET_UNSUPPORTED;
 }
 
-int64_t ard_net_dial(ard_str address) {
+int64_t ard_net_dial(ard_str address, int64_t timeout) {
   (void)address;
+  (void)timeout;
   return NET_UNSUPPORTED;
 }
 
-int64_t ard_net_accept(int64_t handle) {
+int64_t ard_net_accept(int64_t handle, int64_t timeout) {
   (void)handle;
+  (void)timeout;
   return NET_UNSUPPORTED;
 }
 
-ard_list ard_net_read(int64_t handle, int64_t max) {
+ard_list ard_net_read(int64_t handle, int64_t max, int64_t timeout) {
   (void)handle;
   (void)max;
+  (void)timeout;
   self()->current->io_status = NET_UNSUPPORTED;
   return (ard_list){NULL, 0, 0};
 }
 
-int64_t ard_net_write(int64_t handle, ard_list data) {
+int64_t ard_net_write(int64_t handle, ard_list data, int64_t timeout) {
   (void)handle;
   (void)data;
+  (void)timeout;
   return NET_UNSUPPORTED;
 }
 

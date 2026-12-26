@@ -1,0 +1,126 @@
+use ard/async
+use ard/io
+use ard/net
+use ard/time
+
+// What a call that should have timed out came to.
+fn outcome(result: [Byte]!Str) Str {
+  match result {
+    ok(data) => "read {data.size()} bytes",
+    err(e) => e,
+  }
+}
+
+// Whether the time since `start` is at least `least` and not absurdly more.
+fn took(start: time::Time, least: Int) Bool {
+  let passed = time::since(start)
+  passed >= least and passed < least + 5 * time::second
+}
+
+fn main() {
+  let listener = net::listen("127.0.0.1:0").expect("listen")
+  let address = listener.address()
+
+  // Nobody connects.
+  mut start = time::now()
+  match listener.accept(timeout: 50 * time::millisecond) {
+    ok(conn) => io::print("accepted"),
+    err(e) => io::print("accept: {e}"),
+  }
+  io::print("waited: {took(start, 50 * time::millisecond)}")
+
+  // The other end says nothing, then says something. The connection is as
+  // good after a read that timed out as before.
+  let client = net::dial(address, timeout: 5 * time::second).expect("dial")
+  let server = listener.accept(timeout: 5 * time::second).expect("accept")
+  start = time::now()
+  io::print("read: {outcome(server.read(max: 16, timeout: 50 * time::millisecond))}")
+  io::print("waited: {took(start, 50 * time::millisecond)}")
+  io::print("no wait: {outcome(server.read(max: 16, timeout: 0))}")
+  client.write("late".bytes()).expect("write")
+  io::print("then: {Str::from(server.read(max: 16, timeout: 5 * time::second).expect("read"))}")
+
+  // What comes within the time is read when it comes, not when the time
+  // is up.
+  async::start(fn() {
+    time::sleep(30 * time::millisecond)
+    client.write("soon".bytes()).expect("write")
+  })
+  start = time::now()
+  io::print("in time: {Str::from(server.read(max: 16, timeout: 3 * time::second).expect("read"))}")
+  io::print("early: {time::since(start) < 2 * time::second}")
+
+  // Many reads time out, and a read with no limit after them still waits
+  // for as long as it takes.
+  mut timed_out = 0
+  mut n = 0
+  while n < 300 {
+    match server.read(max: 16, timeout: 200 * time::microsecond) {
+      ok(data) => (),
+      err(e) => { timed_out =+ 1 },
+    }
+    n =+ 1
+  }
+  io::print("timed out: {timed_out}")
+  async::start(fn() {
+    time::sleep(100 * time::millisecond)
+    client.write("patience".bytes()).expect("write")
+  })
+  io::print("unlimited: {Str::from(server.read(16).expect("read"))}")
+
+  // The other end does not read, so a large write cannot finish.
+  mut large = "0123456789"
+  while large.size() < 8000000 {
+    large = "{large}{large}"
+  }
+  match client.write(data: large.bytes(), timeout: 100 * time::millisecond) {
+    ok(_) => io::print("wrote it all"),
+    err(e) => io::print("write: {e}"),
+  }
+
+  // A socket closed under a read that has a limit says so.
+  let closing = Chan::new<Str>(1)
+  async::start(fn() {
+    closing.send(outcome(client.read(max: 16, timeout: 5 * time::second)))
+  })
+  time::sleep(30 * time::millisecond)
+  client.close()
+  io::print("closed: {closing.recv().expect("closing")}")
+  server.close()
+
+  // Fibers each wait on a connection of their own. Half are answered in
+  // time and half are not.
+  let pairs = 40
+  let results = Chan::new<Int>(pairs)
+  mut p = 0
+  while p < pairs {
+    let id = p
+    let near = net::dial(address, timeout: 5 * time::second).expect("dial")
+    let far = listener.accept(timeout: 5 * time::second).expect("accept")
+    async::start(fn() {
+      match far.read(max: 16, timeout: 400 * time::millisecond) {
+        ok(data) => results.send(1),
+        err(e) => results.send(100),
+      }
+      far.close()
+    })
+    async::start(fn() {
+      if id % 2 == 0 {
+        time::sleep(id * time::millisecond)
+        near.write("x".bytes()).expect("write")
+      } else {
+        time::sleep(900 * time::millisecond)
+      }
+      near.close()
+    })
+    p =+ 1
+  }
+  mut total = 0
+  p = 0
+  while p < pairs {
+    total =+ results.recv().expect("result")
+    p =+ 1
+  }
+  io::print("answered and not: {total}")
+  listener.close()
+}

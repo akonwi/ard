@@ -7,6 +7,24 @@ use ard/rt
 //
 // A call that has to wait, for a connection to arrive or for bytes to come
 // in, makes only its own fiber wait. Its thread runs other fibers meanwhile.
+//
+// A call that may wait takes a `timeout`, in nanoseconds as `ard/time`
+// counts them: `conn.read(max: 1024, timeout: 5 * time::second)`. The call
+// fails with "timed out" once it has waited that long in all. Without one
+// it waits for as long as it takes.
+
+// No limit, as the runtime is told it.
+private fn limit(timeout: Int?) Int {
+  match timeout {
+    given => {
+      match given < 0 {
+        true => 0,
+        false => given,
+      }
+    },
+    _ => -1,
+  }
+}
 
 // Waits for connections to arrive at an address.
 struct Listener {
@@ -29,9 +47,10 @@ fn listen(address: Str) Listener!Str {
   }
 }
 
-// Connects to whatever is listening at `address`.
-fn dial(address: Str) Conn!Str {
-  let handle = rt::net_dial(address)
+// Connects to whatever is listening at `address`. The time looking up a
+// host's name takes is not counted against `timeout`.
+fn dial(address: Str, timeout: Int?) Conn!Str {
+  let handle = rt::net_dial(address, limit(timeout))
   match handle < 0 {
     true => Result::err(rt::io_error_text(handle)),
     false => Result::ok(Conn{handle: handle}),
@@ -41,8 +60,8 @@ fn dial(address: Str) Conn!Str {
 impl Listener {
   // Waits for the next connection. It fails once the listener is closed,
   // which is how a fiber that is waiting here is told to stop.
-  fn accept() Conn!Str {
-    let handle = rt::net_accept(self.handle)
+  fn accept(timeout: Int?) Conn!Str {
+    let handle = rt::net_accept(self.handle, limit(timeout))
     match handle < 0 {
       true => Result::err(rt::io_error_text(handle)),
       false => Result::ok(Conn{handle: handle}),
@@ -63,9 +82,10 @@ impl Listener {
 impl Conn {
   // Waits until bytes have come in and returns them, at most `max`. It
   // returns as soon as there are any, so often fewer than `max`. An empty
-  // list means the other end has finished sending.
-  fn read(max: Int) [Byte]!Str {
-    let data = rt::net_read(self.handle, max)
+  // list means the other end has finished sending. A read that timed out
+  // took nothing, and the connection is as it was.
+  fn read(max: Int, timeout: Int?) [Byte]!Str {
+    let data = rt::net_read(self.handle, max, limit(timeout))
     let status = rt::io_status()
     match status < 0 {
       true => Result::err(rt::io_error_text(status)),
@@ -74,9 +94,10 @@ impl Conn {
   }
 
   // Sends all of `data`, waiting for as long as the other end takes to
-  // make room for it.
-  fn write(data: [Byte]) Void!Str {
-    let status = rt::net_write(self.handle, data)
+  // make room for it. A write that timed out may have sent some of it,
+  // and nothing says how much: the connection is fit only to be closed.
+  fn write(data: [Byte], timeout: Int?) Void!Str {
+    let status = rt::net_write(self.handle, data, limit(timeout))
     match status < 0 {
       true => Result::err(rt::io_error_text(status)),
       false => Result::ok(()),

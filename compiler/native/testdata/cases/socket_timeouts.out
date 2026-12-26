@@ -1,0 +1,13 @@
+accept: timed out
+waited: true
+read: timed out
+waited: true
+no wait: timed out
+then: late
+in time: soon
+early: true
+timed out: 300
+unlimited: patience
+write: timed out
+closed: the socket is closed
+answered and not: 2020

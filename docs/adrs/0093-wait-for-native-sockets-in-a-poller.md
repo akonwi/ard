@@ -84,9 +84,8 @@ TCP only.
 - `read` makes a new list each call. A program moving large amounts of
   data would do better reading into a buffer it keeps; that is a later
   addition to the module.
-- A read or write cannot be given a time limit, and a `select` cannot wait
-  on a socket. A fiber that must give up closes the connection from another
-  fiber.
+- A read or write could not be given a time limit; ADR 0099 adds one as a
+  parameter. A `select` cannot wait on a socket.
 - Connections that arrive faster than they are accepted wait in the
   system's queue (128 on macOS) and are reset beyond it. On one thread, a
   burst of fibers that all dial at once runs before the accepting fiber
@@ -101,3 +100,4 @@ TCP only.
 
 - ADR 0091: Run native fibers in parallel
 - ADR 0092: Write the native target's standard modules in Ard
+- ADR 0099: Give socket calls a timeout parameter
