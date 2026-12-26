@@ -1,0 +1,48 @@
+use ard/fs
+
+use go:fmt
+
+fn main() {
+  fs::delete_dir("work").expect("clean")
+  fs::create_dir("work/a/b").expect("mkdir")
+  fs::write("work/hello.txt", "héllo\n").expect("write")
+  fs::append("work/hello.txt", "again\n").expect("append")
+  fmt::Print(fs::read("work/hello.txt").expect("read"))
+  let data = fs::read_bytes("work/hello.txt").expect("bytes")
+  fmt::Println(data.size())
+  fs::copy("work/hello.txt", "work/a/copy.txt").expect("copy")
+  fs::rename("work/a/copy.txt", "work/a/b/moved.txt").expect("rename")
+  fs::create_file("work/empty").expect("create")
+  fmt::Println(
+    fs::read("work/empty").expect("empty").size(),
+    fs::read_bytes("work/empty").expect("empty").size(),
+  )
+  fmt::Println(
+    fs::exists("work"),
+    fs::is_dir("work"),
+    fs::is_file("work"),
+    fs::is_file("work/hello.txt"),
+    fs::exists("work/nope"),
+  )
+  for entry in fs::list_dir("work").expect("list") {
+    fmt::Println(entry.name, entry.is_file)
+  }
+  match fs::read("work/nope") {
+    ok(text) => fmt::Println("read it"),
+    err(e) => fmt::Println(e),
+  }
+  match fs::delete("work/a") {
+    ok(_) => fmt::Println("deleted"),
+    err(e) => fmt::Println(e),
+  }
+  fs::write_bytes("work/raw", [Byte::from(255), Byte::from(0), Byte::from(7)]).expect("raw")
+  match fs::read("work/raw") {
+    ok(text) => fmt::Println("text"),
+    err(e) => fmt::Println(e),
+  }
+  fmt::Println(fs::read_bytes("work/raw").expect("raw"))
+  fmt::Println(fs::abs("/a//b/./c/../d/").expect("abs"), fs::abs("/../..").expect("abs"))
+  fmt::Println(fs::abs("x").expect("abs") == "{fs::cwd().expect("cwd")}/x")
+  fs::delete_dir("work").expect("clean")
+  fmt::Println(fs::exists("work"))
+}

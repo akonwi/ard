@@ -5,8 +5,11 @@
 #include "ard_rt.h"
 
 #include <alloca.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
+#include <limits.h>
 #include <math.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -21,6 +24,7 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // ---------------------------------------------------------------------------
@@ -2380,8 +2384,12 @@ void ard_sleep(int64_t nanoseconds) {
 // An address that could not be looked up: this less the resolver's code.
 #define NET_LOOKUP (-2000000)
 
-static const char *net_error_name(int64_t status) {
+#define FS_NOT_TEXT (-1000005)
+
+static const char *io_error_name(int64_t status) {
   switch (status) {
+  case FS_NOT_TEXT:
+    return "the file is not text in UTF-8";
   case NET_CLOSED:
     return "the socket is closed";
   case NET_UNSUPPORTED:
@@ -2394,7 +2402,38 @@ static const char *net_error_name(int64_t status) {
   return NULL;
 }
 
-int64_t ard_net_status(void) { return self()->current->io_status; }
+static int64_t io_error(int code) { return -(int64_t)code; }
+
+ard_str ard_io_error_text(int64_t status) {
+  const char *name = io_error_name(status);
+  if (name) return str_cstr(name);
+  if (status <= NET_LOOKUP) return str_cstr(gai_strerror((int)(NET_LOOKUP - status)));
+  char text[128];
+  if (strerror_r((int)-status, text, sizeof text) != 0) snprintf(text, sizeof text, "error %lld", (long long)-status);
+  return str_cstr(text);
+}
+
+int64_t ard_io_status(void) { return self()->current->io_status; }
+
+// blocking runs a call that may take long without holding up a collection:
+// the worker counts as stopped for as long as the call runs. The call must
+// not touch anything the collector manages.
+__attribute__((noinline)) static void blocking_stopped(void (*call)(void *), void *arg) {
+  worker *w = self();
+  volatile uintptr_t marker = 0;
+  w->safe_sp = (void *)&marker;
+  atomic_store(&w->safe, 1);
+  call(arg);
+  leave_safe(w);
+}
+
+__attribute__((noinline)) static void blocking(void (*call)(void *), void *arg) {
+  jmp_buf registers;
+  setjmp(registers);
+  __builtin_unwind_init();
+  blocking_stopped(call, arg);
+  __asm__ volatile("" : : "r"(&registers) : "memory");
+}
 
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
 
@@ -2444,7 +2483,6 @@ static sock *sock_free;
 static pthread_mutex_t socks_lock = PTHREAD_MUTEX_INITIALIZER;
 static int poller_fd = -1;
 
-static int64_t net_error(int code) { return -(int64_t)code; }
 
 // io_unblock marks a socket ready and returns the fiber that was waiting
 // for that, if one was.
@@ -2610,7 +2648,7 @@ static sock *sock_open(int fd, int64_t *handle) {
   sock *s = err ? NULL : sock_slot();
   if (!s) {
     close(fd);
-    *handle = err ? net_error(err) : NET_TOO_MANY;
+    *handle = err ? io_error(err) : NET_TOO_MANY;
     return NULL;
   }
   s->fd = fd;
@@ -2625,7 +2663,7 @@ static sock *sock_open(int fd, int64_t *handle) {
   EV_SET(&changes[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, s);
   EV_SET(&changes[1], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, s);
   if (kevent(poller_fd, changes, 2, NULL, 0, NULL) < 0) {
-    *handle = net_error(errno);
+    *handle = io_error(errno);
     sock_shut(s);
     sock_put(s);
     return NULL;
@@ -2701,26 +2739,6 @@ static void io_wait(sock *s, int mode) {
   atomic_store(slot, 0);
 }
 
-// blocking runs a call that may take long without holding up a collection:
-// the worker counts as stopped for as long as the call runs. The call must
-// not touch anything the collector manages.
-__attribute__((noinline)) static void blocking_stopped(void (*call)(void *), void *arg) {
-  worker *w = self();
-  volatile uintptr_t marker = 0;
-  w->safe_sp = (void *)&marker;
-  atomic_store(&w->safe, 1);
-  call(arg);
-  leave_safe(w);
-}
-
-__attribute__((noinline)) static void blocking(void (*call)(void *), void *arg) {
-  jmp_buf registers;
-  setjmp(registers);
-  __builtin_unwind_init();
-  blocking_stopped(call, arg);
-  __asm__ volatile("" : : "r"(&registers) : "memory");
-}
-
 typedef struct lookup {
   const char *host, *port;
   struct addrinfo hints, *found;
@@ -2766,7 +2784,7 @@ static int64_t resolve(ard_str address, int to_listen, struct addrinfo **found, 
     l.hints.ai_flags &= ~AI_NUMERICHOST;
     blocking(lookup_run, &l);
   }
-  if (l.code == EAI_SYSTEM) return net_error(errno);
+  if (l.code == EAI_SYSTEM) return io_error(errno);
   if (l.code) return NET_LOOKUP - (l.code < 0 ? -l.code : l.code);
   *found = l.found;
   *any = !l.host;
@@ -2781,14 +2799,14 @@ static void no_delay(int fd) {
 
 static int64_t listen_on(struct addrinfo *ai, int both_families) {
   int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-  if (fd < 0) return net_error(errno);
+  if (fd < 0) return io_error(errno);
   int on = 1, off = 0;
   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
   if (both_families) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
   if (bind(fd, ai->ai_addr, ai->ai_addrlen) < 0 || listen(fd, SOMAXCONN) < 0) {
     int err = errno;
     close(fd);
-    return net_error(err);
+    return io_error(err);
   }
   int64_t handle;
   sock *s = sock_open(fd, &handle);
@@ -2801,7 +2819,7 @@ int64_t ard_net_listen(ard_str address) {
   int any;
   int64_t result = resolve(address, 1, &found, &any);
   if (result) return result;
-  result = net_error(EADDRNOTAVAIL);
+  result = io_error(EADDRNOTAVAIL);
   // With no host given, an IPv6 socket that also takes IPv4 connections is
   // tried first, so the port is listened on for both.
   for (int pass = 0; pass < 2 && result < 0; pass++) {
@@ -2817,7 +2835,7 @@ int64_t ard_net_listen(ard_str address) {
 
 static int64_t dial_to(struct addrinfo *ai) {
   int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-  if (fd < 0) return net_error(errno);
+  if (fd < 0) return io_error(errno);
   int64_t handle;
   sock *s = sock_open(fd, &handle);
   if (!s) return handle;
@@ -2840,7 +2858,7 @@ static int64_t dial_to(struct addrinfo *ai) {
   if (err) {
     sock_shut(s);
     sock_put(s);
-    return net_error(err);
+    return io_error(err);
   }
   no_delay(fd);
   sock_put(s);
@@ -2852,7 +2870,7 @@ int64_t ard_net_dial(ard_str address) {
   int any;
   int64_t result = resolve(address, 0, &found, &any);
   if (result) return result;
-  result = net_error(EADDRNOTAVAIL);
+  result = io_error(EADDRNOTAVAIL);
   for (struct addrinfo *ai = found; ai && result < 0; ai = ai->ai_next) result = dial_to(ai);
   freeaddrinfo(found);
   return result;
@@ -2884,7 +2902,7 @@ int64_t ard_net_accept(int64_t handle) {
       io_wait(s, IO_READ);
       continue;
     }
-    result = net_error(errno);
+    result = io_error(errno);
     break;
   }
   io_give(s, IO_READ);
@@ -2897,7 +2915,7 @@ ard_list ard_net_read(int64_t handle, int64_t max) {
   int64_t status = 0;
   sock *s = max > 0 ? sock_get(handle) : NULL;
   if (!s) {
-    self()->current->io_status = max > 0 ? NET_CLOSED : net_error(EINVAL);
+    self()->current->io_status = max > 0 ? NET_CLOSED : io_error(EINVAL);
     return bytes;
   }
   if (max > READ_MAX) max = READ_MAX;
@@ -2932,7 +2950,7 @@ ard_list ard_net_read(int64_t handle, int64_t max) {
       io_wait(s, IO_READ);
       continue;
     }
-    status = net_error(errno);
+    status = io_error(errno);
     break;
   }
   io_give(s, IO_READ);
@@ -2964,7 +2982,7 @@ int64_t ard_net_write(int64_t handle, ard_list data) {
       io_wait(s, IO_WRITE);
       continue;
     }
-    status = net_error(errno);
+    status = io_error(errno);
     break;
   }
   io_give(s, IO_WRITE);
@@ -2998,15 +3016,6 @@ static ard_str sock_address(int64_t handle, int peer) {
 
 ard_str ard_net_address(int64_t handle) { return sock_address(handle, 0); }
 ard_str ard_net_peer(int64_t handle) { return sock_address(handle, 1); }
-
-ard_str ard_net_error_text(int64_t status) {
-  const char *name = net_error_name(status);
-  if (name) return str_cstr(name);
-  if (status <= NET_LOOKUP) return str_cstr(gai_strerror((int)(NET_LOOKUP - status)));
-  char text[128];
-  if (strerror_r((int)-status, text, sizeof text) != 0) snprintf(text, sizeof text, "error %lld", (long long)-status);
-  return str_cstr(text);
-}
 
 #else
 
@@ -3055,12 +3064,608 @@ ard_str ard_net_peer(int64_t handle) {
   return (ard_str){(const uint8_t *)"", 0};
 }
 
-ard_str ard_net_error_text(int64_t status) {
-  const char *name = net_error_name(status);
-  return str_cstr(name ? name : "unknown error");
+#endif
+
+// ---------------------------------------------------------------------------
+// Calls that block
+//
+// A call into the system that may take a while, such as reading a file,
+// holds up the thread that makes it. It is made on the worker's own thread
+// when the fibers the worker would have run can still be run by another: a
+// program with one fiber has none, and otherwise one worker at least is
+// kept from blocking, so that it is there to take them. A call that may not
+// block here is given to a spare thread, which runs no fibers, and its
+// fiber waits for it as it would for a channel.
+// ---------------------------------------------------------------------------
+
+// The most spare threads that run calls at once. Further calls wait their
+// turn.
+#define SPARE_THREADS 256
+// How long a spare thread waits for a call before it ends.
+#define SPARE_IDLE_SECONDS 10
+
+typedef struct job {
+  void (*call)(void *);
+  void *arg;
+  fiber *f;
+  struct job *next;
+} job;
+
+static pthread_mutex_t jobs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t jobs_added = PTHREAD_COND_INITIALIZER;
+static job *jobs_head, *jobs_tail;
+// Calls waiting for a thread, threads there are, and threads waiting for a
+// call. All three are guarded by jobs_lock.
+static int jobs_queued, spare_threads, spare_idle;
+// The workers that are making a call on their own thread.
+static _Atomic int blocked_workers;
+
+static void *spare_main(void *arg) {
+  (void)arg;
+  pthread_mutex_lock(&jobs_lock);
+  for (;;) {
+    while (!jobs_head) {
+      struct timespec until;
+      clock_gettime(CLOCK_REALTIME, &until);
+      until.tv_sec += SPARE_IDLE_SECONDS;
+      spare_idle++;
+      int timed_out = pthread_cond_timedwait(&jobs_added, &jobs_lock, &until) == ETIMEDOUT;
+      spare_idle--;
+      if (timed_out && !jobs_head) {
+        spare_threads--;
+        pthread_mutex_unlock(&jobs_lock);
+        return NULL;
+      }
+    }
+    job *j = jobs_head;
+    jobs_head = j->next;
+    if (!jobs_head) jobs_tail = NULL;
+    jobs_queued--;
+    pthread_mutex_unlock(&jobs_lock);
+
+    // The job is on its fiber's stack, which is the fiber's again as soon
+    // as the fiber is queued.
+    fiber *f = j->f;
+    j->call(j->arg);
+    // Queued before the count goes down, as a fiber that slept is.
+    shared_put(f, f, 1);
+    atomic_fetch_sub(&sleeping, 1);
+    wake_one();
+
+    pthread_mutex_lock(&jobs_lock);
+  }
 }
 
-#endif
+// submit_job runs once the fiber that waits for the job has left its stack.
+static void submit_job(void *arg) {
+  job *j = arg;
+  pthread_mutex_lock(&jobs_lock);
+  if (jobs_tail) jobs_tail->next = j;
+  else jobs_head = j;
+  jobs_tail = j;
+  jobs_queued++;
+  // A thread is started for a call that no waiting thread is free to take,
+  // so that a call never waits behind another while threads may be had.
+  if (jobs_queued > spare_idle && spare_threads < SPARE_THREADS) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, spare_main, NULL) == 0) {
+      pthread_detach(thread);
+      spare_threads++;
+    } else if (spare_threads == 0) {
+      ard_panic_cstr("could not start a thread");
+    }
+  }
+  pthread_cond_signal(&jobs_added);
+  pthread_mutex_unlock(&jobs_lock);
+}
+
+// offload runs a call that may block and returns when it is done. The call
+// may run on another thread, and on either it runs while a collection may:
+// it must not allocate, and what it reads and writes must be kept alive by
+// the stack of the fiber that waits for it.
+static void offload(void (*call)(void *), void *arg) {
+  worker *w = self();
+  // With one fiber there is nothing else to run. Otherwise the last worker
+  // that is not in a call stays out of one.
+  int here = !threads_started;
+  if (!here) {
+    if (atomic_fetch_add(&blocked_workers, 1) < atomic_load(&nstarted) - 1) here = 1;
+    else atomic_fetch_sub(&blocked_workers, 1);
+  }
+  if (here) {
+    // What this worker has queued is for the others to take meanwhile.
+    if (run_len(w) > 0) wake_one();
+    blocking(call, arg);
+    if (threads_started) atomic_fetch_sub(&blocked_workers, 1);
+    return;
+  }
+  job j = {call, arg, w->current, NULL};
+  // A fiber waiting for a call is not deadlocked, as one asleep is not.
+  atomic_fetch_add(&sleeping, 1);
+  park(submit_job, &j);
+}
+
+// ---------------------------------------------------------------------------
+// Files
+//
+// Every call here names a file by its path and is done when it returns.
+// ---------------------------------------------------------------------------
+
+// c_path copies a path into a buffer of PATH_MAX bytes as the string the
+// system takes. It returns 0 or the error.
+static int c_path(ard_str path, char *out) {
+  if (path.len == 0) return ENOENT;
+  if (path.len >= PATH_MAX) return ENAMETOOLONG;
+  if (memchr(path.ptr, 0, (size_t)path.len)) return EINVAL;
+  memcpy(out, path.ptr, (size_t)path.len);
+  out[path.len] = 0;
+  return 0;
+}
+
+static int open_retrying(const char *path, int flags, mode_t mode) {
+  for (;;) {
+    int fd = open(path, flags | O_CLOEXEC, mode);
+    if (fd >= 0 || errno != EINTR) return fd;
+  }
+}
+
+// write_all writes every byte. It returns 0 or the error.
+static int write_all(int fd, const uint8_t *data, size_t len) {
+  while (len > 0) {
+    ssize_t n = write(fd, data, len);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return errno;
+    }
+    data += n;
+    len -= (size_t)n;
+  }
+  return 0;
+}
+
+// A whole file is read in steps, because the fiber has to allocate the
+// room between them and the steps may not: the first opens the file and
+// says how large it seems to be, and each one after fills the room there
+// is. The file is closed by the step that reaches its end or fails.
+typedef struct file_read {
+  const char *path;
+  int fd;
+  uint8_t *data;
+  size_t len, cap;
+  size_t size; // what the system said, which may be wrong or nothing
+  int done, err;
+} file_read;
+
+static void file_read_step(void *arg) {
+  file_read *r = arg;
+  if (r->fd < 0) {
+    r->fd = open_retrying(r->path, O_RDONLY, 0);
+    if (r->fd < 0) {
+      r->err = errno;
+      return;
+    }
+    struct stat st;
+    if (fstat(r->fd, &st) == 0) {
+      if (S_ISDIR(st.st_mode)) r->err = EISDIR;
+      else if (S_ISREG(st.st_mode) && st.st_size > 0) r->size = (size_t)st.st_size;
+    }
+  } else {
+    while (r->len < r->cap) {
+      ssize_t n = read(r->fd, r->data + r->len, r->cap - r->len);
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        r->err = errno;
+        break;
+      }
+      if (n == 0) {
+        r->done = 1;
+        break;
+      }
+      r->len += (size_t)n;
+    }
+  }
+  if (r->done || r->err) {
+    close(r->fd);
+    r->fd = -1;
+  }
+}
+
+// read_file returns the bytes of a file in storage of at least *cap bytes,
+// or NULL for a file that is empty or could not be read, with the status
+// left for ard_io_status.
+static uint8_t *read_file(ard_str path, size_t *len, size_t *cap) {
+  char name[PATH_MAX];
+  file_read r = {.path = name, .fd = -1};
+  *len = *cap = 0;
+  r.err = c_path(path, name);
+  if (!r.err) offload(file_read_step, &r);
+  // One byte more than the file's size lets the read that fills the room
+  // also find the end.
+  size_t want = r.size + 1;
+  if (r.size == 0) want = 512;
+  while (!r.err && !r.done) {
+    uint8_t *grown = alloc_bytes(want);
+    if (r.len > 0) memcpy(grown, r.data, r.len);
+    if (r.data) release(r.data);
+    r.data = grown;
+    r.cap = want;
+    offload(file_read_step, &r);
+    want = r.cap * 2;
+  }
+  self()->current->io_status = r.err ? io_error(r.err) : 0;
+  if (r.data && (r.err || r.len == 0)) {
+    release(r.data);
+    r.data = NULL;
+  }
+  if (r.err) return NULL;
+  *len = r.len;
+  *cap = r.data ? r.cap : 0;
+  return r.data;
+}
+
+ard_list ard_fs_read(ard_str path) {
+  size_t len, cap;
+  uint8_t *data = read_file(path, &len, &cap);
+  return (ard_list){data, (int64_t)len, (int64_t)cap};
+}
+
+static int utf8_valid(const uint8_t *p, size_t len) {
+  size_t i = 0;
+  while (i < len) {
+    uint8_t c = p[i];
+    if (c < 0x80) {
+      i++;
+      continue;
+    }
+    size_t more;
+    uint32_t r, least;
+    if ((c & 0xE0) == 0xC0) more = 1, r = c & 0x1F, least = 0x80;
+    else if ((c & 0xF0) == 0xE0) more = 2, r = c & 0x0F, least = 0x800;
+    else if ((c & 0xF8) == 0xF0) more = 3, r = c & 0x07, least = 0x10000;
+    else return 0;
+    if (len - i <= more) return 0;
+    for (size_t k = 1; k <= more; k++) {
+      if ((p[i + k] & 0xC0) != 0x80) return 0;
+      r = r << 6 | (p[i + k] & 0x3F);
+    }
+    if (r < least || r > 0x10FFFF || (r >= 0xD800 && r <= 0xDFFF)) return 0;
+    i += more + 1;
+  }
+  return 1;
+}
+
+ard_str ard_fs_read_text(ard_str path) {
+  ard_str none = {(const uint8_t *)"", 0};
+  size_t len, cap;
+  uint8_t *data = read_file(path, &len, &cap);
+  if (!data) return none;
+  if (!utf8_valid(data, len)) {
+    release(data);
+    self()->current->io_status = FS_NOT_TEXT;
+    return none;
+  }
+  return (ard_str){data, (int64_t)len};
+}
+
+typedef struct file_write {
+  const char *path;
+  const uint8_t *data;
+  size_t len;
+  int append, err;
+} file_write;
+
+static void file_write_run(void *arg) {
+  file_write *w = arg;
+  int fd = open_retrying(w->path, O_WRONLY | O_CREAT | (w->append ? O_APPEND : O_TRUNC), 0644);
+  if (fd < 0) {
+    w->err = errno;
+    return;
+  }
+  w->err = write_all(fd, w->data, w->len);
+  // What the system could not store may only be said when the file closes.
+  if (close(fd) != 0 && !w->err) w->err = errno;
+}
+
+static int64_t write_file(ard_str path, const uint8_t *data, int64_t len, int64_t append) {
+  char name[PATH_MAX];
+  file_write w = {.path = name, .data = data, .len = (size_t)len, .append = append != 0};
+  w.err = c_path(path, name);
+  if (!w.err) offload(file_write_run, &w);
+  return io_error(w.err);
+}
+
+int64_t ard_fs_write(ard_str path, ard_list data, int64_t append) {
+  return write_file(path, data.ptr, data.len, append);
+}
+
+int64_t ard_fs_write_text(ard_str path, ard_str text, int64_t append) {
+  return write_file(path, text.ptr, text.len, append);
+}
+
+// One call for the ones that take paths and give back only how they went.
+typedef struct path_call {
+  int (*run)(const char *a, const char *b);
+  const char *a, *b;
+  int err;
+} path_call;
+
+static void path_call_run(void *arg) {
+  path_call *c = arg;
+  c->err = c->run(c->a, c->b);
+}
+
+static int64_t with_paths(int (*run)(const char *, const char *), ard_str a, const ard_str *b) {
+  char first[PATH_MAX], second[PATH_MAX];
+  path_call c = {.run = run, .a = first, .b = second};
+  c.err = c_path(a, first);
+  if (!c.err && b) c.err = c_path(*b, second);
+  if (!c.err) offload(path_call_run, &c);
+  return io_error(c.err);
+}
+
+#define FS_NOTHING 0
+#define FS_FILE 1
+#define FS_DIRECTORY 2
+#define FS_OTHER 3
+
+typedef struct kind_call {
+  const char *path;
+  int kind;
+} kind_call;
+
+static void kind_run(void *arg) {
+  kind_call *k = arg;
+  struct stat st;
+  if (stat(k->path, &st) != 0) k->kind = FS_NOTHING;
+  else if (S_ISREG(st.st_mode)) k->kind = FS_FILE;
+  else if (S_ISDIR(st.st_mode)) k->kind = FS_DIRECTORY;
+  else k->kind = FS_OTHER;
+}
+
+int64_t ard_fs_kind(ard_str path) {
+  char name[PATH_MAX];
+  kind_call k = {name, FS_NOTHING};
+  if (c_path(path, name) != 0) return FS_NOTHING;
+  offload(kind_run, &k);
+  return k.kind;
+}
+
+static int remove_run(const char *path, const char *unused) {
+  (void)unused;
+  return remove(path) == 0 ? 0 : errno;
+}
+
+int64_t ard_fs_remove(ard_str path) { return with_paths(remove_run, path, NULL); }
+
+static int remove_visit(const char *path, const struct stat *st, int kind, struct FTW *at) {
+  (void)st;
+  (void)kind;
+  (void)at;
+  return remove(path) == 0 || errno == ENOENT ? 0 : -1;
+}
+
+static int remove_all_run(const char *path, const char *unused) {
+  (void)unused;
+  // What a directory holds is visited before the directory, and a link is
+  // removed, not followed.
+  if (nftw(path, remove_visit, 64, FTW_DEPTH | FTW_PHYS) == 0 || errno == ENOENT) return 0;
+  return errno;
+}
+
+int64_t ard_fs_remove_all(ard_str path) { return with_paths(remove_all_run, path, NULL); }
+
+static int rename_run(const char *from, const char *to) { return rename(from, to) == 0 ? 0 : errno; }
+
+int64_t ard_fs_rename(ard_str from, ard_str to) { return with_paths(rename_run, from, &to); }
+
+static int copy_run(const char *from, const char *to) {
+  int in = open_retrying(from, O_RDONLY, 0);
+  if (in < 0) return errno;
+  struct stat st, there;
+  int err = 0;
+  if (fstat(in, &st) != 0) err = errno;
+  else if (S_ISDIR(st.st_mode)) err = EISDIR;
+  // Copying a file onto itself would empty it first.
+  else if (stat(to, &there) == 0 && there.st_dev == st.st_dev && there.st_ino == st.st_ino) {
+    close(in);
+    return 0;
+  }
+  if (err) {
+    close(in);
+    return err;
+  }
+  int out = open_retrying(to, O_WRONLY | O_CREAT | O_TRUNC, st.st_mode & 0777);
+  if (out < 0) {
+    err = errno;
+    close(in);
+    return err;
+  }
+  uint8_t buffer[32768];
+  while (!err) {
+    ssize_t n = read(in, buffer, sizeof buffer);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      err = errno;
+    } else if (n == 0) {
+      break;
+    } else {
+      err = write_all(out, buffer, (size_t)n);
+    }
+  }
+  close(in);
+  if (close(out) != 0 && !err) err = errno;
+  return err;
+}
+
+int64_t ard_fs_copy(ard_str from, ard_str to) { return with_paths(copy_run, from, &to); }
+
+static int is_directory(const char *path) {
+  struct stat st;
+  return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+// make_dirs makes a directory and the ones above it that are missing.
+static int make_dirs(const char *path, const char *unused) {
+  (void)unused;
+  if (mkdir(path, 0755) == 0) return 0;
+  int err = errno;
+  if (err == EEXIST) return is_directory(path) ? 0 : ENOTDIR;
+  if (err != ENOENT) return err;
+  char prefix[PATH_MAX];
+  size_t len = strlen(path);
+  memcpy(prefix, path, len + 1);
+  for (size_t i = 1; i <= len; i++) {
+    if (prefix[i] != '/' && prefix[i] != 0) continue;
+    char kept = prefix[i];
+    prefix[i] = 0;
+    if (mkdir(prefix, 0755) != 0 && errno != EEXIST) return errno;
+    prefix[i] = kept;
+  }
+  return is_directory(path) ? 0 : ENOTDIR;
+}
+
+int64_t ard_fs_make_dirs(ard_str path) { return with_paths(make_dirs, path, NULL); }
+
+// A directory is read into one piece of memory from malloc, each entry a
+// byte that says whether it is a directory and then its name, ended by 0.
+typedef struct dir_list {
+  const char *path;
+  char *entries;
+  size_t len, cap, count;
+  int err;
+} dir_list;
+
+static void dir_list_run(void *arg) {
+  dir_list *l = arg;
+  DIR *dir = opendir(l->path);
+  if (!dir) {
+    l->err = errno;
+    return;
+  }
+  for (;;) {
+    errno = 0;
+    struct dirent *e = readdir(dir);
+    if (!e) {
+      l->err = errno;
+      break;
+    }
+    const char *name = e->d_name;
+    if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) continue;
+    int is_dir = e->d_type == DT_DIR;
+    if (e->d_type == DT_UNKNOWN) {
+      struct stat st;
+      is_dir = fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
+    }
+    size_t size = strlen(name) + 2;
+    if (l->len + size > l->cap) {
+      size_t cap = l->cap ? l->cap * 2 : 4096;
+      while (cap < l->len + size) cap *= 2;
+      char *grown = realloc(l->entries, cap);
+      if (!grown) {
+        l->err = ENOMEM;
+        break;
+      }
+      l->entries = grown;
+      l->cap = cap;
+    }
+    l->entries[l->len] = (char)is_dir;
+    memcpy(l->entries + l->len + 1, name, size - 1);
+    l->len += size;
+    l->count++;
+  }
+  closedir(dir);
+}
+
+static int entry_order(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a + 1, *(const char *const *)b + 1);
+}
+
+// ard_fs_list returns the names in a directory in order, a directory's
+// with "/" after it. No name has one otherwise.
+ard_list ard_fs_list(ard_str path) {
+  char name[PATH_MAX];
+  dir_list l = {.path = name};
+  ard_list out = {NULL, 0, 0};
+  l.err = c_path(path, name);
+  if (!l.err) offload(dir_list_run, &l);
+  self()->current->io_status = io_error(l.err);
+  if (!l.err && l.count > 0) {
+    char **order = xmalloc(l.count * sizeof *order);
+    char *at = l.entries;
+    for (size_t i = 0; i < l.count; i++) {
+      order[i] = at;
+      at += strlen(at + 1) + 2;
+    }
+    qsort(order, l.count, sizeof *order, entry_order);
+    out = ard_list_make((int64_t)l.count, (int64_t)l.count, sizeof(ard_str), 0);
+    ard_str *names = out.ptr;
+    for (size_t i = 0; i < l.count; i++) {
+      // The byte before a name is free to write over once it is read, and
+      // the 0 after it becomes the "/".
+      size_t len = strlen(order[i] + 1);
+      if (order[i][0]) order[i][1 + len++] = '/';
+      names[i] = str_new(order[i] + 1, (int64_t)len);
+    }
+    free(order);
+  }
+  free(l.entries);
+  return out;
+}
+
+ard_str ard_fs_cwd(void) {
+  char path[PATH_MAX];
+  if (!getcwd(path, sizeof path)) {
+    self()->current->io_status = io_error(errno);
+    return (ard_str){(const uint8_t *)"", 0};
+  }
+  self()->current->io_status = 0;
+  return str_cstr(path);
+}
+
+// ard_fs_abs returns a path from the root with no ".", ".." or repeated
+// "/" left in it, without looking at what is there.
+ard_str ard_fs_abs(ard_str path) {
+  ard_str none = {(const uint8_t *)"", 0};
+  char from[2 * PATH_MAX + 2], out[2 * PATH_MAX + 2];
+  size_t n = 0;
+  fiber *f = self()->current;
+  if (path.len >= PATH_MAX) {
+    f->io_status = io_error(ENAMETOOLONG);
+    return none;
+  }
+  if (path.len == 0 || path.ptr[0] != '/') {
+    if (!getcwd(from, PATH_MAX)) {
+      f->io_status = io_error(errno);
+      return none;
+    }
+    n = strlen(from);
+    from[n++] = '/';
+  }
+  memcpy(from + n, path.ptr, (size_t)path.len);
+  n += (size_t)path.len;
+  from[n] = 0;
+
+  size_t len = 0;
+  for (size_t i = 0; i < n;) {
+    while (i < n && from[i] == '/') i++;
+    size_t start = i;
+    while (i < n && from[i] != '/') i++;
+    size_t part = i - start;
+    if (part == 0 || (part == 1 && from[start] == '.')) continue;
+    if (part == 2 && from[start] == '.' && from[start + 1] == '.') {
+      // Above the root there is only the root.
+      while (len > 0 && out[--len] != '/') {
+      }
+      continue;
+    }
+    out[len++] = '/';
+    memcpy(out + len, from + start, part);
+    len += part;
+  }
+  if (len == 0) out[len++] = '/';
+  f->io_status = 0;
+  return str_new(out, (int64_t)len);
+}
 
 // ---------------------------------------------------------------------------
 // Channels

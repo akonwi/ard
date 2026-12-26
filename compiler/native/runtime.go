@@ -26,7 +26,8 @@ func RuntimeSources() (map[string][]byte, error) {
 
 // rtSig describes a runtime function with single-letter type codes:
 // i=i64 u=u64 b=u8 r=i32 f=f64 p=ptr s=ard_str l=ard_list z=size (u64),
-// and v or empty for no result.
+// and v or empty for no result. A function that `ard/rt` declares writes L
+// for a list of strings, since there l is a list of bytes.
 type rtSig struct {
 	params   string
 	ret      byte
@@ -102,12 +103,25 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_net_dial":               {"s", 'i', false},
 	"ard_net_accept":             {"i", 'i', false},
 	"ard_net_read":               {"ii", 'l', false},
-	"ard_net_status":             {"", 'i', false},
+	"ard_io_status":              {"", 'i', false},
 	"ard_net_write":              {"il", 'i', false},
 	"ard_net_close":              {"i", 'i', false},
 	"ard_net_address":            {"i", 's', false},
 	"ard_net_peer":               {"i", 's', false},
-	"ard_net_error_text":         {"i", 's', false},
+	"ard_io_error_text":          {"i", 's', false},
+	"ard_fs_read":                {"s", 'l', false},
+	"ard_fs_read_text":           {"s", 's', false},
+	"ard_fs_write":               {"sli", 'i', false},
+	"ard_fs_write_text":          {"ssi", 'i', false},
+	"ard_fs_kind":                {"s", 'i', false},
+	"ard_fs_remove":              {"s", 'i', false},
+	"ard_fs_remove_all":          {"s", 'i', false},
+	"ard_fs_rename":              {"ss", 'i', false},
+	"ard_fs_copy":                {"ss", 'i', false},
+	"ard_fs_make_dirs":           {"s", 'i', false},
+	"ard_fs_list":                {"s", 'L', false},
+	"ard_fs_cwd":                 {"", 's', false},
+	"ard_fs_abs":                 {"s", 's', false},
 	"ard_chan_new":               {"izb", 'p', false},
 	"ard_chan_retain":            {"p", 'p', false},
 	"ard_chan_release":           {"pp", 'v', false},
@@ -133,7 +147,7 @@ func (l *lowerer) rtType(code byte) *Type {
 		return l.ptr
 	case 's':
 		return l.strT
-	case 'l':
+	case 'l', 'L':
 		return l.listT
 	}
 	return nil

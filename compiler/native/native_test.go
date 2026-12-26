@@ -2,6 +2,7 @@ package native
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -42,6 +43,8 @@ func runNativeProcess(t *testing.T, source string) (string, string, error) {
 		t.Fatalf("build: %v", err)
 	}
 	cmd := exec.Command(binary)
+	// A program that makes files makes them beside itself.
+	cmd.Dir = filepath.Dir(binary)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -181,7 +184,7 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
-	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn"}
+	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn", "file_fibers"}
 	for _, name := range programs {
 		t.Run(name, func(t *testing.T) {
 			skipWithoutSockets(t, name)
@@ -211,6 +214,7 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 			for _, threads := range []string{"1", "2", "3", "32"} {
 				for run := 0; run < runs; run++ {
 					cmd := exec.Command(binary)
+					cmd.Dir = filepath.Dir(binary)
 					cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
 					var stdout, stderr bytes.Buffer
 					cmd.Stdout = &stdout
@@ -248,6 +252,7 @@ func TestSleepingFibersShareAThread(t *testing.T) {
 	}
 	for _, threads := range []string{"1", "4"} {
 		cmd := exec.Command(binary)
+		cmd.Dir = filepath.Dir(binary)
 		cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
 		start := time.Now()
 		if output, err := cmd.CombinedOutput(); err != nil {
@@ -255,6 +260,64 @@ func TestSleepingFibersShareAThread(t *testing.T) {
 		}
 		if took := time.Since(start); took > 10*time.Second {
 			t.Fatalf("%s threads: took %s", threads, took)
+		}
+	}
+}
+
+// A fiber reading a named pipe waits for as long as nobody writes to it. The
+// fiber that will write must keep running meanwhile, on one thread as on
+// several: with one, the read has to be made on a spare thread.
+func TestBlockedFileCallLeavesOtherFibersRunning(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	if _, err := exec.LookPath("mkfifo"); err != nil {
+		t.Skip("no mkfifo available")
+	}
+	const source = `use ard/async
+use ard/fs
+use ard/time
+
+use go:fmt
+
+fn main() {
+  let got = Chan::new<Str>(1)
+  async::start(fn() {
+    got.send(fs::read("pipe").expect("read"))
+  })
+  mut ticks = 0
+  while ticks < 20 {
+    time::sleep(2 * time::millisecond)
+    ticks =+ 1
+  }
+  fs::write("pipe", "through the pipe").expect("write")
+  fmt::Println(ticks, got.recv().expect("recv"))
+}
+`
+	program, err := frontendForTest("main.ard", source)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "program")
+	if err := Build(program, BuildOptions{Output: binary}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if output, err := exec.Command("mkfifo", filepath.Join(dir, "pipe")).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo: %v\n%s", err, output)
+	}
+	for _, threads := range []string{"1", "2", "8"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cmd := exec.CommandContext(ctx, binary)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+		output, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s threads: %v\n%s", threads, err, output)
+		}
+		if got, want := string(output), "20 through the pipe\n"; got != want {
+			t.Fatalf("%s threads: output = %q, want %q", threads, got, want)
 		}
 	}
 }
@@ -301,6 +364,29 @@ func TestRuntimeIsNotImportable(t *testing.T) {
 			src := tt.use + "\n\nfn main() {\n  rt::sleep(1)\n}\n"
 			if _, err := frontendForTest("rt.ard", src); err == nil {
 				t.Fatal("expected the import to be rejected")
+			}
+		})
+	}
+}
+
+// A program without the collector frees what it owns only in the modules
+// that are held to the ownership rules.
+func TestModulesThatFollowOwnership(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "the program's entry module", path: "main", want: true},
+		{name: "a module of the program", path: "app/store", want: true},
+		{name: "a module of the native target", path: "ard/fs", want: true},
+		{name: "another module of the native target", path: "ard/net", want: true},
+		{name: "a module every target shares", path: "ard/list", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := FollowsOwnership(air.Module{Path: tt.path}); got != tt.want {
+				t.Fatalf("FollowsOwnership(%q) = %v, want %v", tt.path, got, tt.want)
 			}
 		})
 	}
@@ -435,6 +521,7 @@ func TestCollectorCanBeTurnedOff(t *testing.T) {
 				t.Fatalf("build: %v", err)
 			}
 			cmd := exec.Command(binary)
+			cmd.Dir = filepath.Dir(binary)
 			cmd.Env = append(os.Environ(), "ARD_GC_TRACE=1")
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout = &stdout
@@ -465,7 +552,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 21
+	programs := 22
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)
@@ -494,7 +581,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				if err != nil {
 					t.Fatalf("frontend: %v", err)
 				}
-				found, plan := ownership.CheckWithPlan(program, ownership.Options{})
+				found, plan := ownership.CheckWithPlan(program, ownership.Options{Include: FollowsOwnership})
 				if len(found) != 0 {
 					t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 				}
@@ -507,6 +594,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 					t.Fatalf("build: %v", err)
 				}
 				cmd := exec.Command(binary)
+				cmd.Dir = filepath.Dir(binary)
 				cmd.Env = append(os.Environ(), "ARD_GC_TRACE=1")
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout = &stdout

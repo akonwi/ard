@@ -101,7 +101,7 @@ func dropPlan(plan *ownership.Plan) *native.DropPlan {
 // writing each violation to out. A program that follows them gets the plan of
 // what it owns.
 func enforceOwnership(out io.Writer, program *air.Program, root string) (*ownership.Plan, error) {
-	found, plan := ownership.CheckWithPlan(program, ownership.Options{Root: root})
+	found, plan := ownership.CheckWithPlan(program, ownership.Options{Root: root, Include: native.FollowsOwnership})
 	if len(found) == 0 {
 		return plan, nil
 	}

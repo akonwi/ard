@@ -24,7 +24,7 @@ struct Conn {
 fn listen(address: Str) Listener!Str {
   let handle = rt::net_listen(address)
   match handle < 0 {
-    true => Result::err(rt::net_error_text(handle)),
+    true => Result::err(rt::io_error_text(handle)),
     false => Result::ok(Listener{handle: handle}),
   }
 }
@@ -33,7 +33,7 @@ fn listen(address: Str) Listener!Str {
 fn dial(address: Str) Conn!Str {
   let handle = rt::net_dial(address)
   match handle < 0 {
-    true => Result::err(rt::net_error_text(handle)),
+    true => Result::err(rt::io_error_text(handle)),
     false => Result::ok(Conn{handle: handle}),
   }
 }
@@ -44,7 +44,7 @@ impl Listener {
   fn accept() Conn!Str {
     let handle = rt::net_accept(self.handle)
     match handle < 0 {
-      true => Result::err(rt::net_error_text(handle)),
+      true => Result::err(rt::io_error_text(handle)),
       false => Result::ok(Conn{handle: handle}),
     }
   }
@@ -66,9 +66,9 @@ impl Conn {
   // list means the other end has finished sending.
   fn read(max: Int) [Byte]!Str {
     let data = rt::net_read(self.handle, max)
-    let status = rt::net_status()
+    let status = rt::io_status()
     match status < 0 {
-      true => Result::err(rt::net_error_text(status)),
+      true => Result::err(rt::io_error_text(status)),
       false => Result::ok(data),
     }
   }
@@ -78,7 +78,7 @@ impl Conn {
   fn write(data: [Byte]) Void!Str {
     let status = rt::net_write(self.handle, data)
     match status < 0 {
-      true => Result::err(rt::net_error_text(status)),
+      true => Result::err(rt::io_error_text(status)),
       false => Result::ok(()),
     }
   }

@@ -77,3 +77,5 @@ The first module.
 - ADR 0034: the standard library reset that left the shared library small
 - ADR 0091: Run native fibers in parallel
 - ADR 0093: Wait for native sockets in a poller, which adds `ard/net`
+- ADR 0094: Make blocking file calls without stalling fibers, which adds
+  `ard/fs`

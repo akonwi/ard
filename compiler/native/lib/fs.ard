@@ -1,0 +1,156 @@
+use ard/rt
+
+// Files and directories, named by their paths.
+//
+// A call returns when it is done. Where waiting for the disk would hold up
+// other fibers, the call is made on a spare thread and only its own fiber
+// waits.
+
+// One of the things a directory holds.
+struct DirEntry {
+  name: Str,
+  is_file: Bool,
+}
+
+// What went wrong with a path, as the error a call returns.
+private fn failure(path: Str, status: Int) Str {
+  "{path}: {rt::io_error_text(status)}"
+}
+
+private fn finish(path: Str, status: Int) Void!Str {
+  match status < 0 {
+    true => Result::err(failure(path, status)),
+    false => Result::ok(()),
+  }
+}
+
+// The text of a file. It fails for a file that is not text in UTF-8;
+// `read_bytes` reads any file.
+fn read(path: Str) Str!Str {
+  let text = rt::fs_read_text(path)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(failure(path, status)),
+    false => Result::ok(text),
+  }
+}
+
+// The bytes of a file.
+fn read_bytes(path: Str) [Byte]!Str {
+  let data = rt::fs_read(path)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(failure(path, status)),
+    false => Result::ok(data),
+  }
+}
+
+// Makes `content` all that the file holds. The file is made if it is not
+// there.
+fn write(path: Str, content: Str) Void!Str {
+  finish(path, rt::fs_write_text(path, content, 0))
+}
+
+fn write_bytes(path: Str, data: [Byte]) Void!Str {
+  finish(path, rt::fs_write(path, data, 0))
+}
+
+// Adds `content` after what the file holds. The file is made if it is not
+// there.
+fn append(path: Str, content: Str) Void!Str {
+  finish(path, rt::fs_write_text(path, content, 1))
+}
+
+fn append_bytes(path: Str, data: [Byte]) Void!Str {
+  finish(path, rt::fs_write(path, data, 1))
+}
+
+// Makes an empty file, emptying the one that is there.
+fn create_file(path: Str) Void!Str {
+  finish(path, rt::fs_write_text(path, "", 0))
+}
+
+// Whether there is anything at `path`.
+fn exists(path: Str) Bool {
+  rt::fs_kind(path) != 0
+}
+
+fn is_file(path: Str) Bool {
+  rt::fs_kind(path) == 1
+}
+
+fn is_dir(path: Str) Bool {
+  rt::fs_kind(path) == 2
+}
+
+// Removes a file, or a directory that holds nothing.
+fn delete(path: Str) Void!Str {
+  finish(path, rt::fs_remove(path))
+}
+
+// Copies a file. What is at `to` is replaced.
+fn copy(from: Str, to: Str) Void!Str {
+  finish(from, rt::fs_copy(from, to))
+}
+
+// Gives a file or directory another path. A file at `to` is replaced.
+fn rename(from: Str, to: Str) Void!Str {
+  finish(from, rt::fs_rename(from, to))
+}
+
+// Makes a directory, and the directories above it that are missing. It is
+// no failure for the directory to be there already.
+fn create_dir(path: Str) Void!Str {
+  finish(path, rt::fs_make_dirs(path))
+}
+
+// Removes a directory and all it holds. It is no failure for there to be
+// nothing at `path`.
+fn delete_dir(path: Str) Void!Str {
+  finish(path, rt::fs_remove_all(path))
+}
+
+// What a directory holds, in order of name.
+fn list_dir(path: Str) [DirEntry]!Str {
+  let names = rt::fs_list(path)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(failure(path, status)),
+    false => {
+      let entries: &mut [DirEntry] = &mut []
+      for name in names {
+        // The runtime marks a directory with "/" after its name.
+        match name.ends_with("/") {
+          true => {
+            entries.push(
+              DirEntry{name: name.slice(start: 0, end: name.size() - 1).or(name), is_file: false},
+            )
+          },
+          false => entries.push(DirEntry{name: name, is_file: true}),
+        }
+      }
+      Result::ok(entries.*)
+    },
+  }
+}
+
+// The directory that paths without a leading "/" start from.
+fn cwd() Str!Str {
+  let path = rt::fs_cwd()
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(rt::io_error_text(status)),
+    false => Result::ok(path),
+  }
+}
+
+// The path from the root, with every ".", ".." and repeated "/" taken out.
+// It does not look at what is there.
+fn abs(path: Str) Str!Str {
+  let full = rt::fs_abs(path)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(failure(path, status)),
+    false => Result::ok(full),
+  }
+}

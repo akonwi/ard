@@ -120,8 +120,8 @@ owner, which takes it when it next runs out.
   socket or a file must not hold a thread while it does. Sockets wait in a
   poller (ADR 0093), and sleeping is reachable as `time::sleep` in
   `ard/time` (ADR 0092). A call the poller cannot watch, such as reading a
-  file, is to be handed to a spare thread; that is not built, and the
-  modules that sit on it are not designed.
+  file, is made on the worker's thread when another worker stays free and
+  on a spare thread otherwise (ADR 0094).
 - **Preemption.** The safepoint at the end of a loop pass could also make a
   long-running fiber give way. Nothing asks it to yet.
 - **What may cross into a fiber** when the collector is off.

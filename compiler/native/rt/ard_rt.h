@@ -184,7 +184,7 @@ int64_t ard_select(ard_select_arm *arms, int64_t count, uint8_t has_default);
 // A socket is named by a handle, which is greater than 0. A call that waits
 // parks its fiber; its thread runs other fibers meanwhile. Where a handle
 // or 0 is returned, a failure is a number less than 0 that
-// ard_net_error_text describes.
+// ard_io_error_text describes.
 //
 // An address is "host:port", with an IPv6 host in brackets. Without a host,
 // ard_net_listen listens on every address of the machine and ard_net_dial
@@ -194,10 +194,10 @@ int64_t ard_net_dial(ard_str address);
 int64_t ard_net_accept(int64_t handle);
 // ard_net_read returns a list of up to max bytes as soon as any have
 // arrived, and an empty list once the other end has finished sending. An
-// empty list is also returned on failure, so ard_net_status is read after
+// empty list is also returned on failure, so ard_io_status is read after
 // each call: it is 0 or the failure of the calling fiber's last read.
 ard_list ard_net_read(int64_t handle, int64_t max);
-int64_t ard_net_status(void);
+int64_t ard_io_status(void);
 // ard_net_write returns once every byte of the list is written, or with
 // the failure.
 int64_t ard_net_write(int64_t handle, ard_list data);
@@ -208,7 +208,36 @@ int64_t ard_net_close(int64_t handle);
 // when there is none.
 ard_str ard_net_address(int64_t handle);
 ard_str ard_net_peer(int64_t handle);
-ard_str ard_net_error_text(int64_t status);
+ard_str ard_io_error_text(int64_t status);
+
+// ---- files ----
+// A file is named by its path. A call returns when it is done; where that
+// would hold up other fibers it is made on a spare thread. A call that
+// gives back a status gives 0 or a number less than 0 that
+// ard_io_error_text describes. One that gives back something else leaves
+// its status for ard_io_status.
+ard_list ard_fs_read(ard_str path); // the bytes of the file
+// ard_fs_read_text fails for a file that is not text in UTF-8.
+ard_str ard_fs_read_text(ard_str path);
+// The file is made if it is not there. It is emptied first unless append
+// is set.
+int64_t ard_fs_write(ard_str path, ard_list data, int64_t append);
+int64_t ard_fs_write_text(ard_str path, ard_str text, int64_t append);
+// 0 for nothing there, 1 for a file, 2 for a directory, 3 for anything else.
+int64_t ard_fs_kind(ard_str path);
+// ard_fs_remove removes a file or an empty directory, and
+// ard_fs_remove_all whatever is there with all it holds.
+int64_t ard_fs_remove(ard_str path);
+int64_t ard_fs_remove_all(ard_str path);
+int64_t ard_fs_rename(ard_str from, ard_str to);
+int64_t ard_fs_copy(ard_str from, ard_str to);
+// ard_fs_make_dirs makes a directory and the ones above it that are missing.
+int64_t ard_fs_make_dirs(ard_str path);
+// The names in a directory in order, a directory's with "/" after it.
+ard_list ard_fs_list(ard_str path);
+ard_str ard_fs_cwd(void);
+// The path from the root, with no ".", ".." or repeated "/" in it.
+ard_str ard_fs_abs(ard_str path);
 
 // ---- I/O ----
 void ard_write(int fd, ard_str s);

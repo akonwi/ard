@@ -114,12 +114,25 @@ var runtimeModuleFuncs = map[string]string{
 	"net_dial":        "ard_net_dial",
 	"net_accept":      "ard_net_accept",
 	"net_read":        "ard_net_read",
-	"net_status":      "ard_net_status",
+	"io_status":       "ard_io_status",
 	"net_write":       "ard_net_write",
 	"net_close":       "ard_net_close",
 	"net_address":     "ard_net_address",
 	"net_peer":        "ard_net_peer",
-	"net_error_text":  "ard_net_error_text",
+	"io_error_text":   "ard_io_error_text",
+	"fs_read":         "ard_fs_read",
+	"fs_read_text":    "ard_fs_read_text",
+	"fs_write":        "ard_fs_write",
+	"fs_write_text":   "ard_fs_write_text",
+	"fs_kind":         "ard_fs_kind",
+	"fs_remove":       "ard_fs_remove",
+	"fs_remove_all":   "ard_fs_remove_all",
+	"fs_rename":       "ard_fs_rename",
+	"fs_copy":         "ard_fs_copy",
+	"fs_make_dirs":    "ard_fs_make_dirs",
+	"fs_list":         "ard_fs_list",
+	"fs_cwd":          "ard_fs_cwd",
+	"fs_abs":          "ard_fs_abs",
 }
 
 // runtimePackage declares `ard/rt`. Only the target's own modules can
@@ -147,8 +160,9 @@ func runtimeModuleType(code byte) checker.Type {
 	case 's':
 		return checker.Str
 	case 'l':
-		// The only list a runtime function takes or returns is one of bytes.
 		return checker.MakeList(checker.Byte)
+	case 'L':
+		return checker.MakeList(checker.Str)
 	case 'v':
 		return checker.Void
 	}

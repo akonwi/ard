@@ -377,6 +377,10 @@ func (m *mover) fresh(e *air.Expr) bool {
 	case air.ExprMakeError:
 		// An error keeps a message of its own.
 		return true
+	case air.ExprForeignCall, air.ExprForeignMethodCall:
+		// What a function outside the program returns is the caller's, as
+		// what one inside it returns is.
+		return true
 	case air.ExprScalarConvert:
 		// `Str::from` of a list of bytes or runes makes a string with bytes
 		// of its own. Every other conversion is between numbers.

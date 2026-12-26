@@ -252,7 +252,9 @@ fn double(n: Int) Int {
 // when it is the value of a conditional or of `try`, or is put in a trait
 // value or a dynamically typed value only for the statement.
 func TestPlanWrappedTemporaries(t *testing.T) {
-	const prelude = `trait Shape {
+	const prelude = `use go:fmt
+
+trait Shape {
   fn area() Int
 }
 
@@ -314,6 +316,11 @@ fn ticker(n: Int) Chan<Int> {
 			name:        "string made from a list of bytes",
 			body:        "let bytes = \"ab\".bytes()\n  Result::ok(Str::from(bytes).size() + n)",
 			temporaries: map[air.ExprKind]int{air.ExprScalarConvert: 1},
+		},
+		{
+			name:        "string a function outside the program made",
+			body:        "Result::ok(fmt::Sprint(n).size() + n)",
+			temporaries: map[air.ExprKind]int{air.ExprForeignCall: 1},
 		},
 		{
 			name: "number converted to another number type",

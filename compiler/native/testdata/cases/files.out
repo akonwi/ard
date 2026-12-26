@@ -1,0 +1,15 @@
+héllo
+again
+13
+0 0
+true true false true false
+a false
+empty true
+hello.txt true
+work/nope: No such file or directory
+work/a: Directory not empty
+work/raw: the file is not text in UTF-8
+[255 0 7]
+/a/b/d /
+true
+false

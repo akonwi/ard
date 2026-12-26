@@ -1,0 +1,72 @@
+use ard/async
+use ard/fs
+
+use go:fmt
+
+struct Report {
+  path: Str,
+  lines: [Str],
+}
+
+fn body(worker: Int) Str {
+  mut text = ""
+  mut line = 0
+  while line < 30 {
+    text = "{text}worker {worker} line {line}\n"
+    line =+ 1
+  }
+  text
+}
+
+// Writes a file, reads it back two ways and says what it found.
+fn report(worker: Int) Report!Str {
+  let dir = "owned/{worker}"
+  try fs::create_dir(dir)
+  let path = "{dir}/notes.txt"
+  try fs::write(path, body(worker))
+  try fs::append_bytes(path, "done\n".bytes())
+  let text = try fs::read(path)
+  let data = try fs::read_bytes(path)
+  try fs::copy(path, "{dir}/copy.txt")
+  try fs::rename("{dir}/copy.txt", "{dir}/moved.txt")
+  let entries = try fs::list_dir(dir)
+  let lines: &mut [Str] = &mut []
+  for entry in entries {
+    lines.push("{entry.name} {entry.is_file}")
+  }
+  lines.push("{text.size()} {data.size()}")
+  try fs::delete("{dir}/moved.txt")
+  Result::ok(Report{path: try fs::abs(path), lines: lines.*})
+}
+
+fn main() {
+  fs::delete_dir("owned").expect("clean")
+  let reports = Chan::new<Report>(4)
+  for worker in 1..6 {
+    async::start(fn() {
+      match report(worker) {
+        ok(found) => reports.send(found),
+        err(e) => reports.send(Report{path: e, lines: []}),
+      }
+    })
+  }
+  mut total = 0
+  mut inside = 0
+  for i in 1..6 {
+    let found = reports.recv().expect("report")
+    if found.path.contains("/owned/") {
+      inside =+ 1
+    }
+    for line in found.lines {
+      total =+ line.size()
+    }
+  }
+  fmt::Println(inside, total)
+  match fs::read("owned/missing") {
+    ok(text) => fmt::Println("read"),
+    err(e) => fmt::Println(e),
+  }
+  fmt::Println(fs::list_dir("owned").expect("list").size())
+  fs::delete_dir("owned").expect("clean")
+  fmt::Println(fs::exists("owned"))
+}

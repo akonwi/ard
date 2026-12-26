@@ -1,0 +1,96 @@
+use ard/async
+use ard/fs
+
+use go:fmt
+
+// Many fibers read and write files at once, each its own, while others
+// keep computing. Every file has to come back as it was written, and no
+// fiber may be left waiting.
+
+// Text long enough that reading it takes more than one piece.
+fn body(worker: Int, round: Int) Str {
+  mut text = ""
+  mut line = 0
+  while line < 40 + worker * 7 {
+    text = "{text}worker {worker} round {round} line {line}\n"
+    line =+ 1
+  }
+  text
+}
+
+// Writes, adds to, copies and reads back files of its own. It returns how
+// many came back wrong.
+fn churn(worker: Int, rounds: Int) Int {
+  let dir = "fibers/{worker}"
+  fs::create_dir(dir).expect("create_dir")
+  mut wrong = 0
+  mut round = 0
+  while round < rounds {
+    let path = "{dir}/{round}.txt"
+    let text = body(worker, round)
+    fs::write(path, text).expect("write")
+    fs::append(path, "end {worker}\n").expect("append")
+    fs::copy(path, "{path}.copy").expect("copy")
+    let back = fs::read("{path}.copy").expect("read")
+    if not back == "{text}end {worker}\n" {
+      wrong =+ 1
+    }
+    if not fs::read_bytes(path).expect("read_bytes").size() == back.size() {
+      wrong =+ 1
+    }
+    round =+ 1
+  }
+  if not fs::list_dir(dir).expect("list_dir").size() == rounds * 2 {
+    wrong =+ 1
+  }
+  wrong
+}
+
+// Work that never waits, to keep threads busy meanwhile.
+fn count(to: Int) Int {
+  mut sum = 0
+  mut i = 0
+  while i < to {
+    sum =+ i % 7
+    i =+ 1
+  }
+  sum
+}
+
+fn main() {
+  fs::delete_dir("fibers").expect("clean")
+  let workers = 24
+  let results = Chan::new<Int>(workers)
+  let sums = Chan::new<Int>(4)
+  mut w = 0
+  while w < workers {
+    let id = w
+    async::start(fn() {
+      results.send(churn(id, 12))
+    })
+    w =+ 1
+  }
+  mut c = 0
+  while c < 4 {
+    async::start(fn() {
+      sums.send(count(2000000))
+    })
+    c =+ 1
+  }
+  mut wrong = 0
+  w = 0
+  while w < workers {
+    wrong =+ results.recv().expect("result")
+    w =+ 1
+  }
+  mut sum = 0
+  c = 0
+  while c < 4 {
+    sum =+ sums.recv().expect("sum")
+    c =+ 1
+  }
+  fmt::Println("wrong:", wrong, "sum:", sum)
+  fmt::Println(fs::list_dir("fibers").expect("list").size())
+  fs::delete_dir("fibers").expect("clean")
+  fmt::Println(fs::exists("fibers"))
+}
