@@ -106,6 +106,9 @@ ard test --race
 With `--race`, a test that triggers a data race fails; see
 [Detecting data races](/advanced/async/#detecting-data-races).
 
+A project built for the [native target](/advanced/native-target/#tests) runs
+its tests on that target with the same command.
+
 ## Test Output
 
 Each test produces one of three results:

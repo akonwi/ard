@@ -1,0 +1,138 @@
+---
+title: Memory without the collector
+description: The ownership rules of a native program that turns the garbage collector off.
+---
+
+A [native](/advanced/native-target/) program is garbage collected unless its
+project turns the collector off:
+
+```toml
+target = "native"
+
+[native]
+collector = false
+```
+
+Without the collector every value has exactly one owner and is freed when
+its owner goes out of scope. The compiler checks that a program never uses a
+value after it has given it away, and never keeps a value it was only lent.
+There are no lifetime annotations.
+
+These rules apply only to a project that turns the collector off. Everywhere
+else `own` and `move` are accepted and change nothing, and `.copy()` makes a
+copy.
+
+`ard ownership --check main.ard` reports where a program breaks the rules, and
+so does building it.
+
+## Values have one owner
+
+Structs, lists, maps, tuples, `Maybe`, `Result` and unions belong to the
+binding, field or element that holds them.
+
+Binding, storing or returning such a value moves it, when that is the last
+use of the binding it came from. Using the binding afterwards is an error:
+
+```ard
+let a = [1, 2]
+let b = a          // the last use of a: the list is b's now
+let c = b.copy()   // b is used again below, so c needs a copy
+b.size()
+```
+
+Numbers, `Bool`, `Str` and enums are copied wherever they go. So is a struct
+that holds only those.
+
+## Copies
+
+`.copy()` makes a deep copy. Every type has it whose parts can all be copied:
+
+| Type | `.copy()` |
+| --- | --- |
+| Lists, maps, structs, tuples, unions, `Maybe`, `Result` | Yes, when their contents can be copied |
+| Numbers, `Bool`, `Str`, enums | Yes |
+| `&T`, `&mut T`, functions, `Any`, trait values, slices | No |
+
+A channel is a handle to a queue that fibers share. Copying a value that
+holds a channel gives a value that holds the same channel.
+
+A value read out of a list or map with `at` or `get` still belongs to the
+collection. It can be read where it is, and keeping it needs a copy:
+
+```ard
+let names = ["ada", "grace"]
+let scores = [[90, 85], [70]]
+let first = scores.at(0).or([]).copy()
+```
+
+## Parameters
+
+A parameter borrows its argument. The caller keeps the value. The function
+may read it and may not store it, return it or give it away.
+
+A parameter marked `own` takes its argument for good. The caller writes
+`move` before a binding it gives up, or passes a copy or a new value:
+
+```ard
+struct Bag {
+  items: [[Int]],
+}
+
+fn total(xs: [Int]) Int {
+  mut sum = 0
+  for x in xs {
+    sum = sum + x
+  }
+  sum
+}
+
+fn keep(bag: &mut Bag, own xs: [Int]) {
+  bag.items.push(xs)
+}
+
+fn main() {
+  mut bag = Bag{items: []}
+  let scores = [1, 2, 3]
+  total(scores)               // lent: scores is still here
+  keep(&mut bag, scores.copy()) // a copy is given, scores is still here
+  keep(&mut bag, move scores)   // scores is given away
+  keep(&mut bag, [4, 5])        // a new value needs no marker
+}
+```
+
+What a call does with its arguments is always visible in the signature and
+at the call.
+
+A function type says the same before the parameter's type: `fn(own [Int])
+Int`. A function that keeps its argument and one that only reads it have
+different types.
+
+A method borrows the value it is called on. It cannot move `self`, or a
+field out of it.
+
+## What cannot be moved
+
+A value cannot be moved out of something the binding does not own outright:
+a parameter that is not `own`, a field of another value, what a pointer
+points at, a module-level binding, the item a `for` loop is on, or what a
+closure captured. Those need `.copy()`.
+
+## Generic code
+
+Generic code may copy a value of one of its type parameters. Whether that is
+allowed is checked where the code is used:
+
+```ard
+fn twice(value: $T) [$T] {
+  [value.copy(), value.copy()]
+}
+```
+
+`twice([1])` is fine. `twice` given a function is an error at that call,
+because a function has no copy.
+
+## The standard library
+
+`ard/list` copies the items it returns in a project without the collector,
+so `list::keep`, `list::drop`, `list::find`, `list::concat` and
+`list::partition` need a list whose items can be copied.

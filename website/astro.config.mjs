@@ -217,6 +217,8 @@ export default defineConfig({
             { label: "Async Programming", slug: "advanced/async" },
             { label: "Go Interop", slug: "advanced/go-interop" },
             { label: "C Interop", slug: "advanced/c-interop" },
+            { label: "Native target", slug: "advanced/native-target" },
+            { label: "Memory without the collector", slug: "advanced/ownership" },
           ],
         },
         {
@@ -242,6 +244,17 @@ export default defineConfig({
                 { label: "ard/map", slug: "stdlib/map" },
                 { label: "ard/testing", slug: "stdlib/testing" },
                 { label: "ard/unsafe", slug: "stdlib/unsafe" },
+              ],
+            },
+            {
+              label: "Native modules",
+              items: [
+                { label: "ard/env", slug: "stdlib/env" },
+                { label: "ard/fs", slug: "stdlib/fs" },
+                { label: "ard/io", slug: "stdlib/io" },
+                { label: "ard/net", slug: "stdlib/net" },
+                { label: "ard/process", slug: "stdlib/process" },
+                { label: "ard/time", slug: "stdlib/time" },
               ],
             },
           ],

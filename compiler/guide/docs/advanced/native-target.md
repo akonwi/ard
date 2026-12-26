@@ -1,0 +1,110 @@
+---
+title: Native target
+description: Build an Ard program to a native executable without the Go toolchain.
+---
+
+The native target compiles an Ard program to a native executable by way of C.
+It needs a C compiler on the machine that builds, and nothing from Go.
+
+The native target is experimental. It runs on macOS and Linux, on arm64 and
+x86-64.
+
+## Choosing the target
+
+A project says what it is built for in `ard.toml`:
+
+```toml
+name = "server"
+ard = ">= 0.13.0"
+target = "native"
+```
+
+`ard run`, `ard build`, `ard check`, `ard test` and the editor then work for
+the native target. A project with no `target`, or `target = "go"`, is built
+for Go.
+
+`--target` on `ard run` and `ard build` builds for the other target once:
+
+```sh
+ard run --target native main.ard
+ard build --target native --release --out server main.ard
+```
+
+## What is different
+
+The language is the same. What a program can import is not.
+
+- **Go packages are not available.** `use go:` reaches only `fmt`, `strconv`
+  and `strings`, which the native target stands in for with a few functions
+  each. Go dependencies in `ard.toml` cannot be used.
+- **The native modules take their place:** [`ard/io`](/stdlib/io/),
+  [`ard/fs`](/stdlib/fs/), [`ard/net`](/stdlib/net/),
+  [`ard/process`](/stdlib/process/), [`ard/time`](/stdlib/time/) and
+  [`ard/env`](/stdlib/env/). These exist only on the native target.
+- **The shared modules work on both:** `ard/async`, `ard/list`, `ard/map`
+  and `ard/testing`.
+
+```ard
+use ard/io
+use ard/time
+
+fn main() {
+  let start = time::now()
+  io::print("hello from a native program")
+  io::print("that took {time::since(start) / time::microsecond} microseconds")
+}
+```
+
+## Concurrency
+
+`async::start` starts a fiber, and channels and `select` work as they do on
+the Go target. Fibers run in parallel on as many threads as the machine has
+processors. Set `ARD_THREADS` to run a program on a different number:
+
+```sh
+ARD_THREADS=1 ./server
+```
+
+A call that waits, such as `time::sleep`, a read from a socket or a line of
+input, makes only its own fiber wait. Nothing in a function's signature marks
+it as one that may wait.
+
+A fiber runs until it waits or ends. A fiber that loops without ever waiting
+keeps its thread, though not the others.
+
+## Memory
+
+A native program is garbage collected, and nothing about memory has to be
+written in the program.
+
+A project can turn the collector off:
+
+```toml
+target = "native"
+
+[native]
+collector = false
+```
+
+Every value then has one owner and is freed when its owner goes out of
+scope, and the compiler checks the program against the rules that make that
+safe. See [Memory without the collector](/advanced/ownership/).
+
+## Tests
+
+`ard test` runs a native project's tests on the native target. `--filter` and
+`--fail-fast` work as they do for Go. `--race` is the Go target's.
+
+A native program cannot carry on from a panic, so a test that panics ends the
+program the tests run in. `ard test` reports the test as panicked and starts
+again from the next one. A test after a panic therefore does not see what the
+tests before it left behind.
+
+## What is missing
+
+- Windows.
+- Building for another system than the one doing the build (`--platform`).
+- Embedded files (`ard/embed`) and `ard/unsafe`.
+- TLS, UDP and Unix sockets.
+- File permissions, modification times, links and temporary files.
+- Stopping a fiber that never waits.
