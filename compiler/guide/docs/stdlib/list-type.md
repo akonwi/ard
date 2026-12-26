@@ -52,6 +52,29 @@ let values = &mut [1]
 let size = values.push(42)
 ```
 
+### `fn append(items: [T], start: Int?, end: Int?) Int`
+
+Append the items of another list through a `&mut [T]` pointer and return the new length. With `start` and `end`, only the items from `start` up to `end` are appended. Bounds outside the other list are brought in to it, and a range that ends before it starts appends nothing.
+
+```ard
+let values = &mut [1]
+let more = [2, 3, 4, 5]
+values.append(more)            // 1 2 3 4 5
+values.append(more, 1, 3)      // then 3 4
+values.append(more, start: 3)  // then 5
+```
+
+This is the way to add many items at once: it grows the list once and copies the items together.
+
+### `fn pop() T?`
+
+Take the last item off the list through a `&mut [T]` pointer and return it. An empty list gives `none`.
+
+```ard
+let stack = &mut [1, 2, 3]
+let top = stack.pop()   // some(3), and stack is 1 2
+```
+
 ### `fn prepend(value: T) Int`
 
 Insert `value` at the beginning through a `&mut [T]` pointer and return the new length.

@@ -3516,6 +3516,10 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return l.lowerListSwap(fn, expr)
 	case air.ExprListTruncate:
 		return l.lowerListTruncate(fn, expr)
+	case air.ExprListPop:
+		return l.lowerListPop(fn, expr)
+	case air.ExprListAppend:
+		return l.lowerListAppend(fn, expr)
 	case air.ExprListSort:
 		return l.lowerListSort(fn, expr)
 	case air.ExprMakeMap:

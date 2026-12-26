@@ -1013,6 +1013,37 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 				l.Elems = l.Elems[:int(n)]
 			}
 			stack[sp-1] = VoidVal()
+		case OpListPop:
+			l := stack[sp-1].Deref().Obj.(*ListVal)
+			if last := len(l.Elems) - 1; last < 0 {
+				stack[sp-1] = NoneVal()
+			} else {
+				stack[sp-1] = control.some(l.Elems[last])
+				l.Elems[last] = Value{}
+				l.Elems = l.Elems[:last]
+			}
+		case OpListAppend:
+			sp -= 3
+			l := stack[sp-1].Deref().Obj.(*ListVal)
+			items := stack[sp].Deref().Obj.(*ListVal).Elems
+			start := 0
+			if stack[sp+1].Num != 0 {
+				start = int((*stack[sp+1].Obj.(*Value)).Num)
+			}
+			end := len(items)
+			if stack[sp+2].Num != 0 {
+				end = int((*stack[sp+2].Obj.(*Value)).Num)
+			}
+			if start < 0 {
+				start = 0
+			}
+			if end > len(items) {
+				end = len(items)
+			}
+			for i := start; i < end; i++ {
+				l.Elems = control.pushList(l.Elems, control.cloneValue(items[i]))
+			}
+			stack[sp-1] = IntVal(int64(len(l.Elems)))
 		case OpListSort:
 			sp--
 			l := stack[sp-1].Deref().Obj.(*ListVal)

@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -442,6 +443,81 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		c.store(c.elemAddr(storage, elemT, n), kept)
 		size := c.bin(BinAdd, n, c.constInt(c.l.i64, 1))
 		c.store(lenAddr, size)
+		return c.statusValue(e.Type, size, NoTemp)
+	case air.ExprListPop:
+		addr, info, err := c.pointerTo(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if info.Kind != air.TypeList {
+			return NoTemp, fmt.Errorf("native: cannot take from %s", info.Name)
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		// Nothing, unless the list holds something: then its last item, which
+		// is the caller's from here on. The place it had is left empty so
+		// that the list no longer refers to it.
+		maybeT, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		result := c.zero(maybeT)
+		lenAddr := c.fieldAddr(addr, c.l.listT, listLen)
+		n := c.load(lenAddr, c.l.i64)
+		err = c.ifThen(c.cmp(CmpGt, n, c.constInt(c.l.i64, 0)), func() error {
+			last := c.bin(BinSub, n, c.constInt(c.l.i64, 1))
+			slot := c.elemAddr(c.load(c.fieldAddr(addr, c.l.listT, listPtr), c.l.ptr), elemT, last)
+			c.setField(result, maybeSome, c.constInt(c.l.u8, 1))
+			c.setField(result, maybeValue, c.load(slot, elemT))
+			c.store(slot, c.zero(elemT))
+			c.store(lenAddr, last)
+			return nil
+		})
+		return result, err
+	case air.ExprListAppend:
+		addr, info, err := c.pointerTo(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if info.Kind != air.TypeList {
+			return NoTemp, fmt.Errorf("native: cannot append to %s", info.Name)
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		args, err := c.exprs(e.Args, e.ArgOrder())
+		if err != nil {
+			return NoTemp, err
+		}
+		items := args[0]
+		// A bound that is not given is the start or the end of the other
+		// list. The runtime brings any bound in to that list.
+		bound := func(given Temp, otherwise int64) Temp {
+			out := c.copyOf(c.constInt(c.l.i64, otherwise))
+			_ = c.ifThen(c.getField(given, maybeSome), func() error {
+				return c.assign(out, c.getField(given, maybeValue))
+			})
+			return out
+		}
+		start := bound(args[1], 0)
+		end := bound(args[2], math.MaxInt64)
+		lenAddr := c.fieldAddr(addr, c.l.listT, listLen)
+		before := c.load(lenAddr, c.l.i64)
+		c.rt("ard_list_append", addr, items, start, end, c.sizeOf(elemT), c.leafOf(elemT))
+		size := c.load(lenAddr, c.l.i64)
+		if c.drops != nil {
+			// The other list keeps its items, so the ones added are copies.
+			err := c.countTo(c.bin(BinSub, size, before), func(i Temp) error {
+				storage := c.load(c.fieldAddr(addr, c.l.listT, listPtr), c.l.ptr)
+				return c.copyAt(info.Elem, c.elemAddr(storage, elemT, c.bin(BinAdd, before, i)))
+			})
+			if err != nil {
+				return NoTemp, err
+			}
+		}
 		return c.statusValue(e.Type, size, NoTemp)
 	case air.ExprListSwap:
 		list, info, err := c.through(e.Target)

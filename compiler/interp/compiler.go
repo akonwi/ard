@@ -1291,6 +1291,18 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			return err
 		}
 		c.emit(OpListTruncate, 0, 0, 0)
+	case air.ExprListPop, air.ExprListAppend:
+		if err := c.compileExpr(e.Target); err != nil {
+			return err
+		}
+		if err := c.compileOrderedArgs(e.Args, e.ArgOrder()); err != nil {
+			return err
+		}
+		if e.Kind == air.ExprListPop {
+			c.emit(OpListPop, 0, 0, 0)
+		} else {
+			c.emit(OpListAppend, 0, 0, 0)
+		}
 	case air.ExprListSort:
 		if err := c.compileExpr(e.Target); err != nil {
 			return err

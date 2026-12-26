@@ -679,6 +679,8 @@ const (
 	ListSort
 	ListSwap
 	ListTruncate
+	ListPop
+	ListAppend
 )
 
 type ListMethod struct {

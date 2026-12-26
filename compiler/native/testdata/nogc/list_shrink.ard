@@ -1,0 +1,57 @@
+use ard/io
+
+// Without the collector: an item popped is the caller's, a list that is
+// truncated frees what it held, and what is appended is a copy.
+
+struct Row {
+  name: Str,
+  cells: [Int],
+}
+
+fn row(n: Int) Row {
+  Row{name: "row {n}", cells: [n, n + 1, n + 2]}
+}
+
+fn round(n: Int) Int {
+  mut seen = 0
+  let rows: &mut [Row] = &mut []
+  rows.push(row(n))
+  rows.push(row(n + 1))
+  rows.push(row(n + 2))
+
+  // The popped row is this function's to keep or drop.
+  match rows.pop() {
+    last => { seen =+ last.cells.size() + last.name.size() },
+    _ => (),
+  }
+  let kept = rows.pop()
+  seen =+ kept.or(row(0)).cells.size()
+
+  // Appending leaves the other list as it was, with rows of its own.
+  let others = [row(10), row(20), row(30)]
+  seen =+ rows.append(others, 1)
+  seen =+ others.size()
+  seen =+ rows.append(rows.*)
+
+  // Strings, a list at a time.
+  let names: &mut [Str] = &mut []
+  let more = ["a{n}", "b{n}", "c{n}"]
+  names.append(more)
+  names.append(more, 0, 1)
+  seen =+ names.pop().or("").size()
+  names.truncate()
+  names.push("after {n}")
+  seen =+ names.size()
+
+  rows.truncate()
+  seen =+ rows.size()
+  seen
+}
+
+fn main() {
+  mut seen = 0
+  for n in 1..300 {
+    seen =+ round(n)
+  }
+  io::print("seen {seen}")
+}

@@ -8239,10 +8239,26 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 		kind = ListSwap
 	case "truncate":
 		kind = ListTruncate
+	case "pop":
+		kind = ListPop
+	case "append":
+		kind = ListAppend
 	default:
 		panic(fmt.Sprintf("Unknown List method: %s", methodName))
 	}
-	if kind == ListPush || kind == ListPrepend || kind == ListTruncate {
+	if kind == ListAppend && c.singleOwnerValues() {
+		// Without the collector the items added are copies, since the list
+		// they come from keeps its own.
+		if list, ok := derefType(observeReference(subject).Type()).(*List); ok {
+			span := c.sourceSpan(loc)
+			generics := map[string]bool{}
+			if blocker := copyBlocker(list.Of(), generics); blocker != nil {
+				c.addDiagnostic(copyDiagnostic{Type: list.Of(), Blocker: blocker, Span: span}.build())
+			}
+			c.requireCopyable(generics, span)
+		}
+	}
+	if kind == ListPush || kind == ListPrepend || kind == ListTruncate || kind == ListAppend || kind == ListPop {
 		var sym Symbol
 		switch variable := subject.(type) {
 		case Variable:
@@ -8269,7 +8285,7 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 
 func isListMethodName(name string) bool {
 	switch name {
-	case "at", "slice", "is_empty", "to_list", "prepend", "push", "set", "size", "sort", "swap", "truncate":
+	case "at", "slice", "is_empty", "to_list", "prepend", "push", "set", "size", "sort", "swap", "truncate", "pop", "append":
 		return true
 	default:
 		return false

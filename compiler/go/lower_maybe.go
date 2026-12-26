@@ -367,6 +367,9 @@ func (l *lowerer) tryLowerMaybePair(fn air.Function, expr air.Expr, needValue bo
 			elem = nil
 		}
 		return loweredMaybe{stmts: stmts, cond: inBounds, value: elem}, true, nil
+	case air.ExprListPop:
+		pair, err := l.lowerListPopPair(fn, expr, needValue)
+		return pair, err == nil, err
 	case air.ExprMapGet:
 		stmts, lookup, err := l.lowerMapGetLookup(fn, expr)
 		if err != nil {

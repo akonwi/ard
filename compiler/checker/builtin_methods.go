@@ -23,8 +23,9 @@ var (
 		ListAt: "at", ListSlice: "slice", ListIsEmpty: "is_empty", ListToList: "to_list",
 		ListPrepend: "prepend", ListPush: "push", ListSet: "set",
 		ListSize: "size", ListSort: "sort", ListSwap: "swap", ListTruncate: "truncate",
+		ListPop: "pop", ListAppend: "append",
 	}
-	listMemberNames  = []string{"at", "prepend", "push", "set", "size", "slice", "sort", "swap", "truncate"}
+	listMemberNames  = []string{"append", "at", "pop", "prepend", "push", "set", "size", "slice", "sort", "swap", "truncate"}
 	sliceMemberNames = []string{"at", "is_empty", "set", "size", "slice", "swap", "to_list"}
 	mapMethodNames   = map[MapMethodKind]string{
 		MapKeys: "keys", MapSize: "size", MapGet: "get", MapSet: "set",

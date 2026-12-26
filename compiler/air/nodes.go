@@ -142,6 +142,12 @@ const (
 	ExprListSort
 	ExprListSwap
 	ExprListTruncate
+	// ExprListPop takes the last item off the Target list and yields it as
+	// a Maybe. ExprListAppend adds to the Target list the items of the list
+	// in Args[0] from the Maybe(Int) bounds in Args[1] and Args[2], and
+	// yields the new size.
+	ExprListPop
+	ExprListAppend
 	ExprMakeMap
 	ExprAsyncStart
 	ExprMakeChannel

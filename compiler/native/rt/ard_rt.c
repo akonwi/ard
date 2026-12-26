@@ -1430,6 +1430,26 @@ void ard_list_truncate(ard_list *list, int64_t to, size_t elem_size, uint8_t lea
   list->len = to;
 }
 
+// ard_list_append adds the items of another list from start up to end,
+// with both brought in to that list. The other list may be the list itself.
+void ard_list_append(ard_list *list, ard_list items, int64_t start, int64_t end, size_t elem_size, uint8_t leaf) {
+  if (start < 0) start = 0;
+  if (end > items.len) end = items.len;
+  if (start >= end) return;
+  int64_t count = end - start;
+  void *replaced = NULL;
+  if (list->len + count > list->cap) {
+    replaced = list->ptr;
+    list_grow(list, list->len + count, elem_size, leaf);
+  }
+  // The items are copied before the old storage is let go of, since they
+  // may lie in it. They never overlap the room they are copied to.
+  memcpy((uint8_t *)list->ptr + (size_t)list->len * elem_size, (const uint8_t *)items.ptr + (size_t)start * elem_size,
+         (size_t)count * elem_size);
+  list->len += count;
+  release(replaced);
+}
+
 void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf) {
   int64_t cap = list->len + 1;
   uint8_t *grown = alloc_elems((size_t)cap, elem_size, leaf);

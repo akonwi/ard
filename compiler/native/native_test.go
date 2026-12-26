@@ -1171,7 +1171,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 27
+	programs := 28
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

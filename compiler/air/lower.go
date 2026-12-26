@@ -5268,12 +5268,24 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 			size = Expr{Kind: ExprMaybeOr, Type: intType, Target: to, Args: []Expr{zero}, Payload: &MaybeCallExprPayload{}}
 		}
 		return &Expr{Kind: ExprListTruncate, Type: typeID, Target: target, Args: []Expr{size}, Payload: &CallExprPayload{ArgOrder: append([]int(nil), method.ArgOrder...)}}, nil
+	case checker.ListPop:
+		kind = ExprListPop
+	case checker.ListAppend:
+		kind = ExprListAppend
+		if len(method.Args) != 3 {
+			return nil, fmt.Errorf("list append lowered with %d arguments", len(method.Args))
+		}
+		itemsType, err := fl.l.internType(method.Args[0].Type())
+		if err != nil {
+			return nil, err
+		}
+		expected = []TypeID{itemsType, maybeIntType, maybeIntType}
 	default:
 		return nil, fmt.Errorf("unsupported AIR List method %d", method.Kind)
 	}
 
 	switch kind {
-	case ExprListPush, ExprListPrepend, ExprListSet, ExprListSort, ExprListSwap:
+	case ExprListPush, ExprListPrepend, ExprListSet, ExprListSort, ExprListSwap, ExprListPop, ExprListAppend:
 		fl.markFieldWriteRootSlot(target)
 	}
 	args, err := fl.lowerArgsWithTypeIDs(method.Args, expected)

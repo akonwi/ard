@@ -767,6 +767,27 @@ func (l List) get(name string) Type {
 			},
 			ReturnType: Void,
 		}
+	case "pop":
+		// Takes the last item off the list, if there is one.
+		return &FunctionDef{
+			Mutates:    true,
+			Name:       name,
+			ReturnType: MakeMaybe(l.of),
+		}
+	case "append":
+		// Adds the items of another list, or those from `start` up to `end`,
+		// and returns the new size. Bounds outside the other list are
+		// brought in to it.
+		return &FunctionDef{
+			Mutates: true,
+			Name:    name,
+			Parameters: []Parameter{
+				{Name: "items", Type: MakeList(l.of)},
+				{Name: "start", Type: MakeMaybe(Int)},
+				{Name: "end", Type: MakeMaybe(Int)},
+			},
+			ReturnType: Int,
+		}
 	default:
 		return nil
 	}

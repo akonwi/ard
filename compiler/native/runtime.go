@@ -84,6 +84,7 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_list_grow":              {"pzb", 'v', false},
 	"ard_list_make_cap":          {"iizb", 'l', false},
 	"ard_list_truncate":          {"pizb", 'v', false},
+	"ard_list_append":            {"pliizb", 'v', false},
 	"ard_list_prepend":           {"ppzb", 'v', false},
 	"ard_list_copy":              {"lzb", 'l', false},
 	"ard_list_swap":              {"liiz", 'v', false},
