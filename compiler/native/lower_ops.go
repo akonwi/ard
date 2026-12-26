@@ -399,12 +399,29 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if c.typeOf(value) != elemT {
 			return NoTemp, fmt.Errorf("native: list element is %s, want %s", c.typeOf(value), elemT)
 		}
-		name := "ard_list_push"
+		lenAddr := c.fieldAddr(addr, c.l.listT, listLen)
 		if e.Kind == air.ExprListPrepend {
-			name = "ard_list_prepend"
+			c.rt("ard_list_prepend", addr, c.addrOf(c.copyOf(value)), c.sizeOf(elemT), c.leafOf(elemT))
+			return c.statusValue(e.Type, c.load(lenAddr, c.l.i64), NoTemp)
 		}
-		c.rt(name, addr, c.addrOf(c.copyOf(value)), c.sizeOf(elemT), c.leafOf(elemT))
-		return c.statusValue(e.Type, c.load(c.fieldAddr(addr, c.l.listT, listLen), c.l.i64), NoTemp)
+		// A push is written out where it happens: the element is stored
+		// straight into the room the list has, as its own type, and the
+		// runtime is called only when the list is full. The list is looked
+		// at after the element is worked out, which may itself change it.
+		kept := c.copyOf(value)
+		n := c.load(lenAddr, c.l.i64)
+		full := c.cmp(CmpEq, n, c.load(c.fieldAddr(addr, c.l.listT, listCap), c.l.i64))
+		if err := c.ifThen(full, func() error {
+			c.rt("ard_list_grow", addr, c.sizeOf(elemT), c.leafOf(elemT))
+			return nil
+		}); err != nil {
+			return NoTemp, err
+		}
+		storage := c.load(c.fieldAddr(addr, c.l.listT, listPtr), c.l.ptr)
+		c.store(c.elemAddr(storage, elemT, n), kept)
+		size := c.bin(BinAdd, n, c.constInt(c.l.i64, 1))
+		c.store(lenAddr, size)
+		return c.statusValue(e.Type, size, NoTemp)
 	case air.ExprListSwap:
 		list, info, err := c.through(e.Target)
 		if err != nil {

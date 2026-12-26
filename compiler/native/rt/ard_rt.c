@@ -1403,6 +1403,14 @@ void ard_list_push(ard_list *list, const void *elem, size_t elem_size, uint8_t l
   release(replaced);
 }
 
+// ard_list_grow makes room for one more element in a list that is full.
+// Generated code stores the element itself once there is room.
+void ard_list_grow(ard_list *list, size_t elem_size, uint8_t leaf) {
+  void *replaced = list->ptr;
+  list_grow(list, list->len + 1, elem_size, leaf);
+  release(replaced);
+}
+
 void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf) {
   int64_t cap = list->len + 1;
   uint8_t *grown = alloc_elems((size_t)cap, elem_size, leaf);
