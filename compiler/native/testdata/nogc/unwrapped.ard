@@ -1,0 +1,81 @@
+use ard/io
+
+// A match on a value that was just unwrapped from one nothing holds. The
+// name the match binds is the only owner of what it names.
+
+fn line(n: Int) (Str?)!Str {
+  match n < 3 {
+    true => Result::ok(Maybe::new("line {n}")),
+    false => Result::ok(Maybe::new()),
+  }
+}
+
+fn items(n: Int) [Int]? {
+  match n < 3 {
+    true => Maybe::new([n, n + 1]),
+    false => Maybe::new(),
+  }
+}
+
+fn nested(n: Int) (([Int]?)!Str)!Str {
+  Result::ok(Result::ok(items(n)))
+}
+
+fn numbers(n: Int) [Int]!Str {
+  match n % 2 == 0 {
+    true => Result::ok([n, n]),
+    false => Result::err("odd {n}"),
+  }
+}
+
+fn wrapped(n: Int) ([Int]!Str)!Str {
+  Result::ok(numbers(n))
+}
+
+fn main() {
+  mut sizes = 0
+  for round in 1..300 {
+    mut n = 0
+    mut more = true
+    while more {
+      match line(n).expect("line") {
+        text => { sizes =+ text.size() },
+        _ => { more = false },
+      }
+      n =+ 1
+    }
+    n = 0
+    more = true
+    while more {
+      match line(n).or(Maybe::new("fallback")) {
+        text => { sizes =+ text.size() },
+        _ => { more = false },
+      }
+      n =+ 1
+    }
+    n = 0
+    more = true
+    while more {
+      match nested(n).expect("outer").expect("inner") {
+        found => { sizes =+ found.size() },
+        _ => { more = false },
+      }
+      n =+ 1
+    }
+    // A result that was unwrapped is freed whole, whichever part an arm
+    // names.
+    match wrapped(round).expect("wrapped") {
+      ok(found) => { sizes =+ found.size() },
+      err(_) => { sizes =+ 1 },
+    }
+    match wrapped(round).expect("wrapped") {
+      ok(_) => { sizes =+ 1 },
+      err(why) => { sizes =+ why.size() },
+    }
+    // What is matched and not named is freed all the same.
+    match line(round % 4).expect("line") {
+      _ => { sizes =+ 1 },
+    }
+  }
+  io::print("sizes: {sizes}")
+}

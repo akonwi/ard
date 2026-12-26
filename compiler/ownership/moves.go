@@ -404,6 +404,40 @@ func (m *mover) fresh(e *air.Expr) bool {
 	return false
 }
 
+// subject walks the value a match looks at, and reports whether the match
+// took it. A subject is read where it is, with one exception: a `Maybe` that
+// was taken out of a value nothing holds, as in `match
+// next().expect("there")`, whose payload the match names. That payload has
+// no owner but the name, which frees it; were it also freed with what it
+// came out of, it would be freed twice.
+func (m *mover) subject(e *air.Expr, named bool) bool {
+	if info := m.a.types.info(e.Type); named && info != nil && info.Kind == air.TypeMaybe && m.unwrapsNew(e) {
+		m.expr(e, "matched")
+		return true
+	}
+	m.expr(e, "")
+	return false
+}
+
+// bindUnwrapped records a name a pattern binds to part of subject. A subject
+// taken out of a value nothing holds, and not taken by the match, is freed
+// with that value when the statement ends, so the name only refers to it.
+func (m *mover) bindUnwrapped(local air.LocalID, subject *air.Expr, taken bool) {
+	m.bindPattern(local, subject)
+	if !taken && subject != nil && m.unwrapsNew(subject) {
+		m.share(local, alias{from: "the value being matched"})
+	}
+}
+
+// unwrapsNew reports whether e takes a value out of a new one, through one
+// unwrapping or several: `make().expect("there")`.
+func (m *mover) unwrapsNew(e *air.Expr) bool {
+	if e == nil || !unwraps(e.Kind) || e.Target == nil {
+		return false
+	}
+	return m.fresh(e.Target) || m.unwrapsNew(e.Target)
+}
+
 // refers reports whether the value of e, the result of a block, can refer to
 // a binding declared in that block: it is or holds a pointer or a function
 // value, which may have borrowed one, or it is a value read where it is held.
@@ -883,11 +917,11 @@ func (m *mover) expr(e *air.Expr, how string) {
 		}
 	case air.ExprMatchMaybe:
 		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
-			m.expr(e.Target, "")
+			taken := m.subject(e.Target, payload.SomeLocal >= 0)
 			for i := range e.Args {
 				read(&e.Args[i])
 			}
-			m.bindPattern(payload.SomeLocal, e.Target)
+			m.bindUnwrapped(payload.SomeLocal, e.Target, taken)
 			m.merge([]*moveState{
 				m.branch(func() { m.block(&payload.Some, how) }),
 				m.branch(func() { m.block(&payload.None, how) }),
@@ -1047,12 +1081,20 @@ func (m *mover) call(e *air.Expr) {
 }
 
 func (m *mover) match(e *air.Expr, payload *air.MatchExprPayload, how string) {
+	named := map[*air.Expr]bool{}
+	for i := range payload.Arms {
+		for _, binding := range payload.Arms[i].Bindings {
+			named[matchSubject(e, payload, binding.Var)] = true
+		}
+	}
+	taken := map[*air.Expr]bool{}
 	for i := range e.Args {
-		m.expr(&e.Args[i], "")
+		taken[&e.Args[i]] = m.subject(&e.Args[i], named[&e.Args[i]])
 	}
 	for i := range payload.Arms {
 		for _, binding := range payload.Arms[i].Bindings {
-			m.bindPattern(binding.Local, matchSubject(e, payload, binding.Var))
+			subject := matchSubject(e, payload, binding.Var)
+			m.bindUnwrapped(binding.Local, subject, taken[subject])
 		}
 	}
 	branches := make([]*moveState, 0, len(payload.Arms))
