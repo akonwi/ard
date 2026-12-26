@@ -72,11 +72,18 @@ func EmitC(p *Program) ([]byte, error) {
 	// an address taken in main. The program runs in a function of its own
 	// that is never made part of main, so that every frame of it lies below
 	// that address wherever a compiler puts main's own locals.
+	if p.Tests != nil {
+		e.tests()
+	}
 	e.line("__attribute__((noinline)) static void ard_program(void) {")
 	if p.Init != "" {
 		e.line("  %s();", p.Init)
 	}
-	e.line("  %s();", p.Entry)
+	if p.Tests != nil {
+		e.line("  ard_rt_run_tests(ard_tests, %d);", len(p.Tests))
+	} else {
+		e.line("  %s();", p.Entry)
+	}
 	e.line("}")
 	e.line("")
 	e.line("int main(int argc, char **argv) {")
@@ -405,4 +412,28 @@ func (e *cEmitter) instr(in *Instr) error {
 		return fmt.Errorf("unknown NIR op %d", in.Op)
 	}
 	return nil
+}
+
+// tests emits what the runtime runs in place of a main function: for each
+// test a function that runs it and says how it went, and the table of them.
+func (e *cEmitter) tests() {
+	for i, sym := range e.p.Tests {
+		e.line("static int ard_test_%d(ard_str *message) {", i)
+		e.line("  %s result = %s();", cType(e.p.TestResult), sym)
+		e.line("  if (result.ok) return 1;")
+		e.line("  *message = result.error;")
+		e.line("  return 0;")
+		e.line("}")
+		e.line("")
+	}
+	if len(e.p.Tests) == 0 {
+		e.line("static const ard_test_fn ard_tests[1] = {0};")
+	} else {
+		names := make([]string, len(e.p.Tests))
+		for i := range e.p.Tests {
+			names[i] = fmt.Sprintf("ard_test_%d", i)
+		}
+		e.line("static const ard_test_fn ard_tests[] = {%s};", strings.Join(names, ", "))
+	}
+	e.line("")
 }

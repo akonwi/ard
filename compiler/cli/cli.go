@@ -213,8 +213,15 @@ func Run(argv []string) int {
 				return 1
 			}
 			if targetFor("", args.Input) == targetNative {
-				ReportError(os.Stderr, fmt.Errorf("ard test does not run on the native target yet"))
-				return 1
+				passed, err := runNativeTests(os.Stdout, os.Stderr, args)
+				if err != nil {
+					ReportError(os.Stderr, err)
+					return 1
+				}
+				if !passed {
+					return 1
+				}
+				return 0
 			}
 			if !runGoTests(args) {
 				return 1
@@ -1756,19 +1763,12 @@ func loadGoTestModules(profile *pipelineProfile, inputPath string, files []strin
 	parsedFiles := make(map[string]*parse.Program, len(files))
 	if err := profile.Time("frontend.parse_discovered_files", func() error {
 		for _, path := range files {
-			sourceCode, err := os.ReadFile(path)
+			program, err := parseTestFile(path)
 			if err != nil {
-				return fmt.Errorf("error reading file %s - %v", path, err)
+				return err
 			}
-			result := parse.Parse(sourceCode, path)
-			if len(result.Errors) > 0 {
-				if err := diagnostics.RenderParseErrors(os.Stderr, path, result.Errors); err != nil {
-					return fmt.Errorf("render parse diagnostics: %w", err)
-				}
-				return diagnostics.AlreadyReported(fmt.Errorf("parse errors"))
-			}
-			parsedFiles[path] = result.Program
-			scanEntries = append(scanEntries, checker.GoImportScanEntry{Program: result.Program, ModulePath: goTestModulePath(projectInfo, path)})
+			parsedFiles[path] = program
+			scanEntries = append(scanEntries, checker.GoImportScanEntry{Program: program, ModulePath: goTestModulePath(projectInfo, path)})
 		}
 		return nil
 	}); err != nil {
@@ -1834,6 +1834,29 @@ func loadGoTestModules(profile *pipelineProfile, inputPath string, files []strin
 // resolver's import cache, so a project module that is both a test file and
 // another test file's import is checked, and its diagnostics reported, once.
 func checkGoTestModule(path string, program *parse.Program, resolver *checker.ModuleResolver, projectInfo *checker.ProjectInfo, goResolver checker.GoPackageResolver) checker.EntryResult {
+	return checkTestModule(path, program, resolver, projectInfo, checker.CheckOptions{GoResolver: goResolver})
+}
+
+// parseTestFile parses a test file, reporting what is wrong with one that
+// does not parse.
+func parseTestFile(path string) (*parse.Program, error) {
+	sourceCode, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("error reading file %s - %v", path, err)
+	}
+	result := parse.Parse(sourceCode, path)
+	if len(result.Errors) > 0 {
+		if err := diagnostics.RenderParseErrors(os.Stderr, path, result.Errors); err != nil {
+			return nil, fmt.Errorf("render parse diagnostics: %w", err)
+		}
+		return nil, diagnostics.AlreadyReported(fmt.Errorf("parse errors"))
+	}
+	return result.Program, nil
+}
+
+// checkTestModule checks a test file as an entry module for the target the
+// options are for.
+func checkTestModule(path string, program *parse.Program, resolver *checker.ModuleResolver, projectInfo *checker.ProjectInfo, options checker.CheckOptions) checker.EntryResult {
 	modulePath := goTestModulePath(projectInfo, path)
 	filePath := path
 	if projectInfo != nil && projectInfo.RootPath != "" {
@@ -1844,7 +1867,7 @@ func checkGoTestModule(path string, program *parse.Program, resolver *checker.Mo
 			}
 		}
 	}
-	options := checker.CheckOptions{ModulePath: modulePath, GoResolver: goResolver}
+	options.ModulePath = modulePath
 	return checker.CheckEntry(path, filePath, program, resolver, options)
 }
 
@@ -1887,6 +1910,20 @@ func goTestModulePath(projectInfo *checker.ProjectInfo, filePath string) string 
 }
 
 func goTestCasesForDiscovered(program *air.Program, tests []discoveredTest) ([]gotarget.TestCase, error) {
+	functions, err := testFunctionsForDiscovered(program, tests)
+	if err != nil {
+		return nil, err
+	}
+	goTests := make([]gotarget.TestCase, 0, len(tests))
+	for i, test := range tests {
+		goTests = append(goTests, gotarget.TestCase{Name: test.name, DisplayName: test.displayName(), Function: functions[i]})
+	}
+	return goTests, nil
+}
+
+// testFunctionsForDiscovered returns the lowered function of each test, in
+// the order of tests.
+func testFunctionsForDiscovered(program *air.Program, tests []discoveredTest) ([]air.FunctionID, error) {
 	byModuleAndName := map[string]air.FunctionID{}
 	for _, airTest := range program.Tests {
 		if airTest.Function < 0 || int(airTest.Function) >= len(program.Functions) {
@@ -1900,15 +1937,15 @@ func goTestCasesForDiscovered(program *air.Program, tests []discoveredTest) ([]g
 		byModuleAndName[testLookupKey(modulePath, airTest.Name)] = airTest.Function
 	}
 
-	goTests := make([]gotarget.TestCase, 0, len(tests))
+	functions := make([]air.FunctionID, 0, len(tests))
 	for _, test := range tests {
 		fnID, ok := byModuleAndName[testLookupKey(test.modulePath, test.name)]
 		if !ok {
 			return nil, fmt.Errorf("test not found: %s", test.displayName())
 		}
-		goTests = append(goTests, gotarget.TestCase{Name: test.name, DisplayName: test.displayName(), Function: fnID})
+		functions = append(functions, fnID)
 	}
-	return goTests, nil
+	return functions, nil
 }
 
 func testLookupKey(modulePath string, name string) string {

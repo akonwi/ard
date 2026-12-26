@@ -188,3 +188,116 @@ func runNativeProgram(inputPath string, programArgs []string) (int, error) {
 	}
 	return 0, nil
 }
+
+// runNativeTests runs the tests under args.Input on the native target and
+// writes what became of them to out. It returns whether every test passed.
+// A project that turns the collector off has its tests held to the
+// ownership rules, with what breaks them written to diagnosticsOut.
+func runNativeTests(out io.Writer, diagnosticsOut io.Writer, args testArgs) (bool, error) {
+	if args.Race {
+		return false, fmt.Errorf("--race requires the go target")
+	}
+	files, err := discoverTestFiles(args.Input)
+	if err != nil {
+		return false, err
+	}
+	startDir := args.Input
+	if info, err := os.Stat(args.Input); err != nil || !info.IsDir() {
+		startDir = filepath.Dir(args.Input)
+	}
+	resolver, err := checker.NewModuleResolver(startDir)
+	if err != nil {
+		return false, err
+	}
+	if err := checker.VerifyDependencies(startDir); err != nil {
+		return false, err
+	}
+	project := resolver.GetProjectInfo()
+	root := startDir
+	if project != nil && project.RootPath != "" {
+		root = project.RootPath
+	}
+
+	// One set of the target's modules serves every file, so a module two
+	// files import is the same module to both.
+	options := checker.CheckOptions{GoResolver: native.NewHostResolver(), TargetModules: native.Modules()}
+	var modules []checker.Module
+	var tests []discoveredTest
+	var collected []checker.Diagnostic
+	for _, path := range files {
+		parsed, err := parseTestFile(path)
+		if err != nil {
+			return false, err
+		}
+		checked := checkTestModule(path, parsed, resolver, project, options)
+		collected = append(collected, checked.Diagnostics...)
+		if checked.HasErrors() {
+			if err := renderTestDiagnostics(collected, root); err != nil {
+				return false, err
+			}
+			return false, diagnostics.AlreadyReported(fmt.Errorf("type errors"))
+		}
+		found := collectTests(checked.Module, path, args.Filter)
+		if len(found) == 0 {
+			continue
+		}
+		modules = append(modules, checked.Module)
+		tests = append(tests, found...)
+	}
+	if err := renderTestDiagnostics(collected, root); err != nil {
+		return false, err
+	}
+	if len(tests) == 0 {
+		fmt.Fprintln(out, "No tests found")
+		return true, nil
+	}
+
+	program, err := air.LowerModulesWithTests(modules)
+	if err != nil {
+		return false, err
+	}
+	if err := air.Validate(program); err != nil {
+		return false, err
+	}
+	functions, err := testFunctionsForDiscovered(program, tests)
+	if err != nil {
+		return false, err
+	}
+	cases := make([]native.TestCase, len(tests))
+	for i, test := range tests {
+		cases[i] = native.TestCase{Name: test.name, Function: functions[i]}
+	}
+	// Tests are built the way `ard run` builds a program.
+	build := native.BuildOptions{}
+	if project != nil && project.NoCollector {
+		plan, err := enforceOwnership(diagnosticsOut, program, project.RootPath)
+		if err != nil {
+			return false, err
+		}
+		build.NoCollector = true
+		build.Drops = dropPlan(plan)
+	}
+	ran, err := native.RunTests(program, cases, native.TestOptions{FailFast: args.FailFast, Build: build, Stdout: os.Stdout, Stderr: os.Stderr})
+	if err != nil {
+		return false, err
+	}
+
+	passed := true
+	outcomes := make([]testOutcome, len(ran))
+	for i, result := range ran {
+		outcomes[i] = testOutcome{test: tests[i], message: result.Message, duration: result.Duration}
+		switch result.Status {
+		case native.TestPassed:
+			outcomes[i].status = testPass
+		case native.TestFailed:
+			outcomes[i].status = testFail
+		default:
+			outcomes[i].status = testPanic
+		}
+		if outcomes[i].status != testPass {
+			passed = false
+		}
+	}
+	reportTestResults(out, outcomes, os.Getenv(testWatchSummaryEnv) == "1")
+	return passed, nil
+}

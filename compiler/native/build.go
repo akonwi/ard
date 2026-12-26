@@ -40,6 +40,11 @@ func generateSources(program *air.Program, drops *DropPlan) (map[string][]byte, 
 	if err != nil {
 		return nil, err
 	}
+	return sourcesFor(lowered)
+}
+
+// sourcesFor returns the files of a lowered program's build.
+func sourcesFor(lowered *Program) (map[string][]byte, error) {
 	source, err := EmitC(lowered)
 	if err != nil {
 		return nil, err
@@ -61,6 +66,12 @@ func Build(program *air.Program, options BuildOptions) error {
 	if err != nil {
 		return err
 	}
+	return compile(files, options)
+}
+
+// compile builds an executable from the files of a build.
+func compile(files map[string][]byte, options BuildOptions) error {
+	var err error
 	dir := options.WorkDir
 	if dir == "" {
 		if dir, err = os.MkdirTemp("", "ard-native-"); err != nil {

@@ -5201,6 +5201,44 @@ int64_t ard_process_signal(int64_t handle, int64_t number) {
 }
 
 // ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+// test_note adds a line to the results, in one write, so that a test that
+// ends the program right after leaves it whole.
+static void test_note(int results, const char *line, const uint8_t *more, size_t more_len) {
+  if (results < 0) return;
+  struct iovec parts[3] = {{(void *)line, strlen(line)}, {(void *)more, more_len}, {(void *)"\n", more ? 1 : 0}};
+  (void)!writev(results, parts, more ? 3 : 1);
+}
+
+void ard_rt_run_tests(const ard_test_fn *tests, int64_t count) {
+  const char *from = getenv("ARD_TEST_FIRST");
+  int64_t first = from ? strtoll(from, NULL, 10) : 0;
+  const char *path = getenv("ARD_TEST_RESULTS");
+  int results = path && *path ? open_retrying(path, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
+  int fail_fast = getenv("ARD_TEST_FAIL_FAST") != NULL;
+  char line[96];
+  for (int64_t n = first < 0 ? 0 : first; n < count; n++) {
+    snprintf(line, sizeof line, "start %lld\n", (long long)n);
+    test_note(results, line, NULL, 0);
+    ard_str message = {(const uint8_t *)"", 0};
+    uint64_t began = now_ns();
+    int passed = tests[n](&message);
+    uint64_t took = now_ns() - began;
+    if (passed) {
+      snprintf(line, sizeof line, "pass %lld %llu\n", (long long)n, (unsigned long long)took);
+      test_note(results, line, NULL, 0);
+      continue;
+    }
+    snprintf(line, sizeof line, "fail %lld %llu %lld\n", (long long)n, (unsigned long long)took, (long long)message.len);
+    test_note(results, line, message.ptr, (size_t)message.len);
+    if (fail_fast) break;
+  }
+  if (results >= 0) close(results);
+}
+
+// ---------------------------------------------------------------------------
 // Channels
 //
 // A channel is guarded by its own lock. A fiber that has to wait puts a

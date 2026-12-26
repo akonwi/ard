@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -186,6 +187,142 @@ func TestCheckGoesByTheProjectsTarget(t *testing.T) {
 			err := check(input, checker.BuildOptions{})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("check: %v, want an error: %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// `ard test` runs a native project's tests on the native target, with that
+// target's modules, and holds a project without the collector to its rules.
+func TestNativeProjectRunsItsTests(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
+	const passing = `use ard/fs
+use ard/testing
+
+fn doubled(items: [Int]) [Int] {
+  let out: &mut [Int] = &mut []
+  for item in items {
+    out.push(item * 2)
+  }
+  out.*
+}
+
+test fn doubles() Void!Str {
+  testing::assert(doubled([1, 2]).at(1).or(0) == 4, "doubled")
+}
+
+test fn uses_a_native_module() Void!Str {
+  testing::assert(fs::exists("surely-not-here") == false, "exists")
+}
+`
+	const failing = `use ard/testing
+
+test fn is_wrong() Void!Str {
+  testing::assert(1 == 2, "one is not two")
+}
+
+test fn panics() Void!Str {
+  let none: [Int] = []
+  testing::assert(none.at(0).expect("nothing there") == 1, "not reached")
+}
+
+test fn is_right() Void!Str {
+  testing::pass()
+}
+`
+	const movesTwice = `use ard/testing
+
+fn keep(own xs: [Int]) Int {
+  xs.size()
+}
+
+test fn uses_what_it_gave_away() Void!Str {
+  let xs = [1, 2]
+  let kept = keep(move xs)
+  testing::assert(kept == xs.size(), "sizes")
+}
+`
+	tests := []struct {
+		name     string
+		manifest string
+		files    map[string]string
+		args     testArgs
+		passed   bool
+		want     []string
+		wantErr  string
+	}{
+		{
+			name:     "tests that pass",
+			manifest: manifest,
+			files:    map[string]string{"lists_test.ard": passing},
+			passed:   true,
+			want:     []string{"lists_test::doubles", "lists_test::uses_a_native_module", "2 passed; 0 failed; 0 panicked"},
+		},
+		{
+			name:     "a failure and a panic do not stop the tests after them",
+			manifest: manifest,
+			files:    map[string]string{"wrong_test.ard": failing},
+			want:     []string{"one is not two", "nothing there", "1 passed; 1 failed; 1 panicked"},
+		},
+		{
+			name:     "only the tests the filter names are run",
+			manifest: manifest,
+			files:    map[string]string{"wrong_test.ard": failing, "lists_test.ard": passing},
+			args:     testArgs{Filter: "doubles"},
+			passed:   true,
+			want:     []string{"1 passed; 0 failed; 0 panicked"},
+		},
+		{
+			name:     "without the collector the tests free what they make",
+			manifest: manifest + "\n[native]\ncollector = false\n",
+			files:    map[string]string{"lists_test.ard": passing},
+			passed:   true,
+			want:     []string{"2 passed; 0 failed; 0 panicked"},
+		},
+		{
+			name:     "without the collector a test is held to the ownership rules",
+			manifest: manifest + "\n[native]\ncollector = false\n",
+			files:    map[string]string{"moves_test.ard": movesTwice},
+			wantErr:  "`xs` is used after it was moved",
+		},
+		{
+			name:     "the race detector is the go target's",
+			manifest: manifest,
+			files:    map[string]string{"lists_test.ard": passing},
+			args:     testArgs{Race: true},
+			wantErr:  "--race requires the go target",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "ard.toml"), []byte(tt.manifest))
+			for name, source := range tt.files {
+				writeTestFile(t, filepath.Join(root, name), []byte(source))
+			}
+			args := tt.args
+			args.Input = root
+			var out, reported bytes.Buffer
+			passed, err := runNativeTests(&out, &reported, args)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error()+reported.String(), tt.wantErr) {
+					t.Fatalf("error = %v, reported %q, want %q", err, reported.String(), tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("run: %v\n%s", err, reported.String())
+			}
+			if passed != tt.passed {
+				t.Errorf("passed = %v, want %v", passed, tt.passed)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output does not mention %q:\n%s", want, out.String())
+				}
 			}
 		})
 	}

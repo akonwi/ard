@@ -32,6 +32,20 @@ void ard_rt_init(void *stack_base);
 // with, which must stay as they are.
 void ard_rt_set_args(int argc, char **argv);
 void ard_rt_add_roots(void *start, size_t size);
+
+// A program built to run tests has ard_rt_run_tests called in place of its
+// main function. A test returns whether it passed, and leaves what it has
+// to say for itself in *message if it did not.
+//
+// The tests are run in order from the one whose number ARD_TEST_FIRST
+// gives, or from the first. What becomes of each is added to the
+// file ARD_TEST_RESULTS names: "start <n>" before a test, and after it
+// "pass <n> <nanoseconds>" or "fail <n> <nanoseconds> <length>" with the
+// message on the lines that follow. A test that panics ends the program,
+// which leaves its "start" as the last line. With ARD_TEST_FAIL_FAST set
+// the run ends after the first test that does not pass.
+typedef int (*ard_test_fn)(ard_str *message);
+void ard_rt_run_tests(const ard_test_fn *tests, int64_t count);
 // ard_exit ends the program. The main fiber may be running on any thread
 // when it finishes, so it ends the program this way, not by returning.
 _Noreturn void ard_exit(int code);

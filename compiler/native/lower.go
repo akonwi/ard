@@ -37,6 +37,40 @@ func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
 	return l.out, nil
 }
 
+// LowerTests lowers a program that runs the given test functions in place
+// of a main function. Each is a function of no parameters that returns
+// `Void!Str`, which the checker holds every test function to.
+func LowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan) (*Program, error) {
+	if program == nil {
+		return nil, fmt.Errorf("native: nil program")
+	}
+	l := newLowerer(program)
+	l.drops = drops
+	if err := l.lowerGlobals(); err != nil {
+		return nil, err
+	}
+	l.out.Tests = []string{}
+	for _, id := range tests {
+		test, err := l.instanceFor(id, nil)
+		if err != nil {
+			return nil, err
+		}
+		result, err := l.nt(test.fn.Signature.Return)
+		if err != nil {
+			return nil, err
+		}
+		if l.out.TestResult != nil && l.out.TestResult != result {
+			return nil, fmt.Errorf("native: test %s does not return what the other tests return", test.fn.Name)
+		}
+		l.out.TestResult = result
+		l.out.Tests = append(l.out.Tests, test.sym)
+	}
+	if err := l.drain(); err != nil {
+		return nil, err
+	}
+	return l.out, nil
+}
+
 type lowerer struct {
 	air *air.Program
 	tt  *typeTable

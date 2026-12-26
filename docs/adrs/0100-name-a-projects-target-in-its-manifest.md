@@ -45,7 +45,8 @@ pass the editor and fail only when built.
 
 - A native project is edited without false errors, and run and built
   without a flag.
-- `ard test` reports that it does not run on the native target yet.
+- `ard test` did not run on the native target when this was decided, and
+  said so; ADR 0101 adds it.
 - The language server does not apply the ownership rules to a project that
   turns the collector off; `ard ownership --check` and a build do.
 - Any other value of `target` is still accepted and built for Go, as it
@@ -58,3 +59,4 @@ pass the editor and fail only when built.
 
 - ADR 0092: Write the native target's standard modules in Ard
 - ADR 0096: Supply a copying list module without the collector
+- ADR 0101: Run native tests in a program that is restarted after a panic

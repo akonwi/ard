@@ -284,6 +284,12 @@ type Program struct {
 	Init string
 	// Entry is the function called for the program's main.
 	Entry string
+	// Tests is nil for a program with a main. For one that runs tests in
+	// its place it names the test functions, in the order they are run and
+	// known by, and TestResult is what each returns: a result with an `ok`
+	// flag and a string `error`.
+	Tests      []string
+	TestResult *Type
 	// RootsGlobal names the global holding every Ard module-level binding;
 	// the collector scans it.
 	RootsGlobal string
