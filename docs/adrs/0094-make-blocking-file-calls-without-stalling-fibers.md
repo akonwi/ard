@@ -110,10 +110,11 @@ a runtime function, counts as a new value that its caller owns.
 - Writing 300,000 lines to a `File` took 0.51s of processor time against
   Go's 0.57s. Reading 1.3GB in pieces of 2KB took about a third more than
   Go, and in pieces of 64KB up to a tenth more, all of it time in the
-  system.
+  system. ADR 0097 has a `File` read ahead, which makes small pieces
+  quicker than Go's.
 - Writes to a `File` go straight to the system, one call each. A program
-  that writes many small pieces pays for each; a writer that gathers them
-  is a later addition, as is reading a line at a time.
+  that writes many small pieces pays for each unless it asks the file to
+  hold them back, which ADR 0097 adds along with reading a line at a time.
 - `File.read` makes a new list each call, of `max` bytes whatever comes
   back, as `Conn.read` makes one.
 - A program that loses a `File` without closing it leaks the descriptor;
@@ -137,3 +138,4 @@ a runtime function, counts as a new value that its caller owns.
 - ADR 0092: Write the native target's standard modules in Ard
 - ADR 0093: Wait for native sockets in a poller
 - ADR 0096: Supply a copying list module without the collector
+- ADR 0097: Read ahead and hold back writes in the native runtime

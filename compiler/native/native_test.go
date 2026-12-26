@@ -205,7 +205,7 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
-	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn", "file_fibers", "file_handle_fibers"}
+	programs := []string{"parallel", "parallel_gc", "parallel_select", "channels", "gc_fibers", "many_fibers", "sockets", "socket_churn", "file_fibers", "file_handle_fibers", "file_line_fibers"}
 	for _, name := range programs {
 		t.Run(name, func(t *testing.T) {
 			skipWithoutSockets(t, name)
@@ -396,6 +396,121 @@ fn main() {
 	}
 	if got, want := stderr.String(), "to the error output\n"; got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
+// What a file or the output holds back is written when the program ends,
+// however it ends short of being killed.
+func TestHeldBackWritesAreWrittenWhenTheProgramEnds(t *testing.T) {
+	tests := []struct {
+		name   string
+		ending string
+		status int
+	}{
+		{name: "main returns", ending: `io::print("done")`, status: 0},
+		{name: "the program exits", ending: `process::exit(3)`, status: 3},
+		{name: "the program panics", ending: `panic("stop")`, status: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			binary := buildForTest(t, `use ard/fs
+use ard/io
+use ard/process
+
+fn main() {
+  let out = fs::create("held.txt").expect("create")
+  out.buffer_writes()
+  out.write_text("kept\n").expect("write")
+  io::buffer_output()
+  io::print("printed")
+  `+tt.ending+`
+}
+`)
+			cmd := exec.Command(binary)
+			cmd.Dir = filepath.Dir(binary)
+			var stdout bytes.Buffer
+			cmd.Stdout = &stdout
+			err := cmd.Run()
+			status := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				status = exit.ExitCode()
+			} else if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if status != tt.status {
+				t.Fatalf("exit status = %d, want %d", status, tt.status)
+			}
+			if !strings.HasPrefix(stdout.String(), "printed\n") {
+				t.Fatalf("stdout = %q, want it to start with the held back line", stdout.String())
+			}
+			kept, err := os.ReadFile(filepath.Join(cmd.Dir, "held.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(kept) != "kept\n" {
+				t.Fatalf("file holds %q, want %q", kept, "kept\n")
+			}
+		})
+	}
+}
+
+// Output that is held back stays out of the way until it is flushed or
+// there is too much of it to hold, and the error output is never held.
+func TestOutputIsHeldBackWhenAsked(t *testing.T) {
+	binary := buildForTest(t, `use ard/fs
+use ard/io
+
+fn sent() Int {
+  fs::read("out.txt").expect("read").size()
+}
+
+fn main() {
+  io::print("at once")
+  io::print_error("before: {sent()}")
+  io::buffer_output()
+  io::print("one")
+  io::write("two").expect("write")
+  io::write_bytes([Byte::from(33), Byte::from(10)]).expect("bytes")
+  io::print_error("held: {sent()}")
+  io::flush().expect("flush")
+  io::print_error("flushed: {sent()}")
+  mut n = 0
+  while n < 20000 {
+    io::print("line {n}")
+    n =+ 1
+  }
+  io::print_error("much: {sent() > 100000}")
+}
+`)
+	dir := filepath.Dir(binary)
+	out, err := os.Create(filepath.Join(dir, "out.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	cmd := exec.Command(binary)
+	cmd.Dir = dir
+	cmd.Stdout = out
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+	}
+	if got, want := stderr.String(), "before: 8\nheld: 8\nflushed: 17\nmuch: true\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+	written, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want strings.Builder
+	want.WriteString("at once\none\ntwo!\n")
+	for n := 0; n < 20000; n++ {
+		fmt.Fprintf(&want, "line %d\n", n)
+	}
+	if string(written) != want.String() {
+		t.Fatalf("output is %d bytes, want %d; it starts %q", len(written), want.Len(), string(written[:min(len(written), 60)]))
 	}
 }
 
@@ -891,7 +1006,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 24
+	programs := 25
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,33 @@
+  [one]
+  [two]
+  []
+  163840 bytes
+  [last without newline]
+at 163871 of 163871
+again: true
+[e]
+at 4
+[two]
+at 7
+[]
+the file is closed
+  failed: the file is not text in UTF-8
+  [ok]
+[first]
+at 12
+[]
+[third]
+first
+SECOND
+third
+in the file: 0
+after flush: 7
+at 12 of 12
+  [held]
+  [!]
+  [more]
+  [again]
+after a long write: 163858
+after close: 163862
+the file is closed
+entries: 20000, in order: true

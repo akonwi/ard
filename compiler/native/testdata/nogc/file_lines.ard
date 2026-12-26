@@ -1,0 +1,59 @@
+use ard/fs
+use ard/io
+
+struct Tally {
+  lines: Int,
+  longest: Str,
+}
+
+// Writes lines through what the file holds back and reads them back one
+// at a time, keeping the longest.
+fn tally(round: Int) Tally!Str {
+  let path = "owned_lines/{round}.txt"
+  let out = try fs::create(path)
+  out.buffer_writes()
+  for n in 1..40 {
+    try out.write_text("round {round} line {n}\n")
+  }
+  try out.flush()
+  try out.write_text("the last line of round {round}, with no ending")
+  try out.close()
+  let file = try fs::open(path)
+  mut lines = 0
+  mut longest = ""
+  mut more = true
+  while more {
+    match try file.read_line() {
+      line => {
+        lines =+ 1
+        if line.size() > longest.size() {
+          longest = line
+        }
+      },
+      _ => { more = false },
+    }
+  }
+  try file.close()
+  Result::ok(Tally{lines: lines, longest: longest})
+}
+
+fn main() {
+  fs::delete_dir("owned_lines").expect("clean")
+  fs::create_dir("owned_lines").expect("dir")
+  io::buffer_output()
+  mut lines = 0
+  for round in 1..200 {
+    match tally(round) {
+      ok(found) => {
+        lines =+ found.lines
+        if round % 50 == 0 {
+          io::print("{found.lines}: {found.longest}")
+        }
+      },
+      err(e) => io::print("failed: {e}"),
+    }
+  }
+  io::flush().expect("flush")
+  io::print("lines: {lines}")
+  fs::delete_dir("owned_lines").expect("clean")
+}

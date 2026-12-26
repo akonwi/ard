@@ -71,8 +71,8 @@ the call where it is, since nothing else could run.
 - A native program can be a command-line tool or a server that shuts down
   when asked, without Go.
 - Each write to the output is a call into the system. A program that
-  prints a great deal would do better with a writer that gathers lines,
-  which there is not yet.
+  prints a great deal does better to have its output held back, which ADR
+  0097 adds.
 - A signal goes to one waiting fiber, and one sent while the pipe is full
   of unread signals is lost.
 - There is no way to stop watching a signal, to give a program that is run
@@ -92,3 +92,4 @@ the call where it is, since nothing else could run.
 - ADR 0091: Run native fibers in parallel
 - ADR 0092: Write the native target's standard modules in Ard
 - ADR 0094: Make blocking file calls without stalling fibers
+- ADR 0097: Read ahead and hold back writes in the native runtime

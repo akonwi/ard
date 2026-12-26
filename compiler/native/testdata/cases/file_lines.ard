@@ -1,0 +1,135 @@
+use ard/fs
+use ard/io
+
+// Prints each line that is left in a file, with its size.
+fn show_lines(file: fs::File) {
+  mut more = true
+  while more {
+    match file.read_line() {
+      ok(next) => {
+        match next {
+          line => {
+            match line.size() > 40 {
+              true => io::print("  {line.size()} bytes"),
+              false => io::print("  [{line}]"),
+            }
+          },
+          _ => { more = false },
+        }
+      },
+      err(e) => io::print("  failed: {e}"),
+    }
+  }
+}
+
+fn main() {
+  fs::delete_dir("lines").expect("clean")
+  fs::create_dir("lines").expect("dir")
+
+  // A line longer than what the file reads at once, between short ones.
+  mut long = "0123456789"
+  while long.size() < 150000 {
+    long = "{long}{long}"
+  }
+  fs::write("lines/text.txt", "one\ntwo\r\n\n{long}\nlast without newline").expect("write")
+  let file = fs::open("lines/text.txt").expect("open")
+  show_lines(file)
+  io::print("at {file.position().expect("position")} of {file.size().expect("size")}")
+  // There is no line at the end, however often it is asked for.
+  io::print("again: {file.read_line().expect("read_line").is_none()}")
+
+  // Lines and pieces are read from the same place.
+  file.seek(2).expect("seek")
+  io::print("[{file.read_line().expect("read_line").or("none")}]")
+  io::print("at {file.position().expect("position")}")
+  io::print("[{Str::from(file.read(3).expect("read"))}]")
+  io::print("at {file.position().expect("position")}")
+  io::print("[{file.read_line().expect("read_line").or("none")}]")
+  file.close().expect("close")
+  match file.read_line() {
+    ok(_) => io::print("read a line of a closed file"),
+    err(e) => io::print(e),
+  }
+
+  // A line that is not text is refused, and the line after it is read.
+  let odd = fs::create("lines/odd.txt").expect("create")
+  odd.write(
+    [
+      Byte::from(104),
+      Byte::from(255),
+      Byte::from(10),
+      Byte::from(111),
+      Byte::from(107),
+      Byte::from(10),
+    ],
+  ).expect("write")
+  odd.seek(0).expect("seek")
+  show_lines(odd)
+
+  // What is written after reading goes where the reading stopped.
+  odd.seek(0).expect("seek")
+  odd.write_text("first\nsecond\nthird\n").expect("write")
+  odd.seek(0).expect("seek")
+  io::print("[{odd.read_line().expect("read_line").or("none")}]")
+  odd.write_text("SECOND").expect("write")
+  io::print("at {odd.position().expect("position")}")
+  io::print("[{odd.read_line().expect("read_line").or("none")}]")
+  io::print("[{odd.read_line().expect("read_line").or("none")}]")
+  odd.close().expect("close")
+  io::write(fs::read("lines/odd.txt").expect("read")).expect("write")
+
+  // Writes that are held back reach the file when there is enough of
+  // them, when they are flushed, and when the file is closed.
+  let out = fs::create("lines/held.txt").expect("create")
+  out.buffer_writes()
+  out.write_text("held\n").expect("write")
+  out.write([Byte::from(33), Byte::from(10)]).expect("write")
+  io::print("in the file: {fs::read("lines/held.txt").expect("read").size()}")
+  out.flush().expect("flush")
+  io::print("after flush: {fs::read("lines/held.txt").expect("read").size()}")
+  out.write_text("more\n").expect("write")
+  // The file's own size and place count what it still holds back.
+  io::print("at {out.position().expect("position")} of {out.size().expect("size")}")
+  out.write_text("again\n").expect("write")
+  out.seek(0).expect("seek")
+  show_lines(out)
+  out.write_text(long).expect("write")
+  io::print("after a long write: {fs::read("lines/held.txt").expect("read").size()}")
+  out.write_text("end\n").expect("write")
+  out.close().expect("close")
+  io::print("after close: {fs::read("lines/held.txt").expect("read").size()}")
+  match out.flush() {
+    ok(_) => io::print("flushed a closed file"),
+    err(e) => io::print(e),
+  }
+
+  // Lines added to a file a few at a time all arrive, in order.
+  let log = fs::open_append("lines/held.txt").expect("append")
+  log.buffer_writes()
+  mut n = 0
+  while n < 20000 {
+    log.write_text("entry {n}\n").expect("write")
+    n =+ 1
+  }
+  log.close().expect("close")
+  let back = fs::open("lines/held.txt").expect("open")
+  mut entries = 0
+  mut in_order = true
+  mut more = true
+  while more {
+    match back.read_line().expect("read_line") {
+      line => {
+        if line.starts_with("entry ") {
+          if not line == "entry {entries}" {
+            in_order = false
+          }
+          entries =+ 1
+        }
+      },
+      _ => { more = false },
+    }
+  }
+  back.close().expect("close")
+  io::print("entries: {entries}, in order: {in_order}")
+  fs::delete_dir("lines").expect("clean")
+}

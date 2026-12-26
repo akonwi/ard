@@ -161,6 +161,9 @@ fn abs(path: Str) Str!Str {
 
 // A file that is open, with a place in it where the next read or write
 // happens. It stays open until `close`.
+//
+// A file reads more than it is asked for and keeps the rest for the next
+// call, so that reading a line or a few bytes at a time costs little.
 struct File {
   handle: Int,
 }
@@ -215,6 +218,23 @@ impl File {
     }
   }
 
+  // Reads on to the end of the line and returns it without its line
+  // ending. There is no value at the end of the file. A line that is not
+  // text in UTF-8 fails, and the next call reads the line after it.
+  fn read_line() (Str?)!Str {
+    let line = rt::fs_file_read_line(self.handle)
+    let status = rt::io_status()
+    match status < 0 {
+      true => Result::err(rt::io_error_text(status)),
+      false => {
+        match status > 0 {
+          true => Result::ok(Maybe::new()),
+          false => Result::ok(Maybe::new(line)),
+        }
+      },
+    }
+  }
+
   // Writes all of `data` where the file is at, over what is there.
   fn write(data: [Byte]) Void!Str {
     status_of(rt::fs_file_write(self.handle, data))
@@ -222,6 +242,22 @@ impl File {
 
   fn write_text(text: Str) Void!Str {
     status_of(rt::fs_file_write_text(self.handle, text))
+  }
+
+  // Has the file hold back what is written to it from here on, and store
+  // it a good deal at a time: when there is enough of it, on `flush` and
+  // on `close`, and before the file is read, moved in or asked its size.
+  // Many small writes are much quicker this way. A write that could not
+  // be stored is reported by the call that found out, which may be a
+  // later one. What is still held back when the program ends is stored
+  // then, unless the program is killed.
+  fn buffer_writes() {
+    rt::fs_file_buffer(self.handle)
+  }
+
+  // Stores what the file holds back.
+  fn flush() Void!Str {
+    status_of(rt::fs_file_flush(self.handle))
   }
 
   // Moves to `to` bytes from the start of the file.

@@ -3332,11 +3332,40 @@ ard_list ard_fs_read(ard_str path) {
   return (ard_list){data, (int64_t)len, (int64_t)cap};
 }
 
+// ascii says whether every byte is ASCII, eight at a time. The last eight
+// are looked at again where the length is no multiple of eight.
+static int ascii(const uint8_t *p, size_t len) {
+  const uint64_t high = 0x8080808080808080ULL;
+  uint64_t word, found = 0;
+  if (len < sizeof word) {
+    for (size_t i = 0; i < len; i++) found |= p[i] & 0x80;
+    return !found;
+  }
+  for (size_t i = 0; i + sizeof word <= len; i += sizeof word) {
+    memcpy(&word, p + i, sizeof word);
+    found |= word & high;
+  }
+  memcpy(&word, p + len - sizeof word, sizeof word);
+  return !((found | word) & high);
+}
+
 static int utf8_valid(const uint8_t *p, size_t len) {
+  // Most text is ASCII and needs no closer look. A long text is not gone
+  // over twice to find out.
+  if (len <= 4096 && ascii(p, len)) return 1;
   size_t i = 0;
   while (i < len) {
     uint8_t c = p[i];
     if (c < 0x80) {
+      // Most text is ASCII, which is passed over eight bytes at a time.
+      uint64_t word;
+      if (len - i >= sizeof word) {
+        memcpy(&word, p + i, sizeof word);
+        if (!(word & 0x8080808080808080ULL)) {
+          i += sizeof word;
+          continue;
+        }
+      }
       i++;
       continue;
     }
@@ -3690,15 +3719,122 @@ ard_str ard_fs_abs(ard_str path) {
   return str_new(out, (int64_t)len);
 }
 
+// What ard_io_status says after a call that found nothing to return: the
+// end of the input or of a file, or a variable that is not set.
+#define IO_NOTHING 1
+
+// taken gathers bytes in memory from malloc, for a call that may not
+// allocate what its fiber is going to keep.
+typedef struct taken {
+  uint8_t *data;
+  size_t len, cap;
+} taken;
+
+static int take(taken *t, const uint8_t *data, size_t len) {
+  if (t->len + len > t->cap) {
+    size_t cap = t->cap ? t->cap * 2 : 256;
+    while (cap < t->len + len) cap *= 2;
+    uint8_t *grown = realloc(t->data, cap);
+    if (!grown) return ENOMEM;
+    t->data = grown;
+    t->cap = cap;
+  }
+  memcpy(t->data + t->len, data, len);
+  t->len += len;
+  return 0;
+}
+
+// How much is read at once from a file or the input, and how much of what
+// is written is held back at most.
+#define IO_BUFFER 65536
+
+// read_ahead holds what was read from the system and not yet asked for, so
+// that a line or a few bytes do not cost a call into the system each.
+typedef struct read_ahead {
+  uint8_t *data;
+  size_t at, len;
+} read_ahead;
+
+// ahead_fill reads more into a buffer that holds nothing. It returns 0 or
+// the error, and sets *ended when there was nothing more to read.
+static int ahead_fill(read_ahead *a, int fd, int *ended) {
+  if (!a->data && !(a->data = malloc(IO_BUFFER))) return ENOMEM;
+  for (;;) {
+    ssize_t n = read(fd, a->data, IO_BUFFER);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return errno;
+    }
+    a->at = 0;
+    a->len = (size_t)n;
+    *ended = n == 0;
+    return 0;
+  }
+}
+
+static size_t ahead_take(read_ahead *a, uint8_t *to, size_t max) {
+  size_t n = a->len - a->at;
+  if (n > max) n = max;
+  if (n > 0) memcpy(to, a->data + a->at, n);
+  a->at += n;
+  return n;
+}
+
+// ahead_line takes the bytes up to the next newline, reading more as it
+// needs to, and leaves the newline out. It returns 0 or the error. *found
+// says whether a newline was reached, and *ended whether the end was.
+static int ahead_line(read_ahead *a, int fd, taken *t, int *found, int *ended) {
+  *found = 0;
+  for (;;) {
+    if (a->at == a->len) {
+      int err = ahead_fill(a, fd, ended);
+      if (err || *ended) return err;
+    }
+    uint8_t *from = a->data + a->at;
+    size_t have = a->len - a->at;
+    uint8_t *end = memchr(from, '\n', have);
+    size_t n = end ? (size_t)(end - from) : have;
+    int err = take(t, from, n);
+    if (err) return err;
+    a->at += n + (end ? 1 : 0);
+    if (end) {
+      *found = 1;
+      return 0;
+    }
+  }
+}
+
+// exit_flush writes out what open files and the output still hold back.
+static void exit_flush(void);
+static pthread_once_t exit_flush_once = PTHREAD_ONCE_INIT;
+static void exit_flush_register(void) { atexit(exit_flush); }
+
 // An open file is named by a handle, as a socket is and for the same
 // reason: the system gives a closed descriptor's number to the next file
 // opened. A handle is a place in a table with the generation the place had
 // when it was given out. The descriptor is closed once the file has been
 // closed and the last call using it has returned.
-typedef struct open_file {
+//
+// A file reads ahead, and holds back what is written to it if it was asked
+// to. At most one of the two holds anything: what is held back is written
+// before a read, and what was read ahead is given back before a write. The
+// lock is held by one call at a time for as long as it deals with either,
+// which may be while it waits for the system, so it is only ever waited
+// for inside a call that may block.
+typedef struct file_state {
+  pthread_mutex_t lock;
   int fd;
+  read_ahead in;
+  uint8_t *out; // what is held back, in room for IO_BUFFER bytes
+  size_t out_len;
+  uint8_t holds_writes;
+  uint8_t closed; // nothing more is read or written
+} file_state;
+
+typedef struct open_file {
+  file_state *state; // made when the place is first used, and kept
   uint32_t generation;
-  int users;     // calls that are using the descriptor
+  int users;     // calls that are using the file
   uint8_t open;  // given out and not closed yet
   int32_t next;  // the next free place, less one
 } open_file;
@@ -3727,7 +3863,19 @@ static int64_t file_add(int fd) {
     index = files_len++;
   }
   open_file *f = &files[index];
-  f->fd = fd;
+  if (!f->state) {
+    f->state = calloc(1, sizeof *f->state);
+    if (!f->state) {
+      f->next = files_free;
+      files_free = index;
+      spin_unlock(&files_lock);
+      return io_error(ENOMEM);
+    }
+    pthread_mutex_init(&f->state->lock, NULL);
+  }
+  f->state->fd = fd;
+  f->state->holds_writes = 0;
+  f->state->closed = 0;
   f->users = 0;
   f->open = 1;
   f->generation++;
@@ -3736,21 +3884,21 @@ static int64_t file_add(int fd) {
   return handle;
 }
 
-// file_use returns the descriptor behind a handle for one call to use, or
-// -1 for a handle to a file that is closed. file_done ends the use.
-static int file_use(int64_t handle) {
+// file_use returns the file behind a handle for one call to use, or NULL
+// for a handle to a file that is closed. file_done ends the use.
+static file_state *file_use(int64_t handle) {
   int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
-  int fd = -1;
+  file_state *s = NULL;
   spin_lock(&files_lock);
   if (handle > 0 && index >= 0 && index < files_len) {
     open_file *f = &files[index];
     if (f->open && f->generation == (uint32_t)(handle >> 32)) {
       f->users++;
-      fd = f->fd;
+      s = f->state;
     }
   }
   spin_unlock(&files_lock);
-  return fd;
+  return s;
 }
 
 // file_release gives a place back once nothing uses it. It returns the
@@ -3758,8 +3906,14 @@ static int file_use(int64_t handle) {
 static int file_release(int32_t index) {
   open_file *f = &files[index];
   if (f->open || f->users > 0) return -1;
-  int fd = f->fd;
-  f->fd = -1;
+  file_state *s = f->state;
+  int fd = s->fd;
+  s->fd = -1;
+  free(s->in.data);
+  free(s->out);
+  s->in = (read_ahead){NULL, 0, 0};
+  s->out = NULL;
+  s->out_len = 0;
   f->next = files_free;
   files_free = index;
   return fd;
@@ -3815,25 +3969,68 @@ int64_t ard_fs_open(ard_str path, int64_t mode) {
   return handle;
 }
 
-typedef struct file_io {
-  int fd;
-  uint8_t *data;
-  size_t len;
-  ssize_t done;
-  int err;
-} file_io;
+// The three below are called with the file's lock held, in a call that
+// may block. Each returns 0 or the status of what went wrong.
 
-static void file_read_run(void *arg) {
-  file_io *io = arg;
-  do {
-    io->done = read(io->fd, io->data, io->len);
-  } while (io->done < 0 && errno == EINTR);
-  if (io->done < 0) io->err = errno;
+// file_flush writes out what the file holds back. What could not be
+// written is dropped, and the call that found out reports it.
+static int64_t file_flush(file_state *s) {
+  if (s->out_len == 0) return 0;
+  int err = write_all(s->fd, s->out, s->out_len);
+  s->out_len = 0;
+  return io_error(err);
 }
 
-static void file_write_all(void *arg) {
-  file_io *io = arg;
-  io->err = write_all(io->fd, io->data, io->len);
+// before_read leaves the file with nothing held back, so that the system
+// reads from where the file is at.
+static int64_t before_read(file_state *s) {
+  if (s->closed) return FS_CLOSED;
+  return file_flush(s);
+}
+
+// before_write leaves the file with nothing read ahead, so that the system
+// writes where the file is at.
+static int64_t before_write(file_state *s) {
+  if (s->closed) return FS_CLOSED;
+  size_t ahead = s->in.len - s->in.at;
+  if (ahead == 0) return 0;
+  // A pipe has no place to move back to and does not need one: what is
+  // written to it goes elsewhere than what is read from it.
+  if (lseek(s->fd, -(off_t)ahead, SEEK_CUR) < 0) return errno == ESPIPE ? 0 : io_error(errno);
+  s->in.at = s->in.len = 0;
+  return 0;
+}
+
+// What one call asks of a file and what came of it. `result` is a count or
+// a place in the file, or the status of what went wrong.
+typedef struct file_call {
+  file_state *s;
+  uint8_t *data;
+  size_t len;
+  int64_t to;
+  int64_t result;
+  taken line;
+  int found;
+} file_call;
+
+static void file_read_run(void *arg) {
+  file_call *c = arg;
+  file_state *s = c->s;
+  pthread_mutex_lock(&s->lock);
+  c->result = before_read(s);
+  if (c->result == 0 && s->in.at == s->in.len && c->len >= IO_BUFFER) {
+    // As much as the file reads ahead is read straight into its place.
+    ssize_t n;
+    do {
+      n = read(s->fd, c->data, c->len);
+    } while (n < 0 && errno == EINTR);
+    c->result = n < 0 ? io_error(errno) : (int64_t)n;
+  } else if (c->result == 0) {
+    int ended = 0;
+    if (s->in.at == s->in.len) c->result = io_error(ahead_fill(&s->in, s->fd, &ended));
+    if (c->result == 0) c->result = (int64_t)ahead_take(&s->in, c->data, c->len);
+  }
+  pthread_mutex_unlock(&s->lock);
 }
 
 // The most one read asks for. The room is allocated before the read, so a
@@ -3848,60 +4045,239 @@ ard_list ard_fs_file_read(int64_t handle, int64_t max) {
     return out;
   }
   if (max > FS_READ_MAX) max = FS_READ_MAX;
-  file_io io = {.fd = file_use(handle), .len = (size_t)max};
-  if (io.fd < 0) {
+  file_call c = {.s = file_use(handle), .len = (size_t)max};
+  if (!c.s) {
     f->io_status = FS_CLOSED;
     return out;
   }
-  io.data = alloc_bytes(io.len);
-  offload(file_read_run, &io);
+  c.data = alloc_bytes(c.len);
+  // What was read ahead is taken without leaving the thread.
+  int taken_here = 0;
+  if (pthread_mutex_trylock(&c.s->lock) == 0) {
+    if (!c.s->closed && c.s->out_len == 0 && c.s->in.at < c.s->in.len) {
+      c.result = (int64_t)ahead_take(&c.s->in, c.data, c.len);
+      taken_here = 1;
+    }
+    pthread_mutex_unlock(&c.s->lock);
+  }
+  if (!taken_here) offload(file_read_run, &c);
   file_done(handle);
   // The fiber may be on another thread by now.
-  self()->current->io_status = io_error(io.err);
-  if (io.err || io.done == 0) {
-    release(io.data);
+  self()->current->io_status = c.result < 0 ? c.result : 0;
+  if (c.result <= 0) {
+    release(c.data);
     return out;
   }
-  return (ard_list){io.data, (int64_t)io.done, max};
+  return (ard_list){c.data, c.result, max};
+}
+
+static void file_line_run(void *arg) {
+  file_call *c = arg;
+  file_state *s = c->s;
+  pthread_mutex_lock(&s->lock);
+  c->result = before_read(s);
+  if (c->result == 0) {
+    int ended = 0;
+    c->result = io_error(ahead_line(&s->in, s->fd, &c->line, &c->found, &ended));
+  }
+  pthread_mutex_unlock(&s->lock);
+}
+
+// The longest line that is taken without leaving the thread.
+#define LINE_HERE 512
+
+ard_str ard_fs_file_read_line(int64_t handle) {
+  ard_str none = {(const uint8_t *)"", 0};
+  file_call c = {.s = file_use(handle)};
+  if (!c.s) {
+    self()->current->io_status = FS_CLOSED;
+    return none;
+  }
+  // A short line that was read ahead already is copied out under the lock
+  // and made a string after, since making one may wait for a collection.
+  uint8_t here[LINE_HERE];
+  const uint8_t *data = here;
+  size_t len = 0;
+  if (pthread_mutex_trylock(&c.s->lock) == 0) {
+    read_ahead *in = &c.s->in;
+    if (!c.s->closed && c.s->out_len == 0 && in->at < in->len) {
+      uint8_t *from = in->data + in->at;
+      uint8_t *end = memchr(from, '\n', in->len - in->at);
+      if (end && (size_t)(end - from) <= LINE_HERE) {
+        len = (size_t)(end - from);
+        memcpy(here, from, len);
+        in->at += len + 1;
+        c.found = 1;
+      }
+    }
+    pthread_mutex_unlock(&c.s->lock);
+  }
+  if (!c.found) {
+    offload(file_line_run, &c);
+    data = c.line.data;
+    len = c.line.len;
+  }
+  file_done(handle);
+  fiber *f = self()->current;
+  ard_str line = none;
+  if (c.result < 0) {
+    f->io_status = c.result;
+  } else if (!c.found && len == 0) {
+    // The last line need not end in a newline, but there is no line after
+    // the end of the file.
+    f->io_status = IO_NOTHING;
+  } else {
+    if (len > 0 && data[len - 1] == '\r') len--;
+    if (utf8_valid(data, len)) {
+      f->io_status = 0;
+      line = str_new(data, (int64_t)len);
+    } else {
+      f->io_status = FS_NOT_TEXT;
+    }
+  }
+  free(c.line.data);
+  return line;
+}
+
+static void handle_write_run(void *arg) {
+  file_call *c = arg;
+  file_state *s = c->s;
+  pthread_mutex_lock(&s->lock);
+  c->result = before_write(s);
+  if (c->result == 0 && s->holds_writes && !s->out && !(s->out = malloc(IO_BUFFER))) c->result = io_error(ENOMEM);
+  if (c->result == 0 && s->holds_writes) {
+    if (s->out_len + c->len > IO_BUFFER) c->result = file_flush(s);
+    if (c->result == 0 && c->len < IO_BUFFER) {
+      memcpy(s->out + s->out_len, c->data, c->len);
+      s->out_len += c->len;
+      c->len = 0;
+    }
+  }
+  if (c->result == 0 && c->len > 0) c->result = io_error(write_all(s->fd, c->data, c->len));
+  pthread_mutex_unlock(&s->lock);
 }
 
 static int64_t handle_write(int64_t handle, const uint8_t *data, int64_t len) {
-  file_io io = {.fd = file_use(handle), .data = (uint8_t *)data, .len = (size_t)len};
-  if (io.fd < 0) return FS_CLOSED;
-  if (len > 0) offload(file_write_all, &io);
+  file_call c = {.s = file_use(handle), .data = (uint8_t *)data, .len = (size_t)len};
+  if (!c.s) return FS_CLOSED;
+  // What fits with what is held back is added to it without leaving the
+  // thread.
+  int held_here = 0;
+  if (pthread_mutex_trylock(&c.s->lock) == 0) {
+    file_state *s = c.s;
+    if (!s->closed && s->holds_writes && s->out && s->in.at == s->in.len && s->out_len + c.len <= IO_BUFFER) {
+      memcpy(s->out + s->out_len, c.data, c.len);
+      s->out_len += c.len;
+      held_here = 1;
+    }
+    pthread_mutex_unlock(&s->lock);
+  }
+  if (!held_here) offload(handle_write_run, &c);
   file_done(handle);
-  return io_error(io.err);
+  return c.result;
 }
 
 int64_t ard_fs_file_write(int64_t handle, ard_list data) { return handle_write(handle, data.ptr, data.len); }
 
 int64_t ard_fs_file_write_text(int64_t handle, ard_str text) { return handle_write(handle, text.ptr, text.len); }
 
+// file_call_run makes a call that needs the file's lock and returns what
+// it left in `result`.
+static int64_t file_call_run(int64_t handle, void (*run)(void *), file_call *c) {
+  c->s = file_use(handle);
+  if (!c->s) return FS_CLOSED;
+  offload(run, c);
+  file_done(handle);
+  return c->result;
+}
+
+static void file_hold_run(void *arg) {
+  file_call *c = arg;
+  pthread_mutex_lock(&c->s->lock);
+  c->result = c->s->closed ? FS_CLOSED : 0;
+  if (c->result == 0) c->s->holds_writes = 1;
+  pthread_mutex_unlock(&c->s->lock);
+}
+
+int64_t ard_fs_file_buffer(int64_t handle) {
+  pthread_once(&exit_flush_once, exit_flush_register);
+  file_call c = {0};
+  return file_call_run(handle, file_hold_run, &c);
+}
+
+static void file_flush_run(void *arg) {
+  file_call *c = arg;
+  pthread_mutex_lock(&c->s->lock);
+  c->result = before_read(c->s);
+  pthread_mutex_unlock(&c->s->lock);
+}
+
+int64_t ard_fs_file_flush(int64_t handle) {
+  file_call c = {0};
+  return file_call_run(handle, file_flush_run, &c);
+}
+
+static void file_seek_run(void *arg) {
+  file_call *c = arg;
+  file_state *s = c->s;
+  pthread_mutex_lock(&s->lock);
+  c->result = before_read(s);
+  if (c->result == 0) {
+    if (lseek(s->fd, (off_t)c->to, SEEK_SET) < 0) c->result = io_error(errno);
+    else s->in.at = s->in.len = 0;
+  }
+  pthread_mutex_unlock(&s->lock);
+}
+
 int64_t ard_fs_file_seek(int64_t handle, int64_t to) {
   if (to < 0) return io_error(EINVAL);
-  int fd = file_use(handle);
-  if (fd < 0) return FS_CLOSED;
-  int64_t status = lseek(fd, (off_t)to, SEEK_SET) < 0 ? io_error(errno) : 0;
-  file_done(handle);
-  return status;
+  file_call c = {.to = to};
+  return file_call_run(handle, file_seek_run, &c);
+}
+
+static void file_position_run(void *arg) {
+  file_call *c = arg;
+  file_state *s = c->s;
+  pthread_mutex_lock(&s->lock);
+  c->result = before_read(s);
+  if (c->result == 0) {
+    off_t at = lseek(s->fd, 0, SEEK_CUR);
+    // The system is ahead of the file by what the file read ahead.
+    c->result = at < 0 ? io_error(errno) : (int64_t)at - (int64_t)(s->in.len - s->in.at);
+  }
+  pthread_mutex_unlock(&s->lock);
 }
 
 int64_t ard_fs_file_position(int64_t handle) {
-  int fd = file_use(handle);
-  if (fd < 0) return FS_CLOSED;
-  off_t at = lseek(fd, 0, SEEK_CUR);
-  int64_t result = at < 0 ? io_error(errno) : (int64_t)at;
-  file_done(handle);
-  return result;
+  file_call c = {0};
+  return file_call_run(handle, file_position_run, &c);
+}
+
+static void file_size_run(void *arg) {
+  file_call *c = arg;
+  file_state *s = c->s;
+  pthread_mutex_lock(&s->lock);
+  c->result = before_read(s);
+  if (c->result == 0) {
+    struct stat st;
+    c->result = fstat(s->fd, &st) != 0 ? io_error(errno) : (int64_t)st.st_size;
+  }
+  pthread_mutex_unlock(&s->lock);
 }
 
 int64_t ard_fs_file_size(int64_t handle) {
-  int fd = file_use(handle);
-  if (fd < 0) return FS_CLOSED;
-  struct stat st;
-  int64_t result = fstat(fd, &st) != 0 ? io_error(errno) : (int64_t)st.st_size;
-  file_done(handle);
-  return result;
+  file_call c = {0};
+  return file_call_run(handle, file_size_run, &c);
+}
+
+// file_end_run writes out what the file holds back and has every call
+// after it refused, so that nothing is left held back for good.
+static void file_end_run(void *arg) {
+  file_call *c = arg;
+  pthread_mutex_lock(&c->s->lock);
+  c->result = file_flush(c->s);
+  c->s->closed = 1;
+  pthread_mutex_unlock(&c->s->lock);
 }
 
 typedef struct file_close {
@@ -3915,19 +4291,26 @@ static void file_close_run(void *arg) {
 
 int64_t ard_fs_file_close(int64_t handle) {
   int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
-  file_close c = {-1, 0};
+  file_call end = {.s = file_use(handle)};
+  if (!end.s) return FS_CLOSED;
   spin_lock(&files_lock);
-  if (handle <= 0 || index < 0 || index >= files_len || !files[index].open ||
-      files[index].generation != (uint32_t)(handle >> 32)) {
-    spin_unlock(&files_lock);
+  int closing = files[index].open;
+  files[index].open = 0;
+  spin_unlock(&files_lock);
+  if (!closing) {
+    // Another call closed the file first.
+    file_done(handle);
     return FS_CLOSED;
   }
-  files[index].open = 0;
+  offload(file_end_run, &end);
+  file_close c = {-1, 0};
+  spin_lock(&files_lock);
+  files[index].users--;
   c.fd = file_release(index);
   spin_unlock(&files_lock);
   // A call still using the file closes it when it is done.
   if (c.fd >= 0) offload(file_close_run, &c);
-  return io_error(c.err);
+  return end.result < 0 ? end.result : io_error(c.err);
 }
 
 // ---------------------------------------------------------------------------
@@ -3952,10 +4335,6 @@ ard_list ard_env_args(void) {
   return out;
 }
 
-// What ard_io_status says after a call that found nothing to return: the
-// end of the input, or a variable that is not set.
-#define IO_NOTHING 1
-
 ard_str ard_env_get(ard_str name) {
   ard_str none = {(const uint8_t *)"", 0};
   fiber *f = self()->current;
@@ -3972,21 +4351,36 @@ ard_str ard_env_get(ard_str name) {
 
 _Noreturn void ard_process_exit(int64_t code) { ard_exit((int)code); }
 
-// Writes to the program's output go straight to the system, as one call
-// where they can, so that lines from several fibers do not mix.
-static int64_t stream_write(int64_t stream, const uint8_t *data, int64_t len, int64_t newline) {
-  if (stream != 1 && stream != 2) return io_error(EBADF);
-  struct iovec parts[2] = {{(void *)data, (size_t)len}, {(void *)"\n", newline ? 1 : 0}};
+// A write to the program's output goes to the system as one call where it
+// can, so that lines from several fibers do not mix. A program may ask for
+// what it writes to be held back instead, until there is IO_BUFFER of it
+// or it asks for it to be written. The error output is never held back.
+static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t *output; // what is held back, once the program has asked
+static size_t output_len;
+
+typedef struct stream_call {
+  int fd;
+  const uint8_t *data;
+  size_t len;
+  int newline;
+  int err;
+} stream_call;
+
+// write_parts writes the bytes, and a newline after them if asked to. It
+// returns 0 or the error.
+static int write_parts(int fd, const uint8_t *data, size_t len, int newline) {
+  struct iovec parts[2] = {{(void *)data, len}, {(void *)"\n", newline ? 1 : 0}};
   int first = 0;
   while (first < 2) {
     if (parts[first].iov_len == 0) {
       first++;
       continue;
     }
-    ssize_t n = writev((int)stream, parts + first, 2 - first);
+    ssize_t n = writev(fd, parts + first, 2 - first);
     if (n < 0) {
       if (errno == EINTR) continue;
-      return io_error(errno);
+      return errno;
     }
     while (n > 0 && first < 2) {
       size_t took = (size_t)n < parts[first].iov_len ? (size_t)n : parts[first].iov_len;
@@ -3999,93 +4393,144 @@ static int64_t stream_write(int64_t stream, const uint8_t *data, int64_t len, in
   return 0;
 }
 
+// output_flush writes out what is held back. The lock is held.
+static int output_flush(void) {
+  if (output_len == 0) return 0;
+  int err = write_all(1, output, output_len);
+  output_len = 0;
+  return err;
+}
+
+// output_hold adds to what is held back if there is room. The lock is held
+// and the program has asked for its output to be held back.
+static int output_hold(stream_call *c) {
+  size_t all = c->len + (c->newline ? 1 : 0);
+  if (output_len + all > IO_BUFFER) return 0;
+  memcpy(output + output_len, c->data, c->len);
+  if (c->newline) output[output_len + c->len] = '\n';
+  output_len += all;
+  return 1;
+}
+
+static void stream_write_run(void *arg) {
+  stream_call *c = arg;
+  if (c->fd == 1) {
+    pthread_mutex_lock(&output_lock);
+    int held = output != NULL;
+    if (held && !output_hold(c)) {
+      // What does not fit even once the rest is written goes out as it is.
+      c->err = output_flush();
+      if (!c->err && !output_hold(c)) c->err = write_parts(c->fd, c->data, c->len, c->newline);
+    }
+    pthread_mutex_unlock(&output_lock);
+    if (held) return;
+  }
+  c->err = write_parts(c->fd, c->data, c->len, c->newline);
+}
+
+static int64_t stream_write(int64_t stream, const uint8_t *data, int64_t len, int64_t newline) {
+  if (stream != 1 && stream != 2) return io_error(EBADF);
+  stream_call c = {.fd = (int)stream, .data = data, .len = (size_t)len, .newline = newline != 0};
+  // What fits with what is held back is added to it without leaving the
+  // thread.
+  if (stream == 1 && pthread_mutex_trylock(&output_lock) == 0) {
+    int done = output && output_hold(&c);
+    pthread_mutex_unlock(&output_lock);
+    if (done) return 0;
+  }
+  // The other end may be slow to take what is written.
+  offload(stream_write_run, &c);
+  return io_error(c.err);
+}
+
 int64_t ard_io_write(int64_t stream, ard_str text, int64_t newline) {
   return stream_write(stream, text.ptr, text.len, newline);
 }
 
 int64_t ard_io_write_bytes(int64_t stream, ard_list data) { return stream_write(stream, data.ptr, data.len, 0); }
 
+static void output_hold_run(void *arg) {
+  int *err = arg;
+  pthread_mutex_lock(&output_lock);
+  if (!output && !(output = malloc(IO_BUFFER))) *err = ENOMEM;
+  pthread_mutex_unlock(&output_lock);
+}
+
+int64_t ard_io_buffer_output(void) {
+  pthread_once(&exit_flush_once, exit_flush_register);
+  int err = 0;
+  offload(output_hold_run, &err);
+  return io_error(err);
+}
+
+static void output_flush_run(void *arg) {
+  int *err = arg;
+  pthread_mutex_lock(&output_lock);
+  *err = output_flush();
+  pthread_mutex_unlock(&output_lock);
+}
+
+int64_t ard_io_flush(void) {
+  int err = 0;
+  offload(output_flush_run, &err);
+  return io_error(err);
+}
+
+// The program is ending, perhaps while other threads still run its fibers.
+// What a call on another thread is in the middle of writing is left to it.
+static void exit_flush(void) {
+  if (pthread_mutex_trylock(&output_lock) == 0) {
+    output_flush();
+    pthread_mutex_unlock(&output_lock);
+  }
+  spin_lock(&files_lock);
+  for (int32_t i = 0; i < files_len; i++) {
+    file_state *s = files[i].state;
+    if (!s || s->fd < 0 || pthread_mutex_trylock(&s->lock) != 0) continue;
+    file_flush(s);
+    pthread_mutex_unlock(&s->lock);
+  }
+  spin_unlock(&files_lock);
+}
+
 // The program's input is read through one buffer, so that reading a line
 // does not take the bytes after it from whoever reads next. The lock is
 // taken and released inside one call, which stays on one thread.
 static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t input_buffer[65536];
-static size_t input_at, input_len;
+static read_ahead input;
+// Once the input has ended it is not asked for more.
 static int input_ended;
 
-// input_fill reads more input into the empty buffer. It returns 0, or the
-// error. The lock is held.
-static int input_fill(void) {
-  for (;;) {
-    ssize_t n = read(0, input_buffer, sizeof input_buffer);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      return errno;
-    }
-    input_at = 0;
-    input_len = (size_t)n;
-    if (n == 0) input_ended = 1;
-    return 0;
-  }
-}
-
-// What a call read from the input, in memory from malloc for the fiber to
-// copy into a value of its own.
+// What a call read from the input, for the fiber to copy into a value of
+// its own.
 typedef struct input_read {
-  uint8_t *data;
-  size_t len, cap;
+  taken got;
   size_t max;
   int ended, err;
 } input_read;
 
-static int input_keep(input_read *r, const uint8_t *data, size_t len) {
-  if (r->len + len > r->cap) {
-    size_t cap = r->cap ? r->cap * 2 : 256;
-    while (cap < r->len + len) cap *= 2;
-    uint8_t *grown = realloc(r->data, cap);
-    if (!grown) return ENOMEM;
-    r->data = grown;
-    r->cap = cap;
-  }
-  memcpy(r->data + r->len, data, len);
-  r->len += len;
-  return 0;
-}
-
 static void input_line_run(void *arg) {
   input_read *r = arg;
-  pthread_mutex_lock(&input_lock);
   int found = 0;
-  while (!found && !r->err) {
-    if (input_at == input_len) {
-      if (!input_ended) r->err = input_fill();
-      if (input_ended || r->err) break;
-    }
-    uint8_t *from = input_buffer + input_at;
-    size_t have = input_len - input_at;
-    uint8_t *end = memchr(from, '\n', have);
-    size_t take = end ? (size_t)(end - from) : have;
-    r->err = input_keep(r, from, take);
-    input_at += take + (end ? 1 : 0);
-    found = end != NULL;
-  }
+  pthread_mutex_lock(&input_lock);
+  if (input.at < input.len || !input_ended) r->err = ahead_line(&input, 0, &r->got, &found, &input_ended);
+  pthread_mutex_unlock(&input_lock);
   // The last line need not end in a newline, but there is no line after
   // the end of the input.
-  if (!found && !r->err && r->len == 0) r->ended = 1;
-  pthread_mutex_unlock(&input_lock);
-  if (r->len > 0 && r->data[r->len - 1] == '\r') r->len--;
+  if (!found && !r->err && r->got.len == 0) r->ended = 1;
+  if (r->got.len > 0 && r->got.data[r->got.len - 1] == '\r') r->got.len--;
 }
 
 static void input_some_run(void *arg) {
   input_read *r = arg;
   pthread_mutex_lock(&input_lock);
-  if (input_at == input_len && !input_ended) r->err = input_fill();
+  if (input.at == input.len && !input_ended) r->err = ahead_fill(&input, 0, &input_ended);
   if (!r->err) {
-    size_t have = input_len - input_at;
-    size_t take = have < r->max ? have : r->max;
-    if (take > 0) r->err = input_keep(r, input_buffer + input_at, take);
-    input_at += take;
-    if (take == 0) r->ended = 1;
+    size_t have = input.len - input.at;
+    size_t n = have < r->max ? have : r->max;
+    if (n > 0) r->err = take(&r->got, input.data + input.at, n);
+    input.at += n;
+    if (n == 0) r->ended = 1;
   }
   pthread_mutex_unlock(&input_lock);
 }
@@ -4095,8 +4540,8 @@ ard_str ard_io_read_line(void) {
   offload_long(input_line_run, &r);
   self()->current->io_status = r.err ? io_error(r.err) : r.ended ? IO_NOTHING : 0;
   ard_str line = {(const uint8_t *)"", 0};
-  if (!r.err && !r.ended) line = str_new(r.data, (int64_t)r.len);
-  free(r.data);
+  if (!r.err && !r.ended) line = str_new(r.got.data, (int64_t)r.got.len);
+  free(r.got.data);
   return line;
 }
 
@@ -4109,11 +4554,11 @@ ard_list ard_io_read(int64_t max) {
   input_read r = {.max = (size_t)max};
   offload_long(input_some_run, &r);
   self()->current->io_status = io_error(r.err);
-  if (!r.err && r.len > 0) {
-    out = ard_list_make((int64_t)r.len, (int64_t)r.len, 1, 1);
-    memcpy(out.ptr, r.data, r.len);
+  if (!r.err && r.got.len > 0) {
+    out = ard_list_make((int64_t)r.got.len, (int64_t)r.got.len, 1, 1);
+    memcpy(out.ptr, r.got.data, r.got.len);
   }
-  free(r.data);
+  free(r.got.data);
   return out;
 }
 

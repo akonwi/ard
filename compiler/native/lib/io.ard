@@ -3,8 +3,8 @@ use ard/rt
 // The program's own input and output.
 //
 // What is written goes out at once, a call at a time, so lines written by
-// several fibers do not mix. A fiber waiting for input does not hold up
-// the others.
+// several fibers do not mix. `buffer_output` trades the "at once" for
+// speed. A fiber waiting for input does not hold up the others.
 
 private fn finish(status: Int) Void!Str {
   match status < 0 {
@@ -36,6 +36,19 @@ fn write_bytes(data: [Byte]) Void!Str {
 // Writes text to the error output as it is.
 fn write_error(text: Str) Void!Str {
   finish(rt::io_write(2, text, 0))
+}
+
+// Has what is written to the output from here on held back and sent out
+// a good deal at a time: when there is enough of it, on `flush`, and when
+// the program ends, unless it is killed. A program that writes many lines
+// is much quicker this way. The error output is never held back.
+fn buffer_output() {
+  rt::io_buffer_output()
+}
+
+// Sends out what the output holds back.
+fn flush() Void!Str {
+  finish(rt::io_flush())
 }
 
 // Waits for the next line of the input and returns it without its line

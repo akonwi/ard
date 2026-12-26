@@ -254,6 +254,11 @@ int64_t ard_fs_file_position(int64_t handle);
 int64_t ard_fs_file_size(int64_t handle);
 // Calls made with the handle afterwards fail.
 int64_t ard_fs_file_close(int64_t handle);
+ard_str ard_fs_file_read_line(int64_t handle);
+int64_t ard_fs_file_buffer(int64_t handle);
+int64_t ard_fs_file_flush(int64_t handle);
+int64_t ard_io_buffer_output(void);
+int64_t ard_io_flush(void);
 ard_str ard_fs_cwd(void);
 // The path from the root, with no ".", ".." or repeated "/" in it.
 ard_str ard_fs_abs(ard_str path);

@@ -1,0 +1,122 @@
+use ard/async
+use ard/fs
+use ard/io
+
+// Fibers write lines to one file through what it holds back, and read
+// lines from one file through what it reads ahead. Every line has to
+// arrive whole and once, whichever thread each call ran on.
+
+// Adds its lines to the file, with a flush now and then, and says when it
+// is done.
+fn write_lines(out: fs::File, worker: Int, lines: Int, done: Chan<Int>) {
+  mut line = 0
+  while line < lines {
+    let mark = "({worker}.{line})"
+    out.write_text("{mark}{mark}\n").expect("write")
+    if line % 97 == worker {
+      out.flush().expect("flush")
+    }
+    line =+ 1
+  }
+  done.send(lines)
+}
+
+// Whether a line is one a writer wrote, whole: the same mark twice.
+fn whole(line: Str) Bool {
+  let half = line.size() / 2
+  let first = line.slice(start: 0, end: half).or("")
+  let second = line.slice(start: half, end: line.size()).or("")
+  first == second and first.starts_with("(") and first.ends_with(")")
+}
+
+// Reads lines until there are none and sends how many it read, less a
+// million for each that was not whole.
+fn read_lines(file: fs::File, counts: Chan<Int>) {
+  mut count = 0
+  mut more = true
+  while more {
+    match file.read_line().expect("read_line") {
+      line => {
+        match whole(line) {
+          true => { count =+ 1 },
+          false => { count =- 1000000 },
+        }
+      },
+      _ => { more = false },
+    }
+  }
+  counts.send(count)
+}
+
+// Has each of the fibers print the line many times and waits for them.
+fn print_lines(fibers: Int, line: Str) {
+  let printed = Chan::new<Int>(fibers)
+  mut f = 0
+  while f < fibers {
+    async::start(fn() {
+      mut n = 0
+      while n < 300 {
+        io::print(line)
+        n =+ 1
+      }
+      printed.send(n)
+    })
+    f =+ 1
+  }
+  f = 0
+  while f < fibers {
+    printed.recv().expect("printed")
+    f =+ 1
+  }
+}
+
+fn main() {
+  fs::delete_dir("shared").expect("clean")
+  fs::create_dir("shared").expect("dir")
+  let workers = 12
+  let lines = 700
+  let out = fs::open_append("shared/lines.txt").expect("append")
+  out.buffer_writes()
+  let done = Chan::new<Int>(workers)
+  mut w = 0
+  while w < workers {
+    let id = w
+    async::start(fn() {
+      write_lines(out, id, lines, done)
+    })
+    w =+ 1
+  }
+  mut written = 0
+  w = 0
+  while w < workers {
+    written =+ done.recv().expect("done")
+    w =+ 1
+  }
+  out.close().expect("close")
+  io::print("written: {written}")
+
+  let file = fs::open("shared/lines.txt").expect("open")
+  let counts = Chan::new<Int>(workers)
+  w = 0
+  while w < workers {
+    async::start(fn() {
+      read_lines(file, counts)
+    })
+    w =+ 1
+  }
+  mut read = 0
+  w = 0
+  while w < workers {
+    read =+ counts.recv().expect("count")
+    w =+ 1
+  }
+  file.close().expect("close")
+  io::print("read whole: {read}")
+
+  // Fibers print at once, and then through what the output holds back.
+  // Each line is whole either way.
+  print_lines(workers, "line sent at once")
+  io::buffer_output()
+  print_lines(workers, "line held back")
+  fs::delete_dir("shared").expect("clean")
+}
