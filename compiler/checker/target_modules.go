@@ -20,8 +20,14 @@ import (
 // import by its path (`use ard/rt`). Only these modules can import it. To a
 // program it is an unknown module, so the runtime's functions are reached
 // through the modules alone.
+//
+// A target may supply some modules only to a program that turns the
+// collector off, where every value has one owner (ADR 0090): a module that
+// every target shares and that is not written to that rule is replaced, for
+// such a program alone, by one that is.
 type TargetModules struct {
 	sources map[string]string
+	owned   map[string]string
 	runtime *GoPackage
 
 	mu     sync.Mutex
@@ -39,6 +45,14 @@ func NewTargetModules(sources map[string]string, runtime *GoPackage) *TargetModu
 	return &TargetModules{sources: sources, runtime: runtime, loaded: map[string]*targetModule{}}
 }
 
+// WithoutCollector adds the modules that are supplied only to a program that
+// turns the collector off. One of them takes the place of any other module
+// of the same path in such a program.
+func (t *TargetModules) WithoutCollector(sources map[string]string) *TargetModules {
+	t.owned = sources
+	return t
+}
+
 // runtimeFor returns the target's runtime package if path names it and the
 // importer is one of the target's own modules.
 func (t *TargetModules) runtimeFor(path string, options CheckOptions) (*GoPackage, bool) {
@@ -49,12 +63,16 @@ func (t *TargetModules) runtimeFor(path string, options CheckOptions) (*GoPackag
 }
 
 // load returns the module at path, the diagnostics checking it produced, and
-// whether the target has such a module at all.
-func (t *TargetModules) load(path string, options CheckOptions) (Module, []Diagnostic, bool) {
+// whether the target has such a module at all for a program that does or
+// does not give every value one owner.
+func (t *TargetModules) load(path string, options CheckOptions, singleOwner bool) (Module, []Diagnostic, bool) {
 	if t == nil {
 		return nil, nil, false
 	}
-	source, ok := t.sources[path]
+	source, ok := t.owned[path]
+	if !ok || !singleOwner {
+		source, ok = t.sources[path]
+	}
 	if !ok {
 		return nil, nil, false
 	}
@@ -74,6 +92,8 @@ func (t *TargetModules) load(path string, options CheckOptions) (Module, []Diagn
 	}
 	options.ModulePath = ""
 	options.inTargetModule = true
+	// The module has no project of its own to say so.
+	options.SingleOwnerValues = singleOwner
 	loaded.module, loaded.diagnostics = check(result.Program, nil, path, path, options)
 	return loaded.module, loaded.diagnostics, true
 }

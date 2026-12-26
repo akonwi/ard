@@ -1,0 +1,82 @@
+use ard/io
+use ard/list
+use ard/map
+
+struct Item {
+  name: Str,
+  tags: [Str],
+}
+
+fn items(n: Int) [Item] {
+  [
+    Item{name: "a{n}", tags: ["x{n}"]},
+    Item{name: "b{n}", tags: []},
+    Item{name: "c{n}", tags: ["y", "z{n}"]},
+  ]
+}
+
+fn main() {
+  mut total = 0
+  for i in 1..10 {
+    let nums = list::concat([i, 2], [3, i])
+    total =+ nums.size()
+    let names = list::concat(["a{i}"], ["b{i}", "c"])
+    total =+ names.size()
+    let both = list::concat(items(i), items(i + 1))
+    total =+ both.size()
+    total =+ list::drop(both, 2).size()
+    total =+ list::keep(both, fn(item: Item) Bool {
+      item.tags.size() > 0
+    }).size()
+    let lens: [Int] = list::map(both, fn(item: Item) Int {
+      item.name.size()
+    })
+    total =+ lens.size()
+    let labels: [Str] = list::map(both, fn(item: Item) Str {
+      "{item.name}!"
+    })
+    total =+ labels.size()
+    match list::find(both, fn(item: Item) Bool {
+      item.name == "b{i}"
+    }) {
+      item => { total =+ item.name.size() },
+      _ => (),
+    }
+    if list::contains(names, fn(name: Str) Bool {
+      name == "c"
+    }) {
+      total =+ 1
+    }
+    let parts = list::partition(both, fn(item: Item) Bool {
+      item.tags.size() == 1
+    })
+    total =+ parts.selected.size() * 10 + parts.others.size()
+    let ints = list::partition_int(nums, fn(n: Int) Bool {
+      n > 2
+    })
+    total =+ ints.selected.size()
+    let empty: [Str] = list::new()
+    total =+ empty.size()
+    let ages = &mut map::new<Int>()
+    ages.set("k{i}", i)
+    total =+ ages.size()
+  }
+  io::print("total {total}")
+  let both = list::concat(items(1), items(2))
+  let kept = list::keep(both, fn(item: Item) Bool {
+    item.tags.size() > 0
+  })
+  let labels: [Str] = list::map(list::drop(kept, 1), fn(item: Item) Str {
+    "{item.name}:{item.tags.size()}"
+  })
+  for label in labels {
+    io::print(label)
+  }
+  let parts = list::partition(both, fn(item: Item) Bool {
+    item.name.starts_with("a")
+  })
+  for item in parts.selected {
+    io::print("selected {item.name}")
+  }
+  io::print("others {parts.others.size()}")
+}

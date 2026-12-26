@@ -123,11 +123,10 @@ a runtime function, counts as a new value that its caller owns.
 - `copy` reads and writes in pieces; it does not use the system's faster
   ways to copy a file.
 - `list_dir` reports a link as a file whatever it points to.
-- The shared standard library's modules, `ard/list` and `ard/map`, are not
-  written to the ownership rules and still get no plan. A program built
-  without the collector that calls them can free a value twice, which
-  stops it. They need rewriting to the rules, with `own` parameters and
-  `.copy()`, before such a program can use them.
+- The shared standard library's modules still get no plan. `ard/list` is
+  not written to the ownership rules, and a program built without the
+  collector that called it freed a value twice; ADR 0096 supplies such a
+  program with one that is.
 - `ard/fs` resolves on the native target only, as `ard/time` and `ard/net`
   do.
 
@@ -137,3 +136,4 @@ a runtime function, counts as a new value that its caller owns.
 - ADR 0091: Run native fibers in parallel
 - ADR 0092: Write the native target's standard modules in Ard
 - ADR 0093: Wait for native sockets in a poller
+- ADR 0096: Supply a copying list module without the collector

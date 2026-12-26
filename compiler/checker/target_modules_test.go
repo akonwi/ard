@@ -23,9 +23,13 @@ func TestTargetModules(t *testing.T) {
 	tests := []struct {
 		name    string
 		modules map[string]string
-		runtime *checker.GoPackage
-		source  string
-		want    string
+		// owned are the modules supplied only to a program that turns the
+		// collector off, and singleOwner says the program is one.
+		owned       map[string]string
+		singleOwner bool
+		runtime     *checker.GoPackage
+		source      string
+		want        string
 	}{
 		{
 			name:    "a module the target supplies",
@@ -72,6 +76,26 @@ func TestTargetModules(t *testing.T) {
 			source:  "use ard/rt\n\nfn main() Int {\n  rt::ticks()\n}\n",
 			want:    "ard/rt",
 		},
+		{
+			name:        "a module supplied to a program without the collector",
+			modules:     map[string]string{},
+			owned:       map[string]string{"ard/map": clock},
+			singleOwner: true,
+			source:      "use ard/map\n\nfn main() Int {\n  map::ticks()\n}\n",
+		},
+		{
+			name:    "is not supplied to a program with the collector",
+			modules: map[string]string{},
+			owned:   map[string]string{"ard/map": clock},
+			source:  "use ard/map\n\nfn main() [Str: Int] {\n  map::new()\n}\n",
+		},
+		{
+			name:        "takes the place of the one the target supplies otherwise",
+			modules:     map[string]string{"ard/clock": "fn ticks() Str {\n  \"late\"\n}\n"},
+			owned:       map[string]string{"ard/clock": clock},
+			singleOwner: true,
+			source:      "use ard/clock\n\nfn main() Int {\n  clock::ticks()\n}\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -79,9 +103,9 @@ func TestTargetModules(t *testing.T) {
 			if len(parsed.Errors) > 0 {
 				t.Fatalf("parse errors: %v", parsed.Errors)
 			}
-			options := checker.CheckOptions{}
+			options := checker.CheckOptions{SingleOwnerValues: tt.singleOwner}
 			if tt.modules != nil {
-				options.TargetModules = checker.NewTargetModules(tt.modules, tt.runtime)
+				options.TargetModules = checker.NewTargetModules(tt.modules, tt.runtime).WithoutCollector(tt.owned)
 			}
 			c := checker.New("main.ard", parsed.Program, nil, options)
 			c.Check()

@@ -1337,7 +1337,7 @@ func (c *Checker) Check() {
 			}
 			if pkg, ok := c.options.TargetModules.runtimeFor(imp.Path, c.options); ok {
 				c.program.GoImports[imp.Name] = pkg
-			} else if mod, diagnostics, ok := c.options.TargetModules.load(imp.Path, c.options); ok {
+			} else if mod, diagnostics, ok := c.options.TargetModules.load(imp.Path, c.options, c.singleOwnerValues()); ok {
 				// The module ships with the compiler, so a fault in it is
 				// the compiler's; it is still reported rather than hidden.
 				c.diagnostics = append(c.diagnostics, diagnostics...)

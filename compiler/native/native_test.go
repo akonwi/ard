@@ -17,6 +17,7 @@ import (
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/ownership"
+	"github.com/akonwi/ard/compiler/std_lib"
 )
 
 // runNative compiles Ard source with the native target and returns what the
@@ -646,6 +647,66 @@ func TestRuntimeIsNotImportable(t *testing.T) {
 	}
 }
 
+// The `ard/list` supplied to a program without the collector declares what
+// the shared one does, so a program need not know which it has.
+func TestOwnedListModuleDeclaresTheSharedFunctions(t *testing.T) {
+	declared := func(source string) []string {
+		var found []string
+		for _, line := range strings.Split(source, "\n") {
+			if strings.HasPrefix(line, "fn ") || strings.HasPrefix(line, "struct ") {
+				found = append(found, strings.TrimSuffix(line, " {"))
+			}
+		}
+		return found
+	}
+	shared, err := std_lib.Find("ard/list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned, err := moduleFS.ReadFile("lib/owned/list.ard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, want := declared(string(owned)), declared(string(shared))
+	if len(want) == 0 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("declarations differ\n got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A program gets the same answers from `ard/list` with the collector as
+// without it, where the module copies what the shared one shares.
+func TestListModuleAgreesWithTheCollector(t *testing.T) {
+	path := filepath.Join("testdata", "nogc", "list_module")
+	source, err := os.ReadFile(path + ".ard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(path + ".out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectOutput(t, string(source), string(want))
+}
+
+// A list of things that cannot be copied is refused by the functions that
+// would copy them, only where the collector is off.
+func TestListModuleRefusesWhatCannotBeCopied(t *testing.T) {
+	const source = `use ard/list
+
+fn main() {
+  let steps = [fn(n: Int) Int { n + 1 }, fn(n: Int) Int { n * 2 }]
+  let kept = list::keep(steps, fn(step: fn(Int) Int) Bool { step(1) == 2 })
+}
+`
+	if _, err := frontendForTest("main.ard", source); err != nil {
+		t.Fatalf("with the collector: %v", err)
+	}
+	_, err := singleOwnerFrontendForTest("main.ard", source)
+	if err == nil || !strings.Contains(err.Error(), "copied") {
+		t.Fatalf("without the collector: err = %v, want one about a value that cannot be copied", err)
+	}
+}
+
 // A program without the collector frees what it owns only in the modules
 // that are held to the ownership rules.
 func TestModulesThatFollowOwnership(t *testing.T) {
@@ -658,7 +719,8 @@ func TestModulesThatFollowOwnership(t *testing.T) {
 		{name: "a module of the program", path: "app/store", want: true},
 		{name: "a module of the native target", path: "ard/fs", want: true},
 		{name: "another module of the native target", path: "ard/net", want: true},
-		{name: "a module every target shares", path: "ard/list", want: false},
+		{name: "a module supplied in place of a shared one", path: "ard/list", want: true},
+		{name: "a module every target shares", path: "ard/map", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -829,7 +891,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 23
+	programs := 24
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)
