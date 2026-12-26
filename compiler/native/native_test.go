@@ -1151,7 +1151,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 26
+	programs := 27
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)
@@ -1186,7 +1186,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				}
 				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
 				for fn, facts := range plan.Functions {
-					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Owning: facts.Owning, Boxes: facts.Boxes, Scoped: facts.Scoped}
+					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Boxes: facts.Boxes, Scoped: facts.Scoped}
 				}
 				binary := filepath.Join(t.TempDir(), "program")
 				if err := Build(program, BuildOptions{Output: binary, Debug: debug, NoCollector: true, Drops: drops}); err != nil {

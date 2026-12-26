@@ -274,6 +274,10 @@ pointer, a module binding, the element a `for` loop is visiting, or a
 closure's capture. Those need `.copy()`. A name bound by a pattern is part of
 the matched value, so moving it moves the matched binding.
 
+A match on a value nothing holds, such as the result of a call, owns that
+value. Each name a pattern binds owns the part it names and may give it
+away, and the arm that runs frees whatever its pattern did not name.
+
 ### Borrows
 
 A borrow may be a parameter or a local. A function may return a borrow derived

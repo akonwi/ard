@@ -71,6 +71,11 @@ type FunctionPlan struct {
 	// Nothing owns such a value, so it is freed once the statement that made
 	// it is done.
 	Temporaries map[*air.Expr]bool
+	// Matched holds the subjects of a match that the match owns, because
+	// nothing else holds them. A name a pattern binds owns the part it
+	// names, if it is in Owners, and the arm that runs frees the rest of
+	// the subject.
+	Matched map[*air.Expr]bool
 	// Boxes holds the bindings bound once to `&mut` of a new value, as in
 	// `let xs = &mut []`. The value lives in a cell made for it, which the
 	// binding owns although its type is a pointer. Reading the value back
@@ -274,6 +279,8 @@ type mover struct {
 	// temporaries holds the new values that are read in place and never
 	// taken.
 	temporaries map[*air.Expr]bool
+	// matched holds the subjects a match owns; see FunctionPlan.Matched.
+	matched map[*air.Expr]bool
 	// owning holds the closures that outlive the call they are made in.
 	owning map[*air.Expr]bool
 }
@@ -295,7 +302,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{},
 	}
 	for i, param := range fn.Signature.Params {
@@ -323,7 +330,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Owning: m.owning, Scoped: map[*air.Block][]air.LocalID{}}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Scoped: map[*air.Block][]air.LocalID{}}
 	for blk := range m.scopes {
 		if ending := m.scoped(blk); len(ending) > 0 {
 			plan.Scoped[blk] = ending
@@ -404,28 +411,26 @@ func (m *mover) fresh(e *air.Expr) bool {
 	return false
 }
 
-// subject walks the value a match looks at, and reports whether the match
-// took it. A subject is read where it is, with one exception: a `Maybe` that
-// was taken out of a value nothing holds, as in `match
-// next().expect("there")`, whose payload the match names. That payload has
-// no owner but the name, which frees it; were it also freed with what it
-// came out of, it would be freed twice.
-func (m *mover) subject(e *air.Expr, named bool) bool {
-	if info := m.a.types.info(e.Type); named && info != nil && info.Kind == air.TypeMaybe && m.unwrapsNew(e) {
-		m.expr(e, "matched")
-		return true
+// subject walks the value a match looks at. One that some binding or
+// collection holds is read where it is. One that nothing holds, because it
+// was just made or was taken out of a value that was, as in `match
+// next().expect("there")`, belongs to the match: each name a pattern binds
+// owns the part it names, and the arm that runs frees the rest.
+func (m *mover) subject(e *air.Expr) {
+	if !m.movable(e.Type) && !m.implicit(e.Type) {
+		m.expr(e, "")
+		return
 	}
-	m.expr(e, "")
-	return false
-}
-
-// bindUnwrapped records a name a pattern binds to part of subject. A subject
-// taken out of a value nothing holds, and not taken by the match, is freed
-// with that value when the statement ends, so the name only refers to it.
-func (m *mover) bindUnwrapped(local air.LocalID, subject *air.Expr, taken bool) {
-	m.bindPattern(local, subject)
-	if !taken && subject != nil && m.unwrapsNew(subject) {
-		m.share(local, alias{from: "the value being matched"})
+	switch {
+	case m.unwrapsNew(e):
+		// Taken, so that what it came out of is not left to free it too.
+		m.matched[e] = true
+		m.expr(e, "matched")
+	case m.fresh(e):
+		m.matched[e] = true
+		m.expr(e, "")
+	default:
+		m.expr(e, "")
 	}
 }
 
@@ -917,11 +922,11 @@ func (m *mover) expr(e *air.Expr, how string) {
 		}
 	case air.ExprMatchMaybe:
 		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
-			taken := m.subject(e.Target, payload.SomeLocal >= 0)
+			m.subject(e.Target)
 			for i := range e.Args {
 				read(&e.Args[i])
 			}
-			m.bindUnwrapped(payload.SomeLocal, e.Target, taken)
+			m.bindPattern(payload.SomeLocal, e.Target)
 			m.merge([]*moveState{
 				m.branch(func() { m.block(&payload.Some, how) }),
 				m.branch(func() { m.block(&payload.None, how) }),
@@ -1081,20 +1086,12 @@ func (m *mover) call(e *air.Expr) {
 }
 
 func (m *mover) match(e *air.Expr, payload *air.MatchExprPayload, how string) {
-	named := map[*air.Expr]bool{}
-	for i := range payload.Arms {
-		for _, binding := range payload.Arms[i].Bindings {
-			named[matchSubject(e, payload, binding.Var)] = true
-		}
-	}
-	taken := map[*air.Expr]bool{}
 	for i := range e.Args {
-		taken[&e.Args[i]] = m.subject(&e.Args[i], named[&e.Args[i]])
+		m.subject(&e.Args[i])
 	}
 	for i := range payload.Arms {
 		for _, binding := range payload.Arms[i].Bindings {
-			subject := matchSubject(e, payload, binding.Var)
-			m.bindUnwrapped(binding.Local, subject, taken[subject])
+			m.bindPattern(binding.Local, matchSubject(e, payload, binding.Var))
 		}
 	}
 	branches := make([]*moveState, 0, len(payload.Arms))

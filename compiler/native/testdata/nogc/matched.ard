@@ -1,0 +1,113 @@
+use ard/io
+
+// A match on a value nothing else holds owns it. Each arm frees what its
+// pattern does not name, and a name it binds owns its part and may give it
+// away.
+
+struct Note {
+  title: Str,
+  tags: [Str],
+}
+
+struct Row {
+  cells: [Int],
+}
+
+type Found = Note | Row | Str
+
+struct Shelf {
+  kept: [[Int]],
+  notes: [Note],
+}
+
+fn numbers(n: Int) [Int]!Str {
+  match n % 2 == 0 {
+    true => Result::ok([n, n]),
+    false => Result::err("odd number {n}"),
+  }
+}
+
+fn maybe_numbers(n: Int) ([Int]?)!Str {
+  match n % 3 {
+    0 => Result::ok(Maybe::new([n])),
+    1 => Result::ok(Maybe::new()),
+    _ => Result::err("no numbers for {n}"),
+  }
+}
+
+fn find(n: Int) Found {
+  match n % 3 {
+    0 => Note{title: "note {n}", tags: ["a{n}", "b{n}"]},
+    1 => Row{cells: [n, n, n]},
+    _ => "text {n}",
+  }
+}
+
+fn pair(n: Int) ([Int], Str) {
+  ([n], "second {n}")
+}
+
+fn keep(shelf: &mut Shelf, own items: [Int]) {
+  shelf.kept.push(items)
+}
+
+fn file(shelf: &mut Shelf, own note: Note) {
+  shelf.notes.push(note)
+}
+
+fn round(shelf: &mut Shelf, n: Int) Int {
+  mut seen = 0
+  // Neither part is named.
+  match numbers(n) {
+    ok(_) => { seen =+ 1 },
+    err(_) => { seen =+ 2 },
+  }
+  // One part is named and read, the other is not named.
+  match numbers(n) {
+    ok(items) => { seen =+ items.size() },
+    err(_) => { seen =+ 2 },
+  }
+  // The named part is given away.
+  match numbers(n) {
+    ok(items) => keep(shelf, move items),
+    err(why) => { seen =+ why.size() },
+  }
+  // Nothing is named at all.
+  match numbers(n) {
+    _ => { seen =+ 1 },
+  }
+  // A value inside another.
+  match maybe_numbers(n) {
+    ok(found) => {
+      match found {
+        items => keep(shelf, move items),
+        _ => { seen =+ 1 },
+      }
+    },
+    err(_) => { seen =+ 3 },
+  }
+  // A union, with one member given away, one read and one not named.
+  match find(n) {
+    Note(note) => file(shelf, move note),
+    Row(row) => { seen =+ row.cells.size() },
+    Str(_) => { seen =+ 1 },
+  }
+  // A tuple matched by its parts.
+  match pair(n) {
+    (items, _) => keep(shelf, move items),
+  }
+  seen
+}
+
+fn main() {
+  mut seen = 0
+  mut kept = 0
+  mut notes = 0
+  for n in 1..200 {
+    mut shelf = Shelf{kept: [], notes: []}
+    seen =+ round(&mut shelf, n)
+    kept =+ shelf.kept.size()
+    notes =+ shelf.notes.size()
+  }
+  io::print("seen {seen}, kept {kept}, notes {notes}")
+}

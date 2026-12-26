@@ -23,15 +23,141 @@ func (c *fnCtx) match(e *air.Expr) (Temp, error) {
 		}
 		subjects[i] = v
 	}
-	m := &matchCtx{c: c, p: p, subjects: subjects, result: result}
+	m := &matchCtx{c: c, e: e, p: p, subjects: subjects, result: result}
 	return result, m.decision(&p.Tree)
 }
 
 type matchCtx struct {
 	c        *fnCtx
+	e        *air.Expr
 	p        *air.MatchExprPayload
 	subjects []Temp
 	result   Temp
+}
+
+// subjectOf returns which subject a match variable is read from, or -1.
+func (m *matchCtx) subjectOf(id air.MatchVarID) int {
+	for depth := 0; depth <= len(m.p.Vars); depth++ {
+		if id < 0 || int(id) >= len(m.p.Vars) {
+			return -1
+		}
+		v := m.p.Vars[id]
+		if v.Source == air.MatchVarSubject {
+			return v.Index
+		}
+		id = v.Parent
+	}
+	return -1
+}
+
+// place returns the address of a match variable inside a subject kept at
+// root, the way value reads it out of the subject. It reports false for a
+// variable reached through a pointer, which is no part of the subject.
+func (m *matchCtx) place(id air.MatchVarID, root Temp) (Temp, bool, error) {
+	c := m.c
+	v := m.p.Vars[id]
+	if v.Source == air.MatchVarSubject {
+		return root, true, nil
+	}
+	parent, ok, err := m.place(v.Parent, root)
+	if err != nil || !ok {
+		return NoTemp, false, err
+	}
+	parentInfo, err := c.info(m.p.Vars[v.Parent].Type)
+	if err != nil {
+		return NoTemp, false, err
+	}
+	if parentInfo.Kind == air.TypeReference {
+		return NoTemp, false, nil
+	}
+	parentT, err := c.ty(m.p.Vars[v.Parent].Type)
+	if err != nil {
+		return NoTemp, false, err
+	}
+	switch v.Source {
+	case air.MatchVarTupleElem:
+		return c.fieldAddr(parent, parentT, v.Index), true, nil
+	case air.MatchVarMaybeSome:
+		return c.fieldAddr(parent, parentT, maybeValue), true, nil
+	case air.MatchVarResultOk:
+		return c.fieldAddr(parent, parentT, resultValue), true, nil
+	case air.MatchVarResultErr:
+		return c.fieldAddr(parent, parentT, resultError), true, nil
+	case air.MatchVarUnionMember:
+		for i, member := range parentInfo.Members {
+			if member.Tag == v.Tag {
+				payload := c.fieldAddr(parent, parentT, unionPayload)
+				return c.fieldAddr(payload, parentT.Fields[unionPayload].Type, i), true, nil
+			}
+		}
+		return NoTemp, false, fmt.Errorf("native: union %s has no member with tag %d", parentInfo.Name, v.Tag)
+	}
+	return NoTemp, false, fmt.Errorf("native: unsupported match variable source %d", v.Source)
+}
+
+// releaseRest frees, for each subject the match owns, what the arm about to
+// run did not give to one of its bindings. The bindings are bound already.
+func (m *matchCtx) releaseRest(arm *air.MatchArm) error {
+	c := m.c
+	if c.drops == nil {
+		return nil
+	}
+subjects:
+	for i := range m.e.Args {
+		if !c.drops.Matched[&m.e.Args[i]] {
+			continue
+		}
+		id, err := c.cty(m.e.Args[i].Type)
+		if err != nil {
+			return err
+		}
+		if owns, err := c.l.ownsStorage(id); err != nil || !owns {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		// The rest is what is left of a copy of the subject once the parts
+		// that have an owner are emptied out of it.
+		rest := c.copyOf(m.subjects[i])
+		root := c.addrOf(rest)
+		for _, binding := range arm.Bindings {
+			if m.subjectOf(binding.Var) != i {
+				continue
+			}
+			named, err := c.cty(m.p.Vars[binding.Var].Type)
+			if err != nil {
+				return err
+			}
+			if !c.drops.Owners[binding.Local] {
+				// A name that does not own its part still reads it where it
+				// is, so nothing of this subject can be freed yet.
+				if owns, err := c.l.ownsStorage(named); err != nil || owns {
+					if err != nil {
+						return err
+					}
+					continue subjects
+				}
+				continue
+			}
+			part, ok, err := m.place(binding.Var, root)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue subjects
+			}
+			t, err := c.l.nt(named)
+			if err != nil {
+				return err
+			}
+			c.store(part, c.zero(t))
+		}
+		if err := c.dropAt(id, root); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // value reads a match variable. Reads are pure projections of the subjects,
@@ -133,6 +259,9 @@ func (m *matchCtx) decision(d *air.Decision) error {
 				return err
 			}
 		}
+		if err := m.releaseRest(arm); err != nil {
+			return err
+		}
 		return c.blockInto(&arm.Body, m.result)
 	case air.DecisionSwitch:
 		subject, err := m.value(d.Var)
@@ -177,6 +306,15 @@ func (c *fnCtx) matchMaybe(e *air.Expr) (Temp, error) {
 	err = c.ifElse(c.getField(subject, maybeSome), func() error {
 		if p.SomeLocal >= 0 {
 			if err := c.bindLocal(p.SomeLocal, c.getField(subject, maybeValue)); err != nil {
+				return err
+			}
+		} else if c.drops != nil && c.drops.Matched[e.Target] {
+			// A value the match owns and does not name is freed here.
+			id, err := c.cty(e.Target.Type)
+			if err != nil {
+				return err
+			}
+			if err := c.dropAt(id, c.addrOf(c.copyOf(subject))); err != nil {
 				return err
 			}
 		}

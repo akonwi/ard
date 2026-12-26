@@ -64,6 +64,9 @@ type FunctionDrops struct {
 	// Temporaries holds the expressions that make a value nothing takes. It
 	// is freed when the statement that made it is done.
 	Temporaries map[*air.Expr]bool
+	// Matched holds the subjects of a match that the match owns. The arm
+	// that runs frees what its pattern did not give to a binding that owns.
+	Matched map[*air.Expr]bool
 	// Boxes holds the bindings bound once to `&mut` of a new value. Each
 	// owns the cell that value lives in.
 	Boxes map[air.LocalID]bool
