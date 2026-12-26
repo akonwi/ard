@@ -814,6 +814,12 @@ static void sweep(void) {
 
 static pthread_mutex_t gc_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// spill_registers puts the registers a pointer may live in into a buffer on
+// the caller's frame, where the collector looks. It is _setjmp because
+// setjmp also saves the signal mask on some systems, which costs two calls
+// into the system each time.
+#define spill_registers(buffer) ((void)_setjmp(buffer))
+
 // leave_safe returns once no collection is running, with the worker marked
 // as running.
 static void leave_safe(worker *w) {
@@ -841,7 +847,7 @@ __attribute__((noinline)) static void wait_at_safepoint(void) {
 // where the collector looks, before the fiber waits.
 __attribute__((noinline)) static void spill_and_wait(void) {
   jmp_buf registers;
-  setjmp(registers);
+  spill_registers(registers);
   __builtin_unwind_init();
   wait_at_safepoint();
   // Keeps the buffer alive across the call, and the call from becoming a
@@ -888,7 +894,7 @@ static void collect(worker *w) {
   // setjmp spills callee-saved registers into a buffer on this frame so the
   // stack scan sees pointers that live only in registers.
   jmp_buf registers;
-  setjmp(registers);
+  spill_registers(registers);
   __builtin_unwind_init();
   volatile uintptr_t marker = 0;
   mark_between((void *)&marker, w->current->stack_base);
@@ -2429,7 +2435,7 @@ __attribute__((noinline)) static void blocking_stopped(void (*call)(void *), voi
 
 __attribute__((noinline)) static void blocking(void (*call)(void *), void *arg) {
   jmp_buf registers;
-  setjmp(registers);
+  spill_registers(registers);
   __builtin_unwind_init();
   blocking_stopped(call, arg);
   __asm__ volatile("" : : "r"(&registers) : "memory");
