@@ -1,0 +1,75 @@
+use ard/rt
+
+// The running program: ending it, the signals sent to it, and the programs
+// it runs.
+
+// Asks the program to stop, as Ctrl-C at a terminal does.
+let interrupt = 2
+
+// Asks the program to end, as `kill` does.
+let terminate = 15
+
+// The terminal the program was started from has gone.
+let hangup = 1
+
+// Ends the program at once with a status, 0 for success. Fibers are not
+// waited for and nothing deferred runs.
+fn exit(status: Int) {
+  rt::process_exit(status)
+}
+
+// Waits until one of `signals` is sent to the program and returns which.
+// From the first call on, these signals no longer end the program: it is
+// for the program to do what they ask.
+//
+// Each signal sent is given to one waiting fiber.
+fn wait_for_signal(signals: [Int]) Int!Str {
+  mut failed = 0
+  for number in signals {
+    let status = rt::process_watch(number)
+    if status < 0 {
+      failed = status
+    }
+  }
+  match failed < 0 {
+    true => Result::err(rt::io_error_text(failed)),
+    false => {
+      let number = rt::process_next_signal()
+      match number < 0 {
+        true => Result::err(rt::io_error_text(number)),
+        false => Result::ok(number),
+      }
+    },
+  }
+}
+
+// How a program that was run ended, and what it wrote.
+struct Output {
+  // What the program ended with: 0 for success. A program ended by a
+  // signal has 128 more than the signal's number.
+  status: Int,
+  stdout: [Byte],
+  stderr: [Byte],
+}
+
+// Runs a program to its end and returns how it ended and what it wrote.
+// `program` is found as a shell finds it, and is given no input. A program
+// that ran and failed is not a failure to run it: look at `status`.
+fn run(program: Str, arguments: [Str]) Output!Str {
+  let status = rt::process_run(program, arguments)
+  match status < 0 {
+    true => Result::err("{program}: {rt::io_error_text(status)}"),
+    false => {
+      let stdout = rt::process_run_output(0)
+      let stderr = rt::process_run_output(1)
+      rt::process_run_done()
+      Result::ok(
+        Output{
+          status: status,
+          stdout: stdout,
+          stderr: stderr,
+        },
+      )
+    },
+  }
+}

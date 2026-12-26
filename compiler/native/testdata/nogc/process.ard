@@ -1,0 +1,52 @@
+use ard/env
+use ard/io
+use ard/process
+
+struct Setting {
+  name: Str,
+  value: Str?,
+}
+
+fn settings(names: [Str]) [Setting] {
+  let found: &mut [Setting] = &mut []
+  for name in names {
+    found.push(Setting{name: name, value: env::get(name)})
+  }
+  found.*
+}
+
+fn main() {
+  mut set = 0
+  for round in 1..20 {
+    for setting in settings(["PATH", "ARD_SURELY_NOT_SET_{round}"]) {
+      match setting.value {
+        value => {
+          if value.size() > 0 {
+            set =+ 1
+          }
+        },
+        _ => (),
+      }
+    }
+  }
+  io::print("set: {set}")
+  io::print("args: {env::args().size()} {env::program().size() > 0}")
+  io::write("written ").expect("write")
+  io::write_bytes("as bytes\n".bytes()).expect("write_bytes")
+  // The test gives the program no input, so the first line is the end.
+  match io::read_line() {
+    ok(line) => io::print("line: {line.is_some()}"),
+    err(e) => io::print("failed: {e}"),
+  }
+  io::print("read: {io::read(16).expect("read").size()}")
+  for round in 1..5 {
+    match process::run("echo", ["round", "{round}"]) {
+      ok(out) => io::print("{out.status}: {Str::from(out.stdout).trim()} [{out.stderr.size()}]"),
+      err(e) => io::print("failed: {e}"),
+    }
+  }
+  match process::run("surely-no-such-program", ["{set}"]) {
+    ok(out) => io::print("ran"),
+    err(e) => io::print(e),
+  }
+}

@@ -14,9 +14,12 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <setjmp.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +28,8 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // ---------------------------------------------------------------------------
@@ -113,6 +118,7 @@ static void spin_lock(spinlock *l) {
 static void spin_unlock(spinlock *l) { atomic_store_explicit(&l->held, 0, memory_order_release); }
 
 typedef struct block block;
+struct child_run;
 typedef struct worker worker;
 
 typedef struct fiber {
@@ -128,7 +134,8 @@ typedef struct fiber {
   struct fiber *dead_next;           // its home worker's list of finished fibers
   uint8_t finished;                  // the fiber has returned; its stack is gone
   uint8_t running;                   // set by the collector while it scans
-  int64_t io_status;                 // how the fiber's last read from a socket ended
+  int64_t io_status;                 // how the fiber's last call that returns a value ended
+  struct child_run *last_run;        // the program the fiber last ran, until it has taken its output
 } fiber;
 
 struct worker {
@@ -3168,16 +3175,20 @@ static void submit_job(void *arg) {
   pthread_mutex_unlock(&jobs_lock);
 }
 
-// offload runs a call that may block and returns when it is done. The call
-// may run on another thread, and on either it runs while a collection may:
-// it must not allocate, and what it reads and writes must be kept alive by
-// the stack of the fiber that waits for it.
-static void offload(void (*call)(void *), void *arg) {
+// offload_call runs a call that may block and returns when it is done. The
+// call may run on another thread, and on either it runs while a collection
+// may: it must not allocate, and what it reads and writes must be kept
+// alive by the stack of the fiber that waits for it.
+//
+// A call that may take as long as someone else likes, such as waiting for
+// a line of input, is never made on the thread of a worker that has other
+// fibers to run: the worker would be lost for that long.
+static void offload_call(void (*call)(void *), void *arg, int for_long) {
   worker *w = self();
   // With one fiber there is nothing else to run. Otherwise the last worker
   // that is not in a call stays out of one.
   int here = !threads_started;
-  if (!here) {
+  if (!here && !for_long) {
     if (atomic_fetch_add(&blocked_workers, 1) < atomic_load(&nstarted) - 1) here = 1;
     else atomic_fetch_sub(&blocked_workers, 1);
   }
@@ -3193,6 +3204,9 @@ static void offload(void (*call)(void *), void *arg) {
   atomic_fetch_add(&sleeping, 1);
   park(submit_job, &j);
 }
+
+static void offload(void (*call)(void *), void *arg) { offload_call(call, arg, 0); }
+static void offload_long(void (*call)(void *), void *arg) { offload_call(call, arg, 1); }
 
 // ---------------------------------------------------------------------------
 // Files
@@ -3914,6 +3928,413 @@ int64_t ard_fs_file_close(int64_t handle) {
   // A call still using the file closes it when it is done.
   if (c.fd >= 0) offload(file_close_run, &c);
   return io_error(c.err);
+}
+
+// ---------------------------------------------------------------------------
+// The program's own input and output, arguments, environment and signals
+// ---------------------------------------------------------------------------
+
+static int program_argc;
+static char **program_argv;
+
+void ard_rt_set_args(int argc, char **argv) {
+  program_argc = argc;
+  program_argv = argv;
+}
+
+ard_str ard_env_program(void) { return str_cstr(program_argc > 0 ? program_argv[0] : ""); }
+
+ard_list ard_env_args(void) {
+  int64_t count = program_argc > 1 ? program_argc - 1 : 0;
+  ard_list out = ard_list_make(count, count, sizeof(ard_str), 0);
+  ard_str *args = out.ptr;
+  for (int64_t i = 0; i < count; i++) args[i] = str_cstr(program_argv[i + 1]);
+  return out;
+}
+
+// What ard_io_status says after a call that found nothing to return: the
+// end of the input, or a variable that is not set.
+#define IO_NOTHING 1
+
+ard_str ard_env_get(ard_str name) {
+  ard_str none = {(const uint8_t *)"", 0};
+  fiber *f = self()->current;
+  f->io_status = IO_NOTHING;
+  if (name.len == 0 || name.len >= 4096 || memchr(name.ptr, 0, (size_t)name.len)) return none;
+  char key[4096];
+  memcpy(key, name.ptr, (size_t)name.len);
+  key[name.len] = 0;
+  const char *value = getenv(key);
+  if (!value) return none;
+  f->io_status = 0;
+  return str_cstr(value);
+}
+
+_Noreturn void ard_process_exit(int64_t code) { ard_exit((int)code); }
+
+// Writes to the program's output go straight to the system, as one call
+// where they can, so that lines from several fibers do not mix.
+static int64_t stream_write(int64_t stream, const uint8_t *data, int64_t len, int64_t newline) {
+  if (stream != 1 && stream != 2) return io_error(EBADF);
+  struct iovec parts[2] = {{(void *)data, (size_t)len}, {(void *)"\n", newline ? 1 : 0}};
+  int first = 0;
+  while (first < 2) {
+    if (parts[first].iov_len == 0) {
+      first++;
+      continue;
+    }
+    ssize_t n = writev((int)stream, parts + first, 2 - first);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return io_error(errno);
+    }
+    while (n > 0 && first < 2) {
+      size_t took = (size_t)n < parts[first].iov_len ? (size_t)n : parts[first].iov_len;
+      parts[first].iov_base = (char *)parts[first].iov_base + took;
+      parts[first].iov_len -= took;
+      n -= (ssize_t)took;
+      if (parts[first].iov_len == 0) first++;
+    }
+  }
+  return 0;
+}
+
+int64_t ard_io_write(int64_t stream, ard_str text, int64_t newline) {
+  return stream_write(stream, text.ptr, text.len, newline);
+}
+
+int64_t ard_io_write_bytes(int64_t stream, ard_list data) { return stream_write(stream, data.ptr, data.len, 0); }
+
+// The program's input is read through one buffer, so that reading a line
+// does not take the bytes after it from whoever reads next. The lock is
+// taken and released inside one call, which stays on one thread.
+static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t input_buffer[65536];
+static size_t input_at, input_len;
+static int input_ended;
+
+// input_fill reads more input into the empty buffer. It returns 0, or the
+// error. The lock is held.
+static int input_fill(void) {
+  for (;;) {
+    ssize_t n = read(0, input_buffer, sizeof input_buffer);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return errno;
+    }
+    input_at = 0;
+    input_len = (size_t)n;
+    if (n == 0) input_ended = 1;
+    return 0;
+  }
+}
+
+// What a call read from the input, in memory from malloc for the fiber to
+// copy into a value of its own.
+typedef struct input_read {
+  uint8_t *data;
+  size_t len, cap;
+  size_t max;
+  int ended, err;
+} input_read;
+
+static int input_keep(input_read *r, const uint8_t *data, size_t len) {
+  if (r->len + len > r->cap) {
+    size_t cap = r->cap ? r->cap * 2 : 256;
+    while (cap < r->len + len) cap *= 2;
+    uint8_t *grown = realloc(r->data, cap);
+    if (!grown) return ENOMEM;
+    r->data = grown;
+    r->cap = cap;
+  }
+  memcpy(r->data + r->len, data, len);
+  r->len += len;
+  return 0;
+}
+
+static void input_line_run(void *arg) {
+  input_read *r = arg;
+  pthread_mutex_lock(&input_lock);
+  int found = 0;
+  while (!found && !r->err) {
+    if (input_at == input_len) {
+      if (!input_ended) r->err = input_fill();
+      if (input_ended || r->err) break;
+    }
+    uint8_t *from = input_buffer + input_at;
+    size_t have = input_len - input_at;
+    uint8_t *end = memchr(from, '\n', have);
+    size_t take = end ? (size_t)(end - from) : have;
+    r->err = input_keep(r, from, take);
+    input_at += take + (end ? 1 : 0);
+    found = end != NULL;
+  }
+  // The last line need not end in a newline, but there is no line after
+  // the end of the input.
+  if (!found && !r->err && r->len == 0) r->ended = 1;
+  pthread_mutex_unlock(&input_lock);
+  if (r->len > 0 && r->data[r->len - 1] == '\r') r->len--;
+}
+
+static void input_some_run(void *arg) {
+  input_read *r = arg;
+  pthread_mutex_lock(&input_lock);
+  if (input_at == input_len && !input_ended) r->err = input_fill();
+  if (!r->err) {
+    size_t have = input_len - input_at;
+    size_t take = have < r->max ? have : r->max;
+    if (take > 0) r->err = input_keep(r, input_buffer + input_at, take);
+    input_at += take;
+    if (take == 0) r->ended = 1;
+  }
+  pthread_mutex_unlock(&input_lock);
+}
+
+ard_str ard_io_read_line(void) {
+  input_read r = {0};
+  offload_long(input_line_run, &r);
+  self()->current->io_status = r.err ? io_error(r.err) : r.ended ? IO_NOTHING : 0;
+  ard_str line = {(const uint8_t *)"", 0};
+  if (!r.err && !r.ended) line = str_new(r.data, (int64_t)r.len);
+  free(r.data);
+  return line;
+}
+
+ard_list ard_io_read(int64_t max) {
+  ard_list out = {NULL, 0, 0};
+  if (max <= 0) {
+    self()->current->io_status = io_error(EINVAL);
+    return out;
+  }
+  input_read r = {.max = (size_t)max};
+  offload_long(input_some_run, &r);
+  self()->current->io_status = io_error(r.err);
+  if (!r.err && r.len > 0) {
+    out = ard_list_make((int64_t)r.len, (int64_t)r.len, 1, 1);
+    memcpy(out.ptr, r.data, r.len);
+  }
+  free(r.data);
+  return out;
+}
+
+// A signal the program watches for is written to a pipe by its handler,
+// which may do little else, and read from the pipe by the fiber that waits
+// for one.
+static int signal_pipe[2] = {-1, -1};
+static pthread_mutex_t signal_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void signal_arrived(int number) {
+  int saved = errno;
+  uint8_t byte = (uint8_t)number;
+  // A full pipe means signals nobody has read yet, and one more is lost.
+  (void)!write(signal_pipe[1], &byte, 1);
+  errno = saved;
+}
+
+int64_t ard_process_watch(int64_t number) {
+  if (number <= 0 || number > 255 || number == SIGKILL || number == SIGSTOP) return io_error(EINVAL);
+  int err = 0;
+  pthread_mutex_lock(&signal_lock);
+  if (signal_pipe[0] < 0) {
+    if (pipe(signal_pipe) != 0) {
+      err = errno;
+    } else {
+      for (int i = 0; i < 2; i++) fcntl(signal_pipe[i], F_SETFD, FD_CLOEXEC);
+      fcntl(signal_pipe[1], F_SETFL, fcntl(signal_pipe[1], F_GETFL) | O_NONBLOCK);
+    }
+  }
+  if (!err) {
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = signal_arrived;
+    action.sa_flags = SA_RESTART;
+    sigemptyset(&action.sa_mask);
+    if (sigaction((int)number, &action, NULL) != 0) err = errno;
+  }
+  pthread_mutex_unlock(&signal_lock);
+  return io_error(err);
+}
+
+typedef struct signal_wait {
+  int number, err;
+} signal_wait;
+
+static void signal_wait_run(void *arg) {
+  signal_wait *s = arg;
+  uint8_t byte;
+  for (;;) {
+    ssize_t n = read(signal_pipe[0], &byte, 1);
+    if (n == 1) {
+      s->number = byte;
+      return;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    s->err = n < 0 ? errno : EPIPE;
+    return;
+  }
+}
+
+int64_t ard_process_next_signal(void) {
+  if (signal_pipe[0] < 0) return io_error(EINVAL);
+  signal_wait s = {0, 0};
+  offload_long(signal_wait_run, &s);
+  return s.err ? io_error(s.err) : s.number;
+}
+
+// A program run to its end, with what it wrote, kept by the fiber that ran
+// it until the fiber has taken each part.
+typedef struct child_run {
+  char **argv;
+  uint8_t *output[2]; // what it wrote to its output and its error output
+  size_t len[2], cap[2];
+  int status, err;
+} child_run;
+
+extern char **environ;
+
+// Starting a program is done by one thread at a time, so that the pipes
+// made for one are never inherited by another started meanwhile.
+static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void close_pair(int pair[2]) {
+  if (pair[0] >= 0) close(pair[0]);
+  if (pair[1] >= 0) close(pair[1]);
+}
+
+static void child_run_all(void *arg) {
+  child_run *r = arg;
+  int out[2] = {-1, -1}, err[2] = {-1, -1};
+  pid_t pid = 0;
+
+  pthread_mutex_lock(&spawn_lock);
+  if (pipe(out) != 0 || pipe(err) != 0) {
+    r->err = errno;
+  } else {
+    fcntl(out[0], F_SETFD, FD_CLOEXEC);
+    fcntl(out[1], F_SETFD, FD_CLOEXEC);
+    fcntl(err[0], F_SETFD, FD_CLOEXEC);
+    fcntl(err[1], F_SETFD, FD_CLOEXEC);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    // The program has no input to wait for.
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, out[1], 1);
+    posix_spawn_file_actions_adddup2(&actions, err[1], 2);
+    r->err = posix_spawnp(&pid, r->argv[0], &actions, NULL, r->argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+  }
+  if (out[1] >= 0) close(out[1]);
+  if (err[1] >= 0) close(err[1]);
+  out[1] = err[1] = -1;
+  pthread_mutex_unlock(&spawn_lock);
+  if (r->err) {
+    close_pair(out);
+    close_pair(err);
+    return;
+  }
+
+  // Both are read as they come: a program that fills one pipe while this
+  // waits on the other would never finish.
+  struct pollfd from[2] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}};
+  int open = 2;
+  while (open > 0) {
+    if (poll(from, 2, -1) < 0) {
+      if (errno == EINTR) continue;
+      r->err = errno;
+      break;
+    }
+    for (int i = 0; i < 2; i++) {
+      if (from[i].fd < 0 || !(from[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+      if (r->len[i] + 4096 > r->cap[i]) {
+        size_t cap = r->cap[i] ? r->cap[i] * 2 : 8192;
+        uint8_t *grown = realloc(r->output[i], cap);
+        if (!grown) {
+          r->err = ENOMEM;
+          open = 0;
+          break;
+        }
+        r->output[i] = grown;
+        r->cap[i] = cap;
+      }
+      ssize_t n = read(from[i].fd, r->output[i] + r->len[i], r->cap[i] - r->len[i]);
+      if (n > 0) {
+        r->len[i] += (size_t)n;
+      } else if (n == 0 || errno != EINTR) {
+        from[i].fd = -1;
+        open--;
+      }
+    }
+  }
+  close(out[0]);
+  close(err[0]);
+
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno == EINTR) continue;
+    if (!r->err) r->err = errno;
+    return;
+  }
+  // A program ended by a signal has the status a shell gives it.
+  r->status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+static void child_run_free(child_run *r) {
+  if (!r) return;
+  if (r->argv) {
+    for (char **a = r->argv; *a; a++) free(*a);
+    free(r->argv);
+  }
+  free(r->output[0]);
+  free(r->output[1]);
+  free(r);
+}
+
+static char *c_string(ard_str s) {
+  if (memchr(s.ptr, 0, (size_t)s.len)) return NULL;
+  char *out = xmalloc((size_t)s.len + 1);
+  memcpy(out, s.ptr, (size_t)s.len);
+  out[s.len] = 0;
+  return out;
+}
+
+int64_t ard_process_run(ard_str program, ard_list arguments) {
+  fiber *f = self()->current;
+  child_run_free(f->last_run);
+  f->last_run = NULL;
+  if (program.len == 0) return io_error(ENOENT);
+  child_run *r = xcalloc(1, sizeof *r);
+  r->argv = xcalloc((size_t)arguments.len + 2, sizeof *r->argv);
+  const ard_str *given = arguments.ptr;
+  int bad = !(r->argv[0] = c_string(program));
+  for (int64_t i = 0; !bad && i < arguments.len; i++) bad = !(r->argv[i + 1] = c_string(given[i]));
+  if (bad) {
+    child_run_free(r);
+    return io_error(EINVAL);
+  }
+  offload_long(child_run_all, r);
+  if (r->err) {
+    int64_t status = io_error(r->err);
+    child_run_free(r);
+    return status;
+  }
+  // The fiber may be on another thread by now, but it is the same fiber.
+  self()->current->last_run = r;
+  return r->status;
+}
+
+ard_list ard_process_run_output(int64_t which) {
+  child_run *r = self()->current->last_run;
+  ard_list out = {NULL, 0, 0};
+  if (!r || which < 0 || which > 1 || r->len[which] == 0) return out;
+  out = ard_list_make((int64_t)r->len[which], (int64_t)r->len[which], 1, 1);
+  memcpy(out.ptr, r->output[which], r->len[which]);
+  return out;
+}
+
+void ard_process_run_done(void) {
+  fiber *f = self()->current;
+  child_run_free(f->last_run);
+  f->last_run = NULL;
 }
 
 // ---------------------------------------------------------------------------

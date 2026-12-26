@@ -68,8 +68,9 @@ func EmitC(p *Program) ([]byte, error) {
 			return nil, fmt.Errorf("emit %s: %w", f.Name, err)
 		}
 	}
-	e.line("int main(void) {")
+	e.line("int main(int argc, char **argv) {")
 	e.line("  ard_rt_init(__builtin_frame_address(0));")
+	e.line("  ard_rt_set_args(argc, argv);")
 	if p.RootsGlobal != "" {
 		e.line("  ard_rt_add_roots(&%s, sizeof %s);", p.RootsGlobal, p.RootsGlobal)
 	}

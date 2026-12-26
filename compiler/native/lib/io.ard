@@ -1,0 +1,66 @@
+use ard/rt
+
+// The program's own input and output.
+//
+// What is written goes out at once, a call at a time, so lines written by
+// several fibers do not mix. A fiber waiting for input does not hold up
+// the others.
+
+private fn finish(status: Int) Void!Str {
+  match status < 0 {
+    true => Result::err(rt::io_error_text(status)),
+    false => Result::ok(()),
+  }
+}
+
+// Writes a line to the output. A failure to write is not reported; `write`
+// reports it.
+fn print(text: Str) {
+  rt::io_write(1, text, 1)
+}
+
+// Writes a line to the error output.
+fn print_error(text: Str) {
+  rt::io_write(2, text, 1)
+}
+
+// Writes text to the output as it is, with no line ending added.
+fn write(text: Str) Void!Str {
+  finish(rt::io_write(1, text, 0))
+}
+
+fn write_bytes(data: [Byte]) Void!Str {
+  finish(rt::io_write_bytes(1, data))
+}
+
+// Writes text to the error output as it is.
+fn write_error(text: Str) Void!Str {
+  finish(rt::io_write(2, text, 0))
+}
+
+// Waits for the next line of the input and returns it without its line
+// ending. There is no value once the input has ended.
+fn read_line() (Str?)!Str {
+  let line = rt::io_read_line()
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(rt::io_error_text(status)),
+    false => {
+      match status > 0 {
+        true => Result::ok(Maybe::new()),
+        false => Result::ok(Maybe::new(line)),
+      }
+    },
+  }
+}
+
+// Waits until some of the input has come and returns it, at most `max`
+// bytes. An empty list means the input has ended.
+fn read(max: Int) [Byte]!Str {
+  let data = rt::io_read(max)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(rt::io_error_text(status)),
+    false => Result::ok(data),
+  }
+}

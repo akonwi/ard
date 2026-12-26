@@ -1,14 +1,17 @@
 package native
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,6 +53,23 @@ func runNativeProcess(t *testing.T, source string) (string, string, error) {
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	return stdout.String(), stderr.String(), err
+}
+
+// buildForTest builds a program and returns the path of its binary.
+func buildForTest(t *testing.T, source string) string {
+	t.Helper()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	program, err := frontendForTest("main.ard", source)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	binary := filepath.Join(t.TempDir(), "program")
+	if err := Build(program, BuildOptions{Output: binary}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	return binary
 }
 
 func expectOutput(t *testing.T, source, want string) {
@@ -322,6 +342,263 @@ fn main() {
 	}
 }
 
+// A program reads its arguments, its environment and its input, writes to
+// both outputs and ends with the status it chooses.
+func TestProgramInputAndOutput(t *testing.T) {
+	const source = `use ard/env
+use ard/io
+use ard/process
+
+fn main() {
+  io::print("args: {env::args().size()}")
+  for arg in env::args() {
+    io::print("  {arg}")
+  }
+  io::print(env::get("ARD_TEST_SET").or("unset"))
+  io::print(env::get("ARD_TEST_EMPTY").or("unset").size().to_str())
+  io::print(env::get("ARD_TEST_MISSING").or("unset"))
+  io::write("no newline; ").expect("write")
+  io::write_bytes([Byte::from(111), Byte::from(107), Byte::from(10)]).expect("bytes")
+  io::print_error("to the error output")
+  mut lines = 0
+  mut more = true
+  while more {
+    match io::read_line().expect("read_line") {
+      line => {
+        lines =+ 1
+        io::print("{lines}: [{line}]")
+      },
+      _ => { more = false },
+    }
+  }
+  io::print("lines: {lines}")
+  process::exit(3)
+  io::print("not reached")
+}
+`
+	binary := buildForTest(t, source)
+	cmd := exec.Command(binary, "a", "b c")
+	cmd.Env = append(os.Environ(), "ARD_TEST_SET=yes", "ARD_TEST_EMPTY=")
+	cmd.Stdin = strings.NewReader("one\r\ntwo\n\nlast without newline")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Fatalf("run: %v, want exit status 3\nstderr:\n%s", err, stderr.String())
+	}
+	want := "args: 2\n  a\n  b c\nyes\n0\nunset\nno newline; ok\n" +
+		"1: [one]\n2: [two]\n3: []\n4: [last without newline]\nlines: 4\n"
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+	if got, want := stderr.String(), "to the error output\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
+// A fiber waiting for a line of input waits for as long as nobody types
+// one. The other fibers must keep running meanwhile, on one thread as on
+// several.
+func TestWaitingForInputLeavesOtherFibersRunning(t *testing.T) {
+	const source = `use ard/async
+use ard/io
+use ard/time
+
+fn main() {
+  let lines = Chan::new<Str>(1)
+  async::start(fn() {
+    mut more = true
+    while more {
+      match io::read_line().expect("read_line") {
+        line => lines.send(line),
+        _ => { more = false },
+      }
+    }
+    lines.close()
+  })
+  mut ticks = 0
+  while ticks < 20 {
+    time::sleep(2 * time::millisecond)
+    ticks =+ 1
+  }
+  io::print("ticked {ticks}")
+  mut got = 0
+  mut open = true
+  while open {
+    match lines.recv() {
+      line => {
+        got =+ 1
+        io::print("line {got}: {line}")
+      },
+      _ => { open = false },
+    }
+  }
+  io::print("done")
+}
+`
+	binary := buildForTest(t, source)
+	for _, threads := range []string{"1", "2", "8"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cmd := exec.CommandContext(ctx, binary)
+		cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		lines := bufio.NewScanner(stdout)
+		// Nothing is written until the program has shown that it ran
+		// while its other fiber waited.
+		if !lines.Scan() || lines.Text() != "ticked 20" {
+			t.Fatalf("%s threads: first line = %q, want %q\nstderr:\n%s", threads, lines.Text(), "ticked 20", stderr.String())
+		}
+		fmt.Fprint(stdin, "first\nsecond\n")
+		stdin.Close()
+		var rest []string
+		for lines.Scan() {
+			rest = append(rest, lines.Text())
+		}
+		err = cmd.Wait()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s threads: %v\nstderr:\n%s", threads, err, stderr.String())
+		}
+		if got, want := strings.Join(rest, "|"), "line 1: first|line 2: second|done"; got != want {
+			t.Fatalf("%s threads: output = %q, want %q", threads, got, want)
+		}
+	}
+}
+
+// A program runs other programs to their end and is given how each ended
+// and what it wrote, one at a time and several at once.
+func TestRunningPrograms(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh available")
+	}
+	const source = `use ard/async
+use ard/io
+use ard/process
+
+fn show(out: process::Output) {
+  io::print("status {out.status} out [{Str::from(out.stdout).trim()}] err [{Str::from(out.stderr).trim()}]")
+}
+
+fn main() {
+  show(process::run("echo", ["hello", "two words"]).expect("echo"))
+  show(process::run("sh", ["-c", "echo out; echo err >&2; exit 7"]).expect("sh"))
+  show(process::run("sh", ["-c", "kill -TERM $$"]).expect("sh"))
+  io::print(process::run("sh", ["-c", "head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2"]).expect("big").stdout.size().to_str())
+  match process::run("surely-no-such-program", []) {
+    ok(out) => io::print("ran"),
+    err(e) => io::print(e),
+  }
+  let done = Chan::new<Int>(8)
+  for i in 1..8 {
+    async::start(fn() {
+      let out = process::run("sh", ["-c", "sleep 0.05; echo {i}"]).expect("sh")
+      done.send(Str::from(out.stdout).trim().size() + out.status)
+    })
+  }
+  mut total = 0
+  for i in 1..8 {
+    total =+ done.recv().expect("done")
+  }
+  io::print("total {total}")
+}
+`
+	want := "status 0 out [hello two words] err []\n" +
+		"status 7 out [out] err [err]\n" +
+		"status 143 out [] err []\n" +
+		"300000\n" +
+		"surely-no-such-program: No such file or directory\n" +
+		"total 8\n"
+	binary := buildForTest(t, source)
+	for _, threads := range []string{"1", "2", "8"} {
+		cmd := exec.Command(binary)
+		cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s threads: %v\n%s", threads, err, output)
+		}
+		if string(output) != want {
+			t.Fatalf("%s threads: output = %q, want %q", threads, output, want)
+		}
+	}
+}
+
+// A signal the program waits for is given to it instead of ending it.
+func TestSignalsAreGivenToTheProgram(t *testing.T) {
+	const source = `use ard/async
+use ard/io
+use ard/process
+use ard/time
+
+fn main() {
+  let stops = Chan::new<Int>(1)
+  async::start(fn() {
+    mut more = true
+    while more {
+      let signal = process::wait_for_signal([process::interrupt, process::terminate]).expect("wait")
+      stops.send(signal)
+      more = signal == process::interrupt
+    }
+  })
+  // Long enough for the other fiber to have asked for the signals.
+  time::sleep(100 * time::millisecond)
+  io::print("ready")
+  io::print("got {stops.recv().expect("recv")}")
+  io::print("got {stops.recv().expect("recv")}")
+}
+`
+	binary := buildForTest(t, source)
+	for _, threads := range []string{"1", "4"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cmd := exec.CommandContext(ctx, binary)
+		cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		lines := bufio.NewScanner(stdout)
+		var got []string
+		for _, signal := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+			if !lines.Scan() {
+				break
+			}
+			got = append(got, lines.Text())
+			if err := cmd.Process.Signal(signal); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for lines.Scan() {
+			got = append(got, lines.Text())
+		}
+		err = cmd.Wait()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s threads: %v\nstderr:\n%s", threads, err, stderr.String())
+		}
+		if got, want := strings.Join(got, "|"), "ready|got 2|got 15"; got != want {
+			t.Fatalf("%s threads: output = %q, want %q", threads, got, want)
+		}
+	}
+}
+
 // A fiber that sleeps will wake, so the fibers waiting on it are not
 // deadlocked; once nothing sleeps any more, they are.
 func TestDeadlockAfterSleepIsReported(t *testing.T) {
@@ -552,7 +829,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 22
+	programs := 23
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

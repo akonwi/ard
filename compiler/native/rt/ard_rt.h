@@ -28,6 +28,9 @@ typedef uint8_t (*ard_less_fn)(void *env, const void *a, const void *b);
 
 // ---- process ----
 void ard_rt_init(void *stack_base);
+// ard_rt_set_args gives the runtime the arguments the program was started
+// with, which must stay as they are.
+void ard_rt_set_args(int argc, char **argv);
 void ard_rt_add_roots(void *start, size_t size);
 // ard_exit ends the program. The main fiber may be running on any thread
 // when it finishes, so it ends the program this way, not by returning.
@@ -254,6 +257,37 @@ int64_t ard_fs_file_close(int64_t handle);
 ard_str ard_fs_cwd(void);
 // The path from the root, with no ".", ".." or repeated "/" in it.
 ard_str ard_fs_abs(ard_str path);
+
+// ---- the program's own input and output ----
+// stream is 1 for the output and 2 for the error output. Each returns 0 or
+// a failure.
+int64_t ard_io_write(int64_t stream, ard_str text, int64_t newline);
+int64_t ard_io_write_bytes(int64_t stream, ard_list data);
+// ard_io_read_line returns the next line of the input without its line
+// ending, and ard_io_read up to max bytes of it. ard_io_status is 1
+// after a read_line that found the input at its end; ard_io_read returns
+// an empty list there.
+ard_str ard_io_read_line(void);
+ard_list ard_io_read(int64_t max);
+
+// ---- arguments, environment and signals ----
+ard_str ard_env_program(void);
+ard_list ard_env_args(void); // without the program's own name
+// ard_io_status is 1 after an ard_env_get of a variable that is not set.
+ard_str ard_env_get(ard_str name);
+_Noreturn void ard_process_exit(int64_t code);
+// ard_process_watch has a signal reported to the program instead of doing
+// what it would have done, and ard_process_next_signal waits for one that
+// is watched and returns its number.
+int64_t ard_process_watch(int64_t number);
+int64_t ard_process_next_signal(void);
+// ard_process_run runs a program, found as a shell finds it, to its end
+// and returns the status it ended with or a failure to run it. What it
+// wrote is then had from ard_process_run_output, 0 for its output and 1
+// for its error output, until ard_process_run_done lets go of it.
+int64_t ard_process_run(ard_str program, ard_list arguments);
+ard_list ard_process_run_output(int64_t which);
+void ard_process_run_done(void);
 
 // ---- I/O ----
 void ard_write(int fd, ard_str s);
