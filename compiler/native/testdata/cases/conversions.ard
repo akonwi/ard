@@ -1,0 +1,315 @@
+use go:fmt
+
+// Float32 widens to Float64
+fn case_1() Bool {
+  let ratio: Float32 = Float32::from(1.5)
+  Float64::from(ratio) == 1.5
+}
+
+// negative fractional Float32 widens
+fn case_2() Bool {
+  let ratio: Float32 = Float32::from(-0.5)
+  Float64::from(ratio) == -0.5
+}
+
+// Rune widens to Uint32 because it is a valid scalar
+fn case_3() Bool {
+  let r: Rune = 'A'
+  Uint32::from(r) == 65
+}
+
+// Byte widens losslessly into a Rune
+fn case_4() Bool {
+  let b: Byte = 65
+  Rune::from(b) == 'A'
+}
+
+// representable Int64 converts
+fn case_5() Bool {
+  let elapsed: Int64 = 1500
+  Int::try(elapsed).or(0) == 1500
+}
+
+// negative Int64 converts
+fn case_6() Bool {
+  let elapsed: Int64 = -1500
+  Int::try(elapsed).or(0) == -1500
+}
+
+// out of range narrowing reports none
+fn case_7() Bool {
+  let big: Int64 = 300
+  Uint8::try(big).is_none()
+}
+
+// in range narrowing reports some
+fn case_8() Bool {
+  let small: Int64 = 200
+  Uint8::try(small).or(Uint8::from(0)) == 200
+}
+
+// a negative value is not an unsigned value
+fn case_9() Bool {
+  let negative: Int64 = -1
+  Uint8::try(negative).is_none()
+}
+
+// both Int8 endpoints are representable
+fn case_10() Bool {
+  let low: Int64 = -128
+  let high: Int64 = 127
+  Int8::try(low).or(Int8::from(0)) == -128 and Int8::try(high).or(Int8::from(0)) == 127
+}
+
+// one past each Int8 endpoint is rejected
+fn case_11() Bool {
+  let low: Int64 = -129
+  let high: Int64 = 128
+  Int8::try(low).is_none() and Int8::try(high).is_none()
+}
+
+// an integral float converts
+fn case_12() Bool {
+  let value = 42.0
+  Int::try(value).or(0) == 42
+}
+
+// a fractional float is rejected
+fn case_13() Bool {
+  let value = 42.5
+  Int::try(value).is_none()
+}
+
+// negative zero converts to zero
+fn case_14() Bool {
+  let value = -0.0
+  Int::try(value).or(1) == 0
+}
+
+// two to the thirty-first is out of range for Int32
+fn case_15() Bool {
+  let value = 2147483648.0
+  Int32::try(value).is_none()
+}
+
+// one below two to the thirty-first is in range for Int32
+fn case_16() Bool {
+  let value = 2147483647.0
+  Int32::try(value).or(Int32::from(0)) == 2147483647
+}
+
+// a negative float is not an unsigned value
+fn case_17() Bool {
+  let value = -1.0
+  Uint8::try(value).is_none()
+}
+
+// integer narrowing wraps
+fn case_18() Bool {
+  let n: Int = 300
+  Uint8::fit(n) == 44
+}
+
+// float to int truncates toward zero
+fn case_19() Bool {
+  let value = 42.9
+  let negative = -42.9
+  Int::fit(value) == 42 and Int::fit(negative) == -42
+}
+
+// float overflow saturates instead of wrapping
+fn case_20() Bool {
+  let value = 3000000000.0
+  Int32::fit(value) == 2147483647
+}
+
+// negative float overflow saturates
+fn case_21() Bool {
+  let value = -3000000000.0
+  Int32::fit(value) == -2147483648
+}
+
+// a negative float clamps to zero for an unsigned target
+fn case_22() Bool {
+  let value = -5.0
+  Uint8::fit(value) == 0
+}
+
+// a large float clamps to the unsigned maximum
+fn case_23() Bool {
+  let value = 300.0
+  Uint8::fit(value) == 255
+}
+
+// Int converts to Float64
+fn case_24() Bool {
+  let n: Int = 3
+  Float64::fit(n) == 3.0
+}
+
+// a valid scalar converts
+fn case_25() Bool {
+  let code: Int = 65
+  Rune::try(code).or('?') == 'A'
+}
+
+// a surrogate is rejected
+fn case_26() Bool {
+  let code: Int = 55296
+  Rune::try(code).is_none()
+}
+
+// a negative code point is rejected
+fn case_27() Bool {
+  let code: Int = -1
+  Rune::try(code).is_none()
+}
+
+// beyond the last scalar is rejected
+fn case_28() Bool {
+  let code: Int = 1114112
+  Rune::try(code).is_none()
+}
+
+// the last scalar is accepted
+fn case_29() Bool {
+  let code: Int = 1114111
+  Rune::try(code).is_some()
+}
+
+// Int to Int64 is lossless
+fn case_30() Bool {
+  let x: Int = 5
+  Int64::from(x) == 5
+}
+
+// runtime narrowing wraps like Go
+fn case_31() Bool {
+  let n: Int = 300
+  Uint8::fit(n) == 44
+}
+
+// runtime narrowing to Byte wraps like Go
+fn case_32() Bool {
+  let n: Int = 300
+  Byte::fit(n) == 44
+}
+
+// runtime Int narrows to Uint32
+fn case_33() Bool {
+  let n: Int = 4294967297
+  Uint32::fit(n) == 1
+}
+
+// Int8 to_str
+fn case_34() Bool {
+  let value: Int8 = -8
+  value.to_str() == "-8"
+}
+
+// Int16 to_str
+fn case_35() Bool {
+  let value: Int16 = -16
+  value.to_str() == "-16"
+}
+
+// Int32 to_str
+fn case_36() Bool {
+  let value: Int32 = -32
+  value.to_str() == "-32"
+}
+
+// Int64 to_str
+fn case_37() Bool {
+  let value: Int64 = -64
+  value.to_str() == "-64"
+}
+
+// Uint to_str
+fn case_38() Bool {
+  let value: Uint = 10
+  value.to_str() == "10"
+}
+
+// Uint8 to_str
+fn case_39() Bool {
+  let value: Uint8 = 8
+  value.to_str() == "8"
+}
+
+// Uint16 to_str
+fn case_40() Bool {
+  let value: Uint16 = 16
+  value.to_str() == "16"
+}
+
+// Uint32 to_str
+fn case_41() Bool {
+  let value: Uint32 = 32
+  value.to_str() == "32"
+}
+
+// Uint64 to_str
+fn case_42() Bool {
+  let value: Uint64 = 64
+  value.to_str() == "64"
+}
+
+// Uintptr to_str
+fn case_43() Bool {
+  let value: Uintptr = 128
+  value.to_str() == "128"
+}
+
+// Float32 to_str
+fn case_44() Bool {
+  let value: Float32 = 1.5
+  value.to_str() == "1.5"
+}
+
+fn main() {
+  fmt::Println(1, case_1())
+  fmt::Println(2, case_2())
+  fmt::Println(3, case_3())
+  fmt::Println(4, case_4())
+  fmt::Println(5, case_5())
+  fmt::Println(6, case_6())
+  fmt::Println(7, case_7())
+  fmt::Println(8, case_8())
+  fmt::Println(9, case_9())
+  fmt::Println(10, case_10())
+  fmt::Println(11, case_11())
+  fmt::Println(12, case_12())
+  fmt::Println(13, case_13())
+  fmt::Println(14, case_14())
+  fmt::Println(15, case_15())
+  fmt::Println(16, case_16())
+  fmt::Println(17, case_17())
+  fmt::Println(18, case_18())
+  fmt::Println(19, case_19())
+  fmt::Println(20, case_20())
+  fmt::Println(21, case_21())
+  fmt::Println(22, case_22())
+  fmt::Println(23, case_23())
+  fmt::Println(24, case_24())
+  fmt::Println(25, case_25())
+  fmt::Println(26, case_26())
+  fmt::Println(27, case_27())
+  fmt::Println(28, case_28())
+  fmt::Println(29, case_29())
+  fmt::Println(30, case_30())
+  fmt::Println(31, case_31())
+  fmt::Println(32, case_32())
+  fmt::Println(33, case_33())
+  fmt::Println(34, case_34())
+  fmt::Println(35, case_35())
+  fmt::Println(36, case_36())
+  fmt::Println(37, case_37())
+  fmt::Println(38, case_38())
+  fmt::Println(39, case_39())
+  fmt::Println(40, case_40())
+  fmt::Println(41, case_41())
+  fmt::Println(42, case_42())
+  fmt::Println(43, case_43())
+  fmt::Println(44, case_44())
+}

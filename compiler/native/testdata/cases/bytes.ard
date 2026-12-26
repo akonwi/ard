@@ -1,0 +1,65 @@
+use go:fmt
+
+fn min_max(values: [Int]) (Int, Int) {
+  mut low = values.at(0).or(0)
+  mut high = low
+  for value in values {
+    if value < low {
+      low = value
+    }
+    if value > high {
+      high = value
+    }
+  }
+  (low, high)
+}
+
+fn main() {
+  let bytes: [Byte] = "héllo".bytes()
+  fmt::Println(bytes.size(), bytes)
+  let buffer: &mut [Byte] = &mut []
+  for b in bytes {
+    buffer.push(b)
+  }
+  let bang: Byte = 33
+  buffer.push(bang)
+  fmt::Println(buffer.size(), Str::from(bytes))
+  let runes: [Rune] = "héllo".runes()
+  fmt::Println(runes.size(), Str::from(runes))
+  let b: Byte = 200
+  let wide = Int::from(b) + 100
+  let low = Byte::fit(wide)
+  let maybe = Byte::try(wide)
+  fmt::Println(wide, low, maybe.is_none(), b & 15, b >> 4, ~b, b ^ 255)
+  let small: Int8 = 127
+  let port: Uint16 = 8080
+  let ratio: Float32 = 1.5
+  let big: Int64 = 9000000000
+  let u: Uint64 = 18446744073709551615
+  fmt::Println(
+    small,
+    port,
+    ratio,
+    big,
+    u,
+    Float64::from(ratio),
+    Int32::fit(big),
+    Uint16::from(b) << 8 | Uint16::from(b),
+  )
+  let rgb: [Byte; 3] = [255, 128, 0]
+  fmt::Println(rgb.size(), rgb.at(1).is_some(), rgb)
+  let view = buffer.slice(start: 1, end: 4)
+  match view {
+    s => fmt::Println(s.size(), s.at(0).is_some(), s.to_list()),
+    _ => fmt::Println("none"),
+  }
+  let lo, hi = min_max([3, 1, 4])
+  fmt::Println(lo, hi)
+  let boxed: Any = 42
+  fmt::Println(boxed)
+  let r: Rune = 'é'
+  fmt::Println(r, r == 'é', Int32::from(r), "é".slice(start: 0, end: 1).is_some())
+  for ch in "aé" {
+    fmt::Println(ch)
+  }
+}

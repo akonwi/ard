@@ -366,7 +366,7 @@ func (c *fnCtx) showAt(id air.TypeID, addr Temp) (Temp, error) {
 		v := c.load(addr, t)
 		switch {
 		case t.IsFloat():
-			return c.rt("ard_str_from_float_short", c.conv(v, c.l.f64)), nil
+			return c.rt(floatShow(t), c.conv(v, c.l.f64)), nil
 		case t.IsSigned():
 			return c.rt("ard_str_from_int", c.conv(v, c.l.i64)), nil
 		default:
@@ -456,6 +456,23 @@ func (l *lowerer) showFn(id air.TypeID) (string, error) {
 			return "", err
 		}
 		c.ret(c.join(out, c.constStr("]")))
+	case air.TypeFixedArray:
+		out := c.constStr("[")
+		if err := c.countTo(c.constInt(l.i64, int64(info.Length)), func(i Temp) error {
+			if err := c.ifThen(c.cmp(CmpGt, i, c.constInt(l.i64, 0)), func() error {
+				return c.assign(out, c.join(out, c.constStr(" ")))
+			}); err != nil {
+				return err
+			}
+			part, err := c.showAt(info.Elem, c.elemAddr(value, t.Elem, i))
+			if err != nil {
+				return err
+			}
+			return c.assign(out, c.join(out, part))
+		}); err != nil {
+			return "", err
+		}
+		c.ret(c.join(out, c.constStr("]")))
 	case air.TypeTraitObject:
 		if info.Trait >= 0 && int(info.Trait) < len(l.air.Traits) && l.air.Traits[info.Trait].BuiltinError {
 			// An error prints as its message.
@@ -467,15 +484,89 @@ func (l *lowerer) showFn(id air.TypeID) (string, error) {
 		c.ret(c.constStr("<" + info.Name + ">"))
 	case air.TypeAny:
 		c.ret(c.showAny(c.load(value, t)))
-	default:
-		if !t.IsAggregate() || t == l.strT {
-			out, err := c.showAt(id, value)
-			if err != nil {
-				return "", err
+	case air.TypeMap:
+		// Entries print in the order they were added, which is the order a
+		// loop over the map sees.
+		out := c.constStr("map[")
+		first := c.constInt(l.u8, 1)
+		if err := c.eachEntry(c.load(value, t), func(key, entry Temp) error {
+			if err := c.ifElse(first, func() error {
+				return c.assign(first, c.constInt(l.u8, 0))
+			}, func() error {
+				return c.assign(out, c.join(out, c.constStr(" ")))
+			}); err != nil {
+				return err
 			}
-			c.ret(out)
+			k, err := c.showAt(info.Key, key)
+			if err != nil {
+				return err
+			}
+			v, err := c.showAt(info.Value, entry)
+			if err != nil {
+				return err
+			}
+			return c.assign(out, c.join(c.join(out, k), c.join(c.constStr(":"), v)))
+		}); err != nil {
+			return "", err
+		}
+		c.ret(c.join(out, c.constStr("]")))
+	case air.TypeMaybe:
+		// A value that is there prints as itself, and one that is not
+		// prints as nothing.
+		out := c.constStr("")
+		if err := c.ifThen(c.load(c.fieldAddr(value, t, maybeSome), l.u8), func() error {
+			part, err := c.showAt(info.Elem, c.fieldAddr(value, t, maybeValue))
+			if err != nil {
+				return err
+			}
+			return c.assign(out, part)
+		}); err != nil {
+			return "", err
+		}
+		c.ret(out)
+	case air.TypeResult:
+		// A result prints as the value or the error it holds, with
+		// nothing to say which.
+		out := c.constStr("")
+		if err := c.ifElse(c.load(c.fieldAddr(value, t, resultOk), l.u8), func() error {
+			part, err := c.showAt(info.Value, c.fieldAddr(value, t, resultValue))
+			if err != nil {
+				return err
+			}
+			return c.assign(out, part)
+		}, func() error {
+			part, err := c.showAt(info.Error, c.fieldAddr(value, t, resultError))
+			if err != nil {
+				return err
+			}
+			return c.assign(out, part)
+		}); err != nil {
+			return "", err
+		}
+		c.ret(out)
+	case air.TypeReference:
+		// A pointer prints as what it points to, marked as a pointer.
+		target, err := l.tt.info(info.Elem)
+		if err != nil {
+			return "", err
+		}
+		if target.Kind == air.TypeTraitObject {
+			c.ret(c.constStr("<" + info.Name + ">"))
 			break
 		}
+		part, err := c.showAt(info.Elem, c.load(value, t))
+		if err != nil {
+			return "", err
+		}
+		c.ret(c.join(c.constStr("&"), part))
+	case air.TypeStr, air.TypeFloat64, air.TypeBool, air.TypeInt, air.TypeByte, air.TypeRune, air.TypeEnum, air.TypeScalar:
+		// The kinds showAt formats without a function of their own.
+		out, err := c.showAt(id, value)
+		if err != nil {
+			return "", err
+		}
+		c.ret(out)
+	default:
 		c.ret(c.constStr("<" + info.Name + ">"))
 	}
 	return name, nil

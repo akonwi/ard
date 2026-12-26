@@ -323,6 +323,66 @@ func TestRuntimeModuleFunctionsAreRuntimeFunctions(t *testing.T) {
 	}
 }
 
+// The Go target prints an optional value or a result as Go prints the
+// struct behind it, an address included. The native target prints what the
+// value holds.
+func TestValuesPrintAsWhatTheyHold(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "an optional value that is there",
+			body: "let n: Int? = Maybe::new(5)\n  fmt::Println(n)",
+			want: "5\n",
+		},
+		{
+			name: "an optional value that is not, as nothing",
+			body: "let n: Int? = Maybe::new()\n  fmt::Println(n)",
+			want: "\n",
+		},
+		{
+			name: "a result that succeeded, as its value",
+			body: "let r: Int!Str = Result::ok(9)\n  fmt::Println(r)",
+			want: "9\n",
+		},
+		{
+			name: "a result that failed, as its error",
+			body: "let r: Int!Str = Result::err(\"late\")\n  fmt::Println(r)",
+			want: "late\n",
+		},
+		{
+			name: "a map, in the order its entries were added",
+			body: "let ports: [Str:Int] = [\"https\": 443, \"http\": 80]\n  fmt::Println(ports)",
+			want: "map[https:443 http:80]\n",
+		},
+		{
+			name: "an empty map",
+			body: "let ports: [Str:Int] = [:]\n  fmt::Println(ports)",
+			want: "map[]\n",
+		},
+		{
+			name: "a pointer, as what it points to",
+			body: "let xs = &mut [1, 2]\n  fmt::Println(xs)",
+			want: "&[1 2]\n",
+		},
+		{
+			name: "a list of optional values",
+			body: "let xs = [1, 2]\n  fmt::Println([xs.at(0), xs.at(5)])",
+			want: "[1 ]\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := "use go:fmt\n\nfn main() {\n  " + tt.body + "\n}\n"
+			if got := runNative(t, source); got != tt.want {
+				t.Fatalf("stdout = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIntegersFormatAsDecimal(t *testing.T) {
 	tests := []struct {
 		name string
@@ -405,7 +465,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// liveAtExit bounds the objects each program may still hold when it
 	// exits: a channel, a string that was being printed, and the like.
 	const liveAtExit = 8
-	programs := 20
+	programs := 21
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

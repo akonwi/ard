@@ -1,0 +1,104 @@
+use ard/list
+
+use go:fmt
+
+struct Packet {
+  kind: Byte,
+  port: Uint16,
+  payload: [Byte],
+  checksum: Uint32,
+  tag: [Byte; 4],
+  ratio: Float32,
+}
+
+fn checksum(data: Slice<Byte>) Uint32 {
+  mut sum: Uint32 = 0
+  mut i = 0
+  while i < data.size() {
+    sum = sum * 31 + Uint32::from(data.at(i).or(Byte::from(0)))
+    i =+ 1
+  }
+  sum
+}
+
+fn main() {
+  let values = &mut [10, 20, 30, 40]
+  mut view = values.slice(start: 1, end: 3).expect("bounds")
+  fmt::Println(view.size(), view.is_empty(), view.at(0).or(0), view.at(5).is_none(), view.to_list())
+  let writable = &mut view
+  writable.set(0, 99)
+  writable.swap(0, 1)
+  fmt::Println(
+    values,
+    view.slice(start: 1).expect("inner").to_list(),
+    values.slice(start: 9).is_none(),
+  )
+
+  let bytes: [Byte] = "packet-data".bytes()
+  let body = bytes.slice(start: 7).expect("bounds")
+  let packet = Packet{
+    kind: 7,
+    port: 8080,
+    payload: body.to_list(),
+    checksum: checksum(body),
+    tag: [1, 2, 3, 4],
+    ratio: 0.25,
+  }
+  fmt::Println(packet.kind, packet.port, packet.payload, packet.checksum, packet.tag, packet.ratio)
+  fmt::Println(packet)
+  fmt::Println(
+    "{packet.kind} {packet.port} {packet.checksum} {packet.ratio}",
+    Str::from(packet.payload),
+  )
+
+  let counts: [Byte: Int] = [1: 10, 2: 20]
+  let widths: [Uint16: Str] = [80: "http", 443: "https"]
+  let b: Byte = 2
+  fmt::Println(
+    counts.get(b).or(0),
+    counts.has(Byte::from(3)),
+    widths.get(Uint16::from(443)).or("?"),
+    widths.keys().size(),
+    counts,
+  )
+
+  let grid: [[Byte; 2]; 2] = [[1, 2], [3, 4]]
+  fmt::Println(grid, grid.at(1).is_some(), grid.size())
+  let maybe_byte: Byte? = Maybe::new(Byte::from(5))
+  let result: Uint8!Str = Result::ok(9)
+  fmt::Println(maybe_byte.or(Byte::from(0)), result.is_ok(), maybe_byte.is_some())
+
+  let pair: (Byte, Uint64) = (1, 2)
+  let small, large = pair
+  fmt::Println(small, large)
+
+  let evens = list::keep(bytes, fn(x: Byte) Bool {
+    x % 2 == 0
+  })
+  let widened = list::map(bytes, fn(x: Byte) Int {
+    Int::from(x) * 2
+  })
+  fmt::Println(evens, widened, list::concat(evens, evens).size())
+  let sorted = &mut bytes.slice().expect("all").to_list()
+  sorted.sort(fn(l: Byte, r: Byte) Bool {
+    l < r
+  })
+  fmt::Println(sorted, Str::from(sorted.slice(end: 3).expect("three").to_list()))
+
+  let f: Float32 = 1.1
+  let g: Float32 = 2.2
+  let i8: Int8 = 100
+  let j8: Int8 = 100
+  let u8: Uint8 = 200
+  fmt::Println(f + g, f * g, f < g, i8 + j8, u8 + u8, u8 / 3, u8 % 7, -i8, i8 > j8, Int8::fit(u8))
+  let r: Rune = 'a'
+  fmt::Println(
+    r,
+    r < 'b',
+    Str::from([r, 'é', '\n']).size(),
+    "é".runes(),
+    r.to_str(),
+    u8.to_str(),
+    f.to_str(),
+  )
+}

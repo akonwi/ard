@@ -1,0 +1,43 @@
+use go:fmt
+
+struct Frame {
+  kind: Byte,
+  body: [Byte],
+  tag: [Byte; 4],
+}
+
+fn encode(kind: Byte, text: Str) Frame {
+  Frame{
+    kind: kind,
+    body: text.bytes(),
+    tag: [kind, 0, 0, 1],
+  }
+}
+
+fn checksum(data: [Byte]) Uint32 {
+  mut sum: Uint32 = 0
+  for b in data {
+    sum = sum * 31 + Uint32::from(b)
+  }
+  sum
+}
+
+fn label(frame: Frame) Str {
+  "{frame.kind}:{Str::from(frame.body)}"
+}
+
+fn main() {
+  mut total = 0
+  for round in 200 {
+    let frame = encode(Byte::fit(round), "payload {round}")
+    total =+ label(frame).size()
+    total =+ Int::try(checksum(frame.body) % 97).or(0)
+    total =+ Str::from(frame.body).runes().size()
+    total =+ Str::from("é{round}".runes()).bytes().size()
+    let tail = frame.body.slice(start: 4).expect("bounds")
+    total =+ Str::from(tail.to_list()).size() + frame.tag.size()
+    let widths: [Byte: Str] = [frame.kind: label(frame)]
+    total =+ widths.get(frame.kind).or("").size()
+  }
+  fmt::Println(total)
+}

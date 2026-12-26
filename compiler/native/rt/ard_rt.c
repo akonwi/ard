@@ -968,6 +968,58 @@ int64_t ard_int_mod(int64_t a, int64_t b) {
 }
 
 // ---------------------------------------------------------------------------
+// Conversions between number types
+//
+// A checked conversion asks first whether the value fits. Range bounds are
+// exact powers of two, so a float is compared with them and converted only
+// once it is known to be in range: C leaves the rest undefined.
+// ---------------------------------------------------------------------------
+
+uint8_t ard_int_fits(int64_t v, int64_t bits, uint8_t is_signed) {
+  if (!is_signed) return v >= 0 && (bits >= 63 || v <= (INT64_C(1) << bits) - 1);
+  if (bits >= 64) return 1;
+  int64_t limit = INT64_C(1) << (bits - 1);
+  return v >= -limit && v < limit;
+}
+
+uint8_t ard_uint_fits(uint64_t v, int64_t bits, uint8_t is_signed) {
+  if (is_signed) bits--;
+  return bits >= 64 || v <= (UINT64_C(1) << bits) - 1;
+}
+
+uint8_t ard_float_fits(double v, int64_t bits, uint8_t is_signed) {
+  double limit = ldexp(1, (int)(is_signed ? bits - 1 : bits));
+  return v >= (is_signed ? -limit : 0) && v < limit && v == trunc(v);
+}
+
+// A finite value that is too large for a Float32 does not fit; one that is
+// already infinite, or not a number, is kept as it is.
+uint8_t ard_float_fits_f32(double v) { return !isinf((float)v) || isinf(v); }
+
+// A rune is a Unicode scalar value: a code point that is not a surrogate.
+uint8_t ard_int_is_rune(int64_t v) { return v >= 0 && v <= 0x10FFFF && (v < 0xD800 || v > 0xDFFF); }
+uint8_t ard_uint_is_rune(uint64_t v) { return v <= 0x10FFFF && ard_int_is_rune((int64_t)v); }
+uint8_t ard_float_is_rune(double v) {
+  return v >= 0 && v <= 0x10FFFF && v == trunc(v) && ard_int_is_rune((int64_t)v);
+}
+
+// A forced conversion of a float to an integer stops at the ends of the
+// integer's range, and gives 0 for a value that is not a number.
+int64_t ard_float_to_int(double v, int64_t bits) {
+  double limit = ldexp(1, (int)bits - 1);
+  if (isnan(v)) return 0;
+  if (v <= -limit) return bits >= 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));
+  if (v >= limit) return bits >= 64 ? INT64_MAX : (INT64_C(1) << (bits - 1)) - 1;
+  return (int64_t)v;
+}
+
+uint64_t ard_float_to_uint(double v, int64_t bits) {
+  if (isnan(v) || v <= 0) return 0;
+  if (v >= ldexp(1, (int)bits)) return bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+  return (uint64_t)v;
+}
+
+// ---------------------------------------------------------------------------
 // Strings
 // ---------------------------------------------------------------------------
 
@@ -1058,14 +1110,17 @@ ard_str ard_str_from_float(double v) {
   return str_cstr(buf);
 }
 
-ard_str ard_str_from_float_short(double v) {
+// short_float writes v with the fewest digits that read back as the same
+// value. For a Float32 that is the fewest that read back as the same
+// Float32, which is fewer than its value as a Float64 needs.
+static ard_str short_float(double v, int single) {
   char buf[64];
   if (isnan(v)) return str_cstr("NaN");
   if (isinf(v)) return str_cstr(v < 0 ? "-Inf" : "+Inf");
-  int precision = 1;
-  for (; precision < 17; precision++) {
+  int precision = 1, most = single ? 9 : 17;
+  for (; precision < most; precision++) {
     snprintf(buf, sizeof buf, "%.*e", precision - 1, v);
-    if (strtod(buf, NULL) == v) break;
+    if (single ? strtof(buf, NULL) == (float)v : strtod(buf, NULL) == v) break;
   }
   snprintf(buf, sizeof buf, "%.*e", precision - 1, v);
   char *e = strchr(buf, 'e');
@@ -1079,6 +1134,9 @@ ard_str ard_str_from_float_short(double v) {
   snprintf(buf, sizeof buf, "%.*f", decimals, v);
   return str_cstr(buf);
 }
+
+ard_str ard_str_from_float_short(double v) { return short_float(v, 0); }
+ard_str ard_str_from_float32_short(double v) { return short_float(v, 1); }
 
 ard_str ard_str_from_bool(uint8_t v) { return v ? str_cstr("true") : str_cstr("false"); }
 

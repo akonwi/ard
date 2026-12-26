@@ -64,6 +64,22 @@ int64_t ard_gc_cycles(void);
 int64_t ard_int_div(int64_t a, int64_t b);
 int64_t ard_int_mod(int64_t a, int64_t b);
 
+// ---- conversions between number types ----
+// Whether a value fits an integer type of the given width.
+uint8_t ard_int_fits(int64_t v, int64_t bits, uint8_t is_signed);
+uint8_t ard_uint_fits(uint64_t v, int64_t bits, uint8_t is_signed);
+// A float fits an integer type when it is a whole number in range.
+uint8_t ard_float_fits(double v, int64_t bits, uint8_t is_signed);
+uint8_t ard_float_fits_f32(double v);
+// Whether a value is a Unicode scalar value.
+uint8_t ard_int_is_rune(int64_t v);
+uint8_t ard_uint_is_rune(uint64_t v);
+uint8_t ard_float_is_rune(double v);
+// A float as an integer of the given width, stopping at the ends of its
+// range, with 0 for a value that is not a number.
+int64_t ard_float_to_int(double v, int64_t bits);
+uint64_t ard_float_to_uint(double v, int64_t bits);
+
 // ---- strings ----
 ard_str ard_str_concat(ard_str a, ard_str b);
 // ard_str_dup returns a string with bytes of its own, and ard_str_free
@@ -79,6 +95,8 @@ ard_str ard_str_from_int(int64_t v);
 ard_str ard_str_from_uint(uint64_t v);
 ard_str ard_str_from_float(double v);       // Ard to_str: two decimals
 ard_str ard_str_from_float_short(double v); // shortest round-trip form
+// The same for a Float32, passed widened.
+ard_str ard_str_from_float32_short(double v);
 ard_str ard_str_from_bool(uint8_t v);
 ard_str ard_str_from_rune(int32_t r);
 ard_str ard_str_from_byte(uint8_t b);

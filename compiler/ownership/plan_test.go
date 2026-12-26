@@ -311,6 +311,15 @@ fn ticker(n: Int) Chan<Int> {
 			temporaries: map[air.ExprKind]int{air.ExprTryResult: 1},
 		},
 		{
+			name:        "string made from a list of bytes",
+			body:        "let bytes = \"ab\".bytes()\n  Result::ok(Str::from(bytes).size() + n)",
+			temporaries: map[air.ExprKind]int{air.ExprScalarConvert: 1},
+		},
+		{
+			name: "number converted to another number type",
+			body: "let wide = Int64::from(n)\n  Result::ok(Int::try(wide).or(0))",
+		},
+		{
 			name: "value of try that is bound",
 			body: "let xs = try parse(n)\n  Result::ok(xs.size())",
 		},

@@ -260,10 +260,18 @@ func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
+		if c.typeOf(v) == c.l.listT && t == c.l.strT {
+			return c.strFromList(e.Target, v)
+		}
 		if c.typeOf(v).IsAggregate() || t.IsAggregate() {
 			return NoTemp, fmt.Errorf("native: unsupported conversion from %s to %s", c.typeOf(v), t)
 		}
 		return c.conv(v, t), nil
+
+	case air.ExprScalarTryConvert:
+		return c.tryConvert(e)
+	case air.ExprScalarFitConvert:
+		return c.fitConvert(e)
 
 	case air.ExprTryResult, air.ExprTryMaybe:
 		return c.try(e)

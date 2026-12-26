@@ -754,7 +754,7 @@ func (c *fnCtx) toStr(info *air.TypeInfo, v Temp) (Temp, error) {
 	case air.TypeInt, air.TypeByte, air.TypeScalar, air.TypeEnum:
 		switch {
 		case t == c.l.f32:
-			return c.rt("ard_str_from_float_short", c.conv(v, c.l.f64)), nil
+			return c.rt(floatShow(t), c.conv(v, c.l.f64)), nil
 		case t.IsInt() && t.IsSigned():
 			return c.rt("ard_str_from_int", c.conv(v, c.l.i64)), nil
 		case t.IsInt():
@@ -940,4 +940,28 @@ func (c *fnCtx) adapt(e *air.Expr) (Temp, error) {
 		return nil
 	})
 	return result, err
+}
+
+// strFromList lowers `Str::from` of a list of bytes or of runes. The string
+// gets bytes of its own: the list can change afterwards and a string cannot.
+func (c *fnCtx) strFromList(source *air.Expr, list Temp) (Temp, error) {
+	id, err := c.cty(source.Type)
+	if err != nil {
+		return NoTemp, err
+	}
+	info, err := c.l.tt.info(id)
+	if err != nil {
+		return NoTemp, err
+	}
+	elem, err := c.l.tt.info(info.Elem)
+	if err != nil {
+		return NoTemp, err
+	}
+	switch elem.Kind {
+	case air.TypeByte:
+		return c.rt("ard_str_from_bytes", list), nil
+	case air.TypeRune:
+		return c.rt("ard_str_from_runes", list), nil
+	}
+	return NoTemp, fmt.Errorf("native: unsupported conversion from a list of %s to Str", elem.Name)
 }
