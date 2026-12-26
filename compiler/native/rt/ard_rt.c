@@ -136,6 +136,7 @@ typedef struct fiber {
   uint8_t running;                   // set by the collector while it scans
   int64_t io_status;                 // how the fiber's last call that returns a value ended
   struct child_run *last_run;        // the program the fiber last ran, until it has taken its output
+  int64_t started[3];                // the pipes of the program the fiber last started
 } fiber;
 
 struct worker {
@@ -2399,6 +2400,7 @@ void ard_sleep(int64_t nanoseconds) {
 
 #define FS_NOT_TEXT (-1000005)
 #define FS_CLOSED (-1000006)
+#define PROCESS_WAITED (-1000007)
 
 static const char *io_error_name(int64_t status) {
   switch (status) {
@@ -2406,6 +2408,8 @@ static const char *io_error_name(int64_t status) {
     return "the file is not text in UTF-8";
   case FS_CLOSED:
     return "the file is closed";
+  case PROCESS_WAITED:
+    return "the program has been waited for";
   case NET_CLOSED:
     return "the socket is closed";
   case NET_UNSUPPORTED:
@@ -3829,6 +3833,9 @@ typedef struct file_state {
   size_t out_len;
   uint8_t holds_writes;
   uint8_t closed; // nothing more is read or written
+  // The other end is a program or a person, who may take as long as they
+  // like: a pipe or a terminal, and not a file on a disk.
+  uint8_t waits;
 } file_state;
 
 typedef struct open_file {
@@ -3843,7 +3850,7 @@ static spinlock files_lock;
 static open_file *files;
 static int32_t files_len, files_cap, files_free = -1;
 
-static int64_t file_add(int fd) {
+static int64_t file_add(int fd, int waits) {
   spin_lock(&files_lock);
   int32_t index = files_free;
   if (index >= 0) {
@@ -3875,6 +3882,7 @@ static int64_t file_add(int fd) {
   }
   f->state->fd = fd;
   f->state->holds_writes = 0;
+  f->state->waits = waits != 0;
   f->state->closed = 0;
   f->users = 0;
   f->open = 1;
@@ -3937,12 +3945,18 @@ static void file_done(int64_t handle) {
 typedef struct file_open {
   const char *path;
   int flags, fd, err;
+  int waits;
 } file_open;
 
 static void file_open_run(void *arg) {
   file_open *o = arg;
   o->fd = open_retrying(o->path, o->flags, 0644);
-  if (o->fd < 0) o->err = errno;
+  if (o->fd < 0) {
+    o->err = errno;
+    return;
+  }
+  struct stat st;
+  o->waits = fstat(o->fd, &st) == 0 && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode);
 }
 
 int64_t ard_fs_open(ard_str path, int64_t mode) {
@@ -3964,9 +3978,42 @@ int64_t ard_fs_open(ard_str path, int64_t mode) {
   o.err = c_path(path, name);
   if (!o.err) offload(file_open_run, &o);
   if (o.err) return io_error(o.err);
-  int64_t handle = file_add(o.fd);
+  int64_t handle = file_add(o.fd, o.waits);
   if (handle < 0) close(o.fd);
   return handle;
+}
+
+// file_wait makes a call on a file that may block, and returns when it is
+// done. A call on a file whose other end may take as long as it likes is
+// kept off the threads that run fibers, as waiting for input is.
+static void file_wait(file_state *s, void (*call)(void *), void *arg) {
+  if (s->waits) offload_long(call, arg);
+  else offload(call, arg);
+}
+
+// write_quiet writes every byte to what may be a pipe whose reader has
+// gone. The system would end the program with a signal for that; the
+// signal is held off on this thread for the write and taken away after, so
+// that the write fails instead. It returns 0 or the error.
+static int write_quiet(int fd, const uint8_t *data, size_t len) {
+  sigset_t pipe_signal, before, pending;
+  sigemptyset(&pipe_signal);
+  sigaddset(&pipe_signal, SIGPIPE);
+  sigpending(&pending);
+  int was_pending = sigismember(&pending, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &pipe_signal, &before);
+  int err = write_all(fd, data, len);
+  if (err == EPIPE && !was_pending) {
+    sigpending(&pending);
+    int taken;
+    if (sigismember(&pending, SIGPIPE)) sigwait(&pipe_signal, &taken);
+  }
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  return err;
+}
+
+static int file_write_out(file_state *s, const uint8_t *data, size_t len) {
+  return s->waits ? write_quiet(s->fd, data, len) : write_all(s->fd, data, len);
 }
 
 // The three below are called with the file's lock held, in a call that
@@ -3976,7 +4023,7 @@ int64_t ard_fs_open(ard_str path, int64_t mode) {
 // written is dropped, and the call that found out reports it.
 static int64_t file_flush(file_state *s) {
   if (s->out_len == 0) return 0;
-  int err = write_all(s->fd, s->out, s->out_len);
+  int err = file_write_out(s, s->out, s->out_len);
   s->out_len = 0;
   return io_error(err);
 }
@@ -4060,7 +4107,7 @@ ard_list ard_fs_file_read(int64_t handle, int64_t max) {
     }
     pthread_mutex_unlock(&c.s->lock);
   }
-  if (!taken_here) offload(file_read_run, &c);
+  if (!taken_here) file_wait(c.s, file_read_run, &c);
   file_done(handle);
   // The fiber may be on another thread by now.
   self()->current->io_status = c.result < 0 ? c.result : 0;
@@ -4113,7 +4160,7 @@ ard_str ard_fs_file_read_line(int64_t handle) {
     pthread_mutex_unlock(&c.s->lock);
   }
   if (!c.found) {
-    offload(file_line_run, &c);
+    file_wait(c.s, file_line_run, &c);
     data = c.line.data;
     len = c.line.len;
   }
@@ -4153,7 +4200,7 @@ static void handle_write_run(void *arg) {
       c->len = 0;
     }
   }
-  if (c->result == 0 && c->len > 0) c->result = io_error(write_all(s->fd, c->data, c->len));
+  if (c->result == 0 && c->len > 0) c->result = io_error(file_write_out(s, c->data, c->len));
   pthread_mutex_unlock(&s->lock);
 }
 
@@ -4172,7 +4219,7 @@ static int64_t handle_write(int64_t handle, const uint8_t *data, int64_t len) {
     }
     pthread_mutex_unlock(&s->lock);
   }
-  if (!held_here) offload(handle_write_run, &c);
+  if (!held_here) file_wait(c.s, handle_write_run, &c);
   file_done(handle);
   return c.result;
 }
@@ -4186,7 +4233,7 @@ int64_t ard_fs_file_write_text(int64_t handle, ard_str text) { return handle_wri
 static int64_t file_call_run(int64_t handle, void (*run)(void *), file_call *c) {
   c->s = file_use(handle);
   if (!c->s) return FS_CLOSED;
-  offload(run, c);
+  file_wait(c->s, run, c);
   file_done(handle);
   return c->result;
 }
@@ -4302,7 +4349,7 @@ int64_t ard_fs_file_close(int64_t handle) {
     file_done(handle);
     return FS_CLOSED;
   }
-  offload(file_end_run, &end);
+  file_wait(end.s, file_end_run, &end);
   file_close c = {-1, 0};
   spin_lock(&files_lock);
   files[index].users--;
@@ -4641,42 +4688,55 @@ extern char **environ;
 // made for one are never inherited by another started meanwhile.
 static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void close_pair(int pair[2]) {
-  if (pair[0] >= 0) close(pair[0]);
-  if (pair[1] >= 0) close(pair[1]);
+// spawn_piped starts a program with a pipe to each of its input, output and
+// error output, and leaves this program's ends of them in `ends`. Without
+// `with_input` the program has no input to wait for and ends[0] is -1. It
+// returns 0 or the error.
+static int spawn_piped(char **argv, pid_t *pid, int ends[3], int with_input) {
+  // Which end of each pipe is the started program's.
+  static const int theirs[3] = {0, 1, 1};
+  int pipes[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
+  int err = 0;
+  pthread_mutex_lock(&spawn_lock);
+  for (int i = with_input ? 0 : 1; i < 3 && !err; i++) {
+    if (pipe(pipes[i]) != 0) {
+      err = errno;
+      break;
+    }
+    fcntl(pipes[i][0], F_SETFD, FD_CLOEXEC);
+    fcntl(pipes[i][1], F_SETFD, FD_CLOEXEC);
+  }
+  if (!err) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    if (with_input) posix_spawn_file_actions_adddup2(&actions, pipes[0][theirs[0]], 0);
+    else posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, pipes[1][theirs[1]], 1);
+    posix_spawn_file_actions_adddup2(&actions, pipes[2][theirs[2]], 2);
+    err = posix_spawnp(pid, argv[0], &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+  }
+  for (int i = 0; i < 3; i++) {
+    int *pair = pipes[i];
+    if (pair[theirs[i]] >= 0) close(pair[theirs[i]]);
+    int ours = pair[!theirs[i]];
+    if (err && ours >= 0) {
+      close(ours);
+      ours = -1;
+    }
+    ends[i] = ours;
+  }
+  pthread_mutex_unlock(&spawn_lock);
+  return err;
 }
 
 static void child_run_all(void *arg) {
   child_run *r = arg;
-  int out[2] = {-1, -1}, err[2] = {-1, -1};
+  int ends[3];
   pid_t pid = 0;
-
-  pthread_mutex_lock(&spawn_lock);
-  if (pipe(out) != 0 || pipe(err) != 0) {
-    r->err = errno;
-  } else {
-    fcntl(out[0], F_SETFD, FD_CLOEXEC);
-    fcntl(out[1], F_SETFD, FD_CLOEXEC);
-    fcntl(err[0], F_SETFD, FD_CLOEXEC);
-    fcntl(err[1], F_SETFD, FD_CLOEXEC);
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    // The program has no input to wait for.
-    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_adddup2(&actions, out[1], 1);
-    posix_spawn_file_actions_adddup2(&actions, err[1], 2);
-    r->err = posix_spawnp(&pid, r->argv[0], &actions, NULL, r->argv, environ);
-    posix_spawn_file_actions_destroy(&actions);
-  }
-  if (out[1] >= 0) close(out[1]);
-  if (err[1] >= 0) close(err[1]);
-  out[1] = err[1] = -1;
-  pthread_mutex_unlock(&spawn_lock);
-  if (r->err) {
-    close_pair(out);
-    close_pair(err);
-    return;
-  }
+  r->err = spawn_piped(r->argv, &pid, ends, 0);
+  if (r->err) return;
+  int out[2] = {ends[1], -1}, err[2] = {ends[2], -1};
 
   // Both are read as they come: a program that fills one pipe while this
   // waits on the other would never finish.
@@ -4723,15 +4783,10 @@ static void child_run_all(void *arg) {
   r->status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
-static void child_run_free(child_run *r) {
-  if (!r) return;
-  if (r->argv) {
-    for (char **a = r->argv; *a; a++) free(*a);
-    free(r->argv);
-  }
-  free(r->output[0]);
-  free(r->output[1]);
-  free(r);
+static void argv_free(char **argv) {
+  if (!argv) return;
+  for (char **a = argv; *a; a++) free(*a);
+  free(argv);
 }
 
 static char *c_string(ard_str s) {
@@ -4742,17 +4797,34 @@ static char *c_string(ard_str s) {
   return out;
 }
 
+// argv_make returns a program's name and arguments as the system takes
+// them, or NULL where one of them cannot be given to it.
+static char **argv_make(ard_str program, ard_list arguments) {
+  char **argv = xcalloc((size_t)arguments.len + 2, sizeof *argv);
+  const ard_str *given = arguments.ptr;
+  int bad = !(argv[0] = c_string(program));
+  for (int64_t i = 0; !bad && i < arguments.len; i++) bad = !(argv[i + 1] = c_string(given[i]));
+  if (!bad) return argv;
+  argv_free(argv);
+  return NULL;
+}
+
+static void child_run_free(child_run *r) {
+  if (!r) return;
+  argv_free(r->argv);
+  free(r->output[0]);
+  free(r->output[1]);
+  free(r);
+}
+
 int64_t ard_process_run(ard_str program, ard_list arguments) {
   fiber *f = self()->current;
   child_run_free(f->last_run);
   f->last_run = NULL;
   if (program.len == 0) return io_error(ENOENT);
   child_run *r = xcalloc(1, sizeof *r);
-  r->argv = xcalloc((size_t)arguments.len + 2, sizeof *r->argv);
-  const ard_str *given = arguments.ptr;
-  int bad = !(r->argv[0] = c_string(program));
-  for (int64_t i = 0; !bad && i < arguments.len; i++) bad = !(r->argv[i + 1] = c_string(given[i]));
-  if (bad) {
+  r->argv = argv_make(program, arguments);
+  if (!r->argv) {
     child_run_free(r);
     return io_error(EINVAL);
   }
@@ -4780,6 +4852,180 @@ void ard_process_run_done(void) {
   fiber *f = self()->current;
   child_run_free(f->last_run);
   f->last_run = NULL;
+}
+
+// A program that was started and has not been waited for is named by a
+// handle, a place in a table with the generation the place had, as an open
+// file is. The system keeps a program's number for it until it is waited
+// for, so a signal sent through a handle reaches that program or nothing.
+typedef struct child {
+  pid_t pid;
+  uint32_t generation;
+  uint8_t started; // given out and not waited for to the end
+  uint8_t waited;  // a fiber is waiting for it
+  int32_t next;    // the next free place, less one
+} child;
+
+static spinlock children_lock;
+static child *children;
+static int32_t children_len, children_cap, children_free = -1;
+
+static int64_t child_add(pid_t pid) {
+  spin_lock(&children_lock);
+  int32_t index = children_free;
+  if (index >= 0) {
+    children_free = children[index].next;
+  } else {
+    if (children_len == children_cap) {
+      int32_t cap = children_cap ? children_cap * 2 : 16;
+      child *grown = realloc(children, (size_t)cap * sizeof *children);
+      if (!grown) {
+        spin_unlock(&children_lock);
+        return io_error(ENOMEM);
+      }
+      memset(grown + children_cap, 0, (size_t)(cap - children_cap) * sizeof *children);
+      children = grown;
+      children_cap = cap;
+    }
+    index = children_len++;
+  }
+  child *c = &children[index];
+  c->pid = pid;
+  c->started = 1;
+  c->waited = 0;
+  c->generation++;
+  int64_t handle = (int64_t)c->generation << 32 | (int64_t)(index + 1);
+  spin_unlock(&children_lock);
+  return handle;
+}
+
+// child_find returns the program behind a handle, or NULL for one that has
+// been waited for. The lock is held.
+static child *child_find(int64_t handle) {
+  int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
+  if (handle <= 0 || index < 0 || index >= children_len) return NULL;
+  child *c = &children[index];
+  return c->started && c->generation == (uint32_t)(handle >> 32) ? c : NULL;
+}
+
+typedef struct child_start {
+  char **argv;
+  pid_t pid;
+  int ends[3];
+  int err;
+} child_start;
+
+static void child_start_run(void *arg) {
+  child_start *s = arg;
+  s->err = spawn_piped(s->argv, &s->pid, s->ends, 1);
+}
+
+// child_end ends a program nothing can be done with and waits for it.
+static void child_end(pid_t pid) {
+  kill(pid, SIGKILL);
+  while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+  }
+}
+
+// ard_process_start starts a program and returns its handle. The handles
+// of the files that are its input, output and error output are left for
+// ard_process_started.
+int64_t ard_process_start(ard_str program, ard_list arguments) {
+  if (program.len == 0) return io_error(ENOENT);
+  child_start s = {.argv = argv_make(program, arguments)};
+  if (!s.argv) return io_error(EINVAL);
+  offload(child_start_run, &s);
+  argv_free(s.argv);
+  if (s.err) return io_error(s.err);
+  int64_t files[3] = {0, 0, 0};
+  int64_t handle = 0;
+  for (int i = 0; i < 3 && handle == 0; i++) {
+    files[i] = file_add(s.ends[i], 1);
+    if (files[i] < 0) handle = files[i];
+    else s.ends[i] = -1;
+  }
+  if (handle == 0) handle = child_add(s.pid);
+  if (handle < 0) {
+    for (int i = 0; i < 3; i++) {
+      if (files[i] > 0) ard_fs_file_close(files[i]);
+      if (s.ends[i] >= 0) close(s.ends[i]);
+    }
+    child_end(s.pid);
+    return handle;
+  }
+  // The fiber may be on another thread by now, but it is the same fiber.
+  fiber *f = self()->current;
+  for (int i = 0; i < 3; i++) f->started[i] = files[i];
+  return handle;
+}
+
+int64_t ard_process_started(int64_t which) {
+  if (which < 0 || which > 2) return io_error(EINVAL);
+  return self()->current->started[which];
+}
+
+typedef struct child_wait {
+  pid_t pid;
+  int err;
+} child_wait;
+
+// child_wait_run waits for a program to end and leaves it for its status
+// to be taken, so that its number stays its own until the table says it
+// has gone.
+static void child_wait_run(void *arg) {
+  child_wait *w = arg;
+  siginfo_t info;
+  while (waitid(P_PID, (id_t)w->pid, &info, WEXITED | WNOWAIT) < 0) {
+    if (errno == EINTR) continue;
+    w->err = errno;
+    return;
+  }
+}
+
+// ard_process_wait waits for a program to end and returns what it ended
+// with. One fiber waits for a program, once.
+int64_t ard_process_wait(int64_t handle) {
+  child_wait w = {0, 0};
+  spin_lock(&children_lock);
+  child *c = child_find(handle);
+  if (c && !c->waited) {
+    c->waited = 1;
+    w.pid = c->pid;
+  }
+  spin_unlock(&children_lock);
+  if (w.pid == 0) return PROCESS_WAITED;
+  offload_long(child_wait_run, &w);
+
+  // The program has ended, so taking its status does not wait.
+  int status = 0;
+  spin_lock(&children_lock);
+  if (!w.err) {
+    while (waitpid(w.pid, &status, 0) < 0) {
+      if (errno == EINTR) continue;
+      w.err = errno;
+      break;
+    }
+  }
+  int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
+  children[index].started = 0;
+  children[index].next = children_free;
+  children_free = index;
+  spin_unlock(&children_lock);
+  if (w.err) return io_error(w.err);
+  // A program ended by a signal has the status a shell gives it.
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+// ard_process_signal sends a signal to a program. One that has been waited
+// for is past caring, which is no failure.
+int64_t ard_process_signal(int64_t handle, int64_t number) {
+  if (number <= 0 || number > 255) return io_error(EINVAL);
+  int err = 0;
+  spin_lock(&children_lock);
+  child *c = child_find(handle);
+  if (c && kill(c->pid, (int)number) != 0) err = errno;
+  spin_unlock(&children_lock);
+  return io_error(err);
 }
 
 // ---------------------------------------------------------------------------

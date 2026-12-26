@@ -37,6 +37,8 @@ type TargetModules struct {
 type targetModule struct {
 	module      Module
 	diagnostics []Diagnostic
+	// loading is set while the module is being checked.
+	loading bool
 }
 
 // NewTargetModules returns the modules whose Ard source is given by import
@@ -77,23 +79,40 @@ func (t *TargetModules) load(path string, options CheckOptions, singleOwner bool
 		return nil, nil, false
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if loaded := t.loaded[path]; loaded != nil {
+	loaded := t.loaded[path]
+	if loaded == nil {
+		loaded = &targetModule{loading: true}
+		t.loaded[path] = loaded
+		t.mu.Unlock()
+	} else {
+		defer t.mu.Unlock()
+		if loaded.loading {
+			// The module is being checked further up, and got here through
+			// what it imports.
+			message := "the target's module " + path + " imports itself through another"
+			return nil, []Diagnostic{NewDiagnostic(Error, message, path, parse.Location{})}, true
+		}
 		return loaded.module, loaded.diagnostics, true
 	}
-	loaded := &targetModule{}
-	t.loaded[path] = loaded
+
+	// The lock is not held while the module is checked: a module of the
+	// target may import another, which is loaded through here in turn.
+	var module Module
+	var diagnostics []Diagnostic
 	result := parse.Parse([]byte(source), path)
 	if len(result.Errors) > 0 {
 		for _, parseError := range result.Errors {
-			loaded.diagnostics = append(loaded.diagnostics, NewDiagnostic(Error, parseError.Message, path, parseError.Location))
+			diagnostics = append(diagnostics, NewDiagnostic(Error, parseError.Message, path, parseError.Location))
 		}
-		return nil, loaded.diagnostics, true
+	} else {
+		options.ModulePath = ""
+		options.inTargetModule = true
+		// The module has no project of its own to say so.
+		options.SingleOwnerValues = singleOwner
+		module, diagnostics = check(result.Program, nil, path, path, options)
 	}
-	options.ModulePath = ""
-	options.inTargetModule = true
-	// The module has no project of its own to say so.
-	options.SingleOwnerValues = singleOwner
-	loaded.module, loaded.diagnostics = check(result.Program, nil, path, path, options)
-	return loaded.module, loaded.diagnostics, true
+	t.mu.Lock()
+	loaded.module, loaded.diagnostics, loaded.loading = module, diagnostics, false
+	t.mu.Unlock()
+	return module, diagnostics, true
 }

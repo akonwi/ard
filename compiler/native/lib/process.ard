@@ -1,3 +1,4 @@
+use ard/fs
 use ard/rt
 
 // The running program: ending it, the signals sent to it, and the programs
@@ -8,6 +9,9 @@ let interrupt = 2
 
 // Asks the program to end, as `kill` does.
 let terminate = 15
+
+// Ends a program at once. It cannot be waited for or refused.
+let kill = 9
 
 // The terminal the program was started from has gone.
 let hangup = 1
@@ -71,5 +75,85 @@ fn run(program: Str, arguments: [Str]) Output!Str {
         },
       )
     },
+  }
+}
+
+// A program that was started and is running, or has ended and not been
+// waited for.
+//
+// Its input, output and error output are files: write to `stdin`, and read
+// `stdout` and `stderr`, as any other file, a line or a piece at a time.
+// Reading waits for the program to write, and gives the end of the file
+// once the program has closed its side or ended. A program that writes
+// more than a little to an output nobody reads waits for a reader, so read
+// both if it may write a lot to both.
+struct Child {
+  handle: Int,
+  stdin: fs::File,
+  stdout: fs::File,
+  stderr: fs::File,
+}
+
+// Starts a program and returns at once, with the program running.
+// `program` is found as a shell finds it. Every program started has to be
+// waited for with `wait`, or the system keeps it and its files.
+fn start(program: Str, arguments: [Str]) Child!Str {
+  let handle = rt::process_start(program, arguments)
+  match handle < 0 {
+    true => Result::err("{program}: {rt::io_error_text(handle)}"),
+    false => {
+      Result::ok(
+        Child{
+          handle: handle,
+          stdin: fs::File{handle: rt::process_started(0)},
+          stdout: fs::File{handle: rt::process_started(1)},
+          stderr: fs::File{handle: rt::process_started(2)},
+        },
+      )
+    },
+  }
+}
+
+private fn sent(status: Int) Void!Str {
+  match status < 0 {
+    true => Result::err(rt::io_error_text(status)),
+    false => Result::ok(()),
+  }
+}
+
+impl Child {
+  // Closes the program's input, waits for the program to end and returns
+  // what it ended with: 0 for success, and 128 more than the signal's
+  // number for a program ended by a signal. Its output files are closed
+  // then too, so read what is wanted of them first. A program can be
+  // waited for once.
+  fn wait() Int!Str {
+    // What was held back for the program is written, and it is told there
+    // is no more. A program that has gone already does not want it.
+    let _ = self.stdin.close()
+    let status = rt::process_wait(self.handle)
+    let _ = self.stdout.close()
+    let _ = self.stderr.close()
+    match status < 0 {
+      true => Result::err(rt::io_error_text(status)),
+      false => Result::ok(status),
+    }
+  }
+
+  // Sends the program a signal. Nothing is sent to a program that has been
+  // waited for, which is no failure.
+  fn signal(number: Int) Void!Str {
+    sent(rt::process_signal(self.handle, number))
+  }
+
+  // Asks the program to end. It may take its time or refuse; `wait` says
+  // when it has.
+  fn stop() Void!Str {
+    sent(rt::process_signal(self.handle, terminate))
+  }
+
+  // Ends the program at once.
+  fn kill() Void!Str {
+    sent(rt::process_signal(self.handle, kill))
   }
 }

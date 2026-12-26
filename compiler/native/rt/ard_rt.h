@@ -293,6 +293,13 @@ int64_t ard_process_next_signal(void);
 int64_t ard_process_run(ard_str program, ard_list arguments);
 ard_list ard_process_run_output(int64_t which);
 void ard_process_run_done(void);
+// A program that is started is named by a handle until it is waited for.
+// ard_process_started gives the handles of the files that are its input
+// (0), output (1) and error output (2), to the fiber that started it.
+int64_t ard_process_start(ard_str program, ard_list arguments);
+int64_t ard_process_started(int64_t which);
+int64_t ard_process_wait(int64_t handle);
+int64_t ard_process_signal(int64_t handle, int64_t number);
 
 // ---- I/O ----
 void ard_write(int fd, ard_str s);

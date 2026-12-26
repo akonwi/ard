@@ -75,10 +75,9 @@ the call where it is, since nothing else could run.
   0097 adds.
 - A signal goes to one waiting fiber, and one sent while the pipe is full
   of unread signals is lost.
-- There is no way to stop watching a signal, to give a program that is run
-  any input, to set its directory or environment, to read its output as it
-  comes, or to stop it. Those need a running program as a value, with its
-  streams, which is a later addition.
+- There is no way to stop watching a signal. `run` gives a program no
+  input, does not give its output as it comes, and cannot stop it; ADR
+  0098 adds a running program as a value for those.
 - Nothing says whether a stream is a terminal, which programs that colour
   their output ask.
 - Printing still also works through `fmt::Println`, which the native
@@ -93,3 +92,4 @@ the call where it is, since nothing else could run.
 - ADR 0092: Write the native target's standard modules in Ard
 - ADR 0094: Make blocking file calls without stalling fibers
 - ADR 0097: Read ahead and hold back writes in the native runtime
+- ADR 0098: Make a started program a value with files for its streams

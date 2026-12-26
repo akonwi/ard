@@ -157,6 +157,10 @@ var runtimeModuleFuncs = map[string]string{
 	"process_run":         "ard_process_run",
 	"process_run_output":  "ard_process_run_output",
 	"process_run_done":    "ard_process_run_done",
+	"process_start":       "ard_process_start",
+	"process_started":     "ard_process_started",
+	"process_wait":        "ard_process_wait",
+	"process_signal":      "ard_process_signal",
 	"fs_cwd":              "ard_fs_cwd",
 	"fs_abs":              "ard_fs_abs",
 }

@@ -77,6 +77,23 @@ func TestTargetModules(t *testing.T) {
 			want:    "ard/rt",
 		},
 		{
+			name: "a module of the target imports another",
+			modules: map[string]string{
+				"ard/clock": clock,
+				"ard/watch": "use ard/clock\n\nfn seconds() Int {\n  clock::ticks()\n}\n",
+			},
+			source: "use ard/clock\nuse ard/watch\n\nfn main() Int {\n  clock::ticks() + watch::seconds()\n}\n",
+		},
+		{
+			name: "modules of the target that import each other are reported",
+			modules: map[string]string{
+				"ard/clock": "use ard/watch\n\nfn ticks() Int {\n  watch::seconds()\n}\n",
+				"ard/watch": "use ard/clock\n\nfn seconds() Int {\n  clock::ticks()\n}\n",
+			},
+			source: "use ard/clock\n\nfn main() Int {\n  clock::ticks()\n}\n",
+			want:   "imports itself through another",
+		},
+		{
 			name:        "a module supplied to a program without the collector",
 			modules:     map[string]string{},
 			owned:       map[string]string{"ard/map": clock},

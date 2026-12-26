@@ -15,6 +15,15 @@ fn settings(names: [Str]) [Setting] {
   found.*
 }
 
+// Sends a line to a program that is started for it and returns the answer.
+fn answer(question: Str) Str!Str {
+  let child = try process::start("sh", ["-c", "read x; echo answer to $x"])
+  try child.stdin.write_text("{question}\n")
+  let line = try child.stdout.read_line()
+  let status = try child.wait()
+  Result::ok("{line.or("nothing")} ({status})")
+}
+
 fn main() {
   mut set = 0
   for round in 1..20 {
@@ -48,5 +57,15 @@ fn main() {
   match process::run("surely-no-such-program", ["{set}"]) {
     ok(out) => io::print("ran"),
     err(e) => io::print(e),
+  }
+  for round in 1..20 {
+    match answer("round {round}") {
+      ok(line) => {
+        if round % 10 == 0 {
+          io::print(line)
+        }
+      },
+      err(e) => io::print("failed: {e}"),
+    }
   }
 }

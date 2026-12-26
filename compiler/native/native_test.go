@@ -652,6 +652,125 @@ fn main() {
 	}
 }
 
+// A program that is started is a value: it is written to and read from
+// while it runs, waited for, and stopped.
+func TestStartedPrograms(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh available")
+	}
+	const source = `use ard/async
+use ard/io
+use ard/process
+
+fn line(from: process::Child) Str {
+  from.stdout.read_line().expect("read_line").or("<none>")
+}
+
+fn main() {
+  // Lines go to a program and come back while it runs.
+  let cat = process::start("cat", []).expect("cat")
+  cat.stdin.write_text("one\n").expect("write")
+  io::print("back: {line(cat)}")
+  cat.stdin.write_text("two\n").expect("write")
+  io::print("back: {line(cat)}")
+  cat.stdin.close().expect("close")
+  io::print("after its input ends: {line(cat)}")
+  io::print("status {cat.wait().expect("wait")}")
+  match cat.wait() {
+    ok(status) => io::print("waited twice"),
+    err(e) => io::print(e),
+  }
+  match cat.stdout.read_line() {
+    ok(found) => io::print("read from a program that was waited for"),
+    err(e) => io::print(e),
+  }
+
+  // What a program writes is read as it comes, and its status is its own.
+  let slow = process::start("sh", ["-c", "echo first; sleep 0.2; echo second; echo oops >&2; exit 4"]).expect("sh")
+  io::print(line(slow))
+  io::print(line(slow))
+  io::print(line(slow))
+  io::print("error output: {slow.stderr.read_line().expect("read_line").or("<none>")}")
+  io::print("status {slow.wait().expect("wait")}")
+
+  // Waiting gives a program the end of its input.
+  let reader = process::start("sh", ["-c", "cat >/dev/null; exit 5"]).expect("sh")
+  reader.stdin.buffer_writes()
+  reader.stdin.write_text("held back until the wait").expect("write")
+  io::print("status {reader.wait().expect("wait")}")
+
+  // A program is asked to end, and one that will not listen is made to.
+  let sleeper = process::start("sleep", ["30"]).expect("sleep")
+  sleeper.stop().expect("stop")
+  io::print("stopped: {sleeper.wait().expect("wait")}")
+  sleeper.stop().expect("stop after the end")
+  let stubborn = process::start("sh", ["-c", "trap '' TERM; echo ready; read x"]).expect("sh")
+  io::print(line(stubborn))
+  stubborn.stop().expect("stop")
+  stubborn.kill().expect("kill")
+  io::print("killed: {stubborn.wait().expect("wait")}")
+
+  // Writing to a program that has gone fails and does not end this one.
+  let gone = process::start("true", []).expect("true")
+  io::print("gone: {line(gone)}")
+  mut text = "0123456789"
+  while text.size() < 200000 {
+    text = "{text}{text}"
+  }
+  match gone.stdin.write_text(text) {
+    ok(_) => io::print("wrote to a program that had gone"),
+    err(e) => io::print(e),
+  }
+  io::print("status {gone.wait().expect("wait")}")
+
+  match process::start("surely-no-such-program", []) {
+    ok(child) => io::print("started"),
+    err(e) => io::print(e),
+  }
+
+  // Fibers each talk to a program of their own.
+  let done = Chan::new<Int>(8)
+  for i in 1..8 {
+    async::start(fn() {
+      let child = process::start("sh", ["-c", "read x; echo got $x; exit {i}"]).expect("sh")
+      child.stdin.write_text("{i}\n").expect("write")
+      let answer = line(child)
+      let status = child.wait().expect("wait")
+      match answer == "got {i}" {
+        true => done.send(status),
+        false => done.send(1000),
+      }
+    })
+  }
+  mut total = 0
+  for i in 1..8 {
+    total =+ done.recv().expect("done")
+  }
+  io::print("total {total}")
+}
+`
+	want := "back: one\nback: two\nafter its input ends: <none>\nstatus 0\n" +
+		"the program has been waited for\nthe file is closed\n" +
+		"first\nsecond\n<none>\nerror output: oops\nstatus 4\n" +
+		"status 5\n" +
+		"stopped: 143\nready\nkilled: 137\n" +
+		"gone: <none>\nBroken pipe\nstatus 0\n" +
+		"surely-no-such-program: No such file or directory\n" +
+		"total 36\n"
+	binary := buildForTest(t, source)
+	for _, threads := range []string{"1", "2", "8"} {
+		cmd := exec.Command(binary)
+		cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s threads: %v\n%s", threads, err, output)
+		}
+		if string(output) != want {
+			t.Fatalf("%s threads: output = %q, want %q", threads, output, want)
+		}
+	}
+}
+
 // A signal the program waits for is given to it instead of ending it.
 func TestSignalsAreGivenToTheProgram(t *testing.T) {
 	const source = `use ard/async
