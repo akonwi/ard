@@ -32,7 +32,9 @@ fn run() Int {
   items.append(more, -4, 1)
   items.append(more, 3, 1)
   items.append(items.*)
-  seen + total(items.*)
+  items.reserve(100)
+  let roomy: [Int] = List::new(cap: 4)
+  seen + total(items.*) + roomy.size()
 }`)
 	if err != nil {
 		t.Fatal(err)

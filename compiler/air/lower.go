@@ -5270,6 +5270,9 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 		return &Expr{Kind: ExprListTruncate, Type: typeID, Target: target, Args: []Expr{size}, Payload: &CallExprPayload{ArgOrder: append([]int(nil), method.ArgOrder...)}}, nil
 	case checker.ListPop:
 		kind = ExprListPop
+	case checker.ListReserve:
+		kind = ExprListReserve
+		expected = []TypeID{intType}
 	case checker.ListAppend:
 		kind = ExprListAppend
 		if len(method.Args) != 3 {
@@ -5285,7 +5288,7 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 	}
 
 	switch kind {
-	case ExprListPush, ExprListPrepend, ExprListSet, ExprListSort, ExprListSwap, ExprListPop, ExprListAppend:
+	case ExprListPush, ExprListPrepend, ExprListSet, ExprListSort, ExprListSwap, ExprListPop, ExprListAppend, ExprListReserve:
 		fl.markFieldWriteRootSlot(target)
 	}
 	args, err := fl.lowerArgsWithTypeIDs(method.Args, expected)

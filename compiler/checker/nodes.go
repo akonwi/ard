@@ -681,6 +681,7 @@ const (
 	ListTruncate
 	ListPop
 	ListAppend
+	ListReserve
 )
 
 type ListMethod struct {

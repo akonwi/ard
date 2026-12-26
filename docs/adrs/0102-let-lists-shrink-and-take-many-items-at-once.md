@@ -19,7 +19,7 @@ Writing a Markdown parser on the native target showed what that costs:
 
 ## Decision
 
-Lists have two more methods. Each changes the list, so each needs a
+Lists have three more methods. Each changes the list, so each needs a
 writable pointer, as `push` does (ADR 0073).
 
 - `pop() T?` takes the last item off the list and returns it, or `none`
@@ -29,12 +29,15 @@ writable pointer, as `push` does (ADR 0073).
   size. A bound outside the other list is brought in to it, and a range
   that ends before it starts adds nothing. A list may be appended to
   itself.
+- `reserve(count: Int)` makes room for at least `count` more items, so
+  that adding them does not grow the list. A new list is made with room
+  by `List::new(cap: n)`; `reserve` is for a list that already has items.
 
 `append` brings bounds in where `slice` returns `none` for bounds that are
 out of range, because `append` has no result to say so with and adding
 nothing is a fair meaning for nothing to add.
 
-A slice has neither: its length is fixed.
+A slice has none of the three: its length is fixed.
 
 There is no `clear()`. Go's `clear` on a slice zeroes its items and keeps
 its length, which is not emptying it, and the name would read as Go's to

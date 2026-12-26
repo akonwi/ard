@@ -1022,6 +1022,9 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 				l.Elems[last] = Value{}
 				l.Elems = l.Elems[:last]
 			}
+		case OpListReserve:
+			sp--
+			stack[sp-1] = VoidVal()
 		case OpListAppend:
 			sp -= 3
 			l := stack[sp-1].Deref().Obj.(*ListVal)

@@ -148,6 +148,9 @@ const (
 	// yields the new size.
 	ExprListPop
 	ExprListAppend
+	// ExprListReserve makes room in the Target list for at least Args[0]
+	// more items. It changes nothing a program can see.
+	ExprListReserve
 	ExprMakeMap
 	ExprAsyncStart
 	ExprMakeChannel

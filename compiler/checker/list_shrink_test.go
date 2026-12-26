@@ -24,8 +24,18 @@ func TestListShrinkMethods(t *testing.T) {
   items.append([6, 7], end: 1)
   let last: Int? = items.pop()
   items.truncate()
-  items.size() + last.or(0)
+  items.reserve(16)
+  let roomy: [Str] = List::new(cap: 4)
+  items.size() + last.or(0) + roomy.size()
 }`,
+		},
+		{
+			name: "reserve needs a list that can be changed",
+			source: `fn main() {
+  let items = [1, 2]
+  items.reserve(4)
+}`,
+			want: "not a writable pointer",
 		},
 		{
 			name: "pop needs a list that can be changed",

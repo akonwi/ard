@@ -788,6 +788,15 @@ func (l List) get(name string) Type {
 			},
 			ReturnType: Int,
 		}
+	case "reserve":
+		// Makes room for at least `count` more items, so that adding them
+		// does not have to grow the list.
+		return &FunctionDef{
+			Mutates:    true,
+			Name:       name,
+			Parameters: []Parameter{{Name: "count", Type: Int}},
+			ReturnType: Void,
+		}
 	default:
 		return nil
 	}

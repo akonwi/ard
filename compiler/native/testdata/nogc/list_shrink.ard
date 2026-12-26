@@ -45,6 +45,15 @@ fn round(n: Int) Int {
 
   rows.truncate()
   seen =+ rows.size()
+
+  // Room made ahead of time is the list's own, and freed with it.
+  let roomy: &mut [Row] = &mut []
+  roomy.reserve(16)
+  roomy.push(row(n))
+  roomy.reserve(64)
+  seen =+ roomy.size()
+  let sized: [Str] = List::new(cap: 4)
+  seen =+ sized.size()
   seen
 }
 

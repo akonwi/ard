@@ -476,6 +476,24 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 			return nil
 		})
 		return result, err
+	case air.ExprListReserve:
+		addr, info, err := c.pointerTo(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if info.Kind != air.TypeList {
+			return NoTemp, fmt.Errorf("native: cannot make room in %s", info.Name)
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		count, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		c.rt("ard_list_reserve", addr, count, c.sizeOf(elemT), c.leafOf(elemT))
+		return c.zeroOf(e.Type)
 	case air.ExprListAppend:
 		addr, info, err := c.pointerTo(e.Target)
 		if err != nil {

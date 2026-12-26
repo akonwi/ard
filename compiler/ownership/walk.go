@@ -173,7 +173,7 @@ func stores(kind air.ExprKind) bool {
 func changesInPlace(kind air.ExprKind) bool {
 	switch kind {
 	case air.ExprListPush, air.ExprListPrepend, air.ExprListSet, air.ExprListSort, air.ExprListSwap, air.ExprListTruncate,
-		air.ExprListPop, air.ExprListAppend,
+		air.ExprListPop, air.ExprListAppend, air.ExprListReserve,
 		air.ExprMapSet, air.ExprMapDelete, air.ExprMaybeSet, air.ExprMaybeClear:
 		return true
 	}

@@ -1430,6 +1430,19 @@ void ard_list_truncate(ard_list *list, int64_t to, size_t elem_size, uint8_t lea
   list->len = to;
 }
 
+// ard_list_reserve makes room for at least count more items, and no more
+// than that unless the list would have grown as far anyway.
+void ard_list_reserve(ard_list *list, int64_t count, size_t elem_size, uint8_t leaf) {
+  if (count <= 0 || list->len + count <= list->cap) return;
+  void *replaced = list->ptr;
+  int64_t cap = list->len + count;
+  void *grown = alloc_elems((size_t)cap, elem_size, leaf);
+  if (list->len) memcpy(grown, list->ptr, (size_t)list->len * elem_size);
+  list->ptr = grown;
+  list->cap = cap;
+  release(replaced);
+}
+
 // ard_list_append adds the items of another list from start up to end,
 // with both brought in to that list. The other list may be the list itself.
 void ard_list_append(ard_list *list, ard_list items, int64_t start, int64_t end, size_t elem_size, uint8_t leaf) {

@@ -137,6 +137,7 @@ const (
 	OpListTruncate  // to = pop(); listRef = pop(); clamp, zero tail, shrink len keeping cap
 	OpListPop       // listRef = pop(); push Some(last) or None, and take it off the list
 	OpListAppend    // end = pop(); start = pop(); items = pop(); listRef = pop(); push the new size
+	OpListReserve   // count = pop(); listRef = pop(); make room, which is nothing here
 	OpListSort      // cmp = pop(); listRef = pop(); sort using closure cmp
 	OpListToList    // copy list
 	OpDeepCopy      // replace the top of the stack with a deep copy (`.copy()`)

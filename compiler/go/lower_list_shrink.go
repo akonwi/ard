@@ -176,3 +176,43 @@ func (l *lowerer) lowerListAppend(fn air.Function, expr air.Expr) (loweredExpr, 
 	)
 	return loweredExpr{stmts: stmts, expr: l.lenOf(list)}, nil
 }
+
+// lowerListReserve makes room for more items:
+//
+//	if count > cap(list)-len(list) { grown := make([]T, len(list), len(list)+count); copy(grown, list); list = grown }
+func (l *lowerer) lowerListReserve(fn air.Function, expr air.Expr) (loweredExpr, error) {
+	if len(expr.Args) != 1 {
+		return loweredExpr{}, fmt.Errorf("list reserve expects a count")
+	}
+	stmts, list, info, err := l.listTarget(fn, expr, "list reserve")
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	elemType, err := l.goType(info.Elem)
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	lowered, err := l.lowerExpr(fn, expr.Args[0])
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	stmts = append(stmts, lowered.stmts...)
+	count, grown := l.nextTemp(), l.nextTemp()
+	room := &ast.BinaryExpr{X: &ast.CallExpr{Fun: l.ident("cap"), Args: []ast.Expr{list}}, Op: token.SUB, Y: l.lenOf(list)}
+	stmts = append(stmts,
+		assignTo(l.ident(count), token.DEFINE, lowered.expr),
+		&ast.IfStmt{
+			Cond: &ast.BinaryExpr{X: l.ident(count), Op: token.GTR, Y: room},
+			Body: &ast.BlockStmt{List: []ast.Stmt{
+				assignTo(l.ident(grown), token.DEFINE, &ast.CallExpr{Fun: l.ident("make"), Args: []ast.Expr{
+					&ast.ArrayType{Elt: elemType},
+					l.lenOf(list),
+					&ast.BinaryExpr{X: l.lenOf(list), Op: token.ADD, Y: l.ident(count)},
+				}}),
+				&ast.ExprStmt{X: &ast.CallExpr{Fun: l.ident("copy"), Args: []ast.Expr{l.ident(grown), list}}},
+				assignTo(list, token.ASSIGN, l.ident(grown)),
+			}},
+		},
+	)
+	return loweredExpr{stmts: stmts, expr: l.ident("nil")}, nil
+}

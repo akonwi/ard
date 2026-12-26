@@ -75,6 +75,17 @@ let stack = &mut [1, 2, 3]
 let top = stack.pop()   // some(3), and stack is 1 2
 ```
 
+### `fn reserve(count: Int)`
+
+Make room for at least `count` more items through a `&mut [T]` pointer, so that adding them does not have to grow the list. Nothing else about the list changes.
+
+```ard
+let lines = &mut ["a", "b"]
+lines.reserve(1_000)   // room for 1,000 more before it grows
+```
+
+[`List::new(cap:)`](/stdlib/list/) makes a list that starts with room.
+
 ### `fn prepend(value: T) Int`
 
 Insert `value` at the beginning through a `&mut [T]` pointer and return the new length.

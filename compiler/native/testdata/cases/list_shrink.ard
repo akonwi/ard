@@ -79,6 +79,30 @@ fn main() {
   held.truncate()
   check("held size after truncate", holder.items.size(), 0)
 
+  // reserve makes room and changes nothing that can be seen.
+  items.truncate()
+  items.push(5)
+  items.reserve(1000)
+  check("size after reserve", items.size(), 1)
+  check("first after reserve", items.at(0).or(-1), 5)
+  mut n = 0
+  while n < 1000 {
+    items.push(n)
+    n = n + 1
+  }
+  check("size after filling", items.size(), 1001)
+  check("last after filling", items.at(1000).or(-1), 999)
+  items.reserve(0)
+  items.reserve(-3)
+  check("size after reserving nothing", items.size(), 1001)
+  let roomy: [Str] = List::new(cap: 8)
+  check("size with capacity", roomy.size(), 0)
+  let filled = &mut List::new<Int>(cap: 2)
+  filled.push(1)
+  filled.push(2)
+  filled.push(3)
+  check("size past capacity", filled.size(), 3)
+
   // What was added is the other list's items and not the list itself.
   let source: &mut [Int] = &mut []
   source.push(1)

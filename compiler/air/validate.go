@@ -1188,7 +1188,7 @@ func callExprPayloadAllowed(kind ExprKind) bool {
 	case ExprFunctionRef, ExprCall, ExprMakeClosure, ExprCallClosure, ExprMakeListSized,
 		ExprListAtChecked, ExprListSlice, ExprListIsEmpty, ExprListToList,
 		ExprListPrepend, ExprListPush, ExprListSet, ExprListSize, ExprListSort, ExprListSwap, ExprListTruncate,
-		ExprListPop, ExprListAppend,
+		ExprListPop, ExprListAppend, ExprListReserve,
 		ExprStrAt, ExprStrSlice, ExprStrBytes, ExprStrRunes, ExprStrSize, ExprStrIsEmpty,
 		ExprStrContains, ExprStrReplace, ExprStrReplaceAll, ExprStrStartsWith, ExprStrEndsWith,
 		ExprToStr, ExprStrTrim, ExprMapSet:

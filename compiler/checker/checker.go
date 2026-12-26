@@ -8243,6 +8243,8 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 		kind = ListPop
 	case "append":
 		kind = ListAppend
+	case "reserve":
+		kind = ListReserve
 	default:
 		panic(fmt.Sprintf("Unknown List method: %s", methodName))
 	}
@@ -8258,7 +8260,7 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 			c.requireCopyable(generics, span)
 		}
 	}
-	if kind == ListPush || kind == ListPrepend || kind == ListTruncate || kind == ListAppend || kind == ListPop {
+	if kind == ListPush || kind == ListPrepend || kind == ListTruncate || kind == ListAppend || kind == ListPop || kind == ListReserve {
 		var sym Symbol
 		switch variable := subject.(type) {
 		case Variable:
@@ -8285,7 +8287,7 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 
 func isListMethodName(name string) bool {
 	switch name {
-	case "at", "slice", "is_empty", "to_list", "prepend", "push", "set", "size", "sort", "swap", "truncate", "pop", "append":
+	case "at", "slice", "is_empty", "to_list", "prepend", "push", "set", "size", "sort", "swap", "truncate", "pop", "append", "reserve":
 		return true
 	default:
 		return false
