@@ -50,6 +50,7 @@ func runNativeProcess(t *testing.T, source string) (string, string, error) {
 	cmd := exec.Command(binary)
 	// A program that makes files makes them beside itself.
 	cmd.Dir = filepath.Dir(binary)
+	cmd.Env = virtualTime()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -87,16 +88,21 @@ func expectOutput(t *testing.T, source, want string) {
 // socket call reports that it is not supported.
 var socketPrograms = map[string]bool{"sockets": true, "socket_churn": true, "socket_timeouts": true, "net": true}
 
-// timedPrograms are the programs whose output depends on how long something
-// took. They are run one at a time, with the machine to themselves.
-var timedPrograms = map[string]bool{"sleeps": true, "time": true}
+// virtualTime is the environment a test program is run in: the test's own,
+// with the runtime's clock made virtual. A program that sleeps or gives a
+// wait a time limit then finds that time gone by as soon as it has nothing
+// else to do, so a test of what it does afterwards waits for nothing.
+// TestVirtualTime covers the clock itself, and the few tests that are about
+// real time run their programs without this.
+func virtualTime(more ...string) []string {
+	return append(append(os.Environ(), "ARD_VIRTUAL_TIME=1"), more...)
+}
 
 // alongside lets a program's test run at the same time as the others in
 // its group. Each builds and runs a program of its own, so they share
-// nothing but the machine; the ones that open sockets or watch the clock
-// are kept apart.
+// nothing but the machine; the ones that open sockets are kept apart.
 func alongside(t *testing.T, name string) {
-	if !socketPrograms[name] && !timedPrograms[name] {
+	if !socketPrograms[name] {
 		t.Parallel()
 	}
 }
@@ -292,7 +298,7 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 						ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 						cmd := exec.CommandContext(ctx, binary)
 						cmd.Dir = dir
-						cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+						cmd.Env = virtualTime("ARD_THREADS=" + threads)
 						var stdout, stderr bytes.Buffer
 						cmd.Stdout = &stdout
 						cmd.Stderr = &stderr
@@ -1280,7 +1286,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				}
 				cmd := exec.Command(binary)
 				cmd.Dir = filepath.Dir(binary)
-				cmd.Env = append(os.Environ(), "ARD_GC_TRACE=1")
+				cmd.Env = virtualTime("ARD_GC_TRACE=1")
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout = &stdout
 				cmd.Stderr = &stderr

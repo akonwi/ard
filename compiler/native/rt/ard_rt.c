@@ -955,7 +955,10 @@ static void gc_report(void) {
   fprintf(stderr, "ard: %lld collections, %lld objects live\n", (long long)gc_cycles, (long long)objects);
 }
 
+static int virtual_time;
+
 void ard_rt_init(void *base) {
+  virtual_time = getenv("ARD_VIRTUAL_TIME") != NULL;
   workers_init(base);
   if (getenv("ARD_GC_TRACE")) atexit(gc_report);
 }
@@ -1829,6 +1832,21 @@ static pthread_cond_t sched_wake = PTHREAD_COND_INITIALIZER;
 // they will be, so a program that has any is not deadlocked.
 static _Atomic int64_t sleeping;
 
+// Virtual time, for testing a program that waits without waiting for it.
+// With ARD_VIRTUAL_TIME set, the clock is the real one plus `time_skew`,
+// and when the whole program is waiting and only a timer could wake any of
+// it, the skew grows by the time left until that timer: the wait is over at
+// once, and the program sees the time it asked for go by.
+//
+// The program is waiting when no worker has a fiber to run, none is queued,
+// and no call that was moved off the workers is still being made. `activity`
+// counts fibers made ready, so that one woken while this was being found
+// out is seen.
+static int virtual_time;
+static _Atomic uint64_t time_skew;
+static _Atomic uint64_t activity;
+static _Atomic int64_t calls_out;
+
 // bury takes the fibers that have finished off the list of the worker that
 // started them. It runs on that worker's thread, in a fiber, so the
 // collector is never reading the list at the same time.
@@ -1919,6 +1937,7 @@ static _Atomic int64_t shared_len;
 
 // shared_put adds a chain of count fibers, linked through next.
 static void shared_put(fiber *first, fiber *last, int64_t count) {
+  if (virtual_time) atomic_fetch_add(&activity, 1);
   last->next = NULL;
   spin_lock(&shared_lock);
   if (shared_tail) shared_tail->next = first;
@@ -2019,6 +2038,7 @@ static fiber *shared_take(worker *w) {
 // ready puts a parked fiber on the calling worker's queue. A sleeping worker
 // is woken to take it unless one is already looking for work.
 static void ready(fiber *f) {
+  if (virtual_time) atomic_fetch_add(&activity, 1);
   run_put(self(), f);
   wake_one();
 }
@@ -2026,7 +2046,7 @@ static void ready(fiber *f) {
 static uint64_t now_ns(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
-  return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+  return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec + atomic_load_explicit(&time_skew, memory_order_relaxed);
 }
 
 // How long a worker must have gone without switching before the only fiber
@@ -2409,6 +2429,20 @@ static void timers_add(timer *t) {
 #define IO_READY ((uintptr_t)1)
 #define IO_TIMED_OUT ((uintptr_t)2)
 
+// How long the timer thread watches a program that seems to be waiting
+// before it moves a virtual clock on.
+#define VIRTUAL_GRACE_NS 200000
+
+static int poller_pending(void);
+
+// The program is waiting when nothing in it is running or about to: every
+// worker is idle, no fiber is queued, no call is being made off the
+// workers, and the system holds no report for a socket that the poller has
+// yet to read.
+static int program_is_waiting(void) {
+  return atomic_load(&nidle) == atomic_load(&nstarted) && !any_queued() && atomic_load(&calls_out) == 0 && !poller_pending();
+}
+
 static void *timer_main(void *arg) {
   (void)arg;
   pthread_mutex_lock(&timers_lock);
@@ -2446,6 +2480,26 @@ static void *timer_main(void *arg) {
       pthread_cond_wait(&timers_changed, &timers_lock);
       continue;
     }
+    if (virtual_time) {
+      // Long enough for a fiber that is about to be woken to be: by a
+      // report from the system that is on its way, or by a fiber that is
+      // on its way to running. If nothing has stirred by then and the
+      // program is still waiting, the time it is waiting for comes.
+      uint64_t seen = atomic_load(&activity);
+      struct timespec grace;
+      clock_gettime(CLOCK_REALTIME, &grace);
+      grace.tv_nsec += VIRTUAL_GRACE_NS;
+      if (grace.tv_nsec >= 1000000000) {
+        grace.tv_nsec -= 1000000000;
+        grace.tv_sec++;
+      }
+      pthread_cond_timedwait(&timers_changed, &timers_lock, &grace);
+      if (timers_len > 0 && program_is_waiting() && atomic_load(&activity) == seen) {
+        uint64_t at = timers[0]->at, reached = now_ns();
+        if (at > reached) atomic_fetch_add(&time_skew, at - reached);
+      }
+      continue;
+    }
     // The wait is given a time of day, so the time left is carried over
     // from the clock the timers are kept on.
     uint64_t left = timers[0]->at - now;
@@ -2467,7 +2521,7 @@ int64_t ard_clock_monotonic(void) { return (int64_t)now_ns(); }
 int64_t ard_clock_wall(void) {
   struct timespec t;
   clock_gettime(CLOCK_REALTIME, &t);
-  return (int64_t)t.tv_sec * 1000000000 + (int64_t)t.tv_nsec;
+  return (int64_t)t.tv_sec * 1000000000 + (int64_t)t.tv_nsec + (int64_t)atomic_load(&time_skew);
 }
 
 static void unlock_timers(void *arg) {
@@ -2707,6 +2761,16 @@ static _Atomic uint32_t sock_slots;
 static sock *sock_free;
 static pthread_mutex_t socks_lock = PTHREAD_MUTEX_INITIALIZER;
 static int poller_fd = -1;
+
+// poller_pending reports whether the system has something to tell the
+// poller that it has not read yet: a socket that became ready a moment ago,
+// whose fiber is as good as awake.
+static int poller_pending(void) {
+  int fd = poller_fd;
+  if (fd < 0) return 0;
+  struct pollfd p = {.fd = fd, .events = POLLIN};
+  return poll(&p, 1, 0) > 0;
+}
 
 
 // io_unblock marks a socket ready and returns the fiber that was waiting
@@ -3437,7 +3501,17 @@ static void submit_job(void *arg) {
 // A call that may take as long as someone else likes, such as waiting for
 // a line of input, is never made on the thread of a worker that has other
 // fibers to run: the worker would be lost for that long.
+static void offload_call_counted(void (*call)(void *), void *arg, int for_long);
+
 static void offload_call(void (*call)(void *), void *arg, int for_long) {
+  // A virtual clock stands still while a call is being made: the call takes
+  // the time it takes.
+  atomic_fetch_add(&calls_out, 1);
+  offload_call_counted(call, arg, for_long);
+  atomic_fetch_sub(&calls_out, 1);
+}
+
+static void offload_call_counted(void (*call)(void *), void *arg, int for_long) {
   worker *w = self();
   // With one fiber there is nothing else to run. Otherwise the last worker
   // that is not in a call stays out of one.
