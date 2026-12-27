@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted
 
 ## Context
 
@@ -82,8 +82,10 @@ there.
 A function, a channel, a pointer, a `Result`, a map whose keys are not
 text, and a union are refused when the program is compiled, in a message
 that gives the way to the part at fault. A union is refused because JSON
-has nothing to tell its members apart by; a way to say what does can be
-added later without changing what is here.
+has nothing to tell its members apart by, and none is to be invented: a
+type that holds one is read by a decoder written by hand, or kept as a
+`json::Value`. An enum is its variant's number and nothing else; there is
+no way to ask for the name.
 
 ### The compiler writes the encoders and decoders, in Ard
 
