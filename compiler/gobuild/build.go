@@ -88,14 +88,16 @@ func run(ctx context.Context, opts Options) (*builder, error) {
 
 	start := time.Now()
 	cache := archiveCache{dir: opts.CacheDir}
-	graph, err := graphKey(tc, opts)
+	files := loadFileHashes(cache, opts.Dir)
+	defer files.save()
+	graph, err := graphKey(tc, opts, files)
 	if err != nil {
 		return nil, err
 	}
 	var record graphRecord
 	ranGo := 0
 	var listErr error
-	if !cache.readRecord("graphs", graph, &record) || !watchedUnchanged(opts.Dir, record) {
+	if !cache.readRecord("graphs", graph, &record) || !watchedUnchanged(opts.Dir, record, files) {
 		record = graphRecord{}
 		ranGo++
 		var envErr error
@@ -111,7 +113,7 @@ func run(ctx context.Context, opts Options) (*builder, error) {
 			return nil, envErr
 		}
 		if listErr == nil {
-			if record.Watched, err = watchedInputs(opts.Dir, record.Packages); err != nil {
+			if record.Watched, err = watchedInputs(opts.Dir, record.Packages, files); err != nil {
 				return nil, err
 			}
 			cache.writeRecord("graphs", graph, record)
@@ -142,6 +144,7 @@ func run(ctx context.Context, opts Options) (*builder, error) {
 		plan:      plan,
 		cache:     cache,
 		graphKey:  graph,
+		files:     files,
 		ranGo:     ranGo,
 		archives:  map[string]string{},
 		exportIDs: map[string]string{},
@@ -162,7 +165,8 @@ type builder struct {
 	compiled    int
 	linked      bool
 	graphKey    string
-	ranGo       int // go command runs, for tests
+	files       *fileHashes // digests of the files the keys are made from
+	ranGo       int         // go command runs, for tests
 	info        *debug.BuildInfo
 
 	mu        sync.Mutex
@@ -226,7 +230,7 @@ func (b *builder) listExports(ctx context.Context) error {
 	key := ""
 	if b.graphKey != "" {
 		var err error
-		if key, err = exportKey(b.graphKey, b.plan); err != nil {
+		if key, err = exportKey(b.graphKey, b.plan, b.files); err != nil {
 			return err
 		}
 		var record exportRecord
@@ -258,8 +262,8 @@ func (b *builder) listExports(ctx context.Context) error {
 
 // watchedUnchanged reports whether the inputs a graph record depends on
 // outside the workspace are as they were.
-func watchedUnchanged(workspace string, record graphRecord) bool {
-	watched, err := watchedInputs(workspace, record.Packages)
+func watchedUnchanged(workspace string, record graphRecord, files *fileHashes) bool {
+	watched, err := watchedInputs(workspace, record.Packages, files)
 	return err == nil && maps.Equal(watched, record.Watched)
 }
 

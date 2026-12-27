@@ -167,6 +167,13 @@ The build is split between the `go` command and Ard:
   builds whose files can change, and are reused only while they are still in
   Go's cache. A build whose Go-side inputs did not change runs no `go`
   command.
+
+  To check its inputs without reading them all, Ard keeps the digest of each
+  file with the file's size, modification time, change time and inode, and
+  reads again only a file whose stat differs. As git does, it does not trust
+  the stat of a file modified within two seconds of when it was read, so a
+  rewrite within one timestamp tick is not missed. Where change time and
+  inode are not available, every file is read.
 - **Ard links only when the output is out of date.** It records what each
   output was linked from, with the output's size and modification time, and
   links again when either changes, as the `go` command does with build IDs.
@@ -220,11 +227,13 @@ same build. That is the subject of a later ADR.
   recompiles. Edits that change export data, such as a body Go inlines or a
   declaration, still recompile importers; a later step, such as running a
   modified Go compiler inside `ard`, can make export data change less often.
-- A build with nothing changed takes about 20ms in the Go step on cooper and
-  15ms on nanotech, against 70ms for `go build`. An edit that leaves export
-  data alone takes about 220ms, against 185ms for `go build` when `go build`
-  does not recompile importers either: the cost is now compiling the edited
-  package and linking.
+- Measured on seven projects (the PR has the table), a build with nothing
+  changed spends 12–54ms in the Go step, against 61–151ms for `go build`. An
+  edit to a function body takes about half the time of `go build` on most of
+  them, and much less where many packages import the edited one: 221ms
+  against 1.77s on cooper, 1.64s against 6.10s on kit. An edit near the top
+  of a large program gains little (1.58s against 1.91s on kit), since what
+  remains is compiling the edited package and linking.
 - Ard's records of the `go` command's answers trust what they watch. A change
   the `go` command would see but Ard does not, such as a new version of a
   system C library behind a cgo package, is picked up after `ard cache clean`

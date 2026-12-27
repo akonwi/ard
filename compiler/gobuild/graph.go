@@ -1,13 +1,10 @@
 package gobuild
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"go/parser"
-	"go/token"
 	"hash"
 	"io/fs"
 	"os"
@@ -41,7 +38,7 @@ type exportRecord struct {
 // file that decide whether and how it belongs to a package. What the report
 // depends on outside the workspace, such as a module replaced by a local
 // directory, is in the record's Watched inputs.
-func graphKey(tc toolchain.Toolchain, opts Options) (string, error) {
+func graphKey(tc toolchain.Toolchain, opts Options, files *fileHashes) (string, error) {
 	h := sha256.New()
 	field := func(name, value string) { fmt.Fprintf(h, "%s %d %s\n", name, len(value), value) }
 	field("format", cacheFormat)
@@ -83,7 +80,7 @@ func graphKey(tc toolchain.Toolchain, opts Options) (string, error) {
 		field(name, string(data))
 	}
 
-	if err := hashGoFileHeaders(h, opts.Dir); err != nil {
+	if err := hashGoFileHeaders(h, opts.Dir, files); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -93,7 +90,7 @@ func graphKey(tc toolchain.Toolchain, opts Options) (string, error) {
 // of its files and, for each Go file, what decides its package and imports:
 // everything up to the end of its imports (build constraints, the package
 // clause, a cgo preamble) and its //go:embed lines.
-func hashGoFileHeaders(h hash.Hash, root string) error {
+func hashGoFileHeaders(h hash.Hash, root string, files *fileHashes) error {
 	type dirFiles struct {
 		names []string
 		hasGo bool
@@ -128,7 +125,7 @@ func hashGoFileHeaders(h hash.Hash, root string) error {
 	sort.Strings(paths)
 	for _, dir := range paths {
 		fmt.Fprintf(h, "dir %s\n", dir)
-		if err := hashHeaders(h, dir, dirs[dir].names); err != nil {
+		if err := hashHeaders(h, dir, dirs[dir].names, files); err != nil {
 			return err
 		}
 	}
@@ -136,33 +133,18 @@ func hashGoFileHeaders(h hash.Hash, root string) error {
 }
 
 // hashHeaders hashes the names in dir and the headers of its Go files.
-func hashHeaders(h hash.Hash, dir string, names []string) error {
+func hashHeaders(h hash.Hash, dir string, names []string, files *fileHashes) error {
 	sort.Strings(names)
-	fset := token.NewFileSet()
 	for _, name := range names {
 		fmt.Fprintf(h, "file %s\n", name)
 		if !strings.HasSuffix(name, ".go") {
 			continue
 		}
-		src, err := os.ReadFile(filepath.Join(dir, name))
+		digest, err := files.header(filepath.Join(dir, name))
 		if err != nil {
 			return err
 		}
-		end := len(src)
-		if f, err := parser.ParseFile(fset, name, src, parser.ImportsOnly|parser.ParseComments); err == nil {
-			end = fset.Position(f.Name.End()).Offset
-			for _, decl := range f.Decls {
-				end = max(end, fset.Position(decl.End()).Offset)
-			}
-		}
-		fmt.Fprintf(h, "header %d\n", end)
-		h.Write(src[:end])
-		for _, line := range bytes.Split(src[end:], []byte("\n")) {
-			if bytes.HasPrefix(bytes.TrimSpace(line), []byte("//go:embed")) {
-				h.Write(line)
-				h.Write([]byte("\n"))
-			}
-		}
+		fmt.Fprintf(h, "header %s\n", digest)
 	}
 	return nil
 }
@@ -185,9 +167,9 @@ func within(root, path string) bool {
 // workspace, which graphKey does not cover: the directories of packages in
 // locally replaced modules, the go.mod files of those modules, and the
 // directories holding embedded files.
-func watchedInputs(workspace string, packages []*listPackage) (map[string]string, error) {
+func watchedInputs(workspace string, packages []*listPackage, files *fileHashes) (map[string]string, error) {
 	dirs := map[string]bool{}
-	files := map[string]bool{}
+	modFiles := map[string]bool{}
 	for _, pkg := range packages {
 		if !localPackage(pkg) {
 			continue
@@ -195,7 +177,7 @@ func watchedInputs(workspace string, packages []*listPackage) (map[string]string
 		if !pkg.Module.Main && !within(workspace, pkg.Dir) {
 			dirs[pkg.Dir] = true
 			if pkg.Module.GoMod != "" {
-				files[pkg.Module.GoMod] = true
+				modFiles[pkg.Module.GoMod] = true
 			}
 		}
 		for _, name := range pkg.EmbedFiles {
@@ -219,19 +201,18 @@ func watchedInputs(workspace string, packages []*listPackage) (map[string]string
 			}
 		}
 		h := sha256.New()
-		if err := hashHeaders(h, dir, names); err != nil {
+		if err := hashHeaders(h, dir, names, files); err != nil {
 			return nil, err
 		}
 		watched["dir "+dir] = hex.EncodeToString(h.Sum(nil))
 	}
-	for file := range files {
-		data, err := os.ReadFile(file)
+	for file := range modFiles {
+		digest, err := files.content(file)
 		if err != nil {
 			watched["file "+file] = "missing"
 			continue
 		}
-		sum := sha256.Sum256(data)
-		watched["file "+file] = hex.EncodeToString(sum[:])
+		watched["file "+file] = digest
 	}
 	return watched, nil
 }
@@ -239,7 +220,7 @@ func watchedInputs(workspace string, packages []*listPackage) (map[string]string
 // exportKey adds to the graph key the content of the files of every package
 // the go command builds whose files can change: its own files and the files
 // it embeds.
-func exportKey(graph string, p *plan) (string, error) {
+func exportKey(graph string, p *plan, files *fileHashes) (string, error) {
 	h := sha256.New()
 	fmt.Fprintf(h, "graph %s\n", graph)
 	for _, pkg := range p.goBuilt() {
@@ -260,12 +241,11 @@ func exportKey(graph string, p *plan) (string, error) {
 			paths = append(paths, filepath.Join(pkg.Dir, name))
 		}
 		for _, path := range paths {
-			data, err := os.ReadFile(path)
+			digest, err := files.content(path)
 			if err != nil {
 				return "", err
 			}
-			sum := sha256.Sum256(data)
-			fmt.Fprintf(h, "file %s %x\n", path, sum)
+			fmt.Fprintf(h, "file %s %s\n", path, digest)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
