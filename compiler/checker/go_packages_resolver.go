@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/akonwi/ard/compiler/platform"
+	"github.com/akonwi/ard/compiler/toolchain"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/gcexportdata"
@@ -301,9 +302,13 @@ func loadGoListPackages(cfg *packages.Config, paths []string) ([]*packages.Packa
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, "go", args...)
+	tc, err := toolchain.Current()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, tc.Go(), args...)
 	cmd.Dir = cfg.Dir
-	cmd.Env = cfg.Env
+	cmd.Env = tc.EnvIn(cfg.Dir, cfg.Env)
 	if capRuntime {
 		// Warm export lookups are dominated by package-graph bookkeeping, where
 		// excessive runtime parallelism adds more scheduling than useful work.
@@ -456,7 +461,9 @@ func loadPackageExportData(packagesToLoad []*packages.Package) map[string]error 
 	return errorsByPath
 }
 
-func (r *GoPackagesResolver) loadConfig() *packages.Config {
+// loadConfig returns the go/packages configuration for this resolver. Its
+// environment makes the go command it runs the pinned toolchain (ADR 0090).
+func (r *GoPackagesResolver) loadConfig() (*packages.Config, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName |
 			packages.NeedExportFile |
@@ -467,14 +474,23 @@ func (r *GoPackagesResolver) loadConfig() *packages.Config {
 	if len(r.BuildTags) > 0 {
 		cfg.BuildFlags = []string{"-tags=" + strings.Join(r.BuildTags, ",")}
 	}
-	if !r.Platform.IsZero() {
-		cfg.Env = r.Platform.Env(os.Environ())
+	tc, err := toolchain.Current()
+	if err != nil {
+		return nil, err
 	}
-	return cfg
+	env := os.Environ()
+	if !r.Platform.IsZero() {
+		env = r.Platform.Env(env)
+	}
+	cfg.Env = tc.Env(env)
+	return cfg, nil
 }
 
 func (r *GoPackagesResolver) loadConfigWithDependencies() (*packages.Config, func(), error) {
-	cfg := r.loadConfig()
+	cfg, err := r.loadConfig()
+	if err != nil {
+		return nil, func() {}, err
+	}
 	modData, standalone, err := r.dependencyGoMod()
 	if err != nil {
 		return cfg, func() {}, err
@@ -504,7 +520,10 @@ func (r *GoPackagesResolver) loadConfigWithDependencies() (*packages.Config, fun
 }
 
 func (r *GoPackagesResolver) loadWritableConfigWithDependencies() (*packages.Config, func(), bool, error) {
-	cfg := r.loadConfig()
+	cfg, err := r.loadConfig()
+	if err != nil {
+		return nil, func() {}, false, err
+	}
 	modData, standalone, err := r.dependencyGoMod()
 	if err != nil {
 		return cfg, func() {}, false, err

@@ -16,7 +16,11 @@ import (
 
 func TestGoPackagesResolverLoadsExportDataWithoutUnusedTypeChecking(t *testing.T) {
 	resolver := NewGoPackagesResolver(t.TempDir(), nil)
-	mode := resolver.loadConfig().Mode
+	cfg, err := resolver.loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := cfg.Mode
 	if mode&packages.NeedExportFile == 0 {
 		t.Fatal("load mode does not request compiler export data")
 	}
@@ -209,7 +213,9 @@ func TestDependencyConfigWithoutProjectGoModUsesPrivateModuleFile(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer cleanup()
-	if value, found := environmentValue(cfg.Env, "GOWORK"); found {
+	// The pinned toolchain always runs with GOWORK=off (ADR 0090); any other
+	// value would select a workspace.
+	if value, found := environmentValue(cfg.Env, "GOWORK"); found && value != "off" {
 		t.Fatalf("dependency config overrides GOWORK=%q, want module-only config", value)
 	}
 	foundReadonly := false
@@ -244,7 +250,9 @@ func TestDependencyConfigWithoutProjectGoModUsesPrivateModuleFile(t *testing.T) 
 	if !available {
 		t.Fatal("private standalone module has no writable retry")
 	}
-	if value, found := environmentValue(writable.Env, "GOWORK"); found {
+	// The pinned toolchain always runs with GOWORK=off (ADR 0090); any other
+	// value would select a workspace.
+	if value, found := environmentValue(writable.Env, "GOWORK"); found && value != "off" {
 		t.Fatalf("writable dependency config overrides GOWORK=%q, want module-only config", value)
 	}
 	if writable.Dir == root || !slices.Contains(writable.BuildFlags, "-mod=mod") {

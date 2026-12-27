@@ -21,6 +21,7 @@ import (
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/platform"
 	runtimesrc "github.com/akonwi/ard/compiler/runtime"
+	"github.com/akonwi/ard/compiler/toolchain"
 	"golang.org/x/mod/modfile"
 )
 
@@ -1673,9 +1674,10 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 		}
 		opts.goflags = goflags
 	}
-	cmd := exec.Command("go", goBuildArgs(outputPath, opts)...)
-	cmd.Dir = dir
-	cmd.Env = goToolEnv(opts)
+	cmd, err := toolchain.GoCommand(dir, goToolEnv(opts), goBuildArgs(outputPath, opts)...)
+	if err != nil {
+		return err
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
@@ -1684,9 +1686,10 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 // effectiveGoflags asks the go tool for the GOFLAGS it will apply, which
 // combines the environment with any value stored by `go env -w`.
 func effectiveGoflags(dir string, env []string) (string, error) {
-	cmd := exec.Command("go", "env", "GOFLAGS")
-	cmd.Dir = dir
-	cmd.Env = env
+	cmd, err := toolchain.GoCommand(dir, env, "env", "GOFLAGS")
+	if err != nil {
+		return "", err
+	}
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -1716,9 +1719,10 @@ func (e *RaceUnavailableError) Hint() string {
 // installed toolchain. Failures that do not concern -race are left for the
 // build itself to report.
 func checkRaceDetector(dir string, env []string) error {
-	cmd := exec.Command("go", "list", "-race", "runtime")
-	cmd.Dir = dir
-	cmd.Env = env
+	cmd, err := toolchain.GoCommand(dir, env, "list", "-race", "runtime")
+	if err != nil {
+		return err
+	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return nil

@@ -286,6 +286,27 @@ func TestEnvFixesToolchainSettings(t *testing.T) {
 	}
 }
 
+func TestCommandRunsInDirWithMatchingPWD(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os/exec sets no PWD on Windows")
+	}
+	tc := Toolchain{GOROOT: filepath.Join("opt", "go")}
+	dir := t.TempDir()
+	cmd := tc.Command(dir, []string{"PWD=/somewhere/else", "PATH=/usr/bin"}, "env")
+	if cmd.Dir != dir {
+		t.Fatalf("Dir = %q, want %q", cmd.Dir, dir)
+	}
+	var pwds []string
+	for _, kv := range cmd.Env {
+		if value, ok := strings.CutPrefix(kv, "PWD="); ok {
+			pwds = append(pwds, value)
+		}
+	}
+	if len(pwds) != 1 || pwds[0] != dir {
+		t.Fatalf("PWD = %q, want exactly [%q]", pwds, dir)
+	}
+}
+
 func TestPinnedHashesCoverReleaseHosts(t *testing.T) {
 	for _, host := range []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64"} {
 		if !strings.HasPrefix(moduleHashes[host], "h1:") {

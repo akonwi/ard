@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/akonwi/ard/compiler/ardcache"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/sumdb/dirhash"
 	modzip "golang.org/x/mod/zip"
@@ -95,11 +96,35 @@ func envKeyIs(key, name string) bool {
 	return key == name
 }
 
-// Command returns a go command for args, run by this toolchain with env (the
-// process environment when nil) adjusted by Env.
-func (t Toolchain) Command(env []string, args ...string) *exec.Cmd {
+// EnvIn is Env for a command run in dir. os/exec sets PWD to the command's
+// directory only when it builds the environment itself, and the go command
+// reports paths relative to PWD when PWD names its directory, so an explicit
+// environment has to carry the right PWD.
+func (t Toolchain) EnvIn(dir string, base []string) []string {
+	env := t.Env(base)
+	if dir == "" || runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		return env
+	}
+	pwd, err := filepath.Abs(dir)
+	if err != nil {
+		return env
+	}
+	kept := env[:0]
+	for _, kv := range env {
+		if key, _, _ := strings.Cut(kv, "="); key != "PWD" {
+			kept = append(kept, kv)
+		}
+	}
+	return append(kept, "PWD="+pwd)
+}
+
+// Command returns a go command for args, run by this toolchain in dir (the
+// current directory when empty) with env (the process environment when nil)
+// adjusted by EnvIn.
+func (t Toolchain) Command(dir string, env []string, args ...string) *exec.Cmd {
 	cmd := exec.Command(t.Go(), args...)
-	cmd.Env = t.Env(env)
+	cmd.Dir = dir
+	cmd.Env = t.EnvIn(dir, env)
 	return cmd
 }
 
@@ -375,7 +400,7 @@ var (
 	defaultProgress io.Writer
 )
 
-// SetProgress makes Default report a download to w. The CLI passes stderr;
+// SetProgress makes Current report a download to w. The CLI passes stderr;
 // the language server leaves it unset and fetches silently.
 func SetProgress(w io.Writer) {
 	defaultMu.Lock()
@@ -383,15 +408,15 @@ func SetProgress(w io.Writer) {
 	defaultProgress = w
 }
 
-// Default resolves the toolchain for this host from the environment, keeping
-// it in cacheDir, and remembers the answer for the rest of the process.
-func Default(cacheDir string) (Toolchain, error) {
+// Current resolves the toolchain for this host from the environment, keeping
+// it in the Ard cache, and remembers the answer for the rest of the process.
+func Current() (Toolchain, error) {
 	defaultMu.Lock()
 	defer defaultMu.Unlock()
 	if defaultResolved != nil {
 		return *defaultResolved, nil
 	}
-	f := NewFetcher(cacheDir)
+	f := NewFetcher(ardcache.Dir())
 	f.Progress = defaultProgress
 	tc, err := f.Resolve()
 	if err != nil {
@@ -399,4 +424,14 @@ func Default(cacheDir string) (Toolchain, error) {
 	}
 	defaultResolved = &tc
 	return tc, nil
+}
+
+// GoCommand returns a go command for args run by the current toolchain in dir,
+// with env (the process environment when nil) adjusted by Toolchain.EnvIn.
+func GoCommand(dir string, env []string, args ...string) (*exec.Cmd, error) {
+	tc, err := Current()
+	if err != nil {
+		return nil, err
+	}
+	return tc.Command(dir, env, args...), nil
 }
