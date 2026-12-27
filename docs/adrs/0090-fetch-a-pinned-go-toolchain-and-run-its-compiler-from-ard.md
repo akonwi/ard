@@ -176,6 +176,9 @@ The build is split between the `go` command and Ard:
   removed. Generated Go stays on disk for reading and for runtime positions
   (ADR 0087). As before, `ard-out/go` keeps only the workspace of the latest
   command (`run`, `build` or `test`).
+- **An escape hatch while this is new.** `ARD_USE_GO_BUILD=1` hands the whole
+  build to `go build`, as before this ADR. It is meant to be removed once
+  Ard's build has been trusted for a release or two.
 
 A build Ard does not reproduce is left to `go build`, with the same flags:
 `GOFLAGS` that change how code is compiled in ways Ard does not apply

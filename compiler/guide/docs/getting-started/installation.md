@@ -24,6 +24,11 @@ such as one managed by a package manager, set `ARD_GOROOT` to its root. It must
 be the same Go version the Ard release pins; Ard reports the version it needs
 otherwise.
 
+Ard compiles and links the Go it generates itself, and leaves the Go code
+people wrote to the `go` command. While this is new, setting
+`ARD_USE_GO_BUILD=1` makes Ard hand the whole build to `go build` instead. If
+a program builds or behaves differently with it set, please report it.
+
 ## Downloading Pre-built Binaries (Linux/macOS)
 
 Pre-built binaries for Unix-based systems are available on the [releases page](https://github.com/akonwi/ard/releases). Download the binary for your operating system.

@@ -1731,6 +1731,9 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 		}
 		opts.goflags = goflags
 	}
+	if os.Getenv(useGoBuildEnvVar) == "1" {
+		return goBuildGeneratedProgram(dir, outputPath, opts)
+	}
 	err := gobuild.Build(context.Background(), gobuild.Options{
 		Dir:      dir,
 		Output:   outputPath,
@@ -1750,6 +1753,11 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 	}
 	return goBuildGeneratedProgram(dir, outputPath, opts)
 }
+
+// useGoBuildEnvVar, set to 1, makes Ard build generated programs with
+// `go build` instead of compiling and linking them itself: an escape hatch
+// while Ard's own build is new (ADR 0090).
+const useGoBuildEnvVar = "ARD_USE_GO_BUILD"
 
 // goBuildGeneratedProgram builds the program in dir with `go build`.
 func goBuildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) error {

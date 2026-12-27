@@ -160,3 +160,29 @@ func generatedPackageDir(t *testing.T, workspace, name string) string {
 	}
 	return found
 }
+
+func TestUseGoBuildSkipsArdsOwnBuild(t *testing.T) {
+	for _, useGoBuild := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Ard's build", true: "go build"}[useGoBuild], func(t *testing.T) {
+			t.Setenv("ARD_CACHE_DIR", t.TempDir())
+			if useGoBuild {
+				t.Setenv(useGoBuildEnvVar, "1")
+			}
+			dir := t.TempDir()
+			w := newWorkspaceWriter(dir)
+			w.writeFile("go.mod", []byte("module hatch\n\ngo 1.27\n"))
+			w.writeFile("main.go", []byte("package main\n\nfunc main() {}\n"))
+			output := filepath.Join(dir, "hatch")
+			if err := buildGeneratedProgram(dir, output, goBuildOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(output); err != nil {
+				t.Fatalf("no program: %v", err)
+			}
+			_, err := os.Stat(BuildCacheDir())
+			if usedArd := err == nil; usedArd == useGoBuild {
+				t.Fatalf("Ard's build cache exists = %v with %s=%v", usedArd, useGoBuildEnvVar, useGoBuild)
+			}
+		})
+	}
+}
