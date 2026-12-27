@@ -50,8 +50,9 @@ linux-amd64 and windows-amd64) and about 270 MB unpacked.
 ### One pinned Go per Ard release
 
 Each Ard release names exactly one Go version. The compiler binary carries that
-version and, for every supported host platform, the SHA-256 of its
-`golang.org/toolchain` zip. Changing the Go version is a deliberate change in
+version and, for every supported host platform, the module hash of its
+`golang.org/toolchain` zip: the `h1:` hash that `go.sum` records, as published
+in Go's checksum database. Changing the Go version is a deliberate change in
 an Ard release, recorded in its release notes, like any other change to the
 runtime or standard library.
 
@@ -65,8 +66,10 @@ uses `use go:`). Commands that do not need Go, such as `format`, `guide` and
 `version`, never trigger a fetch.
 
 - **Source.** The Go module proxy, honoring `GOPROXY` so that a company mirror
-  works. Whatever the source, the zip must match the pinned SHA-256; a
-  mismatch is an error, never a warning.
+  works. Whatever the source, the zip must match the pinned hash; a mismatch
+  is an error, never a warning. The archive is unpacked the way the `go`
+  command unpacks a toolchain it switches to: files it marks executable stay
+  executable, and each `_go.mod` is copied back to `go.mod`.
 - **Location.** `<ARD_CACHE_DIR>/toolchains/go<version>-<os>-<arch>/`
   (`~/.ard/cache/` by default, as in ADR 0088). The archive is unpacked into a
   temporary directory beside it and renamed into place. A partial download
