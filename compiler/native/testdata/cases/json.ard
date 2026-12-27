@@ -1,0 +1,137 @@
+use ard/json
+
+use go:fmt
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got [{got}], want [{want}]")
+  }
+}
+
+// What text reads as, written back, or why it could not be read.
+fn round(text: Str) Str {
+  match json::parse(text) {
+    ok(doc) => json::to_str(doc),
+    err(e) => "error: {e}",
+  }
+}
+
+fn kind(value: json::Value) Str {
+  match value {
+    json::Null(n) => "null",
+    Bool(b) => "bool",
+    Int(i) => "int",
+    Float64(f) => "float",
+    Str(s) => "text",
+    json::Array(a) => "array of {a.items.size()}",
+    json::Object(o) => "object of {o.members.size()}",
+  }
+}
+
+fn main() {
+  check("the three words", round(`[true, false, null]`), `[true,false,null]`)
+  check("whole numbers", round(`[0, -0, 7, -42, 9007199254740993]`), `[0,0,7,-42,9007199254740993]`)
+  check(
+    "numbers with a fraction",
+    round(`[1.5, -0.25, 1e3, 2.5E-1, 100.0]`),
+    `[1.5,-0.25,1000.0,0.25,100.0]`,
+  )
+  check("a number too large for an Int", round(`12345678901234567890`), `12345678901234567000.0`)
+  check("text", round(`"plain"`), `"plain"`)
+  check("text with escapes", round(`"a\"b\\c\/d\n\t\r"`), `"a\"b\\c/d\n\t\r"`)
+  check("a character by its number", round(`"\u00e9\u2713"`), `"é✓"`)
+  check("a character in two halves", round(`"\ud83d\ude00"`), `"😀"`)
+  check("half a character", round(`"\ud83d!"`), "\"�!\"")
+  check("a control character written out", round(`"\u0001\b"`), `"\u0001\u0008"`)
+  check("text beyond ASCII as it is", round(`"héllo ✓"`), `"héllo ✓"`)
+  check("an empty list and object", round(` [ [ ] , {{ }} ] `), `[[],{{}}]`)
+  check("an object keeps its order", round(`{{"z": 1, "a": 2, "m": 3}}`), `{{"z":1,"a":2,"m":3}}`)
+  check(
+    "one inside another",
+    round(`{{"a": [1, {{"b": [true, null]}}], "c": "d"}}`),
+    `{{"a":[1,{{"b":[true,null]}}],"c":"d"}}`,
+  )
+  check("space around everything", round(" \t\n\r{{ \"a\" : [ 1 , 2 ] }} \n"), `{{"a":[1,2]}}`)
+
+  check("nothing at all", round(``), "error: expected a value at byte 0")
+  check("a comma too many", round(`[1, 2,]`), "error: expected a value at byte 6")
+  check("a comma too few", round(`[1 2]`), "error: expected `,` or `]` at byte 3")
+  check(
+    "a name without its value",
+    round(`{{"a" 1}}`),
+    "error: expected `:` after a name at byte 5",
+  )
+  check("a name without quotes", round(`{{a: 1}}`), "error: expected a name in quotes at byte 1")
+  check("text that does not end", round(`"abc`), "error: text that does not end at byte 4")
+  check("a list that does not end", round(`[1, 2`), "error: expected `,` or `]` at byte 5")
+  check("a number with a zero before it", round(`01`), "error: expected a value at byte 0")
+  check("a number with nothing after its point", round(`1.`), "error: expected a value at byte 0")
+  check("something after the value", round(`[1] x`), "error: something after the value at byte 4")
+  check(
+    "an escape JSON has not got",
+    round(`"\q"`),
+    "error: an escape that JSON has not got at byte 2",
+  )
+  check(
+    "an escape cut short",
+    round(`"\u12"`),
+    "error: an escape of fewer than four digits at byte 3",
+  )
+  check("a word misspelled", round(`[tru]`), "error: expected a value at byte 1")
+  check(
+    "a line ending inside text",
+    round("\"a\nb\""),
+    "error: a control character in text at byte 2",
+  )
+
+  let doc = json::parse(
+    `{{"title": "Ard", "stars": 12, "ratio": 0.5, "tags": ["a", "b"], "none": null, "title": "later"}}`,
+  ).expect("a document")
+  match doc {
+    json::Object(o) => {
+      check("how many members", "{o.members.size()}", "6")
+      check("a member by name, the later of two", kind(o.get("title").expect("a title")), "text")
+      check("which title", json::to_str(o.get("title").expect("a title")), `"later"`)
+      check("a whole number", kind(o.get("stars").expect("stars")), "int")
+      check("a number with a fraction", kind(o.get("ratio").expect("a ratio")), "float")
+      check("a list", kind(o.get("tags").expect("tags")), "array of 2")
+      check("nothing, written", kind(o.get("none").expect("a null")), "null")
+      check("no such member", "{o.get("missing").is_none()}", "true")
+    },
+    _ => panic("the document is not an object"),
+  }
+
+  // A value put together in the program.
+  let made: json::Value = json::Object{
+    members: [
+      json::Member{name: "name", value: "a \"quoted\" name"},
+      json::Member{name: "count", value: 3},
+      json::Member{name: "mean", value: 2.0},
+      json::Member{name: "ok", value: true},
+      json::Member{name: "nothing", value: json::Null{}},
+      json::Member{name: "list", value: json::Array{items: [1, "two"]}},
+    ],
+  }
+  check(
+    "a value written",
+    json::to_str(made),
+    `{{"name":"a \"quoted\" name","count":3,"mean":2.0,"ok":true,"nothing":null,"list":[1,"two"]}}`,
+  )
+
+  // What is not a number has no JSON, and is written as nothing.
+  let zero = 0.0
+  let odd: json::Value = json::Array{items: [zero / zero, 1.0 / zero]}
+  check("what is not a number", json::to_str(odd), `[null,null]`)
+
+  // Deeper than any document, and refused.
+  mut deep = ""
+  for i in 1..1200 {
+    deep = "{deep}["
+  }
+  check(
+    "too deep",
+    "{round(deep).starts_with("error: lists and objects inside one another too deeply")}",
+    "true",
+  )
+  fmt::Println("every document read and written")
+}

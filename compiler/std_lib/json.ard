@@ -1,0 +1,534 @@
+// JSON: a value, read from text and written as it.
+//
+// A document is a Value: nothing, a truth value, a number, text, a list of
+// values, or an object of named values. A number with no fraction and no
+// exponent is an Int, so that one too large for a float to hold exactly is
+// read exactly; any other is a Float64. An object keeps its members in the
+// order they were written.
+
+// What JSON writes as `null`.
+struct Null {}
+
+// A list of values.
+struct Array {
+  items: [Value],
+}
+
+// One named value of an object.
+struct Member {
+  name: Str,
+  value: Value,
+}
+
+// Named values, in the order they were written.
+struct Object {
+  members: [Member],
+}
+
+type Value = Null | Bool | Int | Float64 | Str | Array | Object
+
+impl Object {
+  // The value with a name, or nothing. Of two with one name it is the
+  // later, which is the one other readers of JSON take.
+  fn get(name: Str) Value? {
+    mut found: Value? = Maybe::new()
+    for member in self.members {
+      if member.name == name {
+        found = Maybe::new(member.value)
+      }
+    }
+    found
+  }
+}
+
+// Why text could not be read, and the byte it went wrong at.
+struct Error {
+  message: Str,
+  offset: Int,
+}
+
+impl Error {
+  fn to_str() Str {
+    "{self.message} at byte {self.offset}"
+  }
+}
+
+// How deep lists and objects may be inside one another. Text nested more
+// deeply than any real document is refused, so that reading it cannot run
+// the program out of stack.
+let depth_limit = 1000
+
+struct Parser {
+  src: [Byte],
+  pos: Int,
+  depth: Int,
+}
+
+impl Parser {
+  fn mut peek() Byte {
+    self.src.at(self.pos).or(0)
+  }
+
+  // The bytes from one place up to another, as text.
+  fn mut text(start: Int, end: Int) Str {
+    let part: &mut [Byte] = &mut []
+    part.append(self.src, start, end)
+    Str::from(part.*)
+  }
+
+  fn mut fail(message: Str) Error {
+    Error{message: message, offset: self.pos}
+  }
+
+  fn mut space() {
+    mut going = true
+    while going {
+      let c = self.peek()
+      if self.pos < self.src.size() and (c == ' ' or c == '\n' or c == '\t' or c == '\r') {
+        self.pos =+ 1
+      } else {
+        going = false
+      }
+    }
+  }
+
+  fn mut value() Value!Error {
+    match self.peek() {
+      '{' => self.object(),
+      '[' => self.array(),
+      '"' => {
+        let text = try self.string()
+        Result::ok(text)
+      },
+      't' => self.word("true", true),
+      'f' => self.word("false", false),
+      'n' => self.word("null", Null{}),
+      _ => self.number(),
+    }
+  }
+
+  // One of the three words of JSON, which stand for the value given.
+  fn mut word(word: Str, value: Value) Value!Error {
+    let bytes = word.bytes()
+    mut matches = true
+    for b, i in bytes {
+      if self.src.at(self.pos + i).or(0) != b {
+        matches = false
+      }
+    }
+    match matches {
+      true => {
+        self.pos =+ bytes.size()
+        Result::ok(value)
+      },
+      false => Result::err(self.fail("expected a value")),
+    }
+  }
+
+  fn mut number() Value!Error {
+    let start = self.pos
+    mut whole = true
+    if self.peek() == '-' {
+      self.pos =+ 1
+    }
+    let digits = self.digits()
+    // A number does not begin with a zero unless that is all of its whole
+    // part.
+    let leading_zero = digits > 1 and self.src.at(self.pos - digits).or(0) == '0'
+    mut valid = digits > 0 and leading_zero == false
+    if self.peek() == '.' {
+      whole = false
+      self.pos =+ 1
+      if self.digits() == 0 {
+        valid = false
+      }
+    }
+    if self.peek() == 'e' or self.peek() == 'E' {
+      whole = false
+      self.pos =+ 1
+      if self.peek() == '-' or self.peek() == '+' {
+        self.pos =+ 1
+      }
+      if self.digits() == 0 {
+        valid = false
+      }
+    }
+    let text = self.text(start, self.pos)
+    match valid {
+      false => {
+        self.pos = start
+        Result::err(self.fail("expected a value"))
+      },
+      true => {
+        match whole {
+          true => {
+            match Int::parse(text) {
+              n => Result::ok(n),
+              // Too large for an Int: read as closely as a float can.
+              _ => self.float(text, start),
+            }
+          },
+          false => self.float(text, start),
+        }
+      },
+    }
+  }
+
+  fn mut float(text: Str, start: Int) Value!Error {
+    match Float64::parse(text) {
+      f => Result::ok(f),
+      _ => {
+        self.pos = start
+        Result::err(self.fail("a number too large to hold"))
+      },
+    }
+  }
+
+  // Passes over digits and says how many there were.
+  fn mut digits() Int {
+    let start = self.pos
+    mut going = true
+    while going {
+      let c = self.peek()
+      if c >= '0' and c <= '9' {
+        self.pos =+ 1
+      } else {
+        going = false
+      }
+    }
+    self.pos - start
+  }
+
+  fn mut string() Str!Error {
+    // The opening quote.
+    self.pos =+ 1
+    let out: &mut [Byte] = &mut []
+    mut problem = ""
+    mut going = true
+    while going {
+      let c = self.peek()
+      if self.pos >= self.src.size() {
+        problem = "text that does not end"
+        going = false
+      } else if c == '"' {
+        self.pos =+ 1
+        going = false
+      } else if c < 32 {
+        problem = "a control character in text"
+        going = false
+      } else if c == '\\' {
+        self.pos =+ 1
+        problem = self.escape(out)
+        going = problem == ""
+      } else {
+        out.push(c)
+        self.pos =+ 1
+      }
+    }
+    match problem == "" {
+      true => Result::ok(Str::from(out.*)),
+      false => Result::err(self.fail(problem)),
+    }
+  }
+
+  // Reads what follows a backslash into `out`, and says what is wrong with
+  // it if anything is.
+  fn mut escape(out: &mut [Byte]) Str {
+    let c = self.peek()
+    self.pos =+ 1
+    match c {
+      '"' => put(out, '"'),
+      '\\' => put(out, '\\'),
+      '/' => put(out, '/'),
+      'b' => put(out, 8),
+      'f' => put(out, 12),
+      'n' => put(out, '\n'),
+      'r' => put(out, '\r'),
+      't' => put(out, '\t'),
+      'u' => self.unicode(out),
+      _ => {
+        self.pos =- 1
+        "an escape that JSON has not got"
+      },
+    }
+  }
+
+  // Reads the four hexadecimal digits of a `\u` escape, and the second half
+  // of a pair when the first half of one was read.
+  fn mut unicode(out: &mut [Byte]) Str {
+    match self.hex4() {
+      first => {
+        mut code = first
+        mut problem = ""
+        if first >= 55296 and first < 56320 {
+          // The first half of a pair, which stands for nothing alone.
+          code = 65533
+          if self.peek() == '\\' and self.src.at(self.pos + 1).or(0) == 'u' {
+            let back = self.pos
+            self.pos =+ 2
+            match self.hex4() {
+              second => {
+                if second >= 56320 and second < 57344 {
+                  code = 65536 + (first - 55296) * 1024 + (second - 56320)
+                } else {
+                  self.pos = back
+                }
+              },
+              _ => { problem = "an escape of fewer than four digits" },
+            }
+          }
+        } else if first >= 56320 and first < 57344 {
+          code = 65533
+        }
+        if problem == "" {
+          encode_rune(out, code)
+        }
+        problem
+      },
+      _ => "an escape of fewer than four digits",
+    }
+  }
+
+  fn mut hex4() Int? {
+    let digits = self.text(self.pos, self.pos + 4)
+    match digits.size() == 4 {
+      true => {
+        let read = Int::parse(digits, base: 16)
+        if read.is_some() {
+          self.pos =+ 4
+        }
+        read
+      },
+      false => Maybe::new(),
+    }
+  }
+
+  fn mut array() Value!Error {
+    self.pos =+ 1
+    self.depth =+ 1
+    let items: &mut [Value] = &mut []
+    mut problem = ""
+    self.space()
+    mut going = self.peek() != ']'
+    if self.depth > depth_limit {
+      problem = "lists and objects inside one another too deeply"
+      going = false
+    }
+    while going {
+      self.space()
+      match self.value() {
+        ok(item) => {
+          items.push(item)
+          self.space()
+          if self.peek() == ',' {
+            self.pos =+ 1
+          } else {
+            going = false
+          }
+        },
+        err(e) => {
+          problem = e.message
+          self.pos = e.offset
+          going = false
+        },
+      }
+    }
+    if problem == "" and self.peek() != ']' {
+      problem = "expected `,` or `]`"
+    }
+    self.depth =- 1
+    match problem == "" {
+      true => {
+        self.pos =+ 1
+        Result::ok(Array{items: items.*})
+      },
+      false => Result::err(self.fail(problem)),
+    }
+  }
+
+  fn mut object() Value!Error {
+    self.pos =+ 1
+    self.depth =+ 1
+    let members: &mut [Member] = &mut []
+    mut problem = ""
+    self.space()
+    mut going = self.peek() != '}'
+    if self.depth > depth_limit {
+      problem = "lists and objects inside one another too deeply"
+      going = false
+    }
+    while going {
+      self.space()
+      if self.peek() != '"' {
+        problem = "expected a name in quotes"
+        going = false
+      } else {
+        match self.member() {
+          ok(member) => {
+            members.push(member)
+            self.space()
+            if self.peek() == ',' {
+              self.pos =+ 1
+            } else {
+              going = false
+            }
+          },
+          err(e) => {
+            problem = e.message
+            self.pos = e.offset
+            going = false
+          },
+        }
+      }
+    }
+    if problem == "" and self.peek() != '}' {
+      problem = "expected `,` or `}}`"
+    }
+    self.depth =- 1
+    match problem == "" {
+      true => {
+        self.pos =+ 1
+        Result::ok(Object{members: members.*})
+      },
+      false => Result::err(self.fail(problem)),
+    }
+  }
+
+  fn mut member() Member!Error {
+    let name = try self.string()
+    self.space()
+    match self.peek() == ':' {
+      false => Result::err(self.fail("expected `:` after a name")),
+      true => {
+        self.pos =+ 1
+        self.space()
+        let value = try self.value()
+        Result::ok(Member{name: name, value: value})
+      },
+    }
+  }
+}
+
+private fn put(out: &mut [Byte], b: Byte) Str {
+  out.push(b)
+  ""
+}
+
+// Adds a character to bytes as UTF-8.
+private fn encode_rune(out: &mut [Byte], code: Int) {
+  if code < 128 {
+    out.push(Byte::fit(code))
+  } else if code < 2048 {
+    out.push(Byte::fit(192 + code / 64))
+    out.push(Byte::fit(128 + code % 64))
+  } else if code < 65536 {
+    out.push(Byte::fit(224 + code / 4096))
+    out.push(Byte::fit(128 + code / 64 % 64))
+    out.push(Byte::fit(128 + code % 64))
+  } else {
+    out.push(Byte::fit(240 + code / 262144))
+    out.push(Byte::fit(128 + code / 4096 % 64))
+    out.push(Byte::fit(128 + code / 64 % 64))
+    out.push(Byte::fit(128 + code % 64))
+  }
+}
+
+// Reads a document. Nothing may follow it but white space.
+fn parse(text: Str) Value!Error {
+  let p = &mut Parser{
+    src: text.bytes(),
+    pos: 0,
+    depth: 0,
+  }
+  p.space()
+  let value = try p.value()
+  p.space()
+  match p.pos < p.src.size() {
+    true => Result::err(p.fail("something after the value")),
+    false => Result::ok(value),
+  }
+}
+
+// Writes a value as JSON, with nothing between its parts.
+fn to_str(value: Value) Str {
+  let out: &mut [Byte] = &mut []
+  write(out, value)
+  Str::from(out.*)
+}
+
+// Adds a value to bytes as JSON.
+fn write(out: &mut [Byte], value: Value) {
+  match value {
+    Null(n) => out.write("null"),
+    Bool(b) => {
+      match b {
+        true => out.write("true"),
+        false => out.write("false"),
+      }
+    },
+    Int(i) => out.write("{i}"),
+    Float64(f) => write_float(out, f),
+    Str(s) => write_text(out, s),
+    Array(a) => {
+      out.push('[')
+      for item, i in a.items {
+        if i > 0 {
+          out.push(',')
+        }
+        write(out, item)
+      }
+      out.push(']')
+    },
+    Object(o) => {
+      out.push('{')
+      for member, i in o.members {
+        if i > 0 {
+          out.push(',')
+        }
+        write_text(out, member.name)
+        out.push(':')
+        write(out, member.value)
+      }
+      out.push('}')
+    },
+  }
+}
+
+// Adds a float as JSON. JSON has no way to write what is not a number, or
+// is beyond every number, so those are written as nothing. A float that is
+// whole is written with a point, so that it is read back as a float.
+fn write_float(out: &mut [Byte], f: Float64) {
+  if f != f or f - f != 0.0 {
+    out.write("null")
+  } else {
+    let text = "{f}"
+    out.write(text)
+    if text.contains(".") == false and text.contains("e") == false {
+      out.write(".0")
+    }
+  }
+}
+
+// Adds text as JSON, in quotes, with what JSON cannot hold as it is
+// written another way.
+fn write_text(out: &mut [Byte], text: Str) {
+  out.push('"')
+  for b in text.bytes() {
+    match b {
+      '"' => out.write("\\\""),
+      '\\' => out.write("\\\\"),
+      '\n' => out.write("\\n"),
+      '\r' => out.write("\\r"),
+      '\t' => out.write("\\t"),
+      _ => {
+        if b < 32 {
+          out.write("\\u00")
+          out.write(Byte::format(b, base: 16).pad_start(2, "0"))
+        } else {
+          out.push(b)
+        }
+      },
+    }
+  }
+  out.push('"')
+}
