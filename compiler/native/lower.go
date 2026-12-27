@@ -554,6 +554,9 @@ func (l *lowerer) lowerGlobals() error {
 			Locals: global.Initializer.Locals,
 		}
 		one := &Func{Name: fmt.Sprintf("ard_init_g%d_%s", i, cIdent(global.Name)), Comment: "module-level binding " + global.Name}
+		if int(global.Module) >= 0 && int(global.Module) < len(l.air.Modules) {
+			one.SourceFile = l.air.Modules[global.Module].SourceFile
+		}
 		l.out.Funcs = append(l.out.Funcs, one)
 		c := newFnCtx(l, &instance{fn: synthetic}, one)
 		if err := c.declareLocals(); err != nil {

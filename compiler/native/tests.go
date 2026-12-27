@@ -71,7 +71,7 @@ func RunTests(program *air.Program, tests []TestCase, options TestOptions) ([]Te
 	if err != nil {
 		return nil, err
 	}
-	files, err := sourcesFor(lowered)
+	files, err := sourcesFor(lowered, options.Build.parts())
 	if err != nil {
 		return nil, err
 	}

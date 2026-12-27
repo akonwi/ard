@@ -2,10 +2,15 @@ package native
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -40,20 +45,33 @@ func generateSources(program *air.Program, drops *DropPlan) (map[string][]byte, 
 	if err != nil {
 		return nil, err
 	}
-	return sourcesFor(lowered)
+	return sourcesFor(lowered, false)
 }
 
-// sourcesFor returns the files of a lowered program's build.
-func sourcesFor(lowered *Program) (map[string][]byte, error) {
-	source, err := EmitC(lowered)
-	if err != nil {
-		return nil, err
-	}
+// sourcesFor writes a program's C. In parts it is one unit per module, for
+// a build that compiles them at the same time and keeps each one's object;
+// otherwise it is one unit, which lets the C compiler work across the whole
+// program when it optimizes.
+func sourcesFor(lowered *Program, parts bool) (map[string][]byte, error) {
 	files, err := RuntimeSources()
 	if err != nil {
 		return nil, err
 	}
-	files["main.c"] = source
+	if !parts {
+		source, err := EmitC(lowered)
+		if err != nil {
+			return nil, err
+		}
+		files["main.c"] = source
+		return files, nil
+	}
+	units, err := EmitUnits(lowered)
+	if err != nil {
+		return nil, err
+	}
+	for name, data := range units {
+		files[name] = data
+	}
 	return files, nil
 }
 
@@ -62,14 +80,48 @@ func Build(program *air.Program, options BuildOptions) error {
 	if options.Output == "" {
 		return fmt.Errorf("native: no output path")
 	}
-	files, err := generateSources(program, options.Drops)
+	lowered, err := LowerWithDrops(program, options.Drops)
+	if err != nil {
+		return err
+	}
+	files, err := sourcesFor(lowered, options.parts())
 	if err != nil {
 		return err
 	}
 	return compile(files, options)
 }
 
-// compile builds an executable from the files of a build.
+// compiler is the C compiler the build runs.
+func (o BuildOptions) compiler() string {
+	if o.CC != "" {
+		return o.CC
+	}
+	if cc := os.Getenv("CC"); cc != "" {
+		return cc
+	}
+	return "cc"
+}
+
+// parts reports whether the program is built as one unit per module, whose
+// units compile at the same time and are not compiled again until they
+// change. A debug build always is. A release build is when the units can
+// still be optimized as one program, which takes link-time optimization;
+// otherwise it is one unit, so that calls between modules can be inlined.
+func (o BuildOptions) parts() bool {
+	return o.Debug || o.linkTimeOptimization()
+}
+
+// linkTimeOptimization reports whether a release build leaves optimizing
+// to the linker, which then sees the whole program and the runtime with
+// it. It is used where it is known to work with nothing more installed:
+// clang on macOS.
+func (o BuildOptions) linkTimeOptimization() bool {
+	return !o.Debug && runtime.GOOS == "darwin" && strings.Contains(compilerIdentity(o.compiler()), "clang")
+}
+
+// compile builds an executable from the files of a build. Each C file is
+// compiled on its own, all of them at the same time, and the objects are
+// linked.
 func compile(files map[string][]byte, options BuildOptions) error {
 	var err error
 	dir := options.WorkDir
@@ -81,18 +133,28 @@ func compile(files map[string][]byte, options BuildOptions) error {
 	} else if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+	var units []string
+	headers := sha256.New()
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), files[name], 0o644); err != nil {
 			return err
 		}
+		switch filepath.Ext(name) {
+		case ".c":
+			units = append(units, name)
+		case ".h":
+			// A unit is compiled again when a header it includes changes.
+			// Each includes them all, or near enough.
+			fmt.Fprintf(headers, "%s\x00%d\x00", name, len(files[name]))
+			headers.Write(files[name])
+		}
 	}
-	cc := options.CC
-	if cc == "" {
-		cc = os.Getenv("CC")
-	}
-	if cc == "" {
-		cc = "cc"
-	}
+	cc := options.compiler()
 	// -fwrapv and -fno-strict-aliasing pin down the two places where the
 	// generated code's semantics differ from ISO C: integer arithmetic wraps,
 	// and memory is read at whatever type the program stored.
@@ -101,6 +163,9 @@ func compile(files map[string][]byte, options BuildOptions) error {
 		args = append(args, "-O0", "-g")
 	} else {
 		args = append(args, "-O2")
+	}
+	if options.linkTimeOptimization() {
+		args = append(args, "-flto=thin")
 	}
 	if options.NoCollector {
 		args = append(args, "-DARD_NO_COLLECTOR")
@@ -112,9 +177,40 @@ func compile(files map[string][]byte, options BuildOptions) error {
 	if err != nil {
 		return err
 	}
+	cache := newObjectCache(cc, args, headers.Sum(nil))
+	objects := make([]string, len(units))
+	failures := make([]error, len(units))
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, runtime.NumCPU())
+	for i, unit := range units {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			objects[i], failures[i] = cache.object(dir, unit, files[unit])
+		}()
+	}
+	wait.Wait()
+	for _, err := range failures {
+		if err != nil {
+			return err
+		}
+	}
 	// The runtime runs fibers on several threads. The math library is its
 	// own on some systems and has to be named after what uses it.
-	args = append(args, "-pthread", "-o", output, "main.c", "ard_rt.c", "-lm")
+	link := append([]string{"-pthread", "-o", output}, objects...)
+	link = append(link, "-lm")
+	switch {
+	case options.Debug:
+		link = append(link, "-g")
+	case options.linkTimeOptimization():
+		link = append(link, "-O2", "-flto=thin")
+	}
+	return runCC(cc, dir, link)
+}
+
+func runCC(cc, dir string, args []string) error {
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer

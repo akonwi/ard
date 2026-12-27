@@ -279,6 +279,8 @@ type Extern struct {
 // would otherwise run a line of code for each.
 type Table struct {
 	Name string
+	// Func names the one function that reads the table.
+	Func string
 	// Elem is the type of one item: a number or a string.
 	Elem *Type
 	// One of these holds the items, by what Elem is.

@@ -1,0 +1,120 @@
+package native
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const cachedProgram = `use go:fmt
+
+fn double(n: Int) Int {
+  n * 2
+}
+
+fn main() {
+  fmt::Println(double(21))
+}
+`
+
+// A build keeps the object of each unit it compiles, and compiles a unit
+// again only when its C changes.
+func TestBuildKeepsObjects(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	cache := t.TempDir()
+	t.Setenv("ARD_CACHE_DIR", cache)
+	objects := func() map[string]bool {
+		entries, err := os.ReadDir(filepath.Join(cache, "native", "objects"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "partial-") {
+				t.Fatalf("%s was left behind", entry.Name())
+			}
+			names[entry.Name()] = true
+		}
+		return names
+	}
+	build := func(source string, debug bool) string {
+		t.Helper()
+		program, err := frontendForTest("main.ard", source)
+		if err != nil {
+			t.Fatalf("frontend: %v", err)
+		}
+		binary := filepath.Join(t.TempDir(), "program")
+		if err := Build(program, BuildOptions{Output: binary, Debug: debug}); err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		out, err := exec.Command(binary).Output()
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	if got := build(cachedProgram, true); got != "42" {
+		t.Fatalf("the program printed %q", got)
+	}
+	first := objects()
+	if len(first) < 3 {
+		t.Fatalf("kept %d objects, want the runtime's, the module's and the entry's", len(first))
+	}
+
+	// The same program again compiles nothing.
+	build(cachedProgram, true)
+	if again := objects(); len(again) != len(first) {
+		t.Fatalf("building the same program again kept %d objects, had %d", len(again), len(first))
+	}
+
+	// A change inside a function compiles the module's unit and no other:
+	// the runtime's object and the entry's are the ones kept before.
+	if got := build(strings.Replace(cachedProgram, "n * 2", "n * 3", 1), true); got != "63" {
+		t.Fatalf("the changed program printed %q", got)
+	}
+	changed := objects()
+	if added := len(changed) - len(first); added != 1 {
+		t.Fatalf("a change inside one function compiled %d units, want 1", added)
+	}
+
+	// A release build is built another way, and shares nothing with these.
+	if got := build(cachedProgram, false); got != "42" {
+		t.Fatalf("the release program printed %q", got)
+	}
+	if release := objects(); len(release) <= len(changed) {
+		t.Fatalf("a release build kept no objects of its own")
+	}
+}
+
+// Without the cache every unit is compiled where the build is, and the
+// program is the same.
+func TestBuildWithoutObjectCache(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	cache := t.TempDir()
+	t.Setenv("ARD_CACHE_DIR", cache)
+	t.Setenv("ARD_NATIVE_CACHE", "off")
+	program, err := frontendForTest("main.ard", cachedProgram)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	for _, debug := range []bool{true, false} {
+		binary := filepath.Join(t.TempDir(), "program")
+		if err := Build(program, BuildOptions{Output: binary, Debug: debug}); err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		out, err := exec.Command(binary).Output()
+		if err != nil || strings.TrimSpace(string(out)) != "42" {
+			t.Fatalf("run printed %q: %v", out, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cache, "native")); err == nil {
+		t.Fatalf("objects were kept with the cache off")
+	}
+}

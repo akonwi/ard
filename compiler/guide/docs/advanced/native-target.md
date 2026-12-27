@@ -90,6 +90,23 @@ Every value then has one owner and is freed when its owner goes out of
 scope, and the compiler checks the program against the rules that make that
 safe. See [Memory without the collector](/advanced/ownership/).
 
+## Build times
+
+A program is built as one C unit for each of its modules. The units are
+compiled at the same time, and the object of each is kept, so the next build
+compiles only the modules that changed. The runtime is compiled once.
+
+Objects are kept under `~/.ard/cache/native/objects`, or under
+`ARD_CACHE_DIR` if that is set. The cache holds a few thousand and drops the
+ones used longest ago. `ARD_NATIVE_CACHE=off` compiles everything every time.
+
+A release build made with clang on macOS leaves optimizing to the linker,
+which then sees every module and the runtime as one program. Elsewhere a
+release build is a single unit.
+
+A list or a map written out with constants in it is data in the program,
+however long it is.
+
 ## Tests
 
 `ard test` runs a native project's tests on the native target. `--filter` and

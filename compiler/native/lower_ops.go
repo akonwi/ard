@@ -867,6 +867,7 @@ func (c *fnCtx) constants(elemT *Type, count int, item func(int) *air.Expr) (Tem
 // tableAddr puts a table in the program and returns its address.
 func (c *fnCtx) tableAddr(t *Table) Temp {
 	t.Name = fmt.Sprintf("ard_table_%d", len(c.l.out.Tables))
+	t.Func = c.f.Name
 	c.l.out.Tables = append(c.l.out.Tables, t)
 	dst := c.temp(c.l.ptr)
 	c.emit(Instr{Op: OpGlobalAddr, Dst: dst, Sym: t.Name})
