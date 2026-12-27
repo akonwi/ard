@@ -31,6 +31,7 @@ import (
 	"github.com/akonwi/ard/compiler/parse"
 	"github.com/akonwi/ard/compiler/platform"
 	"github.com/akonwi/ard/compiler/skill"
+	"github.com/akonwi/ard/compiler/toolchain"
 	"github.com/akonwi/ard/compiler/version"
 )
 
@@ -56,6 +57,12 @@ func Run(argv []string) int {
 		fmt.Fprintln(os.Stderr)
 		printUsage(os.Stderr)
 		return 1
+	}
+
+	if argv[1] != "lsp" {
+		// The language server reports a toolchain download to the editor
+		// instead (ADR 0090).
+		toolchain.SetProgress(toolchain.WriterProgress(os.Stderr))
 	}
 
 	switch argv[1] {
@@ -193,6 +200,14 @@ func Run(argv []string) int {
 	case "cache":
 		{
 			if err := runCacheCommand(argv[2:]); err != nil {
+				ReportError(os.Stderr, err)
+				return 1
+			}
+			return 0
+		}
+	case "toolchain":
+		{
+			if err := runToolchainCommand(argv[2:]); err != nil {
 				ReportError(os.Stderr, err)
 				return 1
 			}
@@ -338,6 +353,7 @@ Commands:
   deps fetch                         Restore locked Git dependencies into the cache
   deps verify                        Verify cached dependencies against ard.lock
   cache clean [--all]                Clear cached run binaries (--all clears entire cache)
+  toolchain fetch                    Download the Go toolchain Ard compiles with
   format [--check] <path>            Format Ard source
   guide [query | --open <ref>]       Browse or search docs (search supports --json)
   skill show [--path]               Print the embedded Ard agent skill
@@ -681,10 +697,27 @@ func runCacheCommand(args []string) error {
 			return err
 		}
 		fmt.Printf("Cleared run cache (%s)\n", runDir)
+		buildDir := gotarget.BuildCacheDir()
+		if err := gotarget.CleanBuildCache(); err != nil {
+			return err
+		}
+		fmt.Printf("Cleared build cache (%s)\n", buildDir)
 		return nil
 	default:
 		return fmt.Errorf("usage: ard cache clean [--all]")
 	}
+}
+
+func runToolchainCommand(args []string) error {
+	if len(args) != 1 || args[0] != "fetch" {
+		return fmt.Errorf("usage: ard toolchain fetch")
+	}
+	tc, err := toolchain.Current()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Go %s is ready (%s)\n", strings.TrimPrefix(toolchain.GoVersion, "go"), tc.GOROOT)
+	return nil
 }
 
 func dependencyFromAddSpec(raw string) (checker.DependencyInfo, error) {

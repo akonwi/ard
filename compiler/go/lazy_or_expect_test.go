@@ -281,7 +281,7 @@ func runGoTargetSourceOutput(t *testing.T, input string) (string, string, error)
 		t.Fatalf("generate sources: %v", err)
 	}
 	writeGeneratedSourcesForTest(t, tempDir, sources)
-	if err := writeGeneratedRuntimePackage(tempDir); err != nil {
+	if err := writeGeneratedRuntimePackage(newWorkspaceWriter(tempDir)); err != nil {
 		t.Fatalf("write generated runtime: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte("module generated\n\ngo 1.27.0\n"), 0o644); err != nil {

@@ -2,6 +2,7 @@ package gotarget
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,9 +19,12 @@ import (
 	"unicode"
 
 	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/ardcache"
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/gobuild"
 	"github.com/akonwi/ard/compiler/platform"
 	runtimesrc "github.com/akonwi/ard/compiler/runtime"
+	"github.com/akonwi/ard/compiler/toolchain"
 	"golang.org/x/mod/modfile"
 )
 
@@ -171,11 +175,15 @@ type RunOptions struct {
 func RunProgramWithOptions(program *air.Program, args []string, options RunOptions, projectInfo ...*checker.ProjectInfo) error {
 	info := optionalProjectInfo(projectInfo)
 	pathHint := artifactPathHint(info, inputPathFromCLIArgs(args))
-	workspaceDir, err := artifactWorkspace(pathHint, artifactPurposeRun)
+	workspace, err := artifactWorkspace(pathHint, artifactPurposeRun)
 	if err != nil {
 		return err
 	}
-	if err := writeProgram(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info, NoSourceMap: options.NoSourceMap}); err != nil {
+	workspaceDir := workspace.root
+	if err := writeProgramTo(workspace, program, Options{PackageName: "main", ProjectInfo: info, NoSourceMap: options.NoSourceMap}, nil); err != nil {
+		return err
+	}
+	if err := workspace.prune(".bin"); err != nil {
 		return err
 	}
 	binaryPath := runBinaryPath(workspaceDir, info)
@@ -248,15 +256,21 @@ func BuildProgramWithOptions(program *air.Program, outputPath string, options Bu
 	if err := rejectManagedBuildOutput(pathHint, absOutput); err != nil {
 		return "", err
 	}
-	workspaceDir, err := artifactWorkspace(pathHint, artifactPurposeBuild)
+	workspace, err := artifactWorkspace(pathHint, artifactPurposeBuild)
 	if err != nil {
 		return "", err
 	}
-	if err := writeProgramWithStageObserver(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info, NoSourceMap: options.NoSourceMap}, observer); err != nil {
+	workspaceDir := workspace.root
+	if err := writeProgramTo(workspace, program, Options{PackageName: "main", ProjectInfo: info, NoSourceMap: options.NoSourceMap}, observer); err != nil {
 		return "", err
 	}
+	if err := workspace.prune(); err != nil {
+		return "", err
+	}
+	opts := goBuildOptionsFor(info, options)
+	opts.observer = observer
 	if err := observeStage(observer, "go.compile_link", func() error {
-		return buildGeneratedProgram(workspaceDir, absOutput, goBuildOptionsFor(info, options))
+		return buildGeneratedProgram(workspaceDir, absOutput, opts)
 	}); err != nil {
 		return "", err
 	}
@@ -293,25 +307,31 @@ func RunTestsWithOptions(program *air.Program, args []string, tests []TestCase, 
 	info := optionalProjectInfo(projectInfo)
 	observer := options.Observer
 	pathHint := artifactPathHint(info, inputPathFromCLIArgs(args))
-	var workspaceDir string
+	var workspace *workspaceWriter
 	if err := observeStage(observer, "go.prepare_workspace", func() error {
 		var workspaceErr error
-		workspaceDir, workspaceErr = artifactWorkspace(pathHint, artifactPurposeTest)
+		workspace, workspaceErr = artifactWorkspace(pathHint, artifactPurposeTest)
 		return workspaceErr
 	}); err != nil {
 		return nil, err
 	}
-	if err := writeProgramWithStageObserver(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info, SuppressMain: true, IncludeTests: true, NoSourceMap: options.NoSourceMap}, observer); err != nil {
+	workspaceDir := workspace.root
+	if err := writeProgramTo(workspace, program, Options{PackageName: "main", ProjectInfo: info, SuppressMain: true, IncludeTests: true, NoSourceMap: options.NoSourceMap}, observer); err != nil {
 		return nil, err
 	}
 	if err := observeStage(observer, "go.render_write_test_runner", func() error {
-		return os.WriteFile(filepath.Join(workspaceDir, "ard_tests.go"), []byte(renderTestRunner(program, tests, options, info)), 0o644)
+		if err := workspace.writeFile("ard_tests.go", []byte(renderTestRunner(program, tests, options, info))); err != nil {
+			return err
+		}
+		return workspace.prune("ard-tests", "test-results.json")
 	}); err != nil {
 		return nil, err
 	}
 	binaryPath := filepath.Join(workspaceDir, "ard-tests")
+	opts := goBuildOptionsFor(info, BuildOptions{Race: options.Race, NoSourceMap: options.NoSourceMap})
+	opts.observer = observer
 	if err := observeStage(observer, "go.compile_link", func() error {
-		return buildGeneratedProgram(workspaceDir, binaryPath, goBuildOptionsFor(info, BuildOptions{Race: options.Race, NoSourceMap: options.NoSourceMap}))
+		return buildGeneratedProgram(workspaceDir, binaryPath, opts)
 	}); err != nil {
 		return nil, err
 	}
@@ -593,10 +613,15 @@ func renderTestRunner(program *air.Program, tests []TestCase, options TestOption
 }
 
 func writeProgram(dir string, program *air.Program, options Options) error {
-	return writeProgramWithStageObserver(dir, program, options, nil)
+	return writeProgramTo(newWorkspaceWriter(dir), program, options, nil)
 }
 
 func writeProgramWithStageObserver(dir string, program *air.Program, options Options, observer StageObserver) error {
+	return writeProgramTo(newWorkspaceWriter(dir), program, options, observer)
+}
+
+func writeProgramTo(w *workspaceWriter, program *air.Program, options Options, observer StageObserver) error {
+	dir := w.root
 	var sources map[string][]byte
 	if err := observeStage(observer, "go.validate_lower_render", func() error {
 		var generateErr error
@@ -607,11 +632,7 @@ func writeProgramWithStageObserver(dir string, program *air.Program, options Opt
 	}
 	if err := observeStage(observer, "go.write_sources", func() error {
 		for name, source := range sources {
-			path := filepath.Join(dir, name)
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return err
-			}
-			if err := os.WriteFile(path, source, 0o644); err != nil {
+			if err := w.writeFile(filepath.ToSlash(name), source); err != nil {
 				return err
 			}
 		}
@@ -620,17 +641,17 @@ func writeProgramWithStageObserver(dir string, program *air.Program, options Opt
 		return err
 	}
 	if err := observeStage(observer, "go.write_embedded_resources", func() error {
-		return writeEmbeddedResources(dir, program)
+		return writeEmbeddedResources(w, program)
 	}); err != nil {
 		return err
 	}
 	if err := observeStage(observer, "go.copy_ffi", func() error {
-		return copyProjectFFIDir(dir, options.ProjectInfo)
+		return copyProjectFFIDir(w, options.ProjectInfo)
 	}); err != nil {
 		return err
 	}
 	if err := observeStage(observer, "go.write_runtime", func() error {
-		return writeGeneratedRuntimePackage(dir)
+		return writeGeneratedRuntimePackage(w)
 	}); err != nil {
 		return err
 	}
@@ -639,10 +660,10 @@ func writeProgramWithStageObserver(dir string, program *air.Program, options Opt
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		if err := w.writeFile("go.mod", []byte(goMod)); err != nil {
 			return err
 		}
-		return mergeGoSum(dir, program, options.ProjectInfo)
+		return mergeGoSum(w, program, options.ProjectInfo)
 	}); err != nil {
 		return err
 	}
@@ -1080,8 +1101,8 @@ func formatReplaceBlock(replaces []string) string {
 // mergeGoSum retains checksums verified in prior generated builds and supplied
 // by the consumer module. Dependency go.sum files are not main-module trust
 // roots; missing checksums are verified by Go in the generated module.
-func mergeGoSum(dir string, program *air.Program, projectInfo *checker.ProjectInfo) error {
-	goSumPath := filepath.Join(dir, "go.sum")
+func mergeGoSum(w *workspaceWriter, program *air.Program, projectInfo *checker.ProjectInfo) error {
+	goSumPath := w.path("go.sum")
 	lines := make([]string, 0)
 	seen := map[string]bool{}
 	addGoSumLines(&lines, seen, goSumPath)
@@ -1092,7 +1113,7 @@ func mergeGoSum(dir string, program *air.Program, projectInfo *checker.ProjectIn
 		return nil
 	}
 	sort.Strings(lines)
-	return os.WriteFile(goSumPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	return w.writeFile("go.sum", []byte(strings.Join(lines, "\n")+"\n"))
 }
 
 func addGoSumLines(out *[]string, seen map[string]bool, path string) {
@@ -1197,37 +1218,51 @@ func artifactPathHint(projectInfo *checker.ProjectInfo, fallback string) string 
 	return fallback
 }
 
-func artifactWorkspace(pathHint string, purpose artifactPurpose) (string, error) {
+// artifactWorkspace returns a writer for the workspace of purpose, which is
+// written in place: files an earlier build wrote stay until prune removes
+// those this build did not write (ADR 0090).
+func artifactWorkspace(pathHint string, purpose artifactPurpose) (*workspaceWriter, error) {
 	rootDir, err := artifactRootDir(pathHint)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	ardOutRoot := filepath.Join(rootDir, "ard-out")
 	artifactRoot := filepath.Join(ardOutRoot, "go")
 	moduleCacheRoot := filepath.Join(ardOutRoot, ".go-module-cache")
 	workspace := filepath.Join(artifactRoot, string(purpose))
 	if err := cacheArtifactGoModuleFiles(artifactRoot, moduleCacheRoot); err != nil {
-		return "", err
+		return nil, err
 	}
 	preserved, err := readGoModuleFiles(workspace)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	cached, err := readGoModuleFiles(filepath.Join(moduleCacheRoot, string(purpose)))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	preserved.fillMissing(cached)
-	if err := os.RemoveAll(artifactRoot); err != nil {
-		return "", err
+	// Only the workspace for this purpose is kept; the others' go.mod and
+	// go.sum were saved above.
+	entries, err := os.ReadDir(artifactRoot)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Name() != string(purpose) {
+			if err := os.RemoveAll(filepath.Join(artifactRoot, entry.Name())); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := os.MkdirAll(workspace, 0o755); err != nil {
-		return "", err
+		return nil, err
 	}
-	if err := preserved.write(workspace); err != nil {
-		return "", err
+	w := newTrackingWorkspaceWriter(workspace)
+	if err := preserved.writeTo(w); err != nil {
+		return nil, err
 	}
-	return workspace, nil
+	return w, nil
 }
 
 func cacheArtifactGoModuleFiles(artifactRoot string, cacheRoot string) error {
@@ -1287,6 +1322,21 @@ func readOptionalFile(path string) ([]byte, error) {
 		return nil, nil
 	}
 	return nil, err
+}
+
+// writeTo writes the files that are present.
+func (files goModuleFiles) writeTo(w *workspaceWriter) error {
+	if files.goMod != nil {
+		if err := w.writeFile("go.mod", files.goMod); err != nil {
+			return err
+		}
+	}
+	if files.goSum != nil {
+		if err := w.writeFile("go.sum", files.goSum); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (files goModuleFiles) write(dir string) error {
@@ -1396,24 +1446,20 @@ func dependencyPackageForModulePath(modulePath string, projectInfo *checker.Proj
 	return "", "", false
 }
 
-func writeEmbeddedResources(outputDir string, program *air.Program) error {
+func writeEmbeddedResources(w *workspaceWriter, program *air.Program) error {
 	if program == nil {
 		return nil
 	}
-	dataDir := filepath.Join(outputDir, "internal", "ardembed", "data")
 	for _, blob := range program.EmbeddedBlobs {
 		if !blob.Direct {
 			continue
 		}
-		if err := os.MkdirAll(dataDir, 0o755); err != nil {
-			return fmt.Errorf("create embedded resource directory: %w", err)
-		}
-		if err := os.WriteFile(filepath.Join(dataDir, blob.Digest), blob.Data, 0o644); err != nil {
+		if err := w.writeFile("internal/ardembed/data/"+blob.Digest, blob.Data); err != nil {
 			return fmt.Errorf("write embedded resource %s: %w", blob.Digest, err)
 		}
 	}
 	for _, set := range program.EmbeddedSets {
-		setRoot := filepath.Join(outputDir, "internal", "ardembed", "sets", set.Digest)
+		setRoot := filepath.Join(w.root, "internal", "ardembed", "sets", set.Digest)
 		for _, entry := range set.Entries {
 			if entry.Blob < 0 || int(entry.Blob) >= len(program.EmbeddedBlobs) {
 				return fmt.Errorf("embedded set %s references invalid blob %d", set.Digest, entry.Blob)
@@ -1423,10 +1469,11 @@ func writeEmbeddedResources(outputDir string, program *air.Program) error {
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 				return fmt.Errorf("embedded set resource escapes staging root: %q", entry.Path)
 			}
-			if err := os.MkdirAll(filepath.Dir(resourcePath), 0o755); err != nil {
-				return fmt.Errorf("create embedded set directory: %w", err)
+			workspaceRel, err := filepath.Rel(w.root, resourcePath)
+			if err != nil {
+				return err
 			}
-			if err := os.WriteFile(resourcePath, program.EmbeddedBlobs[entry.Blob].Data, 0o644); err != nil {
+			if err := w.writeFile(filepath.ToSlash(workspaceRel), program.EmbeddedBlobs[entry.Blob].Data); err != nil {
 				return fmt.Errorf("write embedded set resource %s: %w", entry.Path, err)
 			}
 		}
@@ -1434,7 +1481,7 @@ func writeEmbeddedResources(outputDir string, program *air.Program) error {
 	return nil
 }
 
-func copyProjectFFIDir(outputDir string, projectInfo *checker.ProjectInfo) error {
+func copyProjectFFIDir(w *workspaceWriter, projectInfo *checker.ProjectInfo) error {
 	if projectInfo == nil || strings.TrimSpace(projectInfo.RootPath) == "" {
 		return nil
 	}
@@ -1449,10 +1496,12 @@ func copyProjectFFIDir(outputDir string, projectInfo *checker.ProjectInfo) error
 	if !info.IsDir() {
 		return fmt.Errorf("project ffi path is not a directory: %s", source)
 	}
-	return copyDir(source, filepath.Join(outputDir, "ffi"))
+	return copyDir(w, source, "ffi")
 }
 
-func copyDir(source string, dest string) error {
+// copyDir copies the source tree to dest, a slash-separated path in the
+// workspace, leaving out dot directories, symbolic links and tests.
+func copyDir(w *workspaceWriter, source string, dest string) error {
 	return filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -1471,7 +1520,7 @@ func copyDir(source string, dest string) error {
 			if strings.HasPrefix(entry.Name(), ".") {
 				return filepath.SkipDir
 			}
-			return os.MkdirAll(filepath.Join(dest, rel), 0o755)
+			return nil
 		}
 		if strings.HasSuffix(entry.Name(), "_test.go") {
 			return nil
@@ -1480,26 +1529,18 @@ func copyDir(source string, dest string) error {
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(dest, rel)
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(target, data, 0o644)
+		return w.writeFile(dest+"/"+filepath.ToSlash(rel), data)
 	})
 }
 
-func writeGeneratedRuntimePackage(dir string) error {
+func writeGeneratedRuntimePackage(w *workspaceWriter) error {
 	for _, name := range runtimesrc.SourceFileNames {
 		content, err := runtimesrc.SourceFiles.ReadFile(name)
 		if err != nil {
 			return err
 		}
 		content = bytes.Replace(content, []byte("package runtime"), []byte("package ard"), 1)
-		path := filepath.Join(dir, "internal", "ard", name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, content, 0o644); err != nil {
+		if err := w.writeFile("internal/ard/"+name, content); err != nil {
 			return err
 		}
 	}
@@ -1529,6 +1570,8 @@ type goBuildOptions struct {
 	// platform is the explicit target platform (ADR 0082). When unset, the
 	// go tool builds for its default platform.
 	platform platform.Platform
+	// observer, when set, receives the duration of each step of the build.
+	observer StageObserver
 	// trimpath is a semicolon-separated list of Go compiler `-trimpath` rules
 	// (`dir=>replacement`) applied to generated packages (`./...`) so `//line`
 	// directives report project-relative (and dependency-relative) Ard paths
@@ -1574,6 +1617,21 @@ func goBuildArgs(outputPath string, opts goBuildOptions) []string {
 		args = append(args, "-ldflags="+ldflags)
 	}
 	return append(args, ".")
+}
+
+// goBuildFlags is goBuildArgs without the command, the output and the
+// package: the build flags themselves.
+func goBuildFlags(outputPath string, opts goBuildOptions) []string {
+	args := goBuildArgs(outputPath, opts)
+	var flags []string
+	for i := 1; i < len(args)-1; i++ {
+		if args[i] == "-o" {
+			i++
+			continue
+		}
+		flags = append(flags, args[i])
+	}
+	return flags
 }
 
 // goflagsAllGeneratedGCFlags returns the value of the last `-gcflags=./...=...`
@@ -1673,20 +1731,63 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 		}
 		opts.goflags = goflags
 	}
-	cmd := exec.Command("go", goBuildArgs(outputPath, opts)...)
-	cmd.Dir = dir
-	cmd.Env = goToolEnv(opts)
+	if os.Getenv(useGoBuildEnvVar) == "1" {
+		return goBuildGeneratedProgram(dir, outputPath, opts)
+	}
+	err := gobuild.Build(context.Background(), gobuild.Options{
+		Dir:      dir,
+		Output:   outputPath,
+		Env:      goToolEnv(opts),
+		Args:     goBuildFlags(outputPath, opts),
+		GoBuilt:  []string{"ffi"},
+		CacheDir: BuildCacheDir(),
+		Stderr:   os.Stderr,
+		Observe: func(step string, elapsed time.Duration) {
+			if opts.observer != nil {
+				opts.observer(step, elapsed, nil)
+			}
+		},
+	})
+	if !errors.Is(err, gobuild.ErrUnsupported) {
+		return err
+	}
+	return goBuildGeneratedProgram(dir, outputPath, opts)
+}
+
+// useGoBuildEnvVar, set to 1, makes Ard build generated programs with
+// `go build` instead of compiling and linking them itself: an escape hatch
+// while Ard's own build is new (ADR 0090).
+const useGoBuildEnvVar = "ARD_USE_GO_BUILD"
+
+// goBuildGeneratedProgram builds the program in dir with `go build`.
+func goBuildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) error {
+	cmd, err := toolchain.GoCommand(dir, goToolEnv(opts), goBuildArgs(outputPath, opts)...)
+	if err != nil {
+		return err
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }
 
+// BuildCacheDir holds the archives Ard compiles for generated Go packages
+// (ADR 0090).
+func BuildCacheDir() string {
+	return filepath.Join(ardcache.Dir(), "build")
+}
+
+// CleanBuildCache removes the archives Ard compiled.
+func CleanBuildCache() error {
+	return os.RemoveAll(BuildCacheDir())
+}
+
 // effectiveGoflags asks the go tool for the GOFLAGS it will apply, which
 // combines the environment with any value stored by `go env -w`.
 func effectiveGoflags(dir string, env []string) (string, error) {
-	cmd := exec.Command("go", "env", "GOFLAGS")
-	cmd.Dir = dir
-	cmd.Env = env
+	cmd, err := toolchain.GoCommand(dir, env, "env", "GOFLAGS")
+	if err != nil {
+		return "", err
+	}
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -1716,9 +1817,10 @@ func (e *RaceUnavailableError) Hint() string {
 // installed toolchain. Failures that do not concern -race are left for the
 // build itself to report.
 func checkRaceDetector(dir string, env []string) error {
-	cmd := exec.Command("go", "list", "-race", "runtime")
-	cmd.Dir = dir
-	cmd.Env = env
+	cmd, err := toolchain.GoCommand(dir, env, "list", "-race", "runtime")
+	if err != nil {
+		return err
+	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return nil

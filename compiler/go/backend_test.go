@@ -3670,10 +3670,11 @@ func TestArtifactWorkspacePreservesGoModuleFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "ard.toml"), []byte("name = \"demo\"\nard = \">= 0.1.0\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := artifactWorkspace(dir, artifactPurposeRun)
+	w, err := artifactWorkspace(dir, artifactPurposeRun)
 	if err != nil {
 		t.Fatalf("artifact workspace: %v", err)
 	}
+	workspace := w.root
 	goMod := []byte("module generated\n\nrequire example.com/cached v1.0.0\n")
 	goSum := []byte("example.com/cached v1.0.0 h1:abc\n")
 	if err := os.WriteFile(filepath.Join(workspace, "go.mod"), goMod, 0o644); err != nil {
@@ -3686,9 +3687,12 @@ func TestArtifactWorkspacePreservesGoModuleFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	workspace, err = artifactWorkspace(dir, artifactPurposeRun)
+	w, err = artifactWorkspace(dir, artifactPurposeRun)
 	if err != nil {
 		t.Fatalf("artifact workspace: %v", err)
+	}
+	if err := w.prune(); err != nil {
+		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(filepath.Join(workspace, "go.mod")); err != nil || string(got) != string(goMod) {
 		t.Fatalf("preserved go.mod = %q, %v", string(got), err)
@@ -3726,8 +3730,8 @@ func TestArtifactWorkspaceKeepsOnlySelectedPurpose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("artifact workspace: %v", err)
 	}
-	if workspace != filepath.Join(goRoot, "test") {
-		t.Fatalf("workspace = %q, want %q", workspace, filepath.Join(goRoot, "test"))
+	if workspace.root != filepath.Join(goRoot, "test") {
+		t.Fatalf("workspace = %q, want %q", workspace.root, filepath.Join(goRoot, "test"))
 	}
 	entries, err := os.ReadDir(goRoot)
 	if err != nil {
@@ -3741,7 +3745,7 @@ func TestArtifactWorkspaceKeepsOnlySelectedPurpose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore run workspace: %v", err)
 	}
-	if got, err := os.ReadFile(filepath.Join(runWorkspace, "go.mod")); err != nil || string(got) != string(cachedRunGoMod) {
+	if got, err := os.ReadFile(filepath.Join(runWorkspace.root, "go.mod")); err != nil || string(got) != string(cachedRunGoMod) {
 		t.Fatalf("restored run go.mod = %q, %v", got, err)
 	}
 	entries, err = os.ReadDir(goRoot)
@@ -5386,8 +5390,8 @@ func TestArtifactWorkspaceUsesProjectLocalArdOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if workspace != filepath.Join(projectDir, "ard-out", "go", "build") {
-		t.Fatalf("workspace = %q, want %q", workspace, filepath.Join(projectDir, "ard-out", "go", "build"))
+	if workspace.root != filepath.Join(projectDir, "ard-out", "go", "build") {
+		t.Fatalf("workspace = %q, want %q", workspace.root, filepath.Join(projectDir, "ard-out", "go", "build"))
 	}
 }
 
@@ -5432,7 +5436,7 @@ func joinGeneratedSources(sources map[string][]byte) string {
 
 func writeGeneratedSourcesForTest(t testing.TB, dir string, sources map[string][]byte) {
 	t.Helper()
-	if err := writeGeneratedRuntimePackage(dir); err != nil {
+	if err := writeGeneratedRuntimePackage(newWorkspaceWriter(dir)); err != nil {
 		t.Fatalf("write generated runtime: %v", err)
 	}
 	for name, source := range sources {

@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"go/types"
 	"os"
-	"os/exec"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/akonwi/ard/compiler/toolchain"
 )
 
 // Platform is a target operating system and architecture, named as Go's
@@ -278,8 +279,9 @@ var (
 )
 
 // Detect returns the platform the go tool targets: `go env GOOS GOARCH`,
-// which honours the environment and `go env -w`. It falls back to the
-// compiler's own platform when the go tool cannot be run. Results are cached
+// which honours the environment and `go env -w`, asked of the pinned toolchain
+// (ADR 0090). It falls back to the compiler's own platform when the toolchain
+// cannot be fetched or run. Results are cached
 // per process for the same GOOS, GOARCH, and GOENV environment.
 func Detect(dir string) Platform {
 	key := detectKey{goos: os.Getenv("GOOS"), goarch: os.Getenv("GOARCH"), goenv: os.Getenv("GOENV")}
@@ -289,14 +291,11 @@ func Detect(dir string) Platform {
 		return cached
 	}
 	detected := Platform{OS: runtime.GOOS, Arch: runtime.GOARCH}
-	cmd := exec.Command("go", "env", "GOOS", "GOARCH")
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	if out, err := cmd.Output(); err == nil {
-		fields := strings.Fields(string(out))
-		if len(fields) == 2 {
-			detected = Platform{OS: fields[0], Arch: fields[1]}
+	if cmd, err := toolchain.GoCommand(dir, nil, "env", "GOOS", "GOARCH"); err == nil {
+		if out, err := cmd.Output(); err == nil {
+			if fields := strings.Fields(string(out)); len(fields) == 2 {
+				detected = Platform{OS: fields[0], Arch: fields[1]}
+			}
 		}
 	}
 	detectCache[key] = detected

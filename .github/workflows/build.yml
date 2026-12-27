@@ -91,9 +91,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: compiler/go.sum
+
+      - name: Use the runner's Go as Ard's pinned toolchain
+        # Must match toolchain.GoVersion; Ard rejects any other version.
+        run: echo "ARD_GOROOT=$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Download dependencies
         working-directory: compiler
@@ -127,9 +131,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: compiler/go.sum
+
+      - name: Use the runner's Go as Ard's pinned toolchain
+        # Must match toolchain.GoVersion; Ard rejects any other version.
+        run: echo "ARD_GOROOT=$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Download dependencies
         working-directory: compiler

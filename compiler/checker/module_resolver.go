@@ -19,6 +19,7 @@ import (
 
 	"slices"
 
+	"github.com/akonwi/ard/compiler/ardcache"
 	"github.com/akonwi/ard/compiler/manifest"
 	"github.com/akonwi/ard/compiler/parse"
 	"github.com/akonwi/ard/compiler/platform"
@@ -938,15 +939,9 @@ func DependencyCachePath(git string, commit string) string {
 	return filepath.Join(ArdCacheDir(), "git", cacheSourceHash(CanonicalGitSource(git)), commit)
 }
 
+// ArdCacheDir is the directory where Ard keeps downloads and build outputs.
 func ArdCacheDir() string {
-	if dir := strings.TrimSpace(os.Getenv("ARD_CACHE_DIR")); dir != "" {
-		return filepath.Clean(dir)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return filepath.Clean(filepath.Join(".", ".ard", "cache"))
-	}
-	return filepath.Join(home, ".ard", "cache")
+	return ardcache.Dir()
 }
 
 func cacheSourceHash(source string) string {

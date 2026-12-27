@@ -8,7 +8,6 @@ import (
 	"hash"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/toolchain"
 	"github.com/akonwi/ard/compiler/version"
 	"golang.org/x/mod/modfile"
 )
@@ -71,13 +71,14 @@ type goBuildEnv struct {
 }
 
 func readGoBuildEnv(dir string, env []string) (goBuildEnv, error) {
-	cmd := exec.Command("go", "env", "-json",
+	cmd, err := toolchain.GoCommand(dir, env, "env", "-json",
 		"GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GOWORK",
 		"GOARM", "GOAMD64", "GO386", "GOARM64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
 		"CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS", "CGO_LDFLAGS",
 	)
-	cmd.Dir = dir
-	cmd.Env = env
+	if err != nil {
+		return goBuildEnv{}, err
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return goBuildEnv{}, fmt.Errorf("read go env: %w", err)

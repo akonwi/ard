@@ -426,7 +426,7 @@ func TestMergeGoSumTrustsProjectAndGeneratedChecksumsOnly(t *testing.T) {
 			"dep": {Alias: "dep", SourcePath: dependency, RootPath: dependency},
 		},
 	}
-	if err := mergeGoSum(output, &air.Program{}, project); err != nil {
+	if err := mergeGoSum(newWorkspaceWriter(output), &air.Program{}, project); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(output, "go.sum"))
@@ -526,7 +526,7 @@ func TestWriteProgramCopiesProjectFFIDirectory(t *testing.T) {
 	}
 	out := t.TempDir()
 	project := &checker.ProjectInfo{RootPath: root, ProjectName: "demo"}
-	if err := copyProjectFFIDir(out, project); err != nil {
+	if err := copyProjectFFIDir(newWorkspaceWriter(out), project); err != nil {
 		t.Fatalf("copyProjectFFIDir: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "ffi", "sub", "shim.go")); err != nil {
