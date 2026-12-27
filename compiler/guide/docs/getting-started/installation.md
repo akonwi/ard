@@ -5,11 +5,24 @@ description: How to install and set up Ard on various platforms.
 
 ## Prerequisites
 
-Ard requires Go 1.27 or later to build and run. Ensure Go is installed on the system:
+None. Ard compiles programs through Go, and it brings its own: each Ard release
+pins one Go version, and the first command that needs it (`ard check`,
+`ard run`, `ard build` or `ard test`) downloads it once, about 74 MB, into
+Ard's cache (`~/.ard/cache/toolchains/`, or under `ARD_CACHE_DIR`). A Go
+installation already on the system is not used.
+
+To download it ahead of time, for a CI image or a machine that will be
+offline:
 
 ```bash
-go version
+ard toolchain fetch
 ```
+
+The download comes from the Go module proxy and honors `GOPROXY`; it must
+match the checksum pinned in Ard. To use an existing Go installation instead,
+such as one managed by a package manager, set `ARD_GOROOT` to its root. It must
+be the same Go version the Ard release pins; Ard reports the version it needs
+otherwise.
 
 ## Downloading Pre-built Binaries (Linux/macOS)
 
@@ -19,6 +32,7 @@ Extract the binary and add it to your PATH, or move it to a directory already in
 
 ## Installing from Source
 
+Building from source needs Go 1.27 or later to compile the bootstrap compiler.
 Clone the repository, build the Go bootstrap, then use it to build the Ard CLI:
 
 ```bash

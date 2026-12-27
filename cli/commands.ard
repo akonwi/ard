@@ -131,6 +131,11 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
     GroupID: "deps",
     Short: "Clear cached run binaries",
   }
+  let toolchain = &mut cobra::Command{
+    Use: "toolchain fetch",
+    GroupID: "deps",
+    Short: "Download the Go toolchain Ard compiles with",
+  }
   for cmd in [
     &mut cobra::Command{
       Use: "fetch",
@@ -154,6 +159,18 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
       Example: "  ard cache clean",
     },
     ["cache", "clean"],
+    argv,
+    dispatch,
+  )
+  register(
+    toolchain,
+    &mut cobra::Command{
+      Use: "fetch",
+      Short: "Download the Go toolchain Ard compiles with",
+      Long: "Download the Go toolchain Ard compiles with, ahead of the first build. Commands that need it fetch it on first use.",
+      Example: "  ard toolchain fetch",
+    },
+    ["toolchain", "fetch"],
     argv,
     dispatch,
   )
@@ -205,6 +222,7 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
     },
     deps,
     cache,
+    toolchain,
     &mut cobra::Command{
       Use: "format [--check] <path>",
       GroupID: "tools",

@@ -79,8 +79,8 @@ Release tooling should collect that metadata and pass it explicitly.
 Build values replace linker-stamped metadata such as `-ldflags -X`, which would
 otherwise depend on generated Go names. Other packaging options that do not
 change program behavior, such as removing local paths, belong to the Go
-toolchain. The Go target runs `go build` with the current environment, so pass
-them through `GOFLAGS`:
+toolchain. The Go target runs `go build` from Ard's pinned Go toolchain with
+the current environment, so pass them through `GOFLAGS`:
 
 ```sh
 GOFLAGS="-trimpath -ldflags=-s" ard build main.ard \
