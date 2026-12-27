@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -86,6 +87,20 @@ func expectOutput(t *testing.T, source, want string) {
 // socket call reports that it is not supported.
 var socketPrograms = map[string]bool{"sockets": true, "socket_churn": true, "socket_timeouts": true, "net": true}
 
+// timedPrograms are the programs whose output depends on how long something
+// took. They are run one at a time, with the machine to themselves.
+var timedPrograms = map[string]bool{"sleeps": true, "time": true}
+
+// alongside lets a program's test run at the same time as the others in
+// its group. Each builds and runs a program of its own, so they share
+// nothing but the machine; the ones that open sockets or watch the clock
+// are kept apart.
+func alongside(t *testing.T, name string) {
+	if !socketPrograms[name] && !timedPrograms[name] {
+		t.Parallel()
+	}
+}
+
 func socketsSupported() bool {
 	switch runtime.GOOS {
 	case "darwin", "linux", "freebsd", "netbsd", "openbsd", "dragonfly":
@@ -102,8 +117,10 @@ func skipWithoutSockets(t *testing.T, program string) {
 }
 
 func TestSamples(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"fibonacci", "traits", "type-unions", "collections", "nullables", "escape-sequences", "fizzbuzz", "maps", "loops", "variables", "grades", "temperatures", "lights", "async"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			source, err := os.ReadFile(filepath.Join("..", "samples", name+".ard"))
 			if err != nil {
 				t.Fatal(err)
@@ -130,6 +147,7 @@ func TestCases(t *testing.T) {
 		name := strings.TrimSuffix(filepath.Base(path), ".ard")
 		t.Run(name, func(t *testing.T) {
 			skipWithoutSockets(t, name)
+			alongside(t, name)
 			source, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -146,6 +164,7 @@ func TestCases(t *testing.T) {
 }
 
 func TestPanicExitsWithMessage(t *testing.T) {
+	t.Parallel()
 	_, stderr, err := runNativeProcess(t, `
 use go:fmt
 
@@ -184,6 +203,7 @@ fn main() {
 }
 
 func TestDeadlockIsReported(t *testing.T) {
+	t.Parallel()
 	_, stderr, err := runNativeProcess(t, `
 fn main() {
   let never = Chan::new<Int>()
@@ -198,6 +218,7 @@ fn main() {
 // A deadlock is still found when the fibers that wait are spread over
 // several threads.
 func TestDeadlockAmongFibersIsReported(t *testing.T) {
+	t.Parallel()
 	_, stderr, err := runNativeProcess(t, `
 use ard/async
 
@@ -229,6 +250,7 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 	for _, name := range programs {
 		t.Run(name, func(t *testing.T) {
 			skipWithoutSockets(t, name)
+			alongside(t, name)
 			path := filepath.Join("testdata", "cases", name)
 			source, err := os.ReadFile(path + ".ard")
 			if err != nil {
@@ -252,20 +274,45 @@ func TestFibersOnAnyNumberOfThreads(t *testing.T) {
 			if socketPrograms[name] {
 				runs = 2
 			}
-			for _, threads := range []string{"1", "2", "3", "32"} {
-				for run := 0; run < runs; run++ {
-					cmd := exec.Command(binary)
-					cmd.Dir = filepath.Dir(binary)
-					cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
-					var stdout, stderr bytes.Buffer
-					cmd.Stdout = &stdout
-					cmd.Stderr = &stderr
-					if err := cmd.Run(); err != nil {
-						t.Fatalf("%s threads, run %d: %v\nstderr:\n%s", threads, run, err, stderr.String())
+			// Each number of threads is tried at the same time as the
+			// others; the runs with one number follow one another.
+			counts := []string{"1", "2", "3", "32"}
+			failures := make([]string, len(counts))
+			var wait sync.WaitGroup
+			for i, threads := range counts {
+				// A directory for each, since some of the programs write
+				// files where they are run.
+				dir := t.TempDir()
+				wait.Add(1)
+				go func() {
+					defer wait.Done()
+					for run := 0; run < runs && failures[i] == ""; run++ {
+						// A program that never ends is a failure to report,
+						// not one to wait out.
+						ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+						cmd := exec.CommandContext(ctx, binary)
+						cmd.Dir = dir
+						cmd.Env = append(os.Environ(), "ARD_THREADS="+threads)
+						var stdout, stderr bytes.Buffer
+						cmd.Stdout = &stdout
+						cmd.Stderr = &stderr
+						err := cmd.Run()
+						late := ctx.Err() != nil
+						cancel()
+						if late {
+							failures[i] = fmt.Sprintf("%s threads, run %d: the program had not ended after a minute", threads, run)
+						} else if err != nil {
+							failures[i] = fmt.Sprintf("%s threads, run %d: %v\nstderr:\n%s", threads, run, err, stderr.String())
+						} else if stdout.String() != string(want) {
+							failures[i] = fmt.Sprintf("%s threads, run %d: stdout = %q, want %q", threads, run, stdout.String(), want)
+						}
 					}
-					if stdout.String() != string(want) {
-						t.Fatalf("%s threads, run %d: stdout = %q, want %q", threads, run, stdout.String(), want)
-					}
+				}()
+			}
+			wait.Wait()
+			for _, failure := range failures {
+				if failure != "" {
+					t.Fatal(failure)
 				}
 			}
 		})
@@ -366,6 +413,7 @@ fn main() {
 // A program reads its arguments, its environment and its input, writes to
 // both outputs and ends with the status it chooses.
 func TestProgramInputAndOutput(t *testing.T) {
+	t.Parallel()
 	const source = `use ard/env
 use ard/io
 use ard/process
@@ -422,6 +470,7 @@ fn main() {
 // What a file or the output holds back is written when the program ends,
 // however it ends short of being killed.
 func TestHeldBackWritesAreWrittenWhenTheProgramEnds(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		ending string
@@ -478,6 +527,7 @@ fn main() {
 // Output that is held back stays out of the way until it is flushed or
 // there is too much of it to hold, and the error output is never held.
 func TestOutputIsHeldBackWhenAsked(t *testing.T) {
+	t.Parallel()
 	binary := buildForTest(t, `use ard/fs
 use ard/io
 
@@ -618,6 +668,7 @@ fn main() {
 // A program runs other programs to their end and is given how each ended
 // and what it wrote, one at a time and several at once.
 func TestRunningPrograms(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh available")
 	}
@@ -701,6 +752,7 @@ fn main() {
 // A program that is started is a value: it is written to and read from
 // while it runs, waited for, and stopped.
 func TestStartedPrograms(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh available")
 	}
@@ -901,6 +953,7 @@ fn main() {
 }
 
 func TestGoPackagesAreRejected(t *testing.T) {
+	t.Parallel()
 	_, err := frontendForTest("main.ard", "use go:os\n\nfn main() {\n  os::Exit(1)\n}\n")
 	if err == nil || !strings.Contains(err.Error(), "os") {
 		t.Fatalf("want an unavailable-package diagnostic, got %v", err)
@@ -910,6 +963,7 @@ func TestGoPackagesAreRejected(t *testing.T) {
 // The runtime functions under the target's own modules belong to those
 // modules. A program has no spelling that imports them.
 func TestRuntimeIsNotImportable(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		use  string
@@ -930,6 +984,7 @@ func TestRuntimeIsNotImportable(t *testing.T) {
 // The `ard/list` supplied to a program without the collector declares what
 // the shared one does, so a program need not know which it has.
 func TestOwnedListModuleDeclaresTheSharedFunctions(t *testing.T) {
+	t.Parallel()
 	declared := func(source string) []string {
 		var found []string
 		for _, line := range strings.Split(source, "\n") {
@@ -956,6 +1011,7 @@ func TestOwnedListModuleDeclaresTheSharedFunctions(t *testing.T) {
 // A program gets the same answers from `ard/list` with the collector as
 // without it, where the module copies what the shared one shares.
 func TestListModuleAgreesWithTheCollector(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("testdata", "nogc", "list_module")
 	source, err := os.ReadFile(path + ".ard")
 	if err != nil {
@@ -971,6 +1027,7 @@ func TestListModuleAgreesWithTheCollector(t *testing.T) {
 // A list of things that cannot be copied is refused by the functions that
 // would copy them, only where the collector is off.
 func TestListModuleRefusesWhatCannotBeCopied(t *testing.T) {
+	t.Parallel()
 	const source = `use ard/list
 
 fn main() {
@@ -990,6 +1047,7 @@ fn main() {
 // A program without the collector frees what it owns only in the modules
 // that are held to the ownership rules.
 func TestModulesThatFollowOwnership(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		path string
@@ -1014,6 +1072,7 @@ func TestModulesThatFollowOwnership(t *testing.T) {
 // Each function of `ard/rt` is a runtime function, declared to the checker
 // by that function's signature.
 func TestRuntimeModuleFunctionsAreRuntimeFunctions(t *testing.T) {
+	t.Parallel()
 	pkg := runtimePackage()
 	for name, symbol := range runtimeModuleFuncs {
 		sig, ok := runtimeFuncs[symbol]
@@ -1032,6 +1091,7 @@ func TestRuntimeModuleFunctionsAreRuntimeFunctions(t *testing.T) {
 // struct behind it, an address included. The native target prints what the
 // value holds.
 func TestValuesPrintAsWhatTheyHold(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		body string
@@ -1080,6 +1140,7 @@ func TestValuesPrintAsWhatTheyHold(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			source := "use go:fmt\n\nfn main() {\n  " + tt.body + "\n}\n"
 			if got := runNative(t, source); got != tt.want {
 				t.Fatalf("stdout = %q, want %q", got, tt.want)
@@ -1089,6 +1150,7 @@ func TestValuesPrintAsWhatTheyHold(t *testing.T) {
 }
 
 func TestIntegersFormatAsDecimal(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		expr string
@@ -1103,6 +1165,7 @@ func TestIntegersFormatAsDecimal(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			source := "use go:fmt\n\nfn main() {\n  let n = " + tt.expr + "\n  fmt::Println(\"[{n}]\")\n}\n"
 			expectOutput(t, source, "["+tt.want+"]\n")
 		})
@@ -1110,6 +1173,7 @@ func TestIntegersFormatAsDecimal(t *testing.T) {
 }
 
 func TestCollectorCanBeTurnedOff(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
@@ -1135,6 +1199,7 @@ func TestCollectorCanBeTurnedOff(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			binary := filepath.Join(t.TempDir(), "program")
 			if err := Build(program, BuildOptions{Output: binary, NoCollector: tt.noCollector}); err != nil {
 				t.Fatalf("build: %v", err)
@@ -1188,6 +1253,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 			}
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				skipWithoutSockets(t, name)
+				alongside(t, name)
 				source, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)

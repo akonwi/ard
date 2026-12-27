@@ -78,6 +78,7 @@ test fn passes_at_the_end() Void!Str {
 `
 
 func TestRunTests(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
@@ -129,6 +130,7 @@ func TestRunTests(t *testing.T) {
 }
 
 func TestRunTestsWithNoTests(t *testing.T) {
+	t.Parallel()
 	program, _ := testProgramForTest(t, "fn helper() Int {\n  1\n}\n")
 	outcomes, err := RunTests(program, nil, TestOptions{})
 	if err != nil || len(outcomes) != 0 {

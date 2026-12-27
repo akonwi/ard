@@ -96,6 +96,9 @@ A program is built as one C unit for each of its modules. The units are
 compiled at the same time, and the object of each is kept, so the next build
 compiles only the modules that changed. The runtime is compiled once.
 
+A build writes the executable and little else. A unit's C goes straight to
+the C compiler, and only when its object is not already kept.
+
 Objects are kept under `~/.ard/cache/native/objects`, or under
 `ARD_CACHE_DIR` if that is set. The cache holds a few thousand and drops the
 ones used longest ago. `ARD_NATIVE_CACHE=off` compiles everything every time.

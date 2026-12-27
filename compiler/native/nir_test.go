@@ -3,6 +3,7 @@ package native
 import "testing"
 
 func TestHoldsPointers(t *testing.T) {
+	t.Parallel()
 	i64 := &Type{Kind: KindI64}
 	f64 := &Type{Kind: KindF64}
 	u8 := &Type{Kind: KindU8}

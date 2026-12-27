@@ -34,6 +34,11 @@ type objectCache struct {
 	dir string
 	// common is what every unit of this build shares in its key.
 	common []byte
+	// work is the directory the build's sources were written to, when
+	// they were: the build is then made there.
+	work string
+	// include is where the build's headers are.
+	include string
 }
 
 var (
@@ -75,16 +80,57 @@ func newObjectCache(cc string, args []string, headers []byte) *objectCache {
 	return cache
 }
 
-// object returns the path of the object for a unit whose C is in the build
-// directory, compiling it if no build has before.
-func (c *objectCache) object(dir, unit string, source []byte) (string, error) {
-	compile := func(output string) error {
-		args := append(append([]string{}, c.args...), "-c", unit, "-o", output)
-		return runCC(c.cc, dir, args)
-	}
+// keepHeaders makes sure the build's headers are in a directory a unit can
+// include them from. With the cache that is a directory named for what the
+// headers say, written the first time a build has them; without it, it is
+// where the build's sources already are.
+func (c *objectCache) keepHeaders(files map[string][]byte, names []string) error {
 	if c.dir == "" {
-		output := filepath.Join(dir, strings.TrimSuffix(unit, ".c")+".o")
-		return output, compile(output)
+		c.include = c.work
+		return nil
+	}
+	root := filepath.Join(filepath.Dir(c.dir), "include")
+	kept := filepath.Join(root, hex.EncodeToString(c.common))
+	c.include = kept
+	if _, err := os.Stat(kept); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(kept, now, now)
+		return nil
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	// Written under another name and renamed, so that a build running at
+	// the same time finds all of the headers or none.
+	partial, err := os.MkdirTemp(root, "partial-")
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if filepath.Ext(name) != ".h" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(partial, name), files[name], 0o644); err != nil {
+			os.RemoveAll(partial)
+			return err
+		}
+	}
+	if err := os.Rename(partial, kept); err != nil {
+		os.RemoveAll(partial)
+		if _, statErr := os.Stat(kept); statErr != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// object returns the path of the object for a unit, compiling it if no
+// build has before.
+func (c *objectCache) object(unit string, source []byte) (string, error) {
+	if c.dir == "" {
+		output := filepath.Join(c.work, strings.TrimSuffix(unit, ".c")+".o")
+		args := append(append([]string{}, c.args...), "-c", unit, "-o", output)
+		return output, runCC(c.cc, c.work, args, nil)
 	}
 	sum := sha256.New()
 	sum.Write(c.common)
@@ -100,19 +146,20 @@ func (c *objectCache) object(dir, unit string, source []byte) (string, error) {
 	// at the same time never reads half an object.
 	partial, err := os.CreateTemp(c.dir, "partial-*.o")
 	if err != nil {
-		output := filepath.Join(dir, strings.TrimSuffix(unit, ".c")+".o")
-		return output, compile(output)
+		return "", err
 	}
 	partial.Close()
-	if err := compile(partial.Name()); err != nil {
+	// The unit's C is given to the compiler as it stands, not as a file.
+	args := append(append([]string{}, c.args...), "-I", c.include, "-x", "c", "-c", "-", "-o", partial.Name())
+	if err := runCC(c.cc, os.TempDir(), args, source); err != nil {
 		os.Remove(partial.Name())
-		return "", err
+		return "", fmt.Errorf("%s: %w", unit, err)
 	}
 	if err := os.Rename(partial.Name(), kept); err != nil {
 		os.Remove(partial.Name())
 		return "", err
 	}
-	trimObjects.Do(func() { trimObjectCache(c.dir) })
+	trimObjects.Do(func() { trimObjectCache(c.dir); trimObjectCache(filepath.Join(filepath.Dir(c.dir), "include")) })
 	return kept, nil
 }
 
@@ -137,6 +184,6 @@ func trimObjectCache(dir string) {
 	}
 	sort.Slice(objects, func(i, j int) bool { return objects[i].used.Before(objects[j].used) })
 	for i := 0; i < len(objects)-objectCacheLimit*3/4; i++ {
-		os.Remove(objects[i].path)
+		os.RemoveAll(objects[i].path)
 	}
 }

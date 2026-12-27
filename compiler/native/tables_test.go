@@ -11,6 +11,7 @@ import (
 // seconds over a function of that size, which made a debug build of a
 // program with a large table slower than its release build.
 func TestLargeConstantsAreData(t *testing.T) {
+	t.Parallel()
 	const entries = 4000
 	var source strings.Builder
 	source.WriteString("use go:fmt\n\nlet names: [Str: Str] = [\n")

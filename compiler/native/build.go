@@ -122,17 +122,14 @@ func (o BuildOptions) linkTimeOptimization() bool {
 // compile builds an executable from the files of a build. Each C file is
 // compiled on its own, all of them at the same time, and the objects are
 // linked.
+//
+// A build writes as little as it can. The C of a unit goes to the compiler
+// on its standard input, and only for a unit whose object is not already
+// kept. The headers are kept beside the objects, written once for each
+// version of them. A build of a program that has not changed writes the
+// executable and nothing else. Only a build asked to keep its sources, or
+// one with the cache off, writes them out.
 func compile(files map[string][]byte, options BuildOptions) error {
-	var err error
-	dir := options.WorkDir
-	if dir == "" {
-		if dir, err = os.MkdirTemp("", "ard-native-"); err != nil {
-			return err
-		}
-		defer os.RemoveAll(dir)
-	} else if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	var units []string
 	headers := sha256.New()
 	names := make([]string, 0, len(files))
@@ -141,9 +138,6 @@ func compile(files map[string][]byte, options BuildOptions) error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if err := os.WriteFile(filepath.Join(dir, name), files[name], 0o644); err != nil {
-			return err
-		}
 		switch filepath.Ext(name) {
 		case ".c":
 			units = append(units, name)
@@ -178,6 +172,27 @@ func compile(files map[string][]byte, options BuildOptions) error {
 		return err
 	}
 	cache := newObjectCache(cc, args, headers.Sum(nil))
+	if options.WorkDir != "" || cache.dir == "" {
+		// The sources are wanted, or there is nowhere else to build.
+		dir := options.WorkDir
+		if dir == "" {
+			if dir, err = os.MkdirTemp("", "ard-native-"); err != nil {
+				return err
+			}
+			defer os.RemoveAll(dir)
+		} else if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(dir, name), files[name], 0o644); err != nil {
+				return err
+			}
+		}
+		cache.work = dir
+	}
+	if err := cache.keepHeaders(files, names); err != nil {
+		return err
+	}
 	objects := make([]string, len(units))
 	failures := make([]error, len(units))
 	var wait sync.WaitGroup
@@ -188,7 +203,7 @@ func compile(files map[string][]byte, options BuildOptions) error {
 			defer wait.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			objects[i], failures[i] = cache.object(dir, unit, files[unit])
+			objects[i], failures[i] = cache.object(unit, files[unit])
 		}()
 	}
 	wait.Wait()
@@ -206,13 +221,22 @@ func compile(files map[string][]byte, options BuildOptions) error {
 		link = append(link, "-g")
 	case options.linkTimeOptimization():
 		link = append(link, "-O2", "-flto=thin")
+		if cache.dir != "" {
+			// The linker keeps the code it makes for each unit, and makes
+			// it again only when the unit or what is inlined into it
+			// changes.
+			link = append(link, "-Wl,-cache_path_lto,"+filepath.Join(filepath.Dir(cache.dir), "lto"))
+		}
 	}
-	return runCC(cc, dir, link)
+	return runCC(cc, os.TempDir(), link, nil)
 }
 
-func runCC(cc, dir string, args []string) error {
+func runCC(cc, dir string, args []string, input []byte) error {
 	cmd := exec.Command(cc, args...)
 	cmd.Dir = dir
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
