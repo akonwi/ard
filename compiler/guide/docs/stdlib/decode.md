@@ -81,6 +81,7 @@ reader is a `fn(&mut json::Parser) T!decode::Err`, and
 | `decode::read_string`, `read_int`, `read_float`, `read_bool`, `read_any`, `read_int8` … | a value of that kind |
 | `decode::read_list(r, reader)`, `read_map(r, reader)`, `read_nullable(r, reader)` | a list, an object by its names, or nothing for `null` |
 | `decode::open_object(r)`, `read_name(r)`, `next_member(r)`, `skip(r)` | going through an object's members one at a time |
+| `decode::member(r, names, guess)` | which of several names the member here has, compared where it is in the text |
 | `decode::required(found, name)` | the value of a member that has to be there |
 
 ## Errors

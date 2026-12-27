@@ -236,6 +236,35 @@ fn main() {
     `{{"extra":{{"k":[1,null]}},"names":{{"a":"x","b":null}}}}`,
   )
 
+  let mixed = json::decode<Owner>(
+    `{{"extra": [1, {{"name": "no"}}], "level": 1, "nam": "x", "name2": "y", "name": "first", "n\u0061me": "last"}}`,
+  ).expect("an owner")
+  check(
+    "names out of order, unknown, alike, twice and with an escape",
+    "{mixed.name} {mixed.level == Level::high}",
+    "last true",
+  )
+  check(
+    "a name that only begins like one",
+    why(json::decode<Owner>(`{{"name\\": "x", "level": 0}}`)),
+    "expected a value at name",
+  )
+  check(
+    "a name with no colon",
+    why(json::decode<Owner>(`{{"name" "x"}}`)),
+    "invalid JSON: expected `:` after a name at byte 8",
+  )
+  check(
+    "something after the value",
+    why(json::decode<Owner>(`{{"name": "x", "level": 0}} x`)),
+    "invalid JSON: something after the value at byte 26",
+  )
+  check(
+    "a list that does not end",
+    why(json::decode<[Int]>("[1, 2")),
+    "invalid JSON: expected `,` or `]` at byte 5",
+  )
+
   check("the wrong kind", why(json::decode<Story>(`{{"title": 3}}`)), "expected a string at title")
   check(
     "a member that has to be there",

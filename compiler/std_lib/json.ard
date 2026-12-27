@@ -534,23 +534,28 @@ fn write_float(out: &mut [Byte], f: Float64) {
 // written another way.
 fn write_text(out: &mut [Byte], text: Str) {
   out.push('"')
-  for b in text.bytes() {
-    match b {
-      '"' => out.write("\\\""),
-      '\\' => out.write("\\\\"),
-      '\n' => out.write("\\n"),
-      '\r' => out.write("\\r"),
-      '\t' => out.write("\\t"),
-      _ => {
-        if b < 32 {
+  let bytes = text.bytes()
+  // Bytes that are written as they are go a run at a time: `plain` is
+  // where the run being passed over began.
+  mut plain = 0
+  for b, i in bytes {
+    if b < 32 or b == '"' or b == '\\' {
+      out.append(bytes, plain, i)
+      plain = i + 1
+      match b {
+        '"' => out.write("\\\""),
+        '\\' => out.write("\\\\"),
+        '\n' => out.write("\\n"),
+        '\r' => out.write("\\r"),
+        '\t' => out.write("\\t"),
+        _ => {
           out.write("\\u00")
           out.write(Byte::format(b, base: 16).pad_start(2, "0"))
-        } else {
-          out.push(b)
-        }
-      },
+        },
+      }
     }
   }
+  out.append(bytes, plain, bytes.size())
   out.push('"')
 }
 
@@ -594,39 +599,59 @@ fn write_float32(out: &mut [Byte], value: Float32) {
   write_float(out, Float64::from(value))
 }
 
+// Adds a whole number in digits. The digits are taken from the number
+// below nothing, which has room for the least Int where the number above
+// nothing has not.
 fn write_int(out: &mut [Byte], value: Int) {
-  out.write("{value}")
+  mut rest = value
+  if value < 0 {
+    out.push('-')
+  } else {
+    rest = 0 - value
+  }
+  mut place = 1
+  while rest / place <= -10 {
+    place = place * 10
+  }
+  while place > 0 {
+    out.push(Byte::fit(48 - rest / place % 10))
+    place = place / 10
+  }
 }
 
 fn write_int8(out: &mut [Byte], value: Int8) {
-  out.write("{value}")
+  write_int(out, Int::from(value))
 }
 
 fn write_int16(out: &mut [Byte], value: Int16) {
-  out.write("{value}")
+  write_int(out, Int::from(value))
 }
 
 fn write_int32(out: &mut [Byte], value: Int32) {
-  out.write("{value}")
+  write_int(out, Int::from(value))
 }
 
 fn write_int64(out: &mut [Byte], value: Int64) {
   out.write("{value}")
 }
 
-fn write_uint(out: &mut [Byte], value: Uint) {
-  out.write("{value}")
-}
-
 fn write_uint8(out: &mut [Byte], value: Uint8) {
-  out.write("{value}")
+  write_int(out, Int::from(value))
 }
 
 fn write_uint16(out: &mut [Byte], value: Uint16) {
-  out.write("{value}")
+  write_int(out, Int::from(value))
 }
 
 fn write_uint32(out: &mut [Byte], value: Uint32) {
+  out.write("{value}")
+}
+
+fn write_byte(out: &mut [Byte], value: Byte) {
+  write_int(out, Int::from(value))
+}
+
+fn write_uint(out: &mut [Byte], value: Uint) {
   out.write("{value}")
 }
 
@@ -634,75 +659,68 @@ fn write_uint64(out: &mut [Byte], value: Uint64) {
   out.write("{value}")
 }
 
-fn write_byte(out: &mut [Byte], value: Byte) {
-  out.write("{value}")
+// Writes a list as an array, each item by the writer given.
+fn write_list(out: &mut [Byte], items: [$T], item: fn(&mut [Byte], $T)) {
+  out.push('[')
+  for value, i in items {
+    if i > 0 {
+      out.push(',')
+    }
+    item(out, value)
+  }
+  out.push(']')
 }
 
-// The encoder of a list, from the encoder of its items.
-fn list_encoder(own item: fn(&mut [Byte], $T)) fn(&mut [Byte], [$T]) {
-  fn(out: &mut [Byte], items: [$T]) {
-    out.push('[')
-    for value, i in items {
-      if i > 0 {
-        out.push(',')
-      }
-      item(out, value)
-    }
-    out.write("]")
+// Writes a value that may be absent, which is `null` when it is.
+fn write_maybe(out: &mut [Byte], value: $T?, item: fn(&mut [Byte], $T)) {
+  match value {
+    present => item(out, present),
+    _ => out.write("null"),
   }
 }
 
-// The encoder of a value that may be absent, which is written as `null`
-// when it is.
-fn maybe_encoder(own item: fn(&mut [Byte], $T)) fn(&mut [Byte], $T?) {
-  fn(out: &mut [Byte], value: $T?) {
-    match value {
-      present => item(out, present),
+// A name of a map, with its bytes, which are what names are put in order
+// by.
+private struct Name {
+  text: Str,
+  bytes: [Byte],
+}
+
+// Writes a map from text as an object. The names are written in order, so
+// that the same map is always the same text.
+fn write_map(out: &mut [Byte], entries: [Str: $T], item: fn(&mut [Byte], $T)) {
+  let names: &mut [Name] = &mut []
+  for name, value in entries {
+    names.push(Name{text: name, bytes: name.bytes()})
+  }
+  names.sort(before)
+  out.push('{')
+  for name, i in names.* {
+    if i > 0 {
+      out.push(',')
+    }
+    write_text(out, name.text)
+    out.push(':')
+    match entries.get(name.text) {
+      value => item(out, value),
       _ => out.write("null"),
     }
   }
+  out.write("}}")
 }
 
-// The encoder of a map from text, from the encoder of its values. The
-// names are written in order, so that the same map is always the same
-// text.
-fn map_encoder(own item: fn(&mut [Byte], $T)) fn(&mut [Byte], [Str: $T]) {
-  fn(out: &mut [Byte], entries: [Str: $T]) {
-    let names: &mut [Str] = &mut []
-    for name, value in entries {
-      names.push(name)
-    }
-    names.sort(before)
-    out.push('{')
-    for name, i in names.* {
-      if i > 0 {
-        out.push(',')
-      }
-      write_text(out, name)
-      out.push(':')
-      match entries.get(name) {
-        value => item(out, value),
-        _ => out.write("null"),
-      }
-    }
-    out.write("}}")
-  }
-}
-
-// Whether one string comes before another, byte by byte.
-private fn before(a: Str, b: Str) Bool {
-  let left = a.bytes()
-  let right = b.bytes()
+// Whether one name comes before another, byte by byte.
+private fn before(a: Name, b: Name) Bool {
   mut at = 0
   mut decided = false
   mut first = false
   while decided == false {
-    if at >= left.size() or at >= right.size() {
-      first = left.size() < right.size()
+    if at >= a.bytes.size() or at >= b.bytes.size() {
+      first = a.bytes.size() < b.bytes.size()
       decided = true
     } else {
-      let x = left.at(at).or(0)
-      let y = right.at(at).or(0)
+      let x = a.bytes.at(at).or(0)
+      let y = b.bytes.at(at).or(0)
       if x != y {
         first = x < y
         decided = true

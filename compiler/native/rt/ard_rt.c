@@ -1141,31 +1141,59 @@ static ard_str short_float(double v, int single) {
   char buf[64];
   if (isnan(v)) return str_cstr("NaN");
   if (isinf(v)) return str_cstr(v < 0 ? "-Inf" : "+Inf");
-  // If some number of digits reads back the same, so does every greater
-  // number, so the fewest is found by halving: five tries, not seventeen.
-  int low = 1, precision = single ? 9 : 17;
-  while (low < precision) {
-    int mid = (low + precision) / 2;
-    snprintf(buf, sizeof buf, "%.*e", mid - 1, v);
-    if (single ? strtof(buf, NULL) == (float)v : strtod(buf, NULL) == v) precision = mid;
-    else low = mid + 1;
+  char digits[32];
+  int count = 0, exponent = 0, negative = signbit(v) != 0;
+  double a = fabs(v);
+  if (!single && a >= 1e-4 && a < 1e15) {
+    // Most numbers a program writes are a few decimal digits. For one of
+    // those there is a power of ten that makes it a whole number below
+    // 2^50, and both that product and the division back are exact enough
+    // to say so without converting to text: the product is within a
+    // quarter of the whole number, and a whole number below 2^53 over a
+    // power of ten up to 10^22 divides to the nearest float, which is what
+    // reading the digits gives. The least such power gives the fewest
+    // digits.
+    static const double tens[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10,
+                                  1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19};
+    for (int k = 0; k < 20; k++) {
+      double scaled = a * tens[k];
+      if (scaled >= 1125899906842624.0) break;
+      int64_t whole = llround(scaled);
+      if ((double)whole / tens[k] != a) continue;
+      char text[24];
+      int length = snprintf(text, sizeof text, "%lld", (long long)whole);
+      exponent = length - 1 - k;
+      while (length > 1 && text[length - 1] == '0') length--;
+      memcpy(digits, text, (size_t)length);
+      count = length;
+      break;
+    }
   }
-  snprintf(buf, sizeof buf, "%.*e", precision - 1, v);
-  char *e = strchr(buf, 'e');
-  int exponent = atoi(e + 1);
-  if (exponent < -4 || exponent >= 21) {
-    // Go spells the exponent with at least two digits, as C does.
-    return str_cstr(buf);
+  if (count == 0) {
+    // If some number of digits reads back the same, so does every greater
+    // number, so the fewest is found by halving: five tries, not seventeen.
+    int low = 1, precision = single ? 9 : 17;
+    while (low < precision) {
+      int mid = (low + precision) / 2;
+      snprintf(buf, sizeof buf, "%.*e", mid - 1, v);
+      if (single ? strtof(buf, NULL) == (float)v : strtod(buf, NULL) == v) precision = mid;
+      else low = mid + 1;
+    }
+    snprintf(buf, sizeof buf, "%.*e", precision - 1, v);
+    char *e = strchr(buf, 'e');
+    exponent = atoi(e + 1);
+    if (exponent < -4 || exponent >= 21) {
+      // Go spells the exponent with at least two digits, as C does.
+      return str_cstr(buf);
+    }
+    for (char *c = buf; c < e; c++)
+      if (*c >= '0' && *c <= '9') digits[count++] = *c;
   }
   // Written out from the digits found, so that a large number ends in
   // zeros, as Go writes it, and not in the digits of the nearest float.
-  char digits[32];
-  int count = 0;
-  for (char *c = buf; c < e; c++)
-    if (*c >= '0' && *c <= '9') digits[count++] = *c;
   char out[64];
   int at = 0;
-  if (buf[0] == '-') out[at++] = '-';
+  if (negative) out[at++] = '-';
   if (exponent < 0) {
     out[at++] = '0';
     out[at++] = '.';

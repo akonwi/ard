@@ -152,8 +152,8 @@ func TestJSONWritesOnlyWhatIsReached(t *testing.T) {
 	if got := count(types + "fn main(b: B) Str {\n  \"none\"\n}\n"); got != 0 {
 		t.Errorf("with no call, %d functions were written", got)
 	}
-	if got := count(types + "fn main(b: B) Str {\n  json::encode(b) + json::encode([b])\n}\n"); got != 2 {
-		t.Errorf("for a struct of a struct written twice, %d functions were written, want 2", got)
+	if got := count(types + "fn main(b: B) Str {\n  json::encode(b) + json::encode([b])\n}\n"); got != 3 {
+		t.Errorf("for a struct of a struct, written alone and in a list, %d functions were written, want 3", got)
 	}
 	if got := count(types + "fn main(b: B, text: Str) Bool {\n  json::encode(b) == text or json::decode<B>(text).is_ok()\n}\n"); got != 4 {
 		t.Errorf("written and read, %d functions were written, want 4", got)

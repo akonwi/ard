@@ -511,6 +511,98 @@ fn read_name(r: &mut json::Parser) Str!Err {
   }
 }
 
+// Whether the name that begins at `start` is the one given, written as it
+// is. The parser is moved past the name if so. A name with a backslash in
+// it is never found this way: it may be written more than one way.
+private fn at_key(r: &mut json::Parser, key: [Byte], start: Int) Bool {
+  mut same = r.src.at(start + key.size()).or(0) == '"'
+  mut i = 0
+  while same and i < key.size() {
+    let wanted = key.at(i).or(0)
+    if wanted == '\\' or r.src.at(start + i).or(0) != wanted {
+      same = false
+    }
+    i =+ 1
+  }
+  if same {
+    r.pos = start + key.size() + 1
+  }
+  same
+}
+
+// Which of the names given begins at `start`: its place among them, or -1.
+// With `only`, no other is tried.
+private fn key_at(r: &mut json::Parser, keys: [[Byte]], start: Int, only: Int) Int {
+  mut found = -1
+  for key, i in keys {
+    if found < 0 and (only < 0 or i == only) {
+      if at_key(r, key, start) {
+        found = i
+      }
+    }
+  }
+  found
+}
+
+private fn same_bytes(a: [Byte], b: [Byte]) Bool {
+  mut same = a.size() == b.size()
+  mut i = 0
+  while same and i < a.size() {
+    same = a.at(i).or(0) == b.at(i).or(1)
+    i =+ 1
+  }
+  same
+}
+
+// Which of a struct's members is here: the place of its name among the
+// names given, or -1 for a name that is none of them. The parser is left
+// at the member's value.
+//
+// The name is compared where it is in the text, so no string is made for
+// it, and the name guessed is tried first: members mostly come in the
+// order a struct declares its fields. Only a name that is unknown, or is
+// written with an escape, is read out.
+fn member(r: &mut json::Parser, keys: [[Byte]], guess: Int) Int!Err {
+  match r.peek() == '"' {
+    false => Result::err(broken(r, r.fail("expected a name in quotes"))),
+    true => {
+      let start = r.pos + 1
+      mut found = key_at(r, keys, start, guess)
+      if found < 0 {
+        found = key_at(r, keys, start, -1)
+      }
+      mut fault: json::SyntaxError? = Maybe::new()
+      if found < 0 {
+        match r.string() {
+          ok(name) => {
+            let bytes = name.bytes()
+            for key, i in keys {
+              if same_bytes(bytes, key) {
+                found = i
+              }
+            }
+          },
+          err(e) => { fault = Maybe::new(e) },
+        }
+      }
+      match fault {
+        e => Result::err(broken(r, move e)),
+        _ => {
+          r.space()
+          match r.peek() == ':' {
+            false => Result::err(broken(r, r.fail("expected `:` after a name"))),
+            true => {
+              r.pos =+ 1
+              r.space()
+              Result::ok(found)
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
 // After a member's value: whether another member follows.
 fn next_member(r: &mut json::Parser) Bool!Err {
   next(r, '}', "expected `,` or `}}`")

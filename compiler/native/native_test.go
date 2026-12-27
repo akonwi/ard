@@ -1240,8 +1240,9 @@ func TestProgramsWithoutCollector(t *testing.T) {
 		t.Skip("no C compiler available")
 	}
 	// liveAtExit bounds the objects each program may still hold when it
-	// exits: a channel, a string that was being printed, and the like.
-	const liveAtExit = 8
+	// exits: a channel, a string that was being printed, a table the module
+	// keeps for as long as it runs, and the like.
+	const liveAtExit = 32
 	programs := 34
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
