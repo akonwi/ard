@@ -538,9 +538,13 @@ func (l *lowerer) lowerGlobals() error {
 	l.out.Globals = append(l.out.Globals, Global{Name: "ard_g", Type: l.globalsT})
 	l.out.RootsGlobal = "ard_g"
 
+	// Each binding is set by a function of its own, called in order. One
+	// function for all of them grows with the program, and a C compiler
+	// takes far longer over one large function than over many small ones.
 	init := &Func{Name: "ard_init_globals", Comment: "module-level bindings"}
 	l.out.Funcs = append(l.out.Funcs, init)
 	l.out.Init = init.Name
+	all := newFnCtx(l, &instance{fn: &air.Function{}}, init)
 	for i := range l.air.Globals {
 		global := &l.air.Globals[i]
 		synthetic := &air.Function{
@@ -549,7 +553,9 @@ func (l *lowerer) lowerGlobals() error {
 			Name:   "init " + global.Name,
 			Locals: global.Initializer.Locals,
 		}
-		c := newFnCtx(l, &instance{fn: synthetic}, init)
+		one := &Func{Name: fmt.Sprintf("ard_init_g%d_%s", i, cIdent(global.Name)), Comment: "module-level binding " + global.Name}
+		l.out.Funcs = append(l.out.Funcs, one)
+		c := newFnCtx(l, &instance{fn: synthetic}, one)
 		if err := c.declareLocals(); err != nil {
 			return fmt.Errorf("global %s: %w", global.Name, err)
 		}
@@ -558,6 +564,7 @@ func (l *lowerer) lowerGlobals() error {
 			return fmt.Errorf("global %s: %w", global.Name, err)
 		}
 		c.store(c.globalAddr(air.GlobalID(i)), value)
+		all.call(one.Name, nil)
 	}
 	return nil
 }

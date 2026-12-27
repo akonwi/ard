@@ -80,6 +80,8 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_str_to_int":             {"sp", 'b', false},
 	"ard_str_to_float":           {"sp", 'b', false},
 	"ard_list_make":              {"iizb", 'l', false},
+	"ard_list_from":              {"pizb", 'l', false},
+	"ard_map_set_all":            {"pppi", 'v', false},
 	"ard_list_push":              {"ppzb", 'v', false},
 	"ard_list_grow":              {"pzb", 'v', false},
 	"ard_list_make_cap":          {"iizb", 'l', false},

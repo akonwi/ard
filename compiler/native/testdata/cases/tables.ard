@@ -1,0 +1,87 @@
+use go:fmt
+
+// Lists and maps written out with constants in them are kept as data in the
+// program. They have to read the same as ones built an item at a time.
+
+let primes: [Int] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+let words: [Str] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+let flags: [Bool] = [true, false, true, true, false, false, true, false, true]
+let ratios: [Float64] = [0.5, 1.5, 2.25, -3.0, 4.0, 5.5, 6.0, 7.125, 8.0]
+let bytes: [Byte] = [1, 2, 3, 4, 250, 251, 252, 253, 254, 255]
+let small: [Int] = [1, 2, 3]
+let numbered: [Str: Int] = [
+  "a": 1,
+  "b": 2,
+  "c": 3,
+  "d": 4,
+  "e": 5,
+  "f": 6,
+  "g": 7,
+  "h": 8,
+  "i": 100,
+]
+
+fn suffix() Str {
+  "!"
+}
+
+// Entries that have to be worked out stand among ones that do not.
+let mixed: [Int: Str] = [
+  1: "one",
+  2: "two",
+  3: "three",
+  4: "four",
+  5: "five",
+  6: "six",
+  7: "seven",
+  8: "eight",
+  9: "nine{suffix()}",
+  10: "ten",
+  11: "eleven",
+  12: "twelve",
+  13: "thirteen",
+  14: "fourteen",
+  15: "fifteen",
+  16: "sixteen",
+  17: "seventeen",
+  18: "eighteen",
+  19: "nineteen",
+]
+
+fn main() {
+  mut sum = 0
+  for p in primes {
+    sum =+ p
+  }
+  fmt::Println(sum, primes.size(), small.size())
+  mut joined = ""
+  for w in words {
+    joined = "{joined}{w} "
+  }
+  fmt::Println(joined)
+  mut on = 0
+  for f in flags {
+    if f {
+      on =+ 1
+    }
+  }
+  mut total = 0.0
+  for r in ratios {
+    total =+ r
+  }
+  fmt::Println(on, total)
+  mut high = 0
+  for b in bytes {
+    high =+ Int::from(b)
+  }
+  fmt::Println(high)
+  fmt::Println(numbered.size(), numbered.get("i").or(0), numbered.get("h").or(0))
+  fmt::Println(mixed.size(), mixed.get(1).or(""), mixed.get(9).or(""), mixed.get(19).or(""))
+
+  // A list made in a function is made anew at each call, and can change.
+  let local: &mut [Int] = &mut [1, 2, 3, 4, 5, 6, 7, 8, 9]
+  local.push(10)
+  local.set(0, 100)
+  let again = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+  fmt::Println(local.size(), local.at(0).or(0), again.at(0).or(0))
+}

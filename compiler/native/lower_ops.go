@@ -3,6 +3,7 @@ package native
 import (
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -267,6 +268,9 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		elemT, err := c.l.nt(info.Elem)
 		if err != nil {
 			return NoTemp, err
+		}
+		if items, ok := c.constants(elemT, len(e.Args), func(i int) *air.Expr { return &e.Args[i] }); ok {
+			return c.rt("ard_list_from", items, c.constInt(c.l.i64, int64(len(e.Args))), c.sizeOf(elemT), c.leafOf(elemT)), nil
 		}
 		values, err := c.exprs(e.Args, nil)
 		if err != nil {
@@ -674,7 +678,16 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 			return NoTemp, err
 		}
 		if p, _ := e.Payload.(*air.AggregateExprPayload); p != nil {
+			// Entries are set in the order they are written, so that a key
+			// written twice ends with the later value.
+			tabled, err := c.constantEntries(m, info, p)
+			if err != nil {
+				return NoTemp, err
+			}
 			for i := range p.Entries {
+				if tabled[i] {
+					continue
+				}
 				key, err := c.expr(&p.Entries[i].Key)
 				if err != nil {
 					return NoTemp, err
@@ -830,6 +843,112 @@ func (c *fnCtx) newMap(info *air.TypeInfo) (Temp, error) {
 		return NoTemp, err
 	}
 	return c.rt("ard_map_new", c.sizeOf(keyT), c.sizeOf(valueT), c.leafOf(keyT, valueT), c.funcAddr(hash), c.funcAddr(eq)), nil
+}
+
+// tableThreshold is the number of items from which a list or map of
+// constants is kept as data. Below it the code that stores each item is as
+// small as the call that would copy them.
+const tableThreshold = 8
+
+// constants returns the address of a table holding count items, each a
+// number or a string written in the program, or false if there are too few
+// to be worth one or any of them has to be worked out.
+func (c *fnCtx) constants(elemT *Type, count int, item func(int) *air.Expr) (Temp, bool) {
+	if count < tableThreshold {
+		return NoTemp, false
+	}
+	t := c.tableOf(elemT, count, item)
+	if t == nil {
+		return NoTemp, false
+	}
+	return c.tableAddr(t), true
+}
+
+// tableAddr puts a table in the program and returns its address.
+func (c *fnCtx) tableAddr(t *Table) Temp {
+	t.Name = fmt.Sprintf("ard_table_%d", len(c.l.out.Tables))
+	c.l.out.Tables = append(c.l.out.Tables, t)
+	dst := c.temp(c.l.ptr)
+	c.emit(Instr{Op: OpGlobalAddr, Dst: dst, Sym: t.Name})
+	return dst
+}
+
+// tableOf gathers count constant items, or returns nil if one of them is
+// not a constant.
+func (c *fnCtx) tableOf(elemT *Type, count int, item func(int) *air.Expr) *Table {
+	t := &Table{Elem: elemT}
+	for i := range count {
+		e := item(i)
+		switch {
+		case e.Kind == air.ExprConstStr && elemT == c.l.strT:
+			t.Strs = append(t.Strs, e.Payload.(*air.TextExprPayload).Value)
+		case e.Kind == air.ExprConstInt && elemT.IsInt():
+			text := e.Payload.(*air.TextExprPayload).Value
+			if v, err := strconv.ParseInt(text, 0, 64); err == nil {
+				t.Ints = append(t.Ints, v)
+			} else if v, err := strconv.ParseUint(text, 0, 64); err == nil {
+				t.Ints = append(t.Ints, int64(v))
+			} else {
+				return nil
+			}
+		case e.Kind == air.ExprConstBool && elemT == c.l.u8:
+			v := int64(0)
+			if e.Payload.(*air.BoolExprPayload).Value {
+				v = 1
+			}
+			t.Ints = append(t.Ints, v)
+		case e.Kind == air.ExprEnumVariant && elemT == c.l.i64:
+			t.Ints = append(t.Ints, int64(e.Payload.(*air.EnumExprPayload).Discriminant))
+		case e.Kind == air.ExprConstFloat && elemT.IsFloat():
+			v, err := strconv.ParseFloat(e.Payload.(*air.TextExprPayload).Value, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+				return nil
+			}
+			t.Floats = append(t.Floats, v)
+		default:
+			return nil
+		}
+	}
+	return t
+}
+
+// constantEntries sets the entries of a new map that are written with a
+// constant key and a constant value, from a pair of tables, wherever enough
+// of them stand together. It returns which entries it set; the rest are for
+// the caller, in the order they are written.
+func (c *fnCtx) constantEntries(m Temp, info *air.TypeInfo, p *air.AggregateExprPayload) (map[int]bool, error) {
+	if len(p.Entries) < tableThreshold {
+		return nil, nil
+	}
+	keyT, err := c.l.nt(info.Key)
+	if err != nil {
+		return nil, err
+	}
+	valueT, err := c.l.nt(info.Value)
+	if err != nil {
+		return nil, err
+	}
+	constant := func(t *Type, e *air.Expr) bool {
+		// A table of one is the test of whether the item can be in one.
+		return c.tableOf(t, 1, func(int) *air.Expr { return e }) != nil
+	}
+	done := map[int]bool{}
+	for start := 0; start < len(p.Entries); {
+		end := start
+		for end < len(p.Entries) && constant(keyT, &p.Entries[end].Key) && constant(valueT, &p.Entries[end].Value) {
+			end++
+		}
+		if count := end - start; count >= tableThreshold {
+			keys := c.tableOf(keyT, count, func(i int) *air.Expr { return &p.Entries[start+i].Key })
+			values := c.tableOf(valueT, count, func(i int) *air.Expr { return &p.Entries[start+i].Value })
+			c.rt("ard_map_set_all", m, c.tableAddr(keys), c.tableAddr(values), c.constInt(c.l.i64, int64(count)))
+			for i := start; i < end; i++ {
+				done[i] = true
+			}
+		}
+		start = max(end, start+1)
+	}
+	return done, nil
 }
 
 // takeItem binds a `for own` loop's variable to the item at its place in

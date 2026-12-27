@@ -1375,6 +1375,14 @@ ard_list ard_list_make(int64_t len, int64_t cap, size_t elem_size, uint8_t leaf)
   return out;
 }
 
+// ard_list_from makes a list of the items at `items`, which the program
+// holds as data: a list written out with nothing but constants in it.
+ard_list ard_list_from(const void *items, int64_t len, size_t elem_size, uint8_t leaf) {
+  ard_list out = ard_list_make(len, len, elem_size, leaf);
+  if (len > 0) memcpy(out.ptr, items, (size_t)len * elem_size);
+  return out;
+}
+
 static void list_grow(ard_list *list, int64_t need, size_t elem_size, uint8_t leaf) {
   // Go's growth rule: double small slices, grow large ones by about 1.25x.
   int64_t cap = list->cap;
@@ -1670,6 +1678,16 @@ void ard_map_set(void *map, const void *key, const void *value) {
   map_index_insert(m, hash, m->used);
   m->used++;
   m->live++;
+}
+
+// ard_map_set_all sets `count` entries from two arrays the program holds as
+// data, for a map written out with nothing but constants in it.
+void ard_map_set_all(void *map, const void *keys, const void *values, int64_t count) {
+  ard_map *m = map;
+  const uint8_t *key = keys, *value = values;
+  for (int64_t i = 0; i < count; i++) {
+    ard_map_set(map, key + (size_t)i * m->key_size, value + (size_t)i * m->value_size);
+  }
 }
 
 uint8_t ard_map_delete(void *map, const void *key) {

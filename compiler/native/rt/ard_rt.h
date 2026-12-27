@@ -138,6 +138,8 @@ uint8_t ard_str_to_float(ard_str s, double *out);
 // storage can be allocated as a leaf. It must be the same for every call on
 // one list.
 ard_list ard_list_make(int64_t len, int64_t cap, size_t elem_size, uint8_t leaf);
+ard_list ard_list_from(const void *items, int64_t len, size_t elem_size, uint8_t leaf);
+void ard_map_set_all(void *map, const void *keys, const void *values, int64_t count);
 // ard_list_push appends one element in place, growing storage as Go does.
 void ard_list_push(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf);
 void ard_list_grow(ard_list *list, size_t elem_size, uint8_t leaf);

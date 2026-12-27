@@ -7,6 +7,40 @@ import (
 	"strings"
 )
 
+// table writes a Table as an array the program only reads.
+func (e *cEmitter) table(t *Table) {
+	var items []string
+	switch {
+	case t.Elem.Kind == KindStruct:
+		for _, s := range t.Strs {
+			items = append(items, fmt.Sprintf("{(const uint8_t *)%s, %d}", cStringLiteral(s), len(s)))
+		}
+	case t.Elem.IsInt() && t.Elem.IsSigned():
+		for _, v := range t.Ints {
+			if v == math.MinInt64 {
+				items = append(items, "(-9223372036854775807ll - 1)")
+				continue
+			}
+			items = append(items, fmt.Sprintf("%dll", v))
+		}
+	case t.Elem.IsInt():
+		for _, v := range t.Ints {
+			items = append(items, fmt.Sprintf("%dull", uint64(v)))
+		}
+	default:
+		for _, v := range t.Floats {
+			items = append(items, strconv.FormatFloat(v, 'g', -1, 64))
+		}
+	}
+	e.line("static const %s = {", cDecl(t.Elem, fmt.Sprintf("%s[%d]", t.Name, len(items))))
+	for start := 0; start < len(items); start += 8 {
+		end := min(start+8, len(items))
+		e.line("  %s,", strings.Join(items[start:end], ", "))
+	}
+	e.line("};")
+	e.line("")
+}
+
 // EmitC renders a NIR program as one C translation unit. C is used as a
 // portable assembler here: every construct below is a direct spelling of one
 // NIR instruction, and the output relies on no C feature beyond C11 plus
@@ -63,6 +97,9 @@ func EmitC(p *Program) ([]byte, error) {
 		e.line("static %s;", cDecl(g.Type, g.Name))
 	}
 	e.line("")
+	for _, t := range p.Tables {
+		e.table(t)
+	}
 	for _, f := range p.Funcs {
 		if err := e.function(f); err != nil {
 			return nil, fmt.Errorf("emit %s: %w", f.Name, err)

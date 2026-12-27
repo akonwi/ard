@@ -273,11 +273,26 @@ type Extern struct {
 	NoReturn bool
 }
 
+// Table is read-only data in the program: the items of a list or a map
+// that is written out in the source with nothing but constants in it. The
+// program copies them from here when it makes the list or map, where it
+// would otherwise run a line of code for each.
+type Table struct {
+	Name string
+	// Elem is the type of one item: a number or a string.
+	Elem *Type
+	// One of these holds the items, by what Elem is.
+	Ints   []int64
+	Floats []float64
+	Strs   []string
+}
+
 type Program struct {
 	// Types lists every struct and union type in dependency order: a type
 	// appears after each type it holds by value.
 	Types   []*Type
 	Globals []Global
+	Tables  []*Table
 	Funcs   []*Func
 	Externs []Extern
 	// Init runs once before Entry to initialize globals.
