@@ -26,6 +26,20 @@ func workspace(t *testing.T, extra map[string]string) string {
 	return writeWorkspace(t, t.TempDir(), extra)
 }
 
+// writeFiles writes files into dir.
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func writeWorkspace(t *testing.T, dir string, extra map[string]string) string {
 	t.Helper()
 	files := map[string]string{
@@ -169,8 +183,8 @@ func TestBuildReusesArchivesUntilTheirInputsChange(t *testing.T) {
 	if b := mustRun(t, opts); b.compiled != 3 {
 		t.Fatalf("first build compiled %d packages, want 3", b.compiled)
 	}
-	if b := mustRun(t, opts); b.compiled != 0 {
-		t.Fatalf("unchanged build compiled %d packages, want 0", b.compiled)
+	if b := mustRun(t, opts); b.compiled != 0 || b.linked {
+		t.Fatalf("unchanged build compiled %d packages and linked %v, want neither", b.compiled, b.linked)
 	}
 	path := filepath.Join(opts.Dir, "lib", "lib.go")
 	if err := os.WriteFile(path, []byte("package lib\n\nimport \"app/lib/inner\"\n\nfunc Greeting() string { return \"hi \" + inner.Name }\n"), 0o644); err != nil {
@@ -198,6 +212,118 @@ func TestBuildKeepsImportersWhoseImportsKeepTheirExportData(t *testing.T) {
 	}
 	if got := runProgram(t, opts.Output); !strings.HasPrefix(got, "howdy inner") {
 		t.Fatalf("output = %q, want the edit", got)
+	}
+}
+
+func TestBuildRelinksAnOutputThatChanged(t *testing.T) {
+	opts := testOptions(t, workspace(t, nil))
+	mustRun(t, opts)
+	if err := os.WriteFile(opts.Output, []byte("not a program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if b := mustRun(t, opts); !b.linked {
+		t.Fatal("did not relink an output that was overwritten")
+	}
+	if err := os.Remove(opts.Output); err != nil {
+		t.Fatal(err)
+	}
+	if b := mustRun(t, opts); !b.linked {
+		t.Fatal("did not relink a removed output")
+	}
+	if got := runProgram(t, opts.Output); !strings.HasPrefix(got, "hello inner") {
+		t.Fatalf("output = %q", got)
+	}
+	other := opts
+	other.Output = filepath.Join(t.TempDir(), "elsewhere")
+	if b := mustRun(t, other); !b.linked {
+		t.Fatal("did not link a new output path")
+	}
+}
+
+func TestBuildRunsTheGoCommandOnlyWhenItsInputsChange(t *testing.T) {
+	opts := testOptions(t, workspace(t, nil))
+	opts.Env = append(opts.Env, "GOCACHE="+t.TempDir())
+	if b := mustRun(t, opts); b.ranGo != 2 {
+		t.Fatalf("first build ran the go command %d times, want 2", b.ranGo)
+	}
+	steps := []struct {
+		name  string
+		edit  func()
+		ranGo int
+		want  string
+	}{
+		{"nothing changed", func() {}, 0, "hello inner FFI! embedded"},
+		{"a generated function body", func() {
+			writeFiles(t, opts.Dir, map[string]string{"lib/lib.go": "package lib\n\nimport \"app/lib/inner\"\n\nfunc Greeting() string { return \"hey \" + inner.Name }\n"})
+		}, 0, "hey inner FFI! embedded"},
+		{"code people wrote", func() {
+			writeFiles(t, opts.Dir, map[string]string{"ffi/ffi.go": "package ffi\n\nimport \"app/shared\"\n\nfunc Shout(s string) string { return shared.Upper(s) + \"?\" }\n"})
+		}, 1, "hey inner FFI? embedded"},
+		{"an embedded file", func() {
+			writeFiles(t, opts.Dir, map[string]string{"embedded/data.txt": "changed"})
+		}, 1, "hey inner FFI? changed"},
+		{"a generated import", func() {
+			writeFiles(t, opts.Dir, map[string]string{"lib/lib.go": "package lib\n\nimport (\n\t\"app/lib/inner\"\n\t\"strings\"\n)\n\nfunc Greeting() string { return strings.Repeat(\"yo \", 1) + inner.Name }\n"})
+		}, 2, "yo inner FFI? changed"},
+		{"the go command's environment", func() {
+			opts.Env = append(opts.Env, "GOFLAGS=-mod=mod -buildvcs=false")
+		}, 2, "yo inner FFI? changed"},
+		{"its cache was cleared", func() {
+			opts.Env = append(opts.Env, "GOCACHE="+t.TempDir())
+		}, 2, "yo inner FFI? changed"},
+	}
+	for _, step := range steps {
+		step.edit()
+		b := mustRun(t, opts)
+		if b.ranGo != step.ranGo {
+			t.Errorf("after %s, ran the go command %d times, want %d", step.name, b.ranGo, step.ranGo)
+		}
+		if got := strings.TrimSpace(runProgram(t, opts.Output)); got != step.want {
+			t.Fatalf("after %s, output = %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
+func TestBuildWatchesLocallyReplacedModules(t *testing.T) {
+	local := t.TempDir()
+	writeFiles(t, local, map[string]string{
+		"go.mod":   "module example.com/local\n\ngo 1.27\n",
+		"local.go": "package local\n\nconst Word = \"local\"\n",
+	})
+	// Like Ard's, this go.mod lacks a requirement the go command adds, and
+	// is written afresh before every build.
+	goMod := "module app\n\ngo 1.27\n\nreplace example.com/local => " + local + "\n"
+	dir := workspace(t, map[string]string{
+		"go.mod":     goMod,
+		"ffi/ffi.go": "package ffi\n\nimport \"example.com/local\"\n\nfunc Shout(s string) string { return local.Word }\n",
+	})
+	opts := testOptions(t, dir)
+	opts.Env = append(opts.Env, "GOCACHE="+t.TempDir())
+	mustRun(t, opts)
+	if data, _ := os.ReadFile(filepath.Join(dir, "go.mod")); string(data) == goMod {
+		t.Fatal("the go command did not add the requirement; the test no longer covers a go.mod it edits")
+	}
+	steps := []struct {
+		name  string
+		files map[string]string
+		ranGo int
+		want  string
+	}{
+		{"nothing changed", nil, 0, "local"},
+		{"a body", map[string]string{"local.go": "package local\n\nconst Word = \"edited\"\n"}, 1, "edited"},
+		{"an import", map[string]string{"local.go": "package local\n\nimport \"strings\"\n\nvar Word = strings.ToUpper(\"edited\")\n"}, 2, "EDITED"},
+		{"a new file", map[string]string{"more.go": "package local\n\nfunc init() { Word += \"+\" }\n"}, 2, "EDITED+"},
+	}
+	for _, step := range steps {
+		writeFiles(t, local, step.files)
+		writeFiles(t, dir, map[string]string{"go.mod": goMod})
+		b := mustRun(t, opts)
+		if b.ranGo != step.ranGo {
+			t.Errorf("after %s, ran the go command %d times, want %d", step.name, b.ranGo, step.ranGo)
+		}
+		if got := runProgram(t, opts.Output); !strings.Contains(got, step.want) {
+			t.Fatalf("after %s, output = %q, want %q", step.name, got, step.want)
+		}
 	}
 }
 

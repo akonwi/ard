@@ -154,7 +154,22 @@ The build is split between the `go` command and Ard:
   every edit, so under `go build` the same edit recompiles every importer.
 
   This one cache serves `run`, `build` and `test`. ADR 0088's binary cache
-  stays, keyed on the inputs to `link`.
+  stays.
+- **Ard keeps the `go` command's answers.** The package graph from
+  `go list -deps` is kept under a key covering what the `go` command reads to
+  produce it: the toolchain, the variables it and the C toolchain read, the
+  `go env -w` file, `go.mod` and `go.sum`, and each Go file's name, build
+  constraints, imports and `//go:embed` lines. Directories outside the
+  workspace that the graph depends on, those of modules replaced by local
+  paths and those holding embedded files, are recorded with the graph and
+  checked before it is reused. The archives from `go list -export` are kept
+  under that key plus the full content of the packages the `go` command
+  builds whose files can change, and are reused only while they are still in
+  Go's cache. A build whose Go-side inputs did not change runs no `go`
+  command.
+- **Ard links only when the output is out of date.** It records what each
+  output was linked from, with the output's size and modification time, and
+  links again when either changes, as the `go` command does with build IDs.
 - **Only changed files are written to `ard-out`.** The workspace is no longer
   removed and regenerated on every build. Generated Go stays on disk for
   reading and for runtime positions (ADR 0087).
@@ -196,11 +211,15 @@ same build. That is the subject of a later ADR.
   recompiles. Edits that change export data, such as a body Go inlines or a
   declaration, still recompile importers; a later step, such as running a
   modified Go compiler inside `ard`, can make export data change less often.
-- Each build still runs the `go` command twice, to load the package graph and
-  to get its own archives (about 80 and 110 ms on cooper), and always links.
-  When nothing changed, `go build` is faster: it skips the link when the
-  output's build ID shows it is current. Caching the package graph and the
-  link are the next steps.
+- A build with nothing changed takes about 20ms in the Go step on cooper and
+  15ms on nanotech, against 70ms for `go build`. An edit that leaves export
+  data alone takes about 220ms, against 185ms for `go build` when `go build`
+  does not recompile importers either: the cost is now compiling the edited
+  package and linking.
+- Ard's records of the `go` command's answers trust what they watch. A change
+  the `go` command would see but Ard does not, such as a new version of a
+  system C library behind a cgo package, is picked up after `ard cache clean`
+  or when anything watched changes.
 
 ## Related
 

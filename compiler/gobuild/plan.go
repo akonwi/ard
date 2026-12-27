@@ -42,6 +42,7 @@ type listPackage struct {
 type listModule struct {
 	Path      string
 	Version   string
+	GoMod     string
 	Sum       string
 	GoVersion string
 	Main      bool

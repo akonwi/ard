@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/version"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,19 +87,37 @@ func run(ctx context.Context, opts Options) (*builder, error) {
 	}
 
 	start := time.Now()
-	var env goEnv
-	var envErr error
-	envDone := make(chan struct{})
-	go func() {
-		defer close(envDone)
-		env, envErr = readGoEnv(ctx, tc, opts.Dir, opts.Env)
-	}()
-	listArgs := append(append([]string{"-deps", "-json=" + listFields}, opts.Args...), ".")
-	packages, listErr := goList(ctx, tc, opts.Dir, opts.Env, opts.Stderr, listArgs...)
-	<-envDone
-	if envErr != nil {
-		return nil, envErr
+	cache := archiveCache{dir: opts.CacheDir}
+	graph, err := graphKey(tc, opts)
+	if err != nil {
+		return nil, err
 	}
+	var record graphRecord
+	ranGo := 0
+	var listErr error
+	if !cache.readRecord("graphs", graph, &record) || !watchedUnchanged(opts.Dir, record) {
+		record = graphRecord{}
+		ranGo++
+		var envErr error
+		envDone := make(chan struct{})
+		go func() {
+			defer close(envDone)
+			record.Env, envErr = readGoEnv(ctx, tc, opts.Dir, opts.Env)
+		}()
+		listArgs := append(append([]string{"-deps", "-json=" + listFields}, opts.Args...), ".")
+		record.Packages, listErr = goList(ctx, tc, opts.Dir, opts.Env, opts.Stderr, listArgs...)
+		<-envDone
+		if envErr != nil {
+			return nil, envErr
+		}
+		if listErr == nil {
+			if record.Watched, err = watchedInputs(opts.Dir, record.Packages); err != nil {
+				return nil, err
+			}
+			cache.writeRecord("graphs", graph, record)
+		}
+	}
+	env, packages := record.Env, record.Packages
 	goflags, err := splitQuoted(env.GOFLAGS)
 	if err != nil {
 		return nil, fmt.Errorf("%w: GOFLAGS: %v", ErrUnsupported, err)
@@ -121,7 +140,9 @@ func run(ctx context.Context, opts Options) (*builder, error) {
 		env:       env,
 		flags:     flags,
 		plan:      plan,
-		cache:     archiveCache{dir: opts.CacheDir},
+		cache:     cache,
+		graphKey:  graph,
+		ranGo:     ranGo,
 		archives:  map[string]string{},
 		exportIDs: map[string]string{},
 	}
@@ -139,6 +160,9 @@ type builder struct {
 	toolID      string
 	ldBuildmode string
 	compiled    int
+	linked      bool
+	graphKey    string
+	ranGo       int // go command runs, for tests
 	info        *debug.BuildInfo
 
 	mu        sync.Mutex
@@ -199,6 +223,21 @@ func (b *builder) listExports(ctx context.Context) error {
 	if len(built) == 0 {
 		return nil
 	}
+	key := ""
+	if b.graphKey != "" {
+		var err error
+		if key, err = exportKey(b.graphKey, b.plan); err != nil {
+			return err
+		}
+		var record exportRecord
+		if b.cache.readRecord("exports", key, &record) && archivesPresent(built, record.Exports) {
+			for path, archive := range record.Exports {
+				b.archives[path] = archive
+			}
+			return nil
+		}
+	}
+	b.ranGo++
 	args := append([]string{"-export", "-json=ImportPath,Export"}, b.opts.Args...)
 	for _, pkg := range built {
 		args = append(args, pkg.ImportPath)
@@ -213,7 +252,31 @@ func (b *builder) listExports(ctx context.Context) error {
 		}
 		b.archives[pkg.ImportPath] = pkg.Export
 	}
+	b.cache.writeRecord("exports", key, exportRecord{Exports: b.archives})
 	return nil
+}
+
+// watchedUnchanged reports whether the inputs a graph record depends on
+// outside the workspace are as they were.
+func watchedUnchanged(workspace string, record graphRecord) bool {
+	watched, err := watchedInputs(workspace, record.Packages)
+	return err == nil && maps.Equal(watched, record.Watched)
+}
+
+// archivesPresent reports whether every package has an archive that is
+// still on disk: the go command trims its cache, and Ard's records do not
+// keep its entries alive.
+func archivesPresent(packages []*listPackage, archives map[string]string) bool {
+	for _, pkg := range packages {
+		archive, ok := archives[pkg.ImportPath]
+		if !ok {
+			return false
+		}
+		if _, err := os.Stat(archive); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // compileOwn compiles Ard's packages, each once its imports are ready,
@@ -478,6 +541,14 @@ func (b *builder) link(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ldflags, err := b.linkFlags()
+	if err != nil {
+		return err
+	}
+	key := b.linkKey(ldflags, importcfg.String(), mainArchive)
+	if b.cache.linkCurrent(output, key) {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 		return err
 	}
@@ -494,10 +565,6 @@ func (b *builder) link(ctx context.Context) error {
 	}
 	defer os.Remove(cfgPath)
 
-	ldflags, err := b.linkFlags()
-	if err != nil {
-		return err
-	}
 	args := append([]string{"-o", tempPath, "-importcfg", cfgPath}, ldflags...)
 	cmd := b.toolCommand("link", append(args, mainArchive)...)
 	if b.flags.trimpath {
@@ -515,7 +582,34 @@ func (b *builder) link(ctx context.Context) error {
 	if out.Len() > 0 {
 		b.reportOutput(main, out.Bytes())
 	}
-	return os.Rename(tempPath, output)
+	if err := os.Rename(tempPath, output); err != nil {
+		return err
+	}
+	b.linked = true
+	b.cache.recordLink(output, key)
+	return nil
+}
+
+// linkKey hashes everything the linker reads. The archives are named by
+// paths that change with their content: Ard's by their compile keys, the go
+// command's by its cache.
+func (b *builder) linkKey(ldflags []string, importcfg, mainArchive string) string {
+	h := sha256.New()
+	field := func(name, value string) { fmt.Fprintf(h, "%s %d %s\n", name, len(value), value) }
+	field("format", cacheFormat)
+	field("tool", b.toolID)
+	for _, kv := range b.toolEnv {
+		if key, _, _ := strings.Cut(kv, "="); key == "GOOS" || key == "GOARCH" || key == "GOEXPERIMENT" || strings.HasPrefix(key, "GOARM") || key == "GOAMD64" || key == "GOROOT" {
+			field("env", kv)
+		}
+	}
+	field("trimpath", fmt.Sprint(b.flags.trimpath))
+	for _, flag := range ldflags {
+		field("flag", flag)
+	}
+	field("importcfg", importcfg)
+	field("main", mainArchive)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // linkFlags are the linker flags in the order the go command passes them

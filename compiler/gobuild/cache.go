@@ -1,6 +1,9 @@
 package gobuild
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -95,4 +98,41 @@ func (c archiveCache) trim(now time.Time) {
 		}
 		return nil
 	})
+}
+
+// linkRecord is where the cache notes what an output was linked from.
+func (c archiveCache) linkRecord(output string) string {
+	sum := sha256.Sum256([]byte(output))
+	return filepath.Join(c.dir, "links", hex.EncodeToString(sum[:16]))
+}
+
+// linkCurrent reports whether output was linked from key and has not changed
+// since, as the go command keeps an output it finds current.
+func (c archiveCache) linkCurrent(output, key string) bool {
+	record, err := os.ReadFile(c.linkRecord(output))
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(output)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return string(record) == linkState(key, info)
+}
+
+// recordLink notes that output was just linked from key.
+func (c archiveCache) recordLink(output, key string) {
+	info, err := os.Stat(output)
+	if err != nil {
+		return
+	}
+	path := c.linkRecord(output)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	os.WriteFile(path, []byte(linkState(key, info)), 0o644)
+}
+
+func linkState(key string, info fs.FileInfo) string {
+	return fmt.Sprintf("%s %d %d\n", key, info.Size(), info.ModTime().UnixNano())
 }
