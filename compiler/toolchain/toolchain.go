@@ -498,3 +498,12 @@ func GoCommand(dir string, env []string, args ...string) (*exec.Cmd, error) {
 	}
 	return tc.Command(dir, env, args...), nil
 }
+
+// Tool returns the path of one of the toolchain's tools, such as compile or
+// link, built for the machine Ard runs on.
+func (t Toolchain) Tool(name string) string {
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(t.GOROOT, "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, name)
+}

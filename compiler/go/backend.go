@@ -2,6 +2,7 @@ package gotarget
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,9 @@ import (
 	"unicode"
 
 	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/ardcache"
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/gobuild"
 	"github.com/akonwi/ard/compiler/platform"
 	runtimesrc "github.com/akonwi/ard/compiler/runtime"
 	"github.com/akonwi/ard/compiler/toolchain"
@@ -256,8 +259,10 @@ func BuildProgramWithOptions(program *air.Program, outputPath string, options Bu
 	if err := writeProgramWithStageObserver(workspaceDir, program, Options{PackageName: "main", ProjectInfo: info, NoSourceMap: options.NoSourceMap}, observer); err != nil {
 		return "", err
 	}
+	opts := goBuildOptionsFor(info, options)
+	opts.observer = observer
 	if err := observeStage(observer, "go.compile_link", func() error {
-		return buildGeneratedProgram(workspaceDir, absOutput, goBuildOptionsFor(info, options))
+		return buildGeneratedProgram(workspaceDir, absOutput, opts)
 	}); err != nil {
 		return "", err
 	}
@@ -311,8 +316,10 @@ func RunTestsWithOptions(program *air.Program, args []string, tests []TestCase, 
 		return nil, err
 	}
 	binaryPath := filepath.Join(workspaceDir, "ard-tests")
+	opts := goBuildOptionsFor(info, BuildOptions{Race: options.Race, NoSourceMap: options.NoSourceMap})
+	opts.observer = observer
 	if err := observeStage(observer, "go.compile_link", func() error {
-		return buildGeneratedProgram(workspaceDir, binaryPath, goBuildOptionsFor(info, BuildOptions{Race: options.Race, NoSourceMap: options.NoSourceMap}))
+		return buildGeneratedProgram(workspaceDir, binaryPath, opts)
 	}); err != nil {
 		return nil, err
 	}
@@ -1530,6 +1537,8 @@ type goBuildOptions struct {
 	// platform is the explicit target platform (ADR 0082). When unset, the
 	// go tool builds for its default platform.
 	platform platform.Platform
+	// observer, when set, receives the duration of each step of the build.
+	observer StageObserver
 	// trimpath is a semicolon-separated list of Go compiler `-trimpath` rules
 	// (`dir=>replacement`) applied to generated packages (`./...`) so `//line`
 	// directives report project-relative (and dependency-relative) Ard paths
@@ -1575,6 +1584,21 @@ func goBuildArgs(outputPath string, opts goBuildOptions) []string {
 		args = append(args, "-ldflags="+ldflags)
 	}
 	return append(args, ".")
+}
+
+// goBuildFlags is goBuildArgs without the command, the output and the
+// package: the build flags themselves.
+func goBuildFlags(outputPath string, opts goBuildOptions) []string {
+	args := goBuildArgs(outputPath, opts)
+	var flags []string
+	for i := 1; i < len(args)-1; i++ {
+		if args[i] == "-o" {
+			i++
+			continue
+		}
+		flags = append(flags, args[i])
+	}
+	return flags
 }
 
 // goflagsAllGeneratedGCFlags returns the value of the last `-gcflags=./...=...`
@@ -1674,6 +1698,23 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 		}
 		opts.goflags = goflags
 	}
+	err := gobuild.Build(context.Background(), gobuild.Options{
+		Dir:      dir,
+		Output:   outputPath,
+		Env:      goToolEnv(opts),
+		Args:     goBuildFlags(outputPath, opts),
+		GoBuilt:  []string{"ffi"},
+		CacheDir: BuildCacheDir(),
+		Stderr:   os.Stderr,
+		Observe: func(step string, elapsed time.Duration) {
+			if opts.observer != nil {
+				opts.observer(step, elapsed, nil)
+			}
+		},
+	})
+	if !errors.Is(err, gobuild.ErrUnsupported) {
+		return err
+	}
 	cmd, err := toolchain.GoCommand(dir, goToolEnv(opts), goBuildArgs(outputPath, opts)...)
 	if err != nil {
 		return err
@@ -1681,6 +1722,17 @@ func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) e
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+// BuildCacheDir holds the archives Ard compiles for generated Go packages
+// (ADR 0090).
+func BuildCacheDir() string {
+	return filepath.Join(ardcache.Dir(), "build")
+}
+
+// CleanBuildCache removes the archives Ard compiled.
+func CleanBuildCache() error {
+	return os.RemoveAll(BuildCacheDir())
 }
 
 // effectiveGoflags asks the go tool for the GOFLAGS it will apply, which

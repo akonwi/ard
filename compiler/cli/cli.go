@@ -697,6 +697,11 @@ func runCacheCommand(args []string) error {
 			return err
 		}
 		fmt.Printf("Cleared run cache (%s)\n", runDir)
+		buildDir := gotarget.BuildCacheDir()
+		if err := gotarget.CleanBuildCache(); err != nil {
+			return err
+		}
+		fmt.Printf("Cleared build cache (%s)\n", buildDir)
 		return nil
 	default:
 		return fmt.Errorf("usage: ard cache clean [--all]")

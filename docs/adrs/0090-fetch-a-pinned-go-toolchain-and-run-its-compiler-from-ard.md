@@ -126,24 +126,46 @@ The build is split between the `go` command and Ard:
   package into Go's cache and reports its archive. That archive contains both
   the export data and the object code, so it serves the checker and the
   linker alike.
-- **Ard compiles the packages it generates.** It knows their import graph from
-  AIR. For each package, it writes an import configuration that maps every
-  import to an archive and runs the toolchain's `compile`, in dependency
-  order, as many at once as the machine has cores. It then runs `link` once
-  for the program.
+- **Ard compiles the packages it generates.** It takes the import graph from
+  `go list -deps`. The `go` command cannot use an archive it did not build, so
+  a generated package that a Go-built package imports, such as the runtime
+  package `ffi/` code uses, is left to the `go` command too. For each of the
+  rest, Ard writes an import configuration that maps every import to an
+  archive and runs the toolchain's `compile` with the flags the `go` command
+  would pass, in dependency order, as many at once as the machine has cores.
+  It then runs `link` once for the program, with the build information
+  (modules, settings, version control) the `go` command would record. When
+  the link strips DWARF, Ard also tells the compiler not to produce it.
 - **Ard caches each generated package's archive** in
   `<ARD_CACHE_DIR>/build/`, under a key that covers:
   - the toolchain version,
   - the target platform and its tuning variables,
   - the compiler and linker flags (race, trimpath, build tags, `GOFLAGS`),
   - the package's generated source,
-  - and the archive hash of each import.
+  - and the export data of each import (the archive's `__.PKGDEF` member)
+    for imports Ard compiled, or the archive's path in Go's cache, which is
+    derived from its content, for the rest.
+
+  The compiler reads only export data from an import, so a package whose
+  imports' export data did not change compiles to the same archive. An edit
+  to a function body that Go does not inline leaves the export data alone,
+  and only the edited package recompiles. The `go` command keys on the whole
+  archive instead, and Go's archives carry a build ID that changes with
+  every edit, so under `go build` the same edit recompiles every importer.
 
   This one cache serves `run`, `build` and `test`. ADR 0088's binary cache
   stays, keyed on the inputs to `link`.
 - **Only changed files are written to `ard-out`.** The workspace is no longer
   removed and regenerated on every build. Generated Go stays on disk for
   reading and for runtime positions (ADR 0087).
+
+A build Ard does not reproduce is left to `go build`, with the same flags:
+`GOFLAGS` that change how code is compiled in ways Ard does not apply
+(`-toolexec`, `-cover`, other build modes, a PGO profile, `-gcflags` without
+a package pattern), a version control system other than Git, and a main
+module whose version the `go` command would derive from the repository's
+tags. Ard's generated module is never one, since its path is not under the
+project's.
 
 Today generated packages never use cgo, so this split is clean. When
 `use c:` makes Ard generate cgo, Ard will run `cgo` itself as part of the
@@ -166,15 +188,19 @@ same build. That is the subject of a later ADR.
 - Ard now owns build scheduling, caching and the call to `link`, work the `go`
   command did before. Linking a program that uses cgo through `go list`
   archives (external linking, `#cgo LDFLAGS` carried in archives) must be
-  checked on every host before this part ships.
-- This alone does not remove the recompile cascade measured on cooper. An edit
-  to a function body still changes Go's export data, so the edited module's
-  importers recompile. What changes is who decides: a later step, such as
-  running a modified Go compiler inside `ard`, can change what export data
-  contains, and Ard's build can use that.
-- Ard stops paying the `go` command's package loading on each build of
-  generated code. That is about 0.1s per build on cooper: worth having, but
-  not the main reason for this ADR.
+  checked on every host. It has been checked on macOS with nanotech (cgo,
+  Objective-C and system frameworks).
+- Most of the recompile cascade measured on cooper goes away. An edit to a
+  function body in `core/node` that `go build` answered in 1.9 to 2.4s
+  (every importer recompiled) takes 0.3s, because only `core/node`
+  recompiles. Edits that change export data, such as a body Go inlines or a
+  declaration, still recompile importers; a later step, such as running a
+  modified Go compiler inside `ard`, can make export data change less often.
+- Each build still runs the `go` command twice, to load the package graph and
+  to get its own archives (about 80 and 110 ms on cooper), and always links.
+  When nothing changed, `go build` is faster: it skips the link when the
+  output's build ID shows it is current. Caching the package graph and the
+  link are the next steps.
 
 ## Related
 
