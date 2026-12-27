@@ -168,24 +168,32 @@ impl Parser {
         valid = false
       }
     }
-    let text = self.text(start, self.pos)
-    match valid {
-      false => {
-        self.pos = start
-        Result::err(self.fail("expected a value"))
-      },
-      true => {
-        match whole {
-          true => {
-            match Int::parse(text) {
-              n => Result::ok(n),
-              // Too large for an Int: read as closely as a float can.
-              _ => self.float(text, start),
-            }
-          },
-          false => self.float(text, start),
-        }
-      },
+    if valid == false {
+      self.pos = start
+      Result::err(self.fail("expected a value"))
+    } else if whole and digits <= 18 {
+      // Eighteen digits always fit an Int, so they are added up where
+      // they are, with no text made of them.
+      mut n = 0
+      for i in self.pos - digits..self.pos - 1 {
+        n = n * 10 + Int::from(self.src.at(i).or('0')) - 48
+      }
+      if self.src.at(start).or(0) == '-' {
+        n = 0 - n
+      }
+      Result::ok(n)
+    } else {
+      let text = self.text(start, self.pos)
+      match whole {
+        true => {
+          match Int::parse(text) {
+            n => Result::ok(n),
+            // Too large for an Int: read as closely as a float can.
+            _ => self.float(text, start),
+          }
+        },
+        false => self.float(text, start),
+      }
     }
   }
 
