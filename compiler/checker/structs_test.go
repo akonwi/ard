@@ -275,7 +275,8 @@ func TestStructs(t *testing.T) {
 				Statements: []checker.Statement{
 					{
 						Stmt: &checker.StructDef{
-							Name: "Person",
+							Name:       "Person",
+							FieldOrder: []string{"name", "age", "employed"},
 							Fields: map[string]checker.Type{
 								"name":     checker.Str,
 								"age":      checker.Int,

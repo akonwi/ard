@@ -239,7 +239,9 @@ export default defineConfig({
               label: "Modules",
               items: [
                 { label: "ard/async", slug: "stdlib/async" },
+                { label: "ard/decode", slug: "stdlib/decode" },
                 { label: "ard/embed", slug: "stdlib/embed" },
+                { label: "ard/json", slug: "stdlib/json" },
                 { label: "ard/list", slug: "stdlib/list" },
                 { label: "ard/map", slug: "stdlib/map" },
                 { label: "ard/math", slug: "stdlib/math" },

@@ -1,0 +1,90 @@
+use ard/io
+use ard/json
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got [{got}], want [{want}]")
+  }
+}
+
+enum Level {
+  low,
+  high,
+}
+
+struct Owner {
+  name: Str,
+  level: Level,
+}
+
+struct Story {
+  title: Str,
+  score: Int32,
+  tags: [Str],
+  #json(omit: none)
+  url: Str?,
+  #json(name: "by")
+  owner: Owner,
+  marks: [Str: Int],
+  note: Str?,
+}
+
+struct Tree {
+  label: Str,
+  kids: [Tree],
+}
+
+struct Loose {
+  extra: json::Value,
+  names: [Str: Str?],
+  raw: [Byte],
+}
+
+// Each round reads a value and writes it back, so that what the readers
+// and the writers leave behind adds up to something that can be counted.
+fn round(n: Int) Int {
+  let text = `{{"title":"Ard {n}","score":7,"tags":["a","b"],"by":{{"name":"ak","level":1}},"marks":{{"x":1,"y":2}},"note":null}}`
+  match json::decode<Story>(text) {
+    ok(story) => check("a story there and back", json::encode(story), text),
+    err(e) => panic("a story: {e}"),
+  }
+  match json::decode<Story>(`{{"title": "t", "score": "seven"}}`) {
+    ok(_) => panic("text read as a number"),
+    err(e) => check("the wrong kind", "{e}", "expected a number at score"),
+  }
+  match json::decode<[Owner]>(`[{{"name": "a", "level": 0}}, {{"name": 4, "level": 0}}]`) {
+    ok(_) => panic("a number read as text"),
+    err(e) => check("where, in a list", "{e}", "expected a string at 1.name"),
+  }
+  match json::decode<Tree>("{{oops") {
+    ok(_) => panic("read what is not JSON"),
+    err(e) => check("not JSON", "{e}", "invalid JSON: expected a name in quotes at byte 1"),
+  }
+  let tree = Tree{
+    label: "a",
+    kids: [Tree{label: "b", kids: []}, Tree{label: "c", kids: [Tree{label: "d", kids: []}]}],
+  }
+  let written = json::encode(tree)
+  match json::decode<Tree>(written) {
+    ok(grown) => check("a tree there and back", json::encode(grown), written),
+    err(e) => panic("a tree: {e}"),
+  }
+  match json::parse(text) {
+    ok(value) => check("a value there and back", json::to_str(value), text),
+    err(e) => panic("a value: {e}"),
+  }
+  let loose = `{{"extra":{{"k":[1,null,"v"]}},"names":{{"a":"x","b":null}},"raw":[1,255]}}`
+  match json::decode<Loose>(loose) {
+    ok(kept) => check("JSON kept as it is", json::encode(kept), loose),
+    err(e) => panic("anything: {e}"),
+  }
+  written.size()
+}
+
+fn main() {
+  mut seen = 0
+  for n in 1..200 {
+    seen =+ round(n)
+  }
+  io::print("seen {seen}")
+}

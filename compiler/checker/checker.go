@@ -223,6 +223,7 @@ func derefTypeSeen(t Type, seen map[Type]struct{}) Type {
 			Name:             typ.Name,
 			ModulePath:       typ.ModulePath,
 			Fields:           newFields,
+			FieldOrder:       typ.FieldOrder,
 			JSONFields:       typ.JSONFields,
 			GoFieldTags:      typ.GoFieldTags,
 			Self:             typ.Self,
@@ -982,35 +983,38 @@ type Checker struct {
 	topLevelTypeAliases               map[string]*parse.TypeDeclaration
 	hoistedTopLevelFunctions          map[*parse.FunctionDeclaration]*FunctionDef
 	topLevelFunctions                 map[*parse.FunctionDeclaration]bool
-	topLevelStaticFunctions           map[*parse.StaticFunctionDeclaration]bool
-	preparedInherentMethods           map[*parse.FunctionDeclaration]preparedInherentMethod
-	preparedTraitMethods              map[*parse.FunctionDeclaration]preparedTraitMethod
-	resolvingTopLevelStructs          map[string]bool
-	resolvedTopLevelStructs           map[string]bool
-	resolvingTopLevelAliases          map[string]bool
-	resolvingTopLevelAliasEdges       []typeAliasResolutionEdge
-	resolvingTopLevelAliasNames       []string
-	recursiveTopLevelAliases          map[string]bool
-	resolvedTopLevelAliases           map[string]bool
-	genericContextStack               []map[string]bool
-	methodGenericAllowlist            []map[string]bool
-	discardExprContext                bool
-	matchArmDiscardContext            bool
-	deferredWorkDepth                 int
-	reportedMapKeyErrors              map[parse.Location]bool
-	removedPointerSyntax              map[removedPointerSyntaxKey]int
-	emptyCollectionBinding            *collectionBindingContext
-	goTypesContext                    *gotypes.Context
-	spans                             *SpanIndex
-	nextCallInferenceID               uint64
-	expectedCallExpectation           *typeExpectation
-	functionValueExpectation          *genericFunctionValueExpectation
-	deferReceiverTypeCompleteness     bool
-	foreignABIParameters              map[*parse.FunctionDeclaration][]ForeignParameterABI
-	moduleFiles                       map[string]string
-	constraintFunctionStack           []*FunctionDef
-	genericConstraintCalls            []genericConstraintCall
-	genericTraitConstraintChecks      []genericTraitConstraintCheck
+	// json is what the compiler has written for the module's calls of
+	// json::encode and json::decode, once there is one.
+	json                          *jsonDerivation
+	topLevelStaticFunctions       map[*parse.StaticFunctionDeclaration]bool
+	preparedInherentMethods       map[*parse.FunctionDeclaration]preparedInherentMethod
+	preparedTraitMethods          map[*parse.FunctionDeclaration]preparedTraitMethod
+	resolvingTopLevelStructs      map[string]bool
+	resolvedTopLevelStructs       map[string]bool
+	resolvingTopLevelAliases      map[string]bool
+	resolvingTopLevelAliasEdges   []typeAliasResolutionEdge
+	resolvingTopLevelAliasNames   []string
+	recursiveTopLevelAliases      map[string]bool
+	resolvedTopLevelAliases       map[string]bool
+	genericContextStack           []map[string]bool
+	methodGenericAllowlist        []map[string]bool
+	discardExprContext            bool
+	matchArmDiscardContext        bool
+	deferredWorkDepth             int
+	reportedMapKeyErrors          map[parse.Location]bool
+	removedPointerSyntax          map[removedPointerSyntaxKey]int
+	emptyCollectionBinding        *collectionBindingContext
+	goTypesContext                *gotypes.Context
+	spans                         *SpanIndex
+	nextCallInferenceID           uint64
+	expectedCallExpectation       *typeExpectation
+	functionValueExpectation      *genericFunctionValueExpectation
+	deferReceiverTypeCompleteness bool
+	foreignABIParameters          map[*parse.FunctionDeclaration][]ForeignParameterABI
+	moduleFiles                   map[string]string
+	constraintFunctionStack       []*FunctionDef
+	genericConstraintCalls        []genericConstraintCall
+	genericTraitConstraintChecks  []genericTraitConstraintCheck
 	// constants holds the value of each folded constant integer
 	// expression (constant_fold.go).
 	constants map[Expression]*big.Int
@@ -1528,6 +1532,8 @@ func (c *Checker) Check() {
 			c.program.Statements = append(c.program.Statements, *stmt)
 		}
 	}
+
+	c.checkGeneratedJSON()
 
 	c.finalizeComparableConstraints()
 	c.finalizeCopyConstraints()
@@ -10918,6 +10924,14 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						return nil
 					}
 					if call, ok := c.checkMathCall(s, name); ok {
+						return call
+					}
+				case JSONModulePath:
+					if name == "encode" || name == "decode" {
+						if c.rejectSpreadForFixedCall(s.Function.Args) {
+							return nil
+						}
+						call, _ := c.checkJSONCall(s, name)
 						return call
 					}
 				case "ard/unsafe":

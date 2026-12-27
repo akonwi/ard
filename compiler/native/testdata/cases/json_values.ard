@@ -1,0 +1,266 @@
+use ard/json
+
+use go:fmt
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got [{got}], want [{want}]")
+  }
+}
+
+// What went wrong, for text that should not have been read.
+fn why(found: $T!Error) Str {
+  match found {
+    ok(_) => "read",
+    err(e) => "{e}",
+  }
+}
+
+enum Level {
+  low,
+  high,
+}
+
+struct Owner {
+  name: Str,
+  level: Level,
+}
+
+struct Story {
+  title: Str,
+  score: Int32,
+  ratio: Float64,
+  open: Bool,
+  tags: [Str],
+  #json(omit: none)
+  url: Str?,
+  #json(name: "by")
+  owner: Owner,
+  marks: [Str: Int],
+  #json(skip: true)
+  cache: Str?,
+  note: Str?,
+  raw: [Byte],
+}
+
+struct Tree {
+  label: Str,
+  kids: [Tree],
+}
+
+struct Page<$T> {
+  items: [$T],
+  next: Int?,
+}
+
+// Every field may be left out, so the commas have to follow what is there.
+struct Sparse {
+  #json(omit: none)
+  a: Int?,
+  #json(omit: none)
+  b: Int?,
+  #json(omit: none)
+  c: Int?,
+}
+
+struct Widths {
+  a: Int8,
+  b: Int16,
+  c: Int64,
+  d: Uint,
+  e: Uint8,
+  f: Uint16,
+  g: Uint32,
+  h: Uint64,
+  i: Float32,
+}
+
+struct Loose {
+  extra: json::Value,
+  names: [Str: Str?],
+}
+
+fn main() {
+  let text = `{{"title": "Ard \"x\"", "score": 7, "ratio": 0.5, "open": true, "tags": ["a", "b"], "by": {{"name": "ak", "level": 1}}, "marks": {{"y": 2, "x": 1}}, "cache": "ignored", "raw": [1, 255]}}`
+  let story = json::decode<Story>(text).expect("a story")
+  check("text", story.title, "Ard \"x\"")
+  check("a narrow number", "{story.score}", "7")
+  check("a float", "{story.ratio}", "0.5")
+  check("a list", Str::join(story.tags, "+"), "a+b")
+  check("a struct under another name", story.owner.name, "ak")
+  check("an enum from its number", "{story.owner.level == Level::high}", "true")
+  check("a map", "{story.marks.get("x").or(0)} {story.marks.get("y").or(0)}", "1 2")
+  check("a missing member", "{story.url.is_none()} {story.note.is_none()}", "true true")
+  check("a field left out is not read", "{story.cache.is_none()}", "true")
+  check("bytes", "{story.raw.size()} {story.raw.at(1).or(0)}", "2 255")
+
+  // Fields in the order they are declared, a map's names in order, a
+  // field left out when absent, and one written as null.
+  check(
+    "a struct written",
+    json::encode(story),
+    `{{"title":"Ard \"x\"","score":7,"ratio":0.5,"open":true,"tags":["a","b"],"by":{{"name":"ak","level":1}},"marks":{{"x":1,"y":2}},"note":null,"raw":[1,255]}}`,
+  )
+  let again = json::decode<Story>(json::encode(story)).expect("the same story")
+  check("there and back", json::encode(again), json::encode(story))
+
+  let linked = json::decode<Story>(
+    `{{"title": "t", "score": 1, "ratio": 2, "open": false, "tags": [], "url": "u", "by": {{"name": "n", "level": 0}}, "marks": {{}}, "note": "seen", "raw": []}}`,
+  ).expect("a story")
+  check(
+    "a member that is there",
+    "{linked.url.or("?")} {linked.note.or("?")} {linked.ratio}",
+    "u seen 2",
+  )
+  check(
+    "and written",
+    json::encode(linked),
+    `{{"title":"t","score":1,"ratio":2.0,"open":false,"tags":[],"url":"u","by":{{"name":"n","level":0}},"marks":{{}},"note":"seen","raw":[]}}`,
+  )
+
+  check(
+    "a value alone",
+    json::encode(3) + json::encode("a\nb") + json::encode(true) + json::encode(1.5),
+    `3"a\nb"true1.5`,
+  )
+  check(
+    "a list of structs",
+    json::encode([story.owner, story.owner]),
+    `[{{"name":"ak","level":1}},{{"name":"ak","level":1}}]`,
+  )
+  check("an enum", json::encode(Level::low), "0")
+  let absent: Int? = Maybe::new()
+  check("nothing", json::encode(absent), "null")
+  check("a list read", "{json::decode<[Int]>("[1, 2, 3]").expect("numbers").size()}", "3")
+  check(
+    "a map read",
+    "{json::decode<[Str: [Bool]]>(`{{"a": [true]}}`).expect("a map").get("a").or([]).size()}",
+    "1",
+  )
+
+  let tree = Tree{
+    label: "a",
+    kids: [Tree{label: "b", kids: []}, Tree{label: "c", kids: [Tree{label: "d", kids: []}]}],
+  }
+  check(
+    "a struct that holds itself",
+    json::encode(tree),
+    `{{"label":"a","kids":[{{"label":"b","kids":[]}},{{"label":"c","kids":[{{"label":"d","kids":[]}}]}}]}}`,
+  )
+  let grown = json::decode<Tree>(json::encode(tree)).expect("a tree")
+  check("and read", grown.kids.at(1).or(tree).kids.at(0).or(tree).label, "d")
+
+  let page = Page{items: [story.owner], next: Maybe::new()}
+  check(
+    "a struct with a type argument",
+    json::encode(page),
+    `{{"items":[{{"name":"ak","level":1}}],"next":null}}`,
+  )
+  let turned = json::decode<Page<Owner>>(
+    `{{"items": [{{"name": "z", "level": 0}}], "next": 4}}`,
+  ).expect("a page")
+  check("and read", "{turned.items.at(0).or(story.owner).name} {turned.next.or(0)}", "z 4")
+  check(
+    "of another type",
+    "{json::decode<Page<Int>>(`{{"items": [5]}}`).expect("a page").items.at(0).or(0)}",
+    "5",
+  )
+
+  check(
+    "nothing to write",
+    json::encode(
+      Sparse{
+        a: Maybe::new(),
+        b: Maybe::new(),
+        c: Maybe::new(),
+      },
+    ),
+    `{{}}`,
+  )
+  check(
+    "only the last",
+    json::encode(
+      Sparse{
+        a: Maybe::new(),
+        b: Maybe::new(),
+        c: Maybe::new(3),
+      },
+    ),
+    `{{"c":3}}`,
+  )
+  check(
+    "the first and the last",
+    json::encode(
+      Sparse{
+        a: Maybe::new(1),
+        b: Maybe::new(),
+        c: Maybe::new(3),
+      },
+    ),
+    `{{"a":1,"c":3}}`,
+  )
+
+  let widths = json::decode<Widths>(
+    `{{"a": -128, "b": 32767, "c": -5, "d": 6, "e": 255, "f": 65535, "g": 4294967295, "h": 9, "i": 0.5}}`,
+  ).expect("numbers of every width")
+  check(
+    "every width",
+    json::encode(widths),
+    `{{"a":-128,"b":32767,"c":-5,"d":6,"e":255,"f":65535,"g":4294967295,"h":9,"i":0.5}}`,
+  )
+  check(
+    "too large for its type",
+    why(
+      json::decode<Widths>(
+        `{{"a": 128, "b": 0, "c": 0, "d": 0, "e": 0, "f": 0, "g": 0, "h": 0, "i": 0}}`,
+      ),
+    ),
+    "expected a number that fits Int8 at a",
+  )
+  check(
+    "below nothing",
+    why(
+      json::decode<Widths>(
+        `{{"a": 0, "b": 0, "c": 0, "d": -1, "e": 0, "f": 0, "g": 0, "h": 0, "i": 0}}`,
+      ),
+    ),
+    "expected a number that is not negative at d",
+  )
+
+  let loose = json::decode<Loose>(
+    `{{"extra": {{"k": [1, null]}}, "names": {{"a": "x", "b": null}}}}`,
+  ).expect("anything")
+  check(
+    "JSON kept as it is",
+    json::encode(loose),
+    `{{"extra":{{"k":[1,null]}},"names":{{"a":"x","b":null}}}}`,
+  )
+
+  check("the wrong kind", why(json::decode<Story>(`{{"title": 3}}`)), "expected a string at title")
+  check(
+    "a member that has to be there",
+    why(json::decode<Owner>(`{{"name": "a"}}`)),
+    "expected a value at level",
+  )
+  check(
+    "where, in a struct in a list",
+    why(json::decode<[Owner]>(`[{{"name": "a", "level": 0}}, {{"name": 4, "level": 0}}]`)),
+    "expected a string at 1.name",
+  )
+  check(
+    "where, under the name JSON has",
+    why(
+      json::decode<Story>(
+        `{{"title": "t", "score": 1, "ratio": 2, "open": false, "tags": [], "by": {{"name": "n", "level": "high"}}}}`,
+      ),
+    ),
+    "expected a number at by.level",
+  )
+  check("a number no variant has", why(json::decode<Level>("2")), "expected the number of a Level")
+  check(
+    "text that is not JSON",
+    why(json::decode<Owner>("{{oops")),
+    "invalid JSON: expected a name in quotes at byte 1",
+  )
+  fmt::Println("every value written and read")
+}

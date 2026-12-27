@@ -28,13 +28,25 @@ struct Object {
 type Value = Null | Bool | Int | Float64 | Str | Array | Object
 
 impl Object {
-  // The value with a name, or nothing. Of two with one name it is the
-  // later, which is the one other readers of JSON take.
+  // Where the member with a name is in `members`, or nothing. Of two with
+  // one name it is the later, which is the one other readers of JSON take.
+  fn index_of(name: Str) Int? {
+    mut found: Int? = Maybe::new()
+    for member, i in self.members {
+      if member.name == name {
+        found = Maybe::new(i)
+      }
+    }
+    found
+  }
+
+  // A copy of the value with a name, or nothing. To read a large value
+  // where it is, walk `members`.
   fn get(name: Str) Value? {
     mut found: Value? = Maybe::new()
     for member in self.members {
       if member.name == name {
-        found = Maybe::new(member.value)
+        found = Maybe::new(member.value.copy())
       }
     }
     found
@@ -42,12 +54,12 @@ impl Object {
 }
 
 // Why text could not be read, and the byte it went wrong at.
-struct Error {
+struct SyntaxError {
   message: Str,
   offset: Int,
 }
 
-impl Error {
+impl SyntaxError {
   fn to_str() Str {
     "{self.message} at byte {self.offset}"
   }
@@ -76,8 +88,8 @@ impl Parser {
     Str::from(part.*)
   }
 
-  fn mut fail(message: Str) Error {
-    Error{message: message, offset: self.pos}
+  fn mut fail(message: Str) SyntaxError {
+    SyntaxError{message: message, offset: self.pos}
   }
 
   fn mut space() {
@@ -92,7 +104,7 @@ impl Parser {
     }
   }
 
-  fn mut value() Value!Error {
+  fn mut value() Value!SyntaxError {
     match self.peek() {
       '{' => self.object(),
       '[' => self.array(),
@@ -108,7 +120,7 @@ impl Parser {
   }
 
   // One of the three words of JSON, which stand for the value given.
-  fn mut word(word: Str, value: Value) Value!Error {
+  fn mut word(word: Str, own value: Value) Value!SyntaxError {
     let bytes = word.bytes()
     mut matches = true
     for b, i in bytes {
@@ -125,7 +137,7 @@ impl Parser {
     }
   }
 
-  fn mut number() Value!Error {
+  fn mut number() Value!SyntaxError {
     let start = self.pos
     mut whole = true
     if self.peek() == '-' {
@@ -174,7 +186,7 @@ impl Parser {
     }
   }
 
-  fn mut float(text: Str, start: Int) Value!Error {
+  fn mut float(text: Str, start: Int) Value!SyntaxError {
     match Float64::parse(text) {
       f => Result::ok(f),
       _ => {
@@ -199,7 +211,7 @@ impl Parser {
     self.pos - start
   }
 
-  fn mut string() Str!Error {
+  fn mut string() Str!SyntaxError {
     // The opening quote.
     self.pos =+ 1
     let out: &mut [Byte] = &mut []
@@ -303,7 +315,7 @@ impl Parser {
     }
   }
 
-  fn mut array() Value!Error {
+  fn mut array() Value!SyntaxError {
     self.pos =+ 1
     self.depth =+ 1
     let items: &mut [Value] = &mut []
@@ -346,7 +358,7 @@ impl Parser {
     }
   }
 
-  fn mut object() Value!Error {
+  fn mut object() Value!SyntaxError {
     self.pos =+ 1
     self.depth =+ 1
     let members: &mut [Member] = &mut []
@@ -394,7 +406,7 @@ impl Parser {
     }
   }
 
-  fn mut member() Member!Error {
+  fn mut member() Member!SyntaxError {
     let name = try self.string()
     self.space()
     match self.peek() == ':' {
@@ -434,7 +446,7 @@ private fn encode_rune(out: &mut [Byte], code: Int) {
 }
 
 // Reads a document. Nothing may follow it but white space.
-fn parse(text: Str) Value!Error {
+fn parse(text: Str) Value!SyntaxError {
   let p = &mut Parser{
     src: text.bytes(),
     pos: 0,
@@ -531,4 +543,163 @@ fn write_text(out: &mut [Byte], text: Str) {
     }
   }
   out.push('"')
+}
+
+// Any value as JSON.
+//
+// `json::encode(value)` writes a value of any type whose parts JSON has a
+// form for, and `json::decode<T>(text)` reads one. The compiler writes the
+// encoder and the decoder of each struct and enum from its fields, as
+// functions made of the ones below and those of `ard/decode`, and a call is
+// a call of them. Each is declared here with a body that only panics.
+
+// Writes a value as JSON. A struct is an object of its fields, under their
+// names or the ones `#json` gives them; a list is an array; a map from
+// text is an object; a value that may be absent is the value or `null`; an
+// enum is its number.
+fn encode(value: $T) Str {
+  panic("json::encode is an operation, not a function: it can only be called")
+}
+
+// Reads a value of the type asked for, `json::decode<Story>(text)`, or says
+// what the text has in the wrong place.
+fn decode(text: Str) $T!Error {
+  panic("json::decode is an operation, not a function: it can only be called")
+}
+
+// What `json::encode` is, given the encoder of the value's type.
+fn encode_with(value: $T, encoder: fn(&mut [Byte], $T)) Str {
+  let out: &mut [Byte] = &mut []
+  encoder(out, value)
+  Str::from(out.*)
+}
+
+fn write_bool(out: &mut [Byte], value: Bool) {
+  match value {
+    true => out.write("true"),
+    false => out.write("false"),
+  }
+}
+
+fn write_float32(out: &mut [Byte], value: Float32) {
+  write_float(out, Float64::from(value))
+}
+
+fn write_int(out: &mut [Byte], value: Int) {
+  out.write("{value}")
+}
+
+fn write_int8(out: &mut [Byte], value: Int8) {
+  out.write("{value}")
+}
+
+fn write_int16(out: &mut [Byte], value: Int16) {
+  out.write("{value}")
+}
+
+fn write_int32(out: &mut [Byte], value: Int32) {
+  out.write("{value}")
+}
+
+fn write_int64(out: &mut [Byte], value: Int64) {
+  out.write("{value}")
+}
+
+fn write_uint(out: &mut [Byte], value: Uint) {
+  out.write("{value}")
+}
+
+fn write_uint8(out: &mut [Byte], value: Uint8) {
+  out.write("{value}")
+}
+
+fn write_uint16(out: &mut [Byte], value: Uint16) {
+  out.write("{value}")
+}
+
+fn write_uint32(out: &mut [Byte], value: Uint32) {
+  out.write("{value}")
+}
+
+fn write_uint64(out: &mut [Byte], value: Uint64) {
+  out.write("{value}")
+}
+
+fn write_byte(out: &mut [Byte], value: Byte) {
+  out.write("{value}")
+}
+
+// The encoder of a list, from the encoder of its items.
+fn list_encoder(own item: fn(&mut [Byte], $T)) fn(&mut [Byte], [$T]) {
+  fn(out: &mut [Byte], items: [$T]) {
+    out.push('[')
+    for value, i in items {
+      if i > 0 {
+        out.push(',')
+      }
+      item(out, value)
+    }
+    out.write("]")
+  }
+}
+
+// The encoder of a value that may be absent, which is written as `null`
+// when it is.
+fn maybe_encoder(own item: fn(&mut [Byte], $T)) fn(&mut [Byte], $T?) {
+  fn(out: &mut [Byte], value: $T?) {
+    match value {
+      present => item(out, present),
+      _ => out.write("null"),
+    }
+  }
+}
+
+// The encoder of a map from text, from the encoder of its values. The
+// names are written in order, so that the same map is always the same
+// text.
+fn map_encoder(own item: fn(&mut [Byte], $T)) fn(&mut [Byte], [Str: $T]) {
+  fn(out: &mut [Byte], entries: [Str: $T]) {
+    let names: &mut [Str] = &mut []
+    for name, value in entries {
+      names.push(name)
+    }
+    names.sort(before)
+    out.push('{')
+    for name, i in names.* {
+      if i > 0 {
+        out.push(',')
+      }
+      write_text(out, name)
+      out.push(':')
+      match entries.get(name) {
+        value => item(out, value),
+        _ => out.write("null"),
+      }
+    }
+    out.write("}}")
+  }
+}
+
+// Whether one string comes before another, byte by byte.
+private fn before(a: Str, b: Str) Bool {
+  let left = a.bytes()
+  let right = b.bytes()
+  mut at = 0
+  mut decided = false
+  mut first = false
+  while decided == false {
+    if at >= left.size() or at >= right.size() {
+      first = left.size() < right.size()
+      decided = true
+    } else {
+      let x = left.at(at).or(0)
+      let y = right.at(at).or(0)
+      if x != y {
+        first = x < y
+        decided = true
+      }
+    }
+    at =+ 1
+  }
+  first
 }

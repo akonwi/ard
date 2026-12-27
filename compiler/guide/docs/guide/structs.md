@@ -89,7 +89,7 @@ This is the same implicit wrapping behavior available for [nullable function par
 
 ## JSON Field Metadata
 
-Ard structs work directly with Go's JSON APIs. By default, every field uses its original Ard name in JSON, including names converted when generating exported Go fields.
+A struct is written as JSON and read from it by [`json::encode` and `json::decode`](/stdlib/json), and on the Go target works directly with Go's JSON APIs too. By default, every field uses its original Ard name in JSON, including names converted when generating exported Go fields.
 
 Use `#json` immediately before a field to customize its JSON representation:
 
@@ -108,7 +108,7 @@ struct User {
 
 - `name: "..."` changes the object-member name for marshaling and unmarshaling.
 - `omit: none` is valid on nullable fields. It omits `none`, but retains present empty values such as `some("")`.
-- `skip: true` excludes the field from marshaling and unmarshaling. It does not make the field optional when constructing an Ard value.
+- `skip: true` excludes the field from marshaling and unmarshaling. It does not make the field optional when constructing an Ard value. `json::decode` reads a struct with a skipped field only when that field is nullable, and leaves it absent.
 
 `name` and `omit` may be combined. `skip` cannot be combined with either. JSON names must be unique within a struct. Names must also be representable by Go 1.27 JSON struct tags: they cannot be empty, equal `"-"`, or contain commas, backslashes, quotes, apostrophes, or backticks. Other UTF-8 names, including spaces and Unicode, are supported.
 

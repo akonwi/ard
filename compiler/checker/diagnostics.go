@@ -2946,6 +2946,27 @@ func (d mathOperandDiagnostic) build() Diagnostic {
 	return diagnostic
 }
 
+// jsonUnsupportedDiagnostic reports `json::encode` or `json::decode` asked
+// for a type JSON has no form for.
+type jsonUnsupportedDiagnostic struct {
+	Decode bool
+	Of     Type
+	Why    string
+	Span   SourceSpan
+}
+
+func (d jsonUnsupportedDiagnostic) build() Diagnostic {
+	message := fmt.Sprintf("%s cannot be written as JSON: %s", formatTypeForDisplay(d.Of), d.Why)
+	title := "No JSON form to write"
+	if d.Decode {
+		message = fmt.Sprintf("%s cannot be read from JSON: %s", formatTypeForDisplay(d.Of), d.Why)
+		title = "No JSON form to read"
+	}
+	diagnostic := newLabeledDiagnostic(Error, message, title, "JSON has a form for text, numbers, truth values, lists, maps from text, values that may be absent, enums, and structs made of those. Leave a field out with `#json(skip: true)`, or build a `json::Value` by hand.", DiagnosticLabel{Span: d.Span, Message: "for this call"})
+	diagnostic.Code = DiagnosticCodeIncorrectArgumentType
+	return diagnostic
+}
+
 type ardImportResolutionDiagnostic struct {
 	Path  string
 	Cause string

@@ -87,41 +87,47 @@ func (c *Checker) hoistTopLevelFunctionSignatures() {
 		if !ok || c.isConflictingTopLevelDeclaration(def) {
 			continue
 		}
-		params := c.resolveParametersWithContext(def.Parameters, nil)
-		returnType := c.resolveReturnTypeWithContext(def.ReturnType, nil)
-		resolved := true
-		for i, param := range def.Parameters {
-			if param.Type != nil && params[i].Type == nil {
-				resolved = false
-				break
-			}
-		}
-		if !resolved {
-			// Leave unresolvable signatures to the in-order pass so its
-			// diagnostics and panics behave as before.
-			continue
-		}
-		fn := &FunctionDef{
-			Name:          def.Name,
-			GenericParams: append([]string(nil), def.TypeParams...),
-			Parameters:    params,
-			ReturnType:    returnType,
-			Body:          nil,
-			Private:       def.Private,
-			IsTest:        def.IsTest,
-		}
-		fn.Init = isInit(def, fn)
-		// Uses before the declaration pass an export as its C address.
-		if export, ok := declaredExport(def, cAliasOf(c.input)); ok {
-			fn.Export = &export
-		}
-		// Source functions introduce every generic visible in their signature.
-		// Recording ownership here lets calls distinguish those variables from
-		// generics merely captured by nested closures or receiver methods.
-		fn.CallGenericParams = append([]string{}, genericParamsForFunction(fn)...)
-		c.hoistedTopLevelFunctions[def] = fn
-		c.scope.addFunctionDeclaration(def.Name, fn)
+		c.hoistFunctionSignature(def)
 	}
+}
+
+// hoistFunctionSignature declares a top-level function from its signature,
+// so that it can be called before its body is checked.
+func (c *Checker) hoistFunctionSignature(def *parse.FunctionDeclaration) {
+	params := c.resolveParametersWithContext(def.Parameters, nil)
+	returnType := c.resolveReturnTypeWithContext(def.ReturnType, nil)
+	resolved := true
+	for i, param := range def.Parameters {
+		if param.Type != nil && params[i].Type == nil {
+			resolved = false
+			break
+		}
+	}
+	if !resolved {
+		// Leave unresolvable signatures to the in-order pass so its
+		// diagnostics and panics behave as before.
+		return
+	}
+	fn := &FunctionDef{
+		Name:          def.Name,
+		GenericParams: append([]string(nil), def.TypeParams...),
+		Parameters:    params,
+		ReturnType:    returnType,
+		Body:          nil,
+		Private:       def.Private,
+		IsTest:        def.IsTest,
+	}
+	fn.Init = isInit(def, fn)
+	// Uses before the declaration pass an export as its C address.
+	if export, ok := declaredExport(def, cAliasOf(c.input)); ok {
+		fn.Export = &export
+	}
+	// Source functions introduce every generic visible in their signature.
+	// Recording ownership here lets calls distinguish those variables from
+	// generics merely captured by nested closures or receiver methods.
+	fn.CallGenericParams = append([]string{}, genericParamsForFunction(fn)...)
+	c.hoistedTopLevelFunctions[def] = fn
+	c.scope.addFunctionDeclaration(def.Name, fn)
 }
 
 func (c *Checker) populateTopLevelTypeDefinitions() {
@@ -368,6 +374,7 @@ func (c *Checker) populateStructDefinition(def *StructDef, decl *parse.StructDef
 	def.Fields = make(map[string]Type)
 	def.JSONFields = nil
 	def.GoFieldTags = nil
+	def.FieldOrder = nil
 	def.GenericParams = declaredGenericParams
 	def.DeclaredGenerics = len(decl.TypeParams) > 0
 	def.Private = decl.Private
@@ -394,6 +401,7 @@ func (c *Checker) populateStructDefinition(def *StructDef, decl *parse.StructDef
 		}
 		fieldLocations[field.Name.Name] = field.Name.GetLocation()
 		def.Fields[field.Name.Name] = fieldType
+		def.FieldOrder = append(def.FieldOrder, field.Name.Name)
 		resolvedFields++
 		jsonOptions, jsonNameLocation, hasJSON, validJSON, goTags := c.checkStructFieldAttributes(field, fieldType)
 		if hasJSON && validJSON {

@@ -42,7 +42,7 @@ impl Error for ParseErr {
   }
 }
 
-private fn box_error(error: Error) Error {
+private fn box_error(own error: Error) Error {
   error
 }
 
@@ -71,7 +71,7 @@ fn unmarshal(text: Str, decoder: fn(json::Value) $T!Err) $T!Error {
     ok(data) => {
       match decoder(data) {
         ok(value) => Result::ok(value),
-        err(e) => Result::err(box_error(e)),
+        err(e) => Result::err(box_error(move e)),
       }
     },
     err(message) => Result::err(box_error(ParseErr{message: message})),
@@ -119,13 +119,13 @@ fn boolean(data: json::Value) Bool!Err {
   }
 }
 
-// The value as it is.
+// The value as it is: a copy, which is the caller's to keep.
 fn any(data: json::Value) json::Value!Err {
-  Result::ok(data)
+  Result::ok(data.copy())
 }
 
 // Nothing for JSON's null; anything else is for the decoder given.
-fn nullable(decoder: fn(json::Value) $T!Err) fn(json::Value) ($T?)!Err {
+fn nullable(own decoder: fn(json::Value) $T!Err) fn(json::Value) ($T?)!Err {
   fn(data: json::Value) ($T?)!Err {
     match data {
       json::Null(n) => Result::ok(Maybe::new()),
@@ -137,7 +137,7 @@ fn nullable(decoder: fn(json::Value) $T!Err) fn(json::Value) ($T?)!Err {
   }
 }
 
-fn list(decoder: fn(json::Value) $T!Err) fn(json::Value) [$T]!Err {
+fn list(own decoder: fn(json::Value) $T!Err) fn(json::Value) [$T]!Err {
   fn(data: json::Value) [$T]!Err {
     match data {
       json::Array(array) => {
@@ -154,7 +154,7 @@ fn list(decoder: fn(json::Value) $T!Err) fn(json::Value) [$T]!Err {
 }
 
 // An object's values by their names, each read by the decoder given.
-fn map(decoder: fn(json::Value) $T!Err) fn(json::Value) [Str: $T]!Err {
+fn map(own decoder: fn(json::Value) $T!Err) fn(json::Value) [Str: $T]!Err {
   fn(data: json::Value) [Str: $T]!Err {
     match data {
       json::Object(object) => {
@@ -170,17 +170,33 @@ fn map(decoder: fn(json::Value) $T!Err) fn(json::Value) [Str: $T]!Err {
   }
 }
 
-fn field(name: Str, decoder: fn(json::Value) $T!Err) fn(json::Value) $T!Err {
+// The place of the member with a name among an object's members, or -1.
+// Of two with one name it is the later.
+private fn place(object: json::Object, name: Str) Int {
+  mut found = -1
+  for member, i in object.members {
+    if member.name == name {
+      found = i
+    }
+  }
+  found
+}
+
+fn field(name: Str, own decoder: fn(json::Value) $T!Err) fn(json::Value) $T!Err {
   fn(data: json::Value) $T!Err {
     match data {
       json::Object(object) => {
-        match object.get(name) {
-          value => {
-            let decoded = try decoder(value) -> e { Result::err(nest(e, name)) }
-            Result::ok(decoded)
-          },
-          _ => Result::err(Err{expected: "a value", path: [name]}),
+        let at = place(object, name)
+        mut found: $T!Err = Result::err(Err{expected: "a value", path: [name]})
+        for member, i in object.members {
+          if i == at {
+            found = match decoder(member.value) {
+              ok(decoded) => Result::ok(decoded),
+              err(e) => Result::err(nest(e, name)),
+            }
+          }
         }
+        found
       },
       _ => Result::err(fail("an object")),
     }
@@ -189,29 +205,33 @@ fn field(name: Str, decoder: fn(json::Value) $T!Err) fn(json::Value) $T!Err {
 
 // A field that may be missing from its object, or be null in it: nothing
 // for either.
-fn optional_field(name: Str, decoder: fn(json::Value) $T!Err) fn(json::Value) ($T?)!Err {
+fn optional_field(name: Str, own decoder: fn(json::Value) $T!Err) fn(json::Value) ($T?)!Err {
   fn(data: json::Value) ($T?)!Err {
     match data {
       json::Object(object) => {
-        match object.get(name) {
-          value => {
-            match value {
+        let at = place(object, name)
+        mut found: ($T?)!Err = Result::ok(Maybe::new())
+        for member, i in object.members {
+          if i == at {
+            found = match member.value {
               json::Null(n) => Result::ok(Maybe::new()),
               _ => {
-                let decoded = try decoder(value) -> e { Result::err(nest(e, name)) }
-                Result::ok(Maybe::new(decoded))
+                match decoder(member.value) {
+                  ok(decoded) => Result::ok(Maybe::new(decoded)),
+                  err(e) => Result::err(nest(e, name)),
+                }
               },
             }
-          },
-          _ => Result::ok(Maybe::new()),
+          }
         }
+        found
       },
       _ => Result::err(fail("an object")),
     }
   }
 }
 
-fn path(names: [Str], decoder: fn(json::Value) $T!Err) fn(json::Value) $T!Err {
+fn path(own names: [Str], own decoder: fn(json::Value) $T!Err) fn(json::Value) $T!Err {
   fn(data: json::Value) $T!Err {
     walk_path(data, names, 0, decoder)
   }
@@ -224,18 +244,93 @@ fn walk_path(data: json::Value, names: [Str], index: Int, decoder: fn(json::Valu
       let name = names.at(index).expect("bounds checked")
       match data {
         json::Object(object) => {
-          match object.get(name) {
-            value => {
-              match walk_path(value, names, index + 1, decoder) {
+          let at = place(object, name)
+          mut found: $T!Err = Result::err(Err{expected: "a value", path: [name]})
+          for member, i in object.members {
+            if i == at {
+              found = match walk_path(member.value, names, index + 1, decoder) {
                 ok(decoded) => Result::ok(decoded),
                 err(e) => Result::err(nest(e, name)),
               }
-            },
-            _ => Result::err(Err{expected: "a value", path: [name]}),
+            }
           }
+          found
         },
         _ => Result::err(fail("an object")),
       }
     },
   }
+}
+
+// A whole number that fits between two others, for the integer types
+// narrower than Int.
+private fn int_within(data: json::Value, low: Int, high: Int, name: Str) Int!Err {
+  let n = try int(data)
+  match n >= low and n <= high {
+    true => Result::ok(n),
+    false => Result::err(fail(name)),
+  }
+}
+
+fn int8(data: json::Value) Int8!Err {
+  let n = try int_within(data, -128, 127, "a number that fits Int8")
+  Result::ok(Int8::fit(n))
+}
+
+fn int16(data: json::Value) Int16!Err {
+  let n = try int_within(data, -32768, 32767, "a number that fits Int16")
+  Result::ok(Int16::fit(n))
+}
+
+fn int32(data: json::Value) Int32!Err {
+  let n = try int_within(data, -2147483648, 2147483647, "a number that fits Int32")
+  Result::ok(Int32::fit(n))
+}
+
+fn uint8(data: json::Value) Uint8!Err {
+  let n = try int_within(data, 0, 255, "a number that fits Uint8")
+  Result::ok(Uint8::fit(n))
+}
+
+fn uint16(data: json::Value) Uint16!Err {
+  let n = try int_within(data, 0, 65535, "a number that fits Uint16")
+  Result::ok(Uint16::fit(n))
+}
+
+fn uint32(data: json::Value) Uint32!Err {
+  let n = try int_within(data, 0, 4294967295, "a number that fits Uint32")
+  Result::ok(Uint32::fit(n))
+}
+
+fn byte(data: json::Value) Byte!Err {
+  let n = try int_within(data, 0, 255, "a number that fits Byte")
+  Result::ok(Byte::fit(n))
+}
+
+fn int64(data: json::Value) Int64!Err {
+  let n = try int(data)
+  Result::ok(Int64::from(n))
+}
+
+// A whole number that is not negative. One too large for an Int is not
+// read.
+fn uint(data: json::Value) Uint!Err {
+  let n = try int_within(data, 0, Int::max, "a number that is not negative")
+  Result::ok(Uint::fit(n))
+}
+
+fn uint64(data: json::Value) Uint64!Err {
+  let n = try int_within(data, 0, Int::max, "a number that is not negative")
+  Result::ok(Uint64::fit(n))
+}
+
+fn float32(data: json::Value) Float32!Err {
+  let value = try float(data)
+  Result::ok(Float32::fit(value))
+}
+
+// What a decoder for a type that JSON has no form for is: it is never
+// reached, because the compiler refuses the call that would run it.
+fn unreadable(name: Str) Err {
+  fail(name)
 }

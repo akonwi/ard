@@ -1785,9 +1785,12 @@ type GoFieldTag struct {
 }
 
 type StructDef struct {
-	Name          string
-	ModulePath    string
-	Fields        map[string]Type
+	Name       string
+	ModulePath string
+	Fields     map[string]Type
+	// FieldOrder lists the fields in the order they are declared. The
+	// canonical declaration owns it, as it does the JSON options.
+	FieldOrder    []string
 	JSONFields    map[string]JSONFieldOptions
 	GoFieldTags   map[string][]GoFieldTag
 	Self          string
