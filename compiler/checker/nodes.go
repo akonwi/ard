@@ -511,6 +511,8 @@ const (
 	StrTrimEnd
 	StrIndexOf
 	StrLastIndexOf
+	StrPadStart
+	StrPadEnd
 )
 
 // StrJoin is `Str::join(parts, separator)`: the strings of a list, with the
@@ -564,7 +566,7 @@ func (s *StrMethod) Type() Type {
 		return Bool
 	case StrToStr:
 		return Str
-	case StrTrim, StrToLower, StrToUpper, StrRepeat, StrTrimPrefix, StrTrimSuffix, StrTrimStart, StrTrimEnd:
+	case StrTrim, StrToLower, StrToUpper, StrRepeat, StrTrimPrefix, StrTrimSuffix, StrTrimStart, StrTrimEnd, StrPadStart, StrPadEnd:
 		return Str
 	case StrIndexOf, StrLastIndexOf:
 		return MakeMaybe(Int)

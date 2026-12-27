@@ -166,8 +166,11 @@ const (
 	ExprListWrite
 	// ExprStrOp is an operation on strings named by its StrOpExprPayload:
 	// a method of the Target string, such as "to_lower" or "split", with
-	// its arguments in Args; or "join", with no Target, of the list of
-	// strings in Args[0] and the separator in Args[1].
+	// its arguments in Args; or with no Target, "join" of the list of
+	// strings in Args[0] and the separator in Args[1], "parse" of the text
+	// in Args[0] as a number of the expression's inner type, in the base in
+	// Args[1] if there is one, and "format" of the number in Args[0] in the
+	// base, or with the count of digits, in Args[1].
 	ExprStrOp
 	// ExprMath is one of the operations of `ard/math` on the numbers in
 	// Args, named by its MathExprPayload: an operation on Float64 such as

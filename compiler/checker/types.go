@@ -309,6 +309,15 @@ func (s str) get(name string) Type {
 			Parameters: []Parameter{{Name: "str", Type: Str}},
 			ReturnType: Str,
 		}
+	case "pad_start", "pad_end":
+		return &FunctionDef{
+			Name: name,
+			Parameters: []Parameter{
+				{Name: "width", Type: Int},
+				{Name: "fill", Type: Str},
+			},
+			ReturnType: Str,
+		}
 	case "index_of", "last_index_of":
 		return &FunctionDef{
 			Name:       name,

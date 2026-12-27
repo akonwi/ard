@@ -135,6 +135,11 @@ ard_str ard_str_join(ard_list parts, ard_str sep);
 ard_str ard_str_to_lower(ard_str s);
 ard_str ard_str_to_upper(ard_str s);
 void ard_list_write(ard_list *list, ard_str text);
+ard_str ard_str_pad(ard_str s, int64_t width, ard_str fill, uint8_t after);
+uint8_t ard_num_parse_int(ard_str s, int64_t base, int64_t bits, uint8_t is_signed, int64_t *out);
+uint8_t ard_num_parse_float(ard_str s, uint8_t single, double *out);
+ard_str ard_num_format_int(int64_t value, int64_t base, uint8_t is_signed);
+ard_str ard_num_format_float(double value, int64_t digits);
 ard_str ard_str_slice(ard_str s, int64_t start, int64_t end);
 // ard_str_at reads the rune at a rune index; it returns 0 when out of range
 // and otherwise 1 with the rune in *out.

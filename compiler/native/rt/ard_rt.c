@@ -1461,6 +1461,140 @@ static ard_str str_to_case(ard_str s, int which) {
 ard_str ard_str_to_lower(ard_str s) { return str_to_case(s, 1); }
 ard_str ard_str_to_upper(ard_str s) { return str_to_case(s, 0); }
 
+// ard_str_pad makes a string at least `width` characters long by putting
+// `fill` before it, or after it. The fill is repeated, and cut short where
+// it would go past the width.
+ard_str ard_str_pad(ard_str s, int64_t width, ard_str fill, uint8_t after) {
+  int64_t have = 0;
+  for (int64_t pos = 0; pos < s.len; have++) {
+    int w;
+    utf8_decode(s.ptr + pos, s.len - pos, &w);
+    pos += w;
+  }
+  int64_t missing = width - have;
+  if (missing <= 0 || fill.len == 0) return own_bytes(s);
+  // How many bytes the missing characters take, going round the fill.
+  int64_t extra = 0, pos = 0;
+  for (int64_t i = 0; i < missing; i++) {
+    int w;
+    utf8_decode(fill.ptr + pos, fill.len - pos, &w);
+    extra += w;
+    pos += w;
+    if (pos >= fill.len) pos = 0;
+  }
+  int64_t len = s.len + extra;
+  uint8_t *out = alloc_bytes((size_t)len + 1), *w = out;
+  if (after) {
+    memcpy(w, s.ptr, (size_t)s.len);
+    w += s.len;
+  }
+  pos = 0;
+  for (int64_t i = 0; i < missing; i++) {
+    int width_of;
+    utf8_decode(fill.ptr + pos, fill.len - pos, &width_of);
+    memcpy(w, fill.ptr + pos, (size_t)width_of);
+    w += width_of;
+    pos += width_of;
+    if (pos >= fill.len) pos = 0;
+  }
+  if (!after) memcpy(w, s.ptr, (size_t)s.len);
+  out[len] = 0;
+  return (ard_str){out, len};
+}
+
+// ard_num_parse_int reads an integer written in a base from 2 to 36 into
+// *out, and reports whether the text was one that fits in `bits` bits. A
+// signed number may begin with a sign. Nothing else may surround the digits.
+uint8_t ard_num_parse_int(ard_str s, int64_t base, int64_t bits, uint8_t is_signed, int64_t *out) {
+  if (base < 2 || base > 36 || s.len == 0) return 0;
+  int64_t pos = 0;
+  int negative = 0;
+  if (is_signed && (s.ptr[0] == '-' || s.ptr[0] == '+')) {
+    negative = s.ptr[0] == '-';
+    pos = 1;
+  }
+  if (pos == s.len) return 0;
+  uint64_t value = 0;
+  for (; pos < s.len; pos++) {
+    uint8_t c = s.ptr[pos];
+    int digit;
+    if (c >= '0' && c <= '9') digit = c - '0';
+    else if (c >= 'a' && c <= 'z') digit = c - 'a' + 10;
+    else if (c >= 'A' && c <= 'Z') digit = c - 'A' + 10;
+    else return 0;
+    if (digit >= base) return 0;
+    if (value > (UINT64_MAX - (uint64_t)digit) / (uint64_t)base) return 0;
+    value = value * (uint64_t)base + (uint64_t)digit;
+  }
+  if (!is_signed) {
+    if (bits < 64 && value >> bits) return 0;
+    *out = (int64_t)value;
+    return 1;
+  }
+  // The smallest value has no positive of its own, so it is one further
+  // from zero than the largest.
+  uint64_t most = ((uint64_t)1 << (bits - 1)) - (negative ? 0 : 1);
+  if (value > most) return 0;
+  *out = negative ? (int64_t)(0 - value) : (int64_t)value;
+  return 1;
+}
+
+// ard_num_parse_float reads a number written in decimal, with or without
+// an exponent, into *out, and reports whether the text was one that the
+// type can hold.
+uint8_t ard_num_parse_float(ard_str s, uint8_t single, double *out) {
+  if (s.len == 0 || s.len > 4096) return 0;
+  // What the C library would also read, and the other targets do not: a
+  // number after white space, one in hexadecimal, and a NaN with a note.
+  for (int64_t i = 0; i < s.len; i++) {
+    uint8_t c = s.ptr[i];
+    if (c == 0 || c == '_' || c == 'x' || c == 'X' || c == 'p' || c == 'P' || c == '(') return 0;
+    if (c == ' ' || (c >= '\t' && c <= '\r')) return 0;
+  }
+  char buf[4097];
+  memcpy(buf, s.ptr, (size_t)s.len);
+  buf[s.len] = 0;
+  char *end;
+  double value = strtod(buf, &end);
+  if (end != buf + s.len) return 0;
+  uint8_t first = (uint8_t)buf[buf[0] == '+' || buf[0] == '-'];
+  int named = first == 'i' || first == 'I' || first == 'n' || first == 'N';
+  if (single) value = (double)(float)value;
+  // Infinity that was not asked for by name is a number too large.
+  if (isinf(value) && !named) return 0;
+  *out = value;
+  return 1;
+}
+
+// ard_num_format_int writes an integer in a base from 2 to 36.
+ard_str ard_num_format_int(int64_t value, int64_t base, uint8_t is_signed) {
+  if (base < 2 || base > 36) ard_panic_cstr("a number is written in a base from 2 to 36");
+  char buf[66];
+  int at = sizeof buf;
+  int negative = is_signed && value < 0;
+  uint64_t rest = negative ? 0 - (uint64_t)value : (uint64_t)value;
+  do {
+    int digit = (int)(rest % (uint64_t)base);
+    buf[--at] = (char)(digit < 10 ? '0' + digit : 'a' + digit - 10);
+    rest /= (uint64_t)base;
+  } while (rest);
+  if (negative) buf[--at] = '-';
+  return str_new(buf + at, (int64_t)sizeof buf - at);
+}
+
+// ard_num_format_float writes a number with a set count of digits after
+// the point.
+ard_str ard_num_format_float(double value, int64_t digits) {
+  if (digits < 0) ard_panic_cstr("a number cannot be written with fewer than no digits after the point");
+  if (isnan(value)) return str_cstr("NaN");
+  if (isinf(value)) return str_cstr(value < 0 ? "-Inf" : "+Inf");
+  if (digits > 1000) digits = 1000;
+  int len = snprintf(NULL, 0, "%.*f", (int)digits, value);
+  uint8_t *out = alloc_bytes((size_t)len + 1);
+  snprintf((char *)out, (size_t)len + 1, "%.*f", (int)digits, value);
+  return (ard_str){out, len};
+}
+
 ard_str ard_str_slice(ard_str s, int64_t start, int64_t end) {
   return own_bytes((ard_str){s.ptr + start, end - start});
 }

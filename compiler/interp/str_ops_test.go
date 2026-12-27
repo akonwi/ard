@@ -20,6 +20,10 @@ func TestStrOps(t *testing.T) {
 		{name: "space off each end", body: `"[" + "  a  ".trim_start() + "][" + "  a  ".trim_end() + "]"`, want: "[a  ][  a]"},
 		{name: "a place found", body: "match \"key=value\".index_of(\"=\") {\n    at => \"found {at}\",\n    _ => \"none\",\n  }", want: "found 3"},
 		{name: "a place not found", body: "match \"key\".last_index_of(\"=\") {\n    at => \"found {at}\",\n    _ => \"none\",\n  }", want: "none"},
+		{name: "a number read", body: "match Int::parse(\"ff\", base: 16) {\n    n => \"{n}\",\n    _ => \"none\",\n  }", want: "255"},
+		{name: "not a number", body: "match Int::parse(\"x\") {\n    n => \"{n}\",\n    _ => \"none\",\n  }", want: "none"},
+		{name: "a number written", body: `Int::format(255, base: 16) + " " + Float64::format(0.75, digits: 3)`, want: "ff 0.750"},
+		{name: "padded", body: `"ff".pad_start(6, "0") + "|" + "a".pad_end(3, ".")`, want: "0000ff|a.."},
 		{name: "text written into bytes", body: "let out: &mut [Byte] = &mut []\n  out.write(\"ab\")\n  out.write(\"cd\")\n  \"{out.size()} {out.at(3).or(0)}\"", want: "4 100"},
 	}
 	for _, tt := range tests {

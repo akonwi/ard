@@ -4460,6 +4460,30 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 			return nil, err
 		}
 		return &Expr{Kind: ExprUnsafeCast, Type: typeID, Target: value, Payload: &UnsafeCastExprPayload{TargetType: targetTypeID, Pointer: mutable}}, nil
+	case *checker.NumParse:
+		text, err := fl.lowerExpr(e.Text)
+		if err != nil {
+			return nil, err
+		}
+		args := []Expr{*text}
+		if e.Base != nil {
+			base, err := fl.lowerExpr(e.Base)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, *base)
+		}
+		return &Expr{Kind: ExprStrOp, Type: typeID, Args: args, Payload: &StrOpExprPayload{Op: "parse"}}, nil
+	case *checker.NumFormat:
+		value, err := fl.lowerExpr(e.Value)
+		if err != nil {
+			return nil, err
+		}
+		param, err := fl.lowerExpr(e.Param)
+		if err != nil {
+			return nil, err
+		}
+		return &Expr{Kind: ExprStrOp, Type: typeID, Args: []Expr{*value, *param}, Payload: &StrOpExprPayload{Op: "format"}}, nil
 	case *checker.StrSplit:
 		input, err := fl.lowerExpr(e.Input)
 		if err != nil {
@@ -5235,7 +5259,7 @@ func (fl *functionLowerer) lowerStrMethod(typeID TypeID, method *checker.StrMeth
 	case checker.StrTrim:
 		kind = ExprStrTrim
 	case checker.StrToLower, checker.StrToUpper, checker.StrRepeat, checker.StrTrimPrefix, checker.StrTrimSuffix,
-		checker.StrTrimStart, checker.StrTrimEnd, checker.StrIndexOf, checker.StrLastIndexOf:
+		checker.StrTrimStart, checker.StrTrimEnd, checker.StrIndexOf, checker.StrLastIndexOf, checker.StrPadStart, checker.StrPadEnd:
 		// The newer methods are one kind of expression, told apart by name.
 		expected = nil
 		switch method.Kind {
@@ -5243,6 +5267,8 @@ func (fl *functionLowerer) lowerStrMethod(typeID TypeID, method *checker.StrMeth
 			expected = []TypeID{strType}
 		case checker.StrRepeat:
 			expected = []TypeID{intType}
+		case checker.StrPadStart, checker.StrPadEnd:
+			expected = []TypeID{intType, strType}
 		}
 		target, err := fl.lowerExpr(method.Subject)
 		if err != nil {

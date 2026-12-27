@@ -118,6 +118,43 @@ let full: Byte = Byte::max    // 255
 Each is a constant of its type, so the compiler knows `Int8::max + 1` does
 not fit an `Int8`.
 
+### Numbers and text
+
+A number becomes text with `to_str()`, or by being written in a string:
+`"{count} items"`. An integer is written in base 10. A float is written with
+the fewest digits that read back as the same number: `2.5`, `100`, `0.001`,
+`0.3333333333333333`.
+
+`T::format` writes a number another way: an integer in a base from 2 to 36,
+and a float with a set count of digits after the point.
+
+```ard
+Int::format(255, base: 16)           // "ff"
+Float64::format(0.75, digits: 3)     // "0.750"
+Float64::format(celsius, digits: 2)  // "-17.78"
+```
+
+`T::parse` reads a number of type `T` from text. It gives nothing when the
+text is not a number of that type: when it is not a number at all, when it
+has anything before or after the digits, or when the number does not fit.
+
+```ard
+let height = Int::parse(text).expect("a height")
+let ratio = Float64::parse("0.75").or(1.0)
+let code = Int::parse("ff", base: 16)   // 255
+let small = Byte::parse("300")          // nothing: a Byte holds 0..255
+```
+
+An integer may begin with `-` or `+` if its type has a sign. There is no
+prefix for a base: `0xff` is not a number in base 16, `ff` is. A float is
+written in decimal, with or without an exponent.
+
+A number is lined up in a column with a string's `pad_start` and `pad_end`:
+
+```ard
+Int::format(n, base: 16).pad_start(8, "0")   // "000000ff"
+```
+
 ### Numeric conversions
 
 Numbers convert through a static function on the **target** type. Which one you

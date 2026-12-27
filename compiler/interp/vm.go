@@ -792,13 +792,31 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 		case OpStrTrim:
 			stack[sp-1] = StrVal(strings.TrimSpace(stack[sp-1].Str))
 		case OpStrOp:
-			var second Value
-			if inst.C == 2 {
+			var second, third Value
+			if inst.C == 3 {
+				sp--
+				third = stack[sp]
+			}
+			if inst.C >= 2 {
 				sp--
 				second = stack[sp]
 			}
 			first := stack[sp-1]
 			switch name := strOps[inst.A]; name {
+			case "pad_start", "pad_end":
+				stack[sp-1] = StrVal(padText(first.Str, int(second.Num), third.Str, name == "pad_end"))
+			case "parse":
+				base := 10
+				if inst.C == 2 {
+					base = int(second.Num)
+				}
+				if value, ok := parseNumber(first.Str, base, inst.B); ok {
+					stack[sp-1] = control.some(value)
+				} else {
+					stack[sp-1] = NoneVal()
+				}
+			case "format":
+				stack[sp-1] = StrVal(formatNumber(first, int(second.Num), inst.B))
 			case "split":
 				pieces := strings.Split(first.Str, second.Str)
 				control.allocate(memoryObject)

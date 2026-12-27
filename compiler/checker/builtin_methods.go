@@ -14,7 +14,7 @@ var (
 		StrToStr: "to_str", StrTrim: "trim",
 		StrToLower: "to_lower", StrToUpper: "to_upper", StrRepeat: "repeat",
 		StrTrimPrefix: "trim_prefix", StrTrimSuffix: "trim_suffix", StrTrimStart: "trim_start", StrTrimEnd: "trim_end",
-		StrIndexOf: "index_of", StrLastIndexOf: "last_index_of",
+		StrIndexOf: "index_of", StrLastIndexOf: "last_index_of", StrPadStart: "pad_start", StrPadEnd: "pad_end",
 	}
 	byteMethodNames   = map[ByteMethodKind]string{ByteToStr: "to_str"}
 	runeMethodNames   = map[RuneMethodKind]string{RuneToStr: "to_str"}

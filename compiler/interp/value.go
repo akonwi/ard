@@ -300,7 +300,9 @@ func ValueToString(v Value) string {
 	case ValInt:
 		return strconv.FormatInt(v.Num, 10)
 	case ValFloat:
-		return strconv.FormatFloat(v.Float(), 'f', -1, 64)
+		// The fewest digits that read back as the same number, as every
+		// target writes a float.
+		return fmt.Sprint(v.Float())
 	case ValBool:
 		if v.Num != 0 {
 			return "true"

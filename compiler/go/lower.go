@@ -6355,8 +6355,6 @@ func (l *lowerer) typeTopLevelNameCollidesWithImportAlias(typ air.TypeInfo, alia
 func (l *lowerer) toStringExpr(typeID air.TypeID, expr ast.Expr) ast.Expr {
 	if validTypeID(l.program, typeID) {
 		switch l.program.Types[typeID-1].Kind {
-		case air.TypeFloat64:
-			return &ast.CallExpr{Fun: l.qualified("strconv", "strconv", "FormatFloat"), Args: []ast.Expr{expr, &ast.BasicLit{Kind: token.CHAR, Value: "'f'"}, &ast.BasicLit{Kind: token.INT, Value: "2"}, &ast.BasicLit{Kind: token.INT, Value: "64"}}}
 		case air.TypeRune:
 			return &ast.CallExpr{Fun: l.ident("string"), Args: []ast.Expr{expr}}
 		}

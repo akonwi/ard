@@ -101,6 +101,7 @@ A string is not changed by any of these: each gives a new value.
 | `s.trim()`, `s.trim_start()`, `s.trim_end()` | without the white space at both ends, or one |
 | `s.trim_prefix(str)`, `s.trim_suffix(str)` | without `str` at the start or end, if it is there |
 | `s.repeat(count)` | the string `count` times over |
+| `s.pad_start(width, fill)`, `s.pad_end(width, fill)` | at least `width` characters long, with `fill` put before or after it as many times as it takes |
 
 `index_of` gives a place counted in bytes, which is what `slice` takes:
 

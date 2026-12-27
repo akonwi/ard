@@ -1078,7 +1078,8 @@ func (c *fnCtx) toStr(info *air.TypeInfo, v Temp) (Temp, error) {
 		}
 		return v, nil
 	case air.TypeFloat64:
-		return c.rt("ard_str_from_float", v), nil
+		// The fewest digits that read back as the same number.
+		return c.rt("ard_str_from_float_short", v), nil
 	case air.TypeBool:
 		return c.rt("ard_str_from_bool", v), nil
 	case air.TypeRune:

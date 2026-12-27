@@ -111,7 +111,8 @@ const (
 	OpStrEndsWith
 	OpStrTrim
 	// OpStrOp is one of the newer operations on strings: A is its place in
-	// strOps, C is how many operands it takes.
+	// strOps, C is how many operands it takes, and B, for reading and
+	// writing a number, says what kind of number: see numberShape.
 	OpStrOp
 	// OpListWrite: text = pop(); listRef = pop(); add the text's bytes.
 	OpListWrite

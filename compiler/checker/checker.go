@@ -8245,6 +8245,10 @@ func (c *Checker) createStrMethod(subject Expression, methodName string, args []
 		kind = StrTrimStart
 	case "trim_end":
 		kind = StrTrimEnd
+	case "pad_start":
+		kind = StrPadStart
+	case "pad_end":
+		kind = StrPadEnd
 	case "index_of":
 		kind = StrIndexOf
 	case "last_index_of":
@@ -10794,6 +10798,15 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				}
 				if expr, handled := c.checkStrStatic(s); handled {
 					return expr
+				}
+			}
+
+			// A number read from text or written as it.
+			if targetIdent, ok := s.Target.(*parse.Identifier); ok {
+				if scalar := scalarTypeByName(targetIdent.Name); scalar != nil {
+					if expr, handled := c.checkNumberText(s, scalar); handled {
+						return expr
+					}
 				}
 			}
 

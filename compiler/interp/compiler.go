@@ -926,7 +926,16 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 				return err
 			}
 		}
-		c.emit(OpStrOp, int32(op), 0, int32(operands))
+		shape := int32(0)
+		switch payload.Op {
+		case "parse":
+			if maybe, ok := c.typeInfo(e.Type); ok {
+				shape = c.numberShape(maybe.Elem)
+			}
+		case "format":
+			shape = c.numberShape(e.Args[0].Type)
+		}
+		c.emit(OpStrOp, int32(op), shape, int32(operands))
 	case air.ExprListWrite:
 		if err := c.compileExpr(e.Target); err != nil {
 			return err
