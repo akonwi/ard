@@ -28,28 +28,28 @@ The languages Ard draws on divide in two:
 `sync::Mutex::new(value)` makes a mutex around a value. The value can be
 reached only through the mutex:
 
-- `with(fn(&mut T))` runs a function with the value, which it may change;
+- `use(fn(&mut T))` runs a function with the value, which it may change;
 - `get()` returns a copy;
 - `set(value)` replaces it.
 
 There is no lock to forget and no unlock to miss. The value is held for
-exactly the length of the function given to `with`.
+exactly the length of the function given to `use`.
 
 This is the shape that fits a program built without the collector
 (ADR 0090), where the compiler already says who may change a value. A
 lock beside the data would leave the data shared between fibers with
 nothing in the rules to say so.
 
-### `with` returns nothing
+### `use` returns nothing
 
-A method cannot introduce a type parameter of its own, so `with` cannot
+A method cannot introduce a type parameter of its own, so `use` cannot
 return whatever its function returns. A value is taken out with `get`, or
 through a binding the function captured.
 
 ### It is written in Ard, over a channel
 
 A mutex is a struct holding a channel with room for one value, and the
-value is in the channel. `with` receives it, runs the function on it, and
+value is in the channel. `use` receives it, runs the function on it, and
 sends it back. A second fiber that wants the value waits on the channel,
 as it would on a lock.
 
@@ -67,7 +67,7 @@ fibers taking turns.
 
 - Code written with a lock beside its data has to be reshaped to move the
   data inside. It is not a renaming.
-- The function given to `with` must not use the same mutex: it would wait
+- The function given to `use` must not use the same mutex: it would wait
   for the value it holds. The runtime reports a program in which every
   fiber is waiting.
 - There is no lock for many readers at once, no `try` that gives up, and

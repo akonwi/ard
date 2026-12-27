@@ -18,7 +18,7 @@ use ard/sync
 let count = sync::Mutex::new(0)
 
 async::start(fn() {
-  count.with(fn(n: &mut Int) {
+  count.use(fn(n: &mut Int) {
     n.* = n.* + 1
   })
 })
@@ -29,21 +29,21 @@ let now = count.get()
 | | |
 |---|---|
 | `sync::Mutex::new(value)` | a mutex around a value, which is the mutex's from then on |
-| `mutex.with(fn(value: &mut T) { ... })` | runs the function with the value, which it may change |
+| `mutex.use(fn(value: &mut T) { ... })` | runs the function with the value, which it may change |
 | `mutex.get()` | a copy of the value as it is now |
 | `mutex.set(value)` | replaces the value |
 
 A mutex is shared by copying it, as a channel is: every copy is the same
 mutex. A function given to a fiber captures one like any other value.
 
-### What `with` gives back
+### What `use` gives back
 
-`with` returns nothing. To take something out of the value, read it with
+`use` returns nothing. To take something out of the value, read it with
 `get`, or change a binding the function captured:
 
 ```ard
 let total = &mut 0
-ledger.with(fn(entries: &mut [Int]) {
+ledger.use(fn(entries: &mut [Int]) {
   for entry in entries.* {
     total.* = total.* + entry
   }
@@ -52,7 +52,7 @@ ledger.with(fn(entries: &mut [Int]) {
 
 ### One turn at a time
 
-The function given to `with` must not use the same mutex. It is holding the
+The function given to `use` must not use the same mutex. It is holding the
 value the second use would wait for, so it would wait for good. A program
 with every fiber waiting ends, saying that all of them are asleep.
 

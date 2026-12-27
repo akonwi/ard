@@ -21,14 +21,14 @@ fn Mutex::new(own value: $T) Mutex<$T> {
 }
 
 impl Mutex {
-  // Runs `use` with the value, which it may change. No other fiber has the
-  // value until `use` returns.
+  // Runs `run` with the value, which it may change. No other fiber has the
+  // value until `run` returns.
   //
-  // `use` must not use this mutex itself: it would wait for the value it
+  // `run` must not use this mutex itself: it would wait for the value it
   // is holding.
-  fn with(use: fn(&mut $T)) {
+  fn use(run: fn(&mut $T)) {
     mut held = self.slot.recv().expect("a mutex always gets its value back")
-    use(&mut held)
+    run(&mut held)
     let _ = self.slot.send(held)
   }
 

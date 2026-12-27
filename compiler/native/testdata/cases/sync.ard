@@ -21,11 +21,11 @@ fn main() {
   for worker in 1..8 {
     async::start(fn() {
       for i in 1..5000 {
-        count.with(fn(n: &mut Int) {
+        count.use(fn(n: &mut Int) {
           n.* = n.* + 1
         })
       }
-      tally.with(fn(t: &mut Tally) {
+      tally.use(fn(t: &mut Tally) {
         t.seen = t.seen + worker
         t.names.push("worker {worker}")
       })
@@ -49,7 +49,7 @@ fn main() {
 
   // A copy of a mutex is the same mutex.
   let same = count
-  same.with(fn(n: &mut Int) {
+  same.use(fn(n: &mut Int) {
     n.* = n.* * 2
   })
   check("a copy of the mutex", "{count.get()}", "14")
