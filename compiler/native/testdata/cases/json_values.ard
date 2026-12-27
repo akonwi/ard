@@ -80,6 +80,28 @@ struct Loose {
   names: [Str: Str?],
 }
 
+// Every value a framer has whole, one to a line, then what it says is
+// wrong if anything is.
+fn framed(framer: &mut json::Framer) Str {
+  mut out = ""
+  mut more = true
+  while more {
+    match framer.next() {
+      ok(found) => {
+        match found {
+          value => { out = out + "[{Str::from(value)}]" },
+          _ => { more = false },
+        }
+      },
+      err(e) => {
+        out = out + " !{e}"
+        more = false
+      },
+    }
+  }
+  out
+}
+
 fn main() {
   let text = `{{"title": "Ard \"x\"", "score": 7, "ratio": 0.5, "open": true, "tags": ["a", "b"], "by": {{"name": "ak", "level": 1}}, "marks": {{"y": 2, "x": 1}}, "cache": "ignored", "raw": [1, 255]}}`
   let story = json::decode<Story>(text).expect("a story")
@@ -291,5 +313,79 @@ fn main() {
     why(json::decode<Owner>("{{oops")),
     "invalid JSON: expected a name in quotes at byte 1",
   )
+  // Bytes in and bytes out, with no text made on the way.
+  let from_bytes = json::decode_bytes<Owner>(
+    `{{"name": "b", "level": 1}}`.bytes(),
+  ).expect("an owner")
+  check("read from bytes", "{from_bytes.name} {from_bytes.level == Level::high}", "b true")
+  check(
+    "bytes that are not JSON",
+    why(json::decode_bytes<Owner>("[1]".bytes())),
+    "expected an object",
+  )
+  let kept = "[1, 2]".bytes()
+  check(
+    "bytes that are kept",
+    "{json::decode_bytes<[Int]>(kept.copy()).expect("numbers").size()} {kept.size()}",
+    "2 6",
+  )
+  check(
+    "a value from bytes",
+    json::to_str(json::parse_bytes(`{{"a": [1]}}`.bytes()).expect("a value")),
+    `{{"a":[1]}}`,
+  )
+  let line: &mut [Byte] = &mut []
+  json::encode_into(line, from_bytes)
+  line.write("\n")
+  json::encode_into(line, [1, 2])
+  json::encode_into(line, "x")
+  json::encode_into(line, tree)
+  check(
+    "written onto bytes",
+    Str::from(line.*),
+    "{{\"name\":\"b\",\"level\":1}}\n[1,2]\"x\"" + json::encode(tree),
+  )
+
+  // Values that arrive in pieces.
+  let framer = &mut json::Framer::new()
+  check("nothing yet", framed(framer), "")
+  framer.feed("{{\"id\": 1, \"na".bytes())
+  check("part of a value", "{framed(framer)} {framer.pending()}", " 13")
+  framer.feed("me\": \"a}}\"}}\n{{\"b\":[\"]\\\"\"]}} 4".bytes())
+  check(
+    "the rest of it and another",
+    framed(framer),
+    "[{{\"id\": 1, \"name\": \"a}}\"}}][{{\"b\":[\"]\\\"\"]}}]",
+  )
+  framer.feed("2 [1,".bytes())
+  check("a number is whole when something follows it", framed(framer), "[42]")
+  framer.feed("2]\"s\"tru".bytes())
+  check("values with nothing between them", framed(framer), "[[1,2]][\"s\"]")
+  framer.feed("e".bytes())
+  check("a word that may not be all there", framed(framer), "")
+  framer.end()
+  check("is all there at the end", "{framed(framer)} {framer.pending()}", "[true] 0")
+  check("and then there are no more", framed(framer), "")
+
+  let each = &mut json::Framer::new()
+  each.feed("{{\"name\":\"a\",\"level\":0}}\n{{\"name\":\"b\",\"level\":1}}\n".bytes())
+  mut names = ""
+  mut reading = true
+  while reading {
+    match each.next().expect("values") {
+      value => { names = names + json::decode_bytes<Owner>(move value).expect("an owner").name },
+      _ => { reading = false },
+    }
+  }
+  check("each value read as it is found", names, "ab")
+
+  let cut = &mut json::Framer::new()
+  cut.feed("[1, \"two".bytes())
+  cut.end()
+  check("an end inside a value", framed(cut), " !text that ends inside a value at byte 8")
+  let stray = &mut json::Framer::new()
+  stray.feed("1 ] 2".bytes())
+  check("what cannot begin a value", framed(stray), "[1] !expected a value at byte 2")
+
   fmt::Println("every value written and read")
 }

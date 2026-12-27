@@ -148,6 +148,20 @@ the native target and the ownership rules see ordinary functions. Because
 it is written only for what a call reaches, a module that does not use
 JSON pays nothing, and one that only writes a type gets no reader for it.
 
+### Bytes, and values that arrive in pieces
+
+`json::decode_bytes<T>(bytes)`, `json::parse_bytes(bytes)` and
+`json::encode_into(out, value)` read from and write onto bytes with no
+text in between. The bytes to read are taken (`own`), so they are read
+where they are under the ownership rules too.
+
+`json::Framer` is given bytes as they arrive and hands back each whole
+value: `feed(chunk)`, `next()`, `end()`. It does no reading itself, as
+Blood's `Framer` and Zig's `Scanner` do not, so it needs no reader
+abstraction and works with a file, a connection or standard input as they
+are. A decoder that pulls from a reader, as Go's `json.Decoder` does,
+waits for Ard to have a reader to pull from.
+
 ## Implementation
 
 `checker/json_derive.go` writes the functions. A struct or enum goes by a

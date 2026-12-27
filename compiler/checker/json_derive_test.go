@@ -94,6 +94,13 @@ struct Choice {
 		{name: "what to read has to be said", body: "fn main(text: Str) Story!Error {\n  json::decode(text)\n}", want: "json::decode"},
 		{name: "what is read is text", body: "fn main() Story!Error {\n  json::decode<Story>(3)\n}", want: "Str"},
 		{name: "one value at a time", body: "fn main(a: Owner) Str {\n  json::encode(a, a)\n}", want: "argument"},
+		{name: "read from bytes", body: "fn main(bytes: [Byte]) Story!Error {\n  json::decode_bytes<Story>(move bytes)\n}"},
+		{name: "bytes are given up to be read", body: "fn main(bytes: [Byte]) Story!Error {\n  json::decode_bytes<Story>(bytes)\n}", want: "without `move`"},
+		{name: "bytes are not text", body: "fn main(text: Str) Story!Error {\n  json::decode_bytes<Story>(text)\n}", want: "expected list type"},
+		{name: "written onto bytes", body: "fn main(s: Story) Int {\n  let out: &mut [Byte] = &mut []\n  json::encode_into(out, s)\n  json::encode_into(out, 3)\n  json::encode_into(out, [s])\n  out.size()\n}"},
+		{name: "written onto bytes that can be changed", body: "fn main(s: Story, out: [Byte]) {\n  json::encode_into(out, s)\n}", want: "&mut [Byte]"},
+		{name: "written onto bytes, a function", body: "fn main(h: Handler) {\n  let out: &mut [Byte] = &mut []\n  json::encode_into(out, h)\n}", want: "JSON has no form for fn()"},
+		{name: "a value and where to write it", body: "fn main(s: Story) {\n  json::encode_into(s)\n}", want: "argument"},
 		{name: "a type that does not exist", body: "fn main(text: Str) Str {\n  json::decode<Nope>(text).is_ok().to_str()\n}", want: "Nope"},
 	}
 	for _, tt := range tests {

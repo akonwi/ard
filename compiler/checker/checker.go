@@ -10927,11 +10927,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						return call
 					}
 				case JSONModulePath:
-					if name == "encode" || name == "decode" {
-						if c.rejectSpreadForFixedCall(s.Function.Args) {
-							return nil
-						}
-						call, _ := c.checkJSONCall(s, name)
+					if c.rejectSpreadForFixedCall(s.Function.Args) {
+						return nil
+					}
+					if call, ok := c.checkJSONCall(s, name); ok {
 						return call
 					}
 				case "ard/unsafe":

@@ -455,8 +455,15 @@ private fn encode_rune(out: &mut [Byte], code: Int) {
 
 // Reads a document. Nothing may follow it but white space.
 fn parse(text: Str) Value!SyntaxError {
+  parse_bytes(text.bytes())
+}
+
+// Reads a document from bytes, which become the reader's: they are read
+// where they are, with no copy made. Bytes still wanted afterwards are
+// given as `bytes.copy()`.
+fn parse_bytes(own bytes: [Byte]) Value!SyntaxError {
   let p = &mut Parser{
-    src: text.bytes(),
+    src: bytes,
     pos: 0,
     depth: 0,
     fault: Maybe::new(),
@@ -559,6 +566,161 @@ fn write_text(out: &mut [Byte], text: Str) {
   out.push('"')
 }
 
+// JSON that arrives in pieces.
+//
+// A `Framer` is given bytes as they come, from a connection or a file read
+// a part at a time, and hands back each whole value once all of it has
+// arrived: one document after another, with or without white space or
+// new lines between them. It does no reading itself.
+//
+//   let framer = &mut json::Framer::new()
+//   framer.feed(chunk)
+//   match try framer.next() {
+//     value => json::decode_bytes<Event>(move value),
+//     _ => ...,   // not all here yet
+//   }
+//
+// It finds where a value ends and no more: whether the value is good JSON
+// is for whoever reads it to say.
+struct Framer {
+  // What has arrived and not been handed back.
+  buffer: [Byte],
+  // Where the value being looked at begins, and how far it has been
+  // looked at.
+  from: Int,
+  at: Int,
+  // How many bytes have been dropped from the front of the buffer, so that
+  // an error can say where in everything given it is.
+  passed: Int,
+  // What is being looked at: 0 the space between values, 1 a list or an
+  // object, 2 text, 3 a number or a word.
+  kind: Int,
+  depth: Int,
+  in_text: Bool,
+  escaped: Bool,
+  ended: Bool,
+}
+
+fn Framer::new() Framer {
+  Framer{
+    buffer: [],
+    from: 0,
+    at: 0,
+    passed: 0,
+    kind: 0,
+    depth: 0,
+    in_text: false,
+    escaped: false,
+    ended: false,
+  }
+}
+
+impl Framer {
+  // Gives the framer the bytes that have arrived.
+  fn mut feed(chunk: [Byte]) {
+    if self.from > 0 {
+      // What was handed back is let go of.
+      let kept: &mut [Byte] = &mut []
+      kept.append(self.buffer, self.from, self.buffer.size())
+      self.buffer = kept.*
+      self.passed =+ self.from
+      self.at =- self.from
+      self.from = 0
+    }
+    self.buffer.append(chunk)
+  }
+
+  // Says that no more bytes are coming, so that a number at the very end
+  // is known to be whole.
+  fn mut end() {
+    self.ended = true
+  }
+
+  // How many bytes have arrived that are not part of a value handed back.
+  fn pending() Int {
+    self.buffer.size() - self.from
+  }
+
+  // The next whole value, or nothing if the rest of it has not arrived.
+  // After `end`, nothing means there are no more.
+  fn mut next() ([Byte]?)!SyntaxError {
+    let size = self.buffer.size()
+    // Where the value ends, once that is known.
+    mut found = -1
+    mut problem = ""
+    while found < 0 and problem == "" and self.at < size {
+      let c = self.buffer.at(self.at).or(0)
+      if self.kind == 0 {
+        if c == ' ' or c == '\n' or c == '\t' or c == '\r' {
+          self.at =+ 1
+          self.from = self.at
+        } else if c == '{' or c == '[' {
+          self.kind = 1
+          self.depth = 1
+          self.at =+ 1
+        } else if c == '"' {
+          self.kind = 2
+          self.at =+ 1
+        } else if c == '}' or c == ']' or c == ',' or c == ':' {
+          problem = "expected a value"
+        } else {
+          self.kind = 3
+          self.at =+ 1
+        }
+      } else if self.kind == 3 {
+        if c == ' ' or c == '\n' or c == '\t' or c == '\r' or c == ',' or c == ':' or c == '"' or c == '{' or c == '[' or c == '}' or c == ']' {
+          found = self.at
+        } else {
+          self.at =+ 1
+        }
+      } else if self.kind == 2 or self.in_text {
+        if self.escaped {
+          self.escaped = false
+        } else if c == '\\' {
+          self.escaped = true
+        } else if c == '"' {
+          if self.kind == 2 {
+            found = self.at + 1
+          }
+          self.in_text = false
+        }
+        self.at =+ 1
+      } else {
+        if c == '"' {
+          self.in_text = true
+        } else if c == '{' or c == '[' {
+          self.depth =+ 1
+        } else if c == '}' or c == ']' {
+          self.depth =- 1
+          if self.depth == 0 {
+            found = self.at + 1
+          }
+        }
+        self.at =+ 1
+      }
+    }
+    if found < 0 and problem == "" and self.ended {
+      if self.kind == 3 {
+        found = size
+      } else if self.kind != 0 {
+        problem = "text that ends inside a value"
+      }
+    }
+    if problem != "" {
+      Result::err(SyntaxError{message: problem, offset: self.passed + self.at})
+    } else if found < 0 {
+      Result::ok(Maybe::new())
+    } else {
+      let value: &mut [Byte] = &mut []
+      value.append(self.buffer, self.from, found)
+      self.from = found
+      self.at = found
+      self.kind = 0
+      Result::ok(Maybe::new(value.*))
+    }
+  }
+}
+
 // Any value as JSON.
 //
 // `json::encode(value)` writes a value of any type whose parts JSON has a
@@ -579,6 +741,19 @@ fn encode(value: $T) Str {
 // what the text has in the wrong place.
 fn decode(text: Str) $T!Error {
   panic("json::decode is an operation, not a function: it can only be called")
+}
+
+// The same from bytes, as they come from a file or a connection, with no
+// text made of them first. The bytes become the reader's:
+// `json::decode_bytes<Story>(move bytes)`.
+fn decode_bytes(own bytes: [Byte]) $T!Error {
+  panic("json::decode_bytes is an operation, not a function: it can only be called")
+}
+
+// Writes a value as JSON onto the end of bytes, with no text made on the
+// way: `json::encode_into(out, story)`.
+fn encode_into(out: &mut [Byte], value: $T) {
+  panic("json::encode_into is an operation, not a function: it can only be called")
 }
 
 // What `json::encode` is, given the encoder of the value's type.

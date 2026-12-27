@@ -78,6 +78,41 @@ fn round(n: Int) Int {
     ok(kept) => check("JSON kept as it is", json::encode(kept), loose),
     err(e) => panic("anything: {e}"),
   }
+  // Bytes in and out, and values that arrive in pieces.
+  let line: &mut [Byte] = &mut []
+  json::encode_into(line, tree)
+  line.write("\n")
+  json::encode_into(line, [n, 2])
+  let framer = &mut json::Framer::new()
+  framer.feed(line.*)
+  framer.feed(" {{\"label\":\"cut".bytes())
+  mut found = 0
+  mut reading = true
+  while reading {
+    match framer.next() {
+      ok(next) => {
+        match next {
+          value => {
+            if found == 0 {
+              match json::decode_bytes<Tree>(move value) {
+                ok(grown) => check("a tree from bytes", json::encode(grown), written),
+                err(e) => panic("a tree from bytes: {e}"),
+              }
+            }
+            found =+ 1
+          },
+          _ => { reading = false },
+        }
+      },
+      err(e) => panic("framing: {e}"),
+    }
+  }
+  check("whole values found", "{found} {framer.pending()}", "2 13")
+  framer.end()
+  match framer.next() {
+    ok(_) => panic("a value that was cut short"),
+    err(e) => check("cut short", e.message, "text that ends inside a value"),
+  }
   written.size()
 }
 

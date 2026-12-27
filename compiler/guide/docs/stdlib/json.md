@@ -103,6 +103,71 @@ expected a string at stories.1.by
 invalid JSON: expected a name in quotes at byte 1
 ```
 
+## Bytes
+
+What comes from a file or a connection is bytes, and JSON can be read from
+them and written onto them with no text made on the way.
+
+```ard
+let bytes = try fs::read_bytes("story.json")
+let story = try json::decode_bytes<Story>(move bytes)
+
+let out: &mut [Byte] = &mut []
+json::encode_into(out, story)
+out.write("\n")
+```
+
+| | |
+|---|---|
+| `json::decode_bytes<T>(bytes)` | a `T` read from bytes |
+| `json::parse_bytes(bytes)` | a `json::Value` read from bytes |
+| `json::encode_into(out, value)` | the value as JSON, added to the end of a `&mut [Byte]` |
+
+The bytes given to be read become the reader's, which reads them where
+they are: a binding is given up with `move`, and bytes still wanted
+afterwards are given as `bytes.copy()`.
+
+## Values that arrive in pieces
+
+A `json::Framer` is given bytes as they arrive and hands back each whole
+value once all of it is there: one document after another, with or without
+new lines between them, however the pieces happen to be cut. It does no
+reading itself, so it works with a file, a connection or standard input.
+
+```ard
+let framer = &mut json::Framer::new()
+mut open = true
+while open {
+  let chunk = try conn.read(max: 4096)
+  if chunk.size() == 0 {
+    framer.end()
+    open = false
+  } else {
+    framer.feed(chunk)
+  }
+  mut more = true
+  while more {
+    match try framer.next() {
+      value => handle(try json::decode_bytes<Event>(move value)),
+      _ => { more = false },
+    }
+  }
+}
+```
+
+| | |
+|---|---|
+| `json::Framer::new()` | a framer with nothing in it |
+| `framer.feed(chunk)` | gives it the bytes that have arrived |
+| `framer.next()` | the bytes of the next whole value, or nothing if the rest has not arrived |
+| `framer.end()` | says no more bytes are coming, so that a number at the very end is known to be whole |
+| `framer.pending()` | how many bytes have arrived that are not part of a value handed back |
+
+A framer finds where a value ends and no more: whether the value is good
+JSON is for `decode_bytes` to say. It fails with a `json::SyntaxError`
+for what cannot begin a value, and after `end` for a value that was cut
+short.
+
 ## Values
 
 `json::Value` is JSON as it is, for text whose shape is not known ahead of

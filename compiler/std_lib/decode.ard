@@ -348,8 +348,14 @@ fn unreadable(name: Str) Err {
 // Runs a reader over a whole text. Nothing may follow the value but white
 // space.
 fn read_all(text: Str, read: fn(&mut json::Parser) $T!Err) $T!Error {
+  read_all_bytes(text.bytes(), read)
+}
+
+// The same over bytes, which become the reader's and are read where they
+// are.
+fn read_all_bytes(own bytes: [Byte], read: fn(&mut json::Parser) $T!Err) $T!Error {
   let r = &mut json::Parser{
-    src: text.bytes(),
+    src: bytes,
     pos: 0,
     depth: 0,
     fault: Maybe::new(),

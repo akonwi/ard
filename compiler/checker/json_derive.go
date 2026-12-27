@@ -605,43 +605,46 @@ func (c *Checker) jsonProblem(t Type, decode bool, inside map[*StructDef]bool) s
 	return fmt.Sprintf("JSON has no form for %s", formatTypeForDisplay(t))
 }
 
-// checkJSONCall checks `json::encode(value)` and `json::decode<T>(text)`,
-// or returns false for any other function of the module.
+// checkJSONCall checks the calls of `ard/json` that work on any type:
+// `encode(value)`, `encode_into(out, value)`, `decode<T>(text)` and
+// `decode_bytes<T>(bytes)`. It returns false for any other function of the
+// module.
 func (c *Checker) checkJSONCall(s *parse.StaticFunction, name string) (Expression, bool) {
-	if name != "encode" && name != "decode" {
+	decode := name == "decode" || name == "decode_bytes"
+	if !decode && name != "encode" && name != "encode_into" {
 		return nil, false
 	}
 	full := "json::" + name
 	args := s.Function.Args
-	if len(args) != 1 {
-		c.addArgumentCount("1", len(args), s.GetLocation(), "")
+	takes := 1
+	if name == "encode_into" {
+		takes = 2
+	}
+	if len(args) != takes {
+		c.addArgumentCount(fmt.Sprint(takes), len(args), s.GetLocation(), "")
 		return nil, true
 	}
-	if args[0].Name != "" {
-		c.addUnknownNamedArgument(args[0].Name, args[0].GetLocation(), full+" takes its argument without a name")
-		return nil, true
+	for _, arg := range args {
+		if arg.Name != "" {
+			c.addUnknownNamedArgument(arg.Name, arg.GetLocation(), full+" takes its arguments without names")
+			return nil, true
+		}
 	}
 	if !c.derivesJSON() {
 		c.addError(full+" cannot be used in a module of the standard library", s.GetLocation())
 		return nil, true
 	}
+	// What is written or read: the type asked for, or the type of the value
+	// given, which is checked here and put into the call below.
 	var of Type
-	var arg Expression
-	decode := name == "decode"
+	var value Expression
 	if decode {
 		if len(s.Function.TypeArgs) != 1 {
-			c.addInvalidFunctionTypeArguments(full, 1, len(s.Function.TypeArgs), true, s.GetLocation(), "say what to read, as in json::decode<Story>(text)")
+			c.addInvalidFunctionTypeArguments(full, 1, len(s.Function.TypeArgs), true, s.GetLocation(), "say what to read, as in "+full+"<Story>(text)")
 			return nil, true
 		}
 		if of = c.resolveType(s.Function.TypeArgs[0]); of == nil {
 			c.addUnresolvedReference(unrecognizedType, s.Function.TypeArgs[0].GetName(), s.Function.TypeArgs[0].GetLocation())
-			return nil, true
-		}
-		if arg = c.checkExprAs(args[0].Value, Str); arg == nil {
-			return nil, true
-		}
-		if !c.areCompatible(Str, arg.Type()) {
-			c.addTypeMismatch(Str, arg.Type(), args[0].Value.GetLocation())
 			return nil, true
 		}
 	} else {
@@ -649,10 +652,10 @@ func (c *Checker) checkJSONCall(s *parse.StaticFunction, name string) (Expressio
 			c.addInvalidFunctionTypeArguments(full, 0, len(s.Function.TypeArgs), false, s.GetLocation(), full+" does not take type arguments")
 			return nil, true
 		}
-		if arg = c.checkExpr(args[0].Value); arg == nil {
+		if value = c.checkExpr(args[takes-1].Value); value == nil {
 			return nil, true
 		}
-		of = arg.Type()
+		of = value.Type()
 	}
 	c.jsonState()
 	if why := c.jsonProblem(of, decode, map[*StructDef]bool{}); why != "" {
@@ -668,42 +671,73 @@ func (c *Checker) checkJSONCall(s *parse.StaticFunction, name string) (Expressio
 		c.addError(full+" could not be written out for "+formatTypeForDisplay(of), s.GetLocation())
 		return nil, true
 	}
-	// The call is written out as the Ard it stands for and checked as that,
-	// with a name standing where the argument goes. The argument, which is
-	// checked already, is then put in the name's place.
-	const placeholder = "__json_argument"
-	text := fmt.Sprintf("%s::encode_with(%s, %s)", jsonAlias, placeholder, codec)
-	argType := of
-	if decode {
-		text = fmt.Sprintf("%s::read_all(%s, %s)", decodeAlias, placeholder, codec)
-		argType = Str
+	// The call is written out as the Ard it stands for and checked as that.
+	// An argument that is only passed on, the text to read or the bytes to
+	// write onto, goes in as it was written, `move` and all. The value to
+	// write is checked already, so a name stands in its place and the
+	// checked value is put there afterwards.
+	const given, written = "__json_given", "__json_value"
+	var text string
+	passed, valueAt := -1, -1
+	switch name {
+	case "encode":
+		text, valueAt = fmt.Sprintf("%s::encode_with(%s, %s)", jsonAlias, written, codec), 0
+	case "encode_into":
+		text, passed, valueAt = fmt.Sprintf("%s(%s, %s)", codec, given, written), 0, 1
+	case "decode":
+		text, passed = fmt.Sprintf("%s::read_all(%s, %s)", decodeAlias, given, codec), 0
+	case "decode_bytes":
+		text, passed = fmt.Sprintf("%s::read_all_bytes(%s, %s)", decodeAlias, given, codec), 0
+	}
+	unwritable := func() (Expression, bool) {
+		c.addError(full+" could not be written out for "+formatTypeForDisplay(of), s.GetLocation())
+		return nil, true
 	}
 	generated := parse.Parse([]byte("fn __json_site() {\n  "+text+"\n}\n"), c.filePath)
 	if len(generated.Errors) > 0 || len(generated.Program.Statements) != 1 {
-		c.addError(full+" could not be written out for "+formatTypeForDisplay(of), s.GetLocation())
-		return nil, true
+		return unwritable()
 	}
 	fn, _ := generated.Program.Statements[0].(*parse.FunctionDeclaration)
 	if fn == nil || len(fn.Body) != 1 {
-		c.addError(full+" could not be written out for "+formatTypeForDisplay(of), s.GetLocation())
-		return nil, true
+		return unwritable()
 	}
 	call, _ := fn.Body[0].(parse.Expression)
-	if call == nil {
-		c.addError(full+" could not be written out for "+formatTypeForDisplay(of), s.GetLocation())
-		return nil, true
+	var callArgs []parse.Argument
+	switch node := call.(type) {
+	case *parse.StaticFunction:
+		callArgs = node.Function.Args
+	case *parse.FunctionCall:
+		callArgs = node.Args
+	}
+	if callArgs == nil || passed >= len(callArgs) || valueAt >= len(callArgs) {
+		return unwritable()
+	}
+	if passed >= 0 {
+		callArgs[passed] = args[0]
 	}
 	parent := c.scope
 	scope := makeScope(parent)
 	c.scope = &scope
-	c.scope.add(placeholder, argType, false)
+	if value != nil {
+		c.scope.add(written, of, false)
+	}
 	checked := c.checkExpr(call)
 	c.scope = parent
 	if checked == nil {
 		return nil, true
 	}
-	if module, ok := checked.(*ModuleFunctionCall); ok && module.Call != nil && len(module.Call.Args) > 0 {
-		module.Call.Args[0] = arg
+	if valueAt >= 0 {
+		var into *FunctionCall
+		switch node := checked.(type) {
+		case *ModuleFunctionCall:
+			into = node.Call
+		case *FunctionCall:
+			into = node
+		}
+		if into == nil || valueAt >= len(into.Args) {
+			return unwritable()
+		}
+		into.Args[valueAt] = value
 	}
 	return checked, true
 }
