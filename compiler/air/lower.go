@@ -4460,6 +4460,20 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 			return nil, err
 		}
 		return &Expr{Kind: ExprUnsafeCast, Type: typeID, Target: value, Payload: &UnsafeCastExprPayload{TargetType: targetTypeID, Pointer: mutable}}, nil
+	case *checker.MathCall:
+		of, err := fl.internType(e.Of)
+		if err != nil {
+			return nil, err
+		}
+		args := make([]Expr, len(e.Args))
+		for i, arg := range e.Args {
+			lowered, err := fl.lowerExprWithExpected(arg, of)
+			if err != nil {
+				return nil, err
+			}
+			args[i] = *lowered
+		}
+		return &Expr{Kind: ExprMath, Type: of, Args: args, Payload: &MathExprPayload{Op: e.Op}}, nil
 	case *checker.UnsafeIsNil:
 		value, err := fl.lowerExprWithExpected(e.Value, fl.l.mustIntern(checker.Any))
 		if err != nil {

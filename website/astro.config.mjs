@@ -242,6 +242,7 @@ export default defineConfig({
                 { label: "ard/embed", slug: "stdlib/embed" },
                 { label: "ard/list", slug: "stdlib/list" },
                 { label: "ard/map", slug: "stdlib/map" },
+                { label: "ard/math", slug: "stdlib/math" },
                 { label: "ard/testing", slug: "stdlib/testing" },
                 { label: "ard/unsafe", slug: "stdlib/unsafe" },
               ],

@@ -3658,6 +3658,8 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return l.lowerUnsafeCast(fn, expr)
 	case air.ExprUnsafeIsNil:
 		return l.lowerUnsafeIsNil(fn, expr)
+	case air.ExprMath:
+		return l.lowerMath(fn, expr)
 	case air.ExprEq, air.ExprNotEq:
 		payload := expr.BinaryPayload()
 		if payload == nil || payload.Left == nil || payload.Right == nil {

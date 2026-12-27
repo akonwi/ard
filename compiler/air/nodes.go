@@ -161,6 +161,10 @@ const (
 	// ExprListReserve makes room in the Target list for at least Args[0]
 	// more items. It changes nothing a program can see.
 	ExprListReserve
+	// ExprMath is one of the operations of `ard/math` on the numbers in
+	// Args, named by its MathExprPayload: an operation on Float64 such as
+	// "sqrt", or "min", "max" or "abs" on numbers of the expression's type.
+	ExprMath
 	ExprMakeMap
 	ExprAsyncStart
 	ExprMakeChannel

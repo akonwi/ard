@@ -1097,6 +1097,8 @@ func validateExprPayload(expr Expr) error {
 		compatible = true
 	case *TextExprPayload:
 		compatible = expr.Kind == ExprConstInt || expr.Kind == ExprConstFloat || expr.Kind == ExprConstStr
+	case *MathExprPayload:
+		compatible = expr.Kind == ExprMath
 	case *EmbeddedBlobExprPayload:
 		compatible = expr.Kind == ExprEmbeddedText || expr.Kind == ExprEmbeddedBytes
 	case *EmbeddedSetExprPayload:

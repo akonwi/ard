@@ -21,6 +21,13 @@ type TextExprPayload struct {
 
 func (*TextExprPayload) exprPayload() {}
 
+// MathExprPayload names the operation an ExprMath performs.
+type MathExprPayload struct {
+	Op string
+}
+
+func (*MathExprPayload) exprPayload() {}
+
 type EmbeddedBlobExprPayload struct {
 	Blob EmbeddedBlobID
 }

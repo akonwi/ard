@@ -10818,6 +10818,13 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					if name == "fs" {
 						return c.checkEmbedFSCall(s)
 					}
+				case MathModulePath:
+					if c.rejectSpreadForFixedCall(s.Function.Args) {
+						return nil
+					}
+					if call, ok := c.checkMathCall(s, name); ok {
+						return call
+					}
 				case "ard/unsafe":
 					if c.rejectSpreadForFixedCall(s.Function.Args) {
 						return nil
@@ -11408,6 +11415,11 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				if prop, ok := s.Property.(*parse.Identifier); ok {
 					if ref, ok := c.localStaticFunction(id.Name, prop.Name); ok {
 						return c.staticFunctionValue(s, prop, ref)
+					}
+				}
+				if prop, ok := s.Property.(*parse.Identifier); ok {
+					if limit := c.integerLimit(id.Name, prop.Name); limit != nil {
+						return limit
 					}
 				}
 				if goPkg := c.program.GoImports[id.Name]; goPkg != nil {

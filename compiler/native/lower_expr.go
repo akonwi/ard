@@ -211,6 +211,8 @@ func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 		return c.callTrait(e)
 	case air.ExprForeignCall:
 		return c.hostCall(e)
+	case air.ExprMath:
+		return c.math(e)
 	case air.ExprInterfaceConversion, air.ExprToAny:
 		return c.toAny(e)
 

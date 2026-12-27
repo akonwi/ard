@@ -2931,6 +2931,21 @@ func (d cImportResolutionDiagnostic) build() Diagnostic {
 	return diagnostic
 }
 
+// mathOperandDiagnostic reports `math::min`, `max` or `abs` given something
+// that is not a number.
+type mathOperandDiagnostic struct {
+	Op     string
+	Actual Type
+	Span   SourceSpan
+}
+
+func (d mathOperandDiagnostic) build() Diagnostic {
+	message := fmt.Sprintf("math::%s takes numbers, not %s", d.Op, formatTypeForDisplay(d.Actual))
+	diagnostic := newLabeledDiagnostic(Error, message, "Not a number", "`min`, `max` and `abs` work on any integer or float type.", DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("this is a `%s`", formatTypeForDisplay(d.Actual))})
+	diagnostic.Code = DiagnosticCodeIncorrectArgumentType
+	return diagnostic
+}
+
 type ardImportResolutionDiagnostic struct {
 	Path  string
 	Cause string

@@ -110,6 +110,9 @@ const (
 	OpStrStartsWith
 	OpStrEndsWith
 	OpStrTrim
+	// OpMath is an operation of `ard/math`: A is its place in mathOps, B
+	// is 1 when the operands are floats, C is how many operands it takes.
+	OpMath
 	OpStrAt
 	OpStrSlice
 	OpStrBytes

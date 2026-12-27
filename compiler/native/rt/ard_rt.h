@@ -6,6 +6,7 @@
 #ifndef ARD_RT_H
 #define ARD_RT_H
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>

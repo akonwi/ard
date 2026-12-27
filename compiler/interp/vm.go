@@ -791,6 +791,13 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			stack[sp-1] = BoolVal(strings.HasSuffix(stack[sp-1].Str, stack[sp].Str))
 		case OpStrTrim:
 			stack[sp-1] = StrVal(strings.TrimSpace(stack[sp-1].Str))
+		case OpMath:
+			var second Value
+			if inst.C == 2 {
+				sp--
+				second = stack[sp]
+			}
+			stack[sp-1] = mathOp(mathOps[inst.A], inst.B == 1, stack[sp-1], second)
 		case OpStrAt:
 			sp--
 			s := stack[sp-1].Str

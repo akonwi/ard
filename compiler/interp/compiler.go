@@ -905,6 +905,25 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 		c.code[jEnd].A = int32(len(c.code))
 
 	// Control flow
+	case air.ExprMath:
+		payload, _ := e.Payload.(*air.MathExprPayload)
+		if payload == nil {
+			return fmt.Errorf("a math operation with no name")
+		}
+		op, ok := mathOpIndex[payload.Op]
+		if !ok {
+			return fmt.Errorf("unknown math operation %s", payload.Op)
+		}
+		for i := range e.Args {
+			if err := c.compileExpr(&e.Args[i]); err != nil {
+				return err
+			}
+		}
+		floats := int32(0)
+		if ti, ok := c.typeInfo(e.Type); ok && (ti.Kind == air.TypeFloat64 || (ti.Kind == air.TypeScalar && ti.Name == "Float32")) {
+			floats = 1
+		}
+		c.emit(OpMath, int32(op), floats, int32(len(e.Args)))
 	case air.ExprUnsafeBlock, air.ExprUnsafeCast, air.ExprUnsafeIsNil:
 		return fmt.Errorf("unsafe is not supported in interpreted mode")
 	case air.ExprBlock:

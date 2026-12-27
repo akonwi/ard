@@ -104,6 +104,20 @@ let line: &mut [Byte] = &mut []
 line.push('\n')
 ```
 
+### Limits
+
+Every integer type has `max` and `min`, the largest and the smallest value
+it holds:
+
+```ard
+let most = Int::max           // 9223372036854775807
+let least = Int32::min        // -2147483648
+let full: Byte = Byte::max    // 255
+```
+
+Each is a constant of its type, so the compiler knows `Int8::max + 1` does
+not fit an `Int8`.
+
 ### Numeric conversions
 
 Numbers convert through a static function on the **target** type. Which one you

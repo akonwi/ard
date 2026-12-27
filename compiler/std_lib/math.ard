@@ -1,0 +1,140 @@
+// Numbers: limits, the functions of trigonometry and powers, and rounding.
+//
+// The largest and smallest value of an integer type are on the type:
+// `Int::max`, `Int32::min`.
+//
+// The functions declared here with a body that only panics are the
+// compiler's: a call to one is the operation itself, with no call made.
+// `min`, `max` and `abs` take any number type, the two arguments of `min`
+// and `max` being of the same one.
+
+let pi = 3.141592653589793
+let e = 2.718281828459045
+
+private fn nothing() Float64 {
+  0.0
+}
+
+// Larger than every other number. `-math::inf` is smaller than every other.
+let inf = 1.0 / nothing()
+
+// What an operation with no answer gives, such as `math::sqrt(-1.0)`. It is
+// equal to nothing, itself included: test for it with `is_nan`.
+let nan = nothing() / nothing()
+
+fn is_nan(x: Float64) Bool {
+  x != x
+}
+
+fn is_inf(x: Float64) Bool {
+  x == inf or x == -inf
+}
+
+private fn only_called(name: Str) Float64 {
+  panic("math::{name} is an operation, not a function: it can only be called")
+}
+
+// The smaller of two numbers of one type.
+fn min(a: $T, b: $T) $T {
+  panic("math::min is an operation, not a function: it can only be called")
+}
+
+// The larger of two numbers of one type.
+fn max(a: $T, b: $T) $T {
+  panic("math::max is an operation, not a function: it can only be called")
+}
+
+// A number without its sign.
+fn abs(x: $T) $T {
+  panic("math::abs is an operation, not a function: it can only be called")
+}
+
+fn sqrt(x: Float64) Float64 {
+  only_called("sqrt")
+}
+
+fn cbrt(x: Float64) Float64 {
+  only_called("cbrt")
+}
+
+// `x` to the power `y`.
+fn pow(x: Float64, y: Float64) Float64 {
+  only_called("pow")
+}
+
+// `e` to the power `x`.
+fn exp(x: Float64) Float64 {
+  only_called("exp")
+}
+
+// The power `e` is raised to for `x`.
+fn log(x: Float64) Float64 {
+  only_called("log")
+}
+
+fn log2(x: Float64) Float64 {
+  only_called("log2")
+}
+
+fn log10(x: Float64) Float64 {
+  only_called("log10")
+}
+
+// The length of the long side of a right triangle with sides `x` and `y`.
+fn hypot(x: Float64, y: Float64) Float64 {
+  only_called("hypot")
+}
+
+// What is left of `x` after taking out whole `y`s. It has the sign of `x`.
+fn mod(x: Float64, y: Float64) Float64 {
+  only_called("mod")
+}
+
+fn sin(x: Float64) Float64 {
+  only_called("sin")
+}
+
+fn cos(x: Float64) Float64 {
+  only_called("cos")
+}
+
+fn tan(x: Float64) Float64 {
+  only_called("tan")
+}
+
+fn asin(x: Float64) Float64 {
+  only_called("asin")
+}
+
+fn acos(x: Float64) Float64 {
+  only_called("acos")
+}
+
+fn atan(x: Float64) Float64 {
+  only_called("atan")
+}
+
+// The angle of the point (`x`, `y`), from `-pi` to `pi`.
+fn atan2(y: Float64, x: Float64) Float64 {
+  only_called("atan2")
+}
+
+// The nearest whole number that is not larger.
+fn floor(x: Float64) Float64 {
+  only_called("floor")
+}
+
+// The nearest whole number that is not smaller.
+fn ceil(x: Float64) Float64 {
+  only_called("ceil")
+}
+
+// The nearest whole number, a half going away from zero.
+fn round(x: Float64) Float64 {
+  only_called("round")
+}
+
+// The whole part, toward zero.
+fn trunc(x: Float64) Float64 {
+  only_called("trunc")
+}
