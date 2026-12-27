@@ -52,6 +52,8 @@ fn main() {
   check("a suffix that is not there", "main.go".trim_suffix(".ard"), "main.go")
   check("the whole of it", "abc".trim_prefix("abc"), "")
 
+  check("space off both ends", " \t text \n ".trim(), "text")
+  check("space that is not a space character", "\u00a0text\u3000".trim(), "text")
   check("space off the start", "  \t text  ".trim_start(), "text  ")
   check("space off the end", "  text \n ".trim_end(), "  text")
   check("nothing but space", "   ".trim_start(), "")

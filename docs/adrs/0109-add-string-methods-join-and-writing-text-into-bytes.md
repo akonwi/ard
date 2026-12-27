@@ -79,10 +79,11 @@ its runtime, and the interpreter to Go's `strings`.
 
 - `strings` is no longer needed for the calls those programs make, apart
   from `strings.NewReader`, which waits for something to read from.
-- White space, for `trim_start` and `trim_end`, is Unicode's on every
-  target. `trim` on the Go target takes off only the space character,
-  where the native target and the interpreter take off all white space.
-  That difference is older than this change and is not settled by it.
+- White space is Unicode's, for `trim`, `trim_start` and `trim_end`, on
+  every target. `trim` on the Go target took off only the space
+  character before this, where the native target and the interpreter took
+  off all white space; it now agrees with them. A program built for Go
+  that relied on a tab or a line ending surviving `trim` changes.
 - The interpreter does not turn a list of bytes back into a string with
   `Str::from`, so text built in one cannot be finished there.
 - A string cannot be repeated a negative number of times: the program
