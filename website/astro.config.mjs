@@ -255,6 +255,7 @@ export default defineConfig({
               items: [
                 { label: "ard/env", slug: "stdlib/env" },
                 { label: "ard/fs", slug: "stdlib/fs" },
+                { label: "ard/http", slug: "stdlib/http" },
                 { label: "ard/io", slug: "stdlib/io" },
                 { label: "ard/net", slug: "stdlib/net" },
                 { label: "ard/process", slug: "stdlib/process" },

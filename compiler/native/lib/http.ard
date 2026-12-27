@@ -1,0 +1,839 @@
+use ard/async
+use ard/net
+
+// HTTP/1.1, as a server and as a client, over `ard/net`.
+//
+// A server is a function from a request to a response:
+//
+//   http::serve(":8080", fn(request: http::Request, response: &mut http::Response) {
+//     response.write_text("hello, {request.path}")
+//   })
+//
+// and a client sends a request and is given the response:
+//
+//   let response = try http::get("http://example.com/")
+//
+// Each connection to a server has a fiber of its own, so a handler that
+// waits holds up only its own client.
+
+// A header: a name and a value. Names are the same whatever their case.
+struct Header {
+  name: Str,
+  value: Str,
+}
+
+// The headers of a request or a response, in the order they were given.
+struct Headers {
+  entries: [Header],
+}
+
+fn Headers::new() Headers {
+  Headers{entries: []}
+}
+
+impl Headers {
+  // The first value under a name, or nothing.
+  fn get(name: Str) Str? {
+    let wanted = name.to_lower()
+    mut found: Str? = Maybe::new()
+    for entry in self.entries {
+      if found.is_none() and entry.name.to_lower() == wanted {
+        found = Maybe::new(entry.value)
+      }
+    }
+    found
+  }
+
+  // Every value under a name.
+  fn values(name: Str) [Str] {
+    let wanted = name.to_lower()
+    let found: &mut [Str] = &mut []
+    for entry in self.entries {
+      if entry.name.to_lower() == wanted {
+        found.push(entry.value)
+      }
+    }
+    found.*
+  }
+
+  fn has(name: Str) Bool {
+    self.get(name).is_some()
+  }
+
+  // Adds a value under a name, beside any that are there.
+  fn mut add(name: Str, value: Str) {
+    self.entries.push(Header{name: name, value: value})
+  }
+
+  // Puts a value under a name, in place of any that are there.
+  fn mut set(name: Str, value: Str) {
+    let wanted = name.to_lower()
+    let kept: &mut [Header] = &mut []
+    for entry in self.entries {
+      if entry.name.to_lower() != wanted {
+        kept.push(Header{name: entry.name, value: entry.value})
+      }
+    }
+    kept.push(Header{name: name, value: value})
+    self.entries = kept.*
+  }
+}
+
+// A request: what a server is given, and what a client sends.
+//
+// For a server, `target` is what the client asked for, `/search?q=ard`,
+// and `path` and `query` are its two parts. For a client, `target` is the
+// address to ask: `http://example.com/search?q=ard`.
+struct Request {
+  method: Str,
+  target: Str,
+  path: Str,
+  query: Str,
+  headers: Headers,
+  body: [Byte],
+  // The address of the client, for a server.
+  remote: Str,
+}
+
+// A request to send.
+fn Request::new(method: Str, target: Str) Request {
+  Request{
+    method: method,
+    target: target,
+    path: "",
+    query: "",
+    headers: Headers::new(),
+    body: [],
+    remote: "",
+  }
+}
+
+// A response: what a handler fills in, and what a client is given.
+struct Response {
+  status: Int,
+  headers: Headers,
+  body: [Byte],
+  // Where a server's response goes. A client's has none.
+  conn: net::Conn?,
+  // Whether the status and headers have been sent, the body following in
+  // pieces.
+  streaming: Bool,
+  // Whether sending failed, which is how a handler learns that its client
+  // has gone.
+  failed: Bool,
+  // Whether the request was a HEAD, whose response has no body.
+  bodiless: Bool,
+}
+
+impl Response {
+  // Adds bytes to the body.
+  fn mut write(data: [Byte]) {
+    self.body.append(data)
+  }
+
+  // Adds text to the body.
+  fn mut write_text(text: Str) {
+    self.body.write(text)
+  }
+
+  // The body as text.
+  fn text() Str {
+    Str::from(self.body)
+  }
+
+  // Sends what has been written so far, and keeps the response open for
+  // more. The first flush sends the status and headers, which cannot be
+  // changed afterwards. It fails once the client has gone.
+  fn mut flush() Void!Str {
+    match self.conn {
+      conn => {
+        let out: &mut [Byte] = &mut []
+        if self.streaming == false {
+          self.streaming = true
+          self.headers.set("Transfer-Encoding", "chunked")
+          write_head(out, self.status, self.headers)
+        }
+        if self.body.size() > 0 and self.bodiless == false {
+          write_chunk(out, self.body)
+        }
+        self.body = []
+        match self.failed {
+          true => Result::err("the connection is closed"),
+          false => {
+            match conn.write(out.*) {
+              ok(_) => Result::ok(()),
+              err(problem) => {
+                self.failed = true
+                Result::err(problem)
+              },
+            }
+          },
+        }
+      },
+      _ => Result::err("not a response that is being sent"),
+    }
+  }
+}
+
+// What a status is called.
+fn reason(status: Int) Str {
+  match status {
+    200 => "OK",
+    201 => "Created",
+    202 => "Accepted",
+    204 => "No Content",
+    301 => "Moved Permanently",
+    302 => "Found",
+    303 => "See Other",
+    304 => "Not Modified",
+    307 => "Temporary Redirect",
+    308 => "Permanent Redirect",
+    400 => "Bad Request",
+    401 => "Unauthorized",
+    403 => "Forbidden",
+    404 => "Not Found",
+    405 => "Method Not Allowed",
+    408 => "Request Timeout",
+    409 => "Conflict",
+    410 => "Gone",
+    413 => "Content Too Large",
+    415 => "Unsupported Media Type",
+    422 => "Unprocessable Content",
+    429 => "Too Many Requests",
+    431 => "Request Header Fields Too Large",
+    500 => "Internal Server Error",
+    501 => "Not Implemented",
+    502 => "Bad Gateway",
+    503 => "Service Unavailable",
+    504 => "Gateway Timeout",
+    _ => "Status",
+  }
+}
+
+private fn write_headers(out: &mut [Byte], headers: Headers) {
+  for entry in headers.entries {
+    out.write(entry.name)
+    out.write(": ")
+    out.write(entry.value)
+    out.write("\r\n")
+  }
+  out.write("\r\n")
+}
+
+private fn write_head(out: &mut [Byte], status: Int, headers: Headers) {
+  out.write("HTTP/1.1 {status} {reason(status)}\r\n")
+  write_headers(out, headers)
+}
+
+// One piece of a body sent in pieces: its size in sixteens, then the
+// bytes.
+private fn write_chunk(out: &mut [Byte], data: [Byte]) {
+  out.write(Int::format(data.size(), base: 16))
+  out.write("\r\n")
+  out.append(data)
+  out.write("\r\n")
+}
+
+// The bytes of a connection, kept until they are asked for.
+struct Stream {
+  conn: net::Conn,
+  pending: [Byte],
+  at: Int,
+  timeout: Int?,
+}
+
+// The largest status line or header line read, and the most headers.
+let line_limit = 16384
+let header_limit = 200
+
+fn Stream::new(conn: net::Conn, timeout: Int?) Stream {
+  Stream{
+    conn: conn,
+    pending: [],
+    at: 0,
+    timeout: timeout,
+  }
+}
+
+impl Stream {
+  // Waits for more bytes. False means the other end has finished sending.
+  fn mut fill() Bool!Str {
+    if self.at > 0 and self.at >= self.pending.size() {
+      self.pending = []
+      self.at = 0
+    }
+    let data = try self.conn.read(65536, self.timeout)
+    self.pending.append(data)
+    Result::ok(data.size() > 0)
+  }
+
+  // Whether nothing is waiting to be read: no bytes kept, and none coming.
+  fn mut ended() Bool!Str {
+    mut open = true
+    while open and self.at >= self.pending.size() {
+      open = try self.fill()
+    }
+    Result::ok(self.at >= self.pending.size())
+  }
+
+  // The next line, without its ending.
+  fn mut line() Str!Str {
+    // How far past `at` has been looked through. It is counted from `at`
+    // because waiting for more bytes may move what is kept.
+    mut looked = 0
+    mut found = -1
+    mut problem = ""
+    while found < 0 and problem == "" {
+      while found < 0 and self.at + looked < self.pending.size() {
+        if self.pending.at(self.at + looked).or(0) == '\n' {
+          found = self.at + looked
+        }
+        looked =+ 1
+      }
+      if found < 0 {
+        if looked > line_limit {
+          problem = "a line too long"
+        } else {
+          let more = try self.fill()
+          if more == false {
+            problem = "the connection closed in the middle of a message"
+          }
+        }
+      }
+    }
+    match problem == "" {
+      false => Result::err(problem),
+      true => {
+        mut end = found
+        if end > self.at and self.pending.at(end - 1).or(0) == '\r' {
+          end =- 1
+        }
+        let text = match self.pending.slice(start: self.at, end: end) {
+          part => Str::from(part),
+          _ => "",
+        }
+        self.at = found + 1
+        Result::ok(text)
+      },
+    }
+  }
+
+  // Exactly so many bytes.
+  fn mut take(count: Int) [Byte]!Str {
+    mut problem = ""
+    while problem == "" and self.pending.size() - self.at < count {
+      let more = try self.fill()
+      if more == false {
+        problem = "the connection closed in the middle of a message"
+      }
+    }
+    match problem == "" {
+      false => Result::err(problem),
+      true => {
+        let out: &mut [Byte] = &mut []
+        out.append(self.pending, self.at, self.at + count)
+        self.at =+ count
+        Result::ok(out.*)
+      },
+    }
+  }
+
+  // Everything up to where the other end finishes sending.
+  fn mut rest(limit: Int) [Byte]!Str {
+    mut more = true
+    mut problem = ""
+    while more and problem == "" {
+      more = try self.fill()
+      if self.pending.size() - self.at > limit {
+        problem = "a body too large"
+      }
+    }
+    match problem == "" {
+      false => Result::err(problem),
+      true => {
+        let out: &mut [Byte] = &mut []
+        out.append(self.pending, self.at, self.pending.size())
+        self.at = self.pending.size()
+        Result::ok(out.*)
+      },
+    }
+  }
+
+  // The headers of a message, up to the empty line that ends them.
+  fn mut headers() Headers!Str {
+    let entries: &mut [Header] = &mut []
+    mut going = true
+    mut problem = ""
+    while going and problem == "" {
+      let line = try self.line()
+      if line == "" {
+        going = false
+      } else if entries.size() >= header_limit {
+        problem = "too many headers"
+      } else {
+        match line.index_of(":") {
+          colon => {
+            let name = line.slice(0, colon).or("").trim()
+            let value = line.slice(colon + 1, line.size()).or("").trim()
+            if name == "" {
+              problem = "a header with no name"
+            } else {
+              entries.push(Header{name: name, value: value})
+            }
+          },
+          _ => { problem = "a header with no colon" },
+        }
+      }
+    }
+    match problem == "" {
+      true => Result::ok(Headers{entries: entries.*}),
+      false => Result::err(problem),
+    }
+  }
+
+  // The body the headers describe: so many bytes, or pieces each with its
+  // size before it, or for a response neither, which is everything up to
+  // the close of the connection.
+  fn mut body(headers: Headers, limit: Int, to_close: Bool) [Byte]!Str {
+    let pieces = headers.get("Transfer-Encoding").or("").to_lower().contains("chunked")
+    match pieces {
+      true => self.chunks(limit),
+      false => {
+        match headers.get("Content-Length") {
+          text => {
+            match Int::parse(text.trim()) {
+              length => {
+                if length < 0 {
+                  Result::err("a length below nothing")
+                } else if length > limit {
+                  Result::err("a body too large")
+                } else {
+                  self.take(length)
+                }
+              },
+              _ => Result::err("a length that is not a number"),
+            }
+          },
+          _ => {
+            match to_close {
+              true => self.rest(limit),
+              false => Result::ok([]),
+            }
+          },
+        }
+      },
+    }
+  }
+
+  // A body sent in pieces, put together.
+  fn mut chunks(limit: Int) [Byte]!Str {
+    let out: &mut [Byte] = &mut []
+    mut going = true
+    mut problem = ""
+    while going and problem == "" {
+      let line = try self.line()
+      // What follows a semicolon is said about the piece, and is not its
+      // size.
+      let digits = Str::split(line, ";").at(0).or("").trim()
+      match Int::parse(digits, base: 16) {
+        size => {
+          if size < 0 {
+            problem = "a piece of a size below nothing"
+          } else if size == 0 {
+            // Headers may follow the last piece; they are read past.
+            let trailers = try self.headers()
+            going = false
+          } else if out.size() + size > limit {
+            problem = "a body too large"
+          } else {
+            let piece = try self.take(size)
+            out.append(piece)
+            let ending = try self.line()
+          }
+        },
+        _ => { problem = "a piece with no size" },
+      }
+    }
+    match problem == "" {
+      true => Result::ok(out.*),
+      false => Result::err(problem),
+    }
+  }
+}
+
+// The most a request's body may be, unless a server is told otherwise.
+let body_limit = 10485760
+
+// How long a server waits for a client to send, in nanoseconds.
+let idle_limit = 60000000000
+
+// Reads the next request from a connection's bytes, or nothing if the
+// client has finished and there is none. `limit` is the most its body may
+// be.
+fn read_request(stream: &mut Stream, limit: Int) (Request?)!Str {
+  let ended = try stream.ended()
+  match ended {
+    true => Result::ok(Maybe::new()),
+    false => {
+      let line = try stream.line()
+      let parts = Str::split(line, " ")
+      match parts.size() == 3 and parts.at(2).or("").starts_with("HTTP/1.") {
+        false => Result::err("not a request"),
+        true => {
+          let target = parts.at(1).or("/")
+          let headers = try stream.headers()
+          let body = try stream.body(headers, limit, false)
+          mut path = target
+          mut query = ""
+          match target.index_of("?") {
+            mark => {
+              path = target.slice(0, mark).or("")
+              query = target.slice(mark + 1, target.size()).or("")
+            },
+            _ => (),
+          }
+          Result::ok(
+            Maybe::new(
+              Request{
+                method: parts.at(0).or(""),
+                target: target,
+                path: path,
+                query: query,
+                headers: headers,
+                body: body,
+                remote: stream.conn.remote_address(),
+              },
+            ),
+          )
+        },
+      }
+    },
+  }
+}
+
+// Sends a response that a handler has finished with: all of it, or the
+// rest of one that was flushed. It says whether the connection can carry
+// another request.
+fn finish(response: &mut Response, keep: Bool) Bool {
+  match response.conn {
+    conn => {
+      let out: &mut [Byte] = &mut []
+      if response.streaming {
+        if response.body.size() > 0 and response.bodiless == false {
+          write_chunk(out, response.body)
+        }
+        out.write("0\r\n\r\n")
+      } else {
+        // A response to a HEAD says how long its body would have been.
+        if response.headers.has("Content-Length") == false {
+          response.headers.set("Content-Length", "{response.body.size()}")
+        }
+        if keep == false {
+          response.headers.set("Connection", "close")
+        }
+        write_head(out, response.status, response.headers)
+        if response.bodiless == false {
+          out.append(response.body)
+        }
+      }
+      match response.failed {
+        true => false,
+        false => {
+          match conn.write(out.*) {
+            ok(_) => keep,
+            err(_) => false,
+          }
+        },
+      }
+    },
+    _ => false,
+  }
+}
+
+// Answers a request that could not be read, and says no more.
+private fn refuse(conn: net::Conn, status: Int, problem: Str) {
+  let out: &mut [Byte] = &mut []
+  let headers = &mut Headers::new()
+  headers.set("Content-Type", "text/plain; charset=utf-8")
+  headers.set("Content-Length", "{problem.size() + 1}")
+  headers.set("Connection", "close")
+  write_head(out, status, headers.*)
+  out.write(problem)
+  out.write("\n")
+  let _ = conn.write(out.*)
+}
+
+// Reads past what a client is still sending, for a short while, before a
+// connection is closed on it. Closing with bytes unread would have the
+// system throw away the answer just sent, and the client would see only a
+// broken connection.
+private fn linger(conn: net::Conn) {
+  mut passed = 0
+  mut more = true
+  while more and passed < 1048576 {
+    match conn.read(65536, 500000000) {
+      ok(data) => {
+        passed =+ data.size()
+        more = data.size() > 0
+      },
+      err(_) => { more = false },
+    }
+  }
+}
+
+// Answers the requests of one connection, one after another, until the
+// client is done or something is wrong with one.
+fn serve_conn(conn: net::Conn, handler: fn(Request, &mut Response), limit: Int) {
+  let stream = &mut Stream::new(conn, Maybe::new(idle_limit))
+  mut open = true
+  while open {
+    match read_request(stream, limit) {
+      ok(found) => {
+        match found {
+          request => {
+            let wants = request.headers.get("Connection").or("").to_lower()
+            let keep = wants != "close"
+            let response = &mut Response{
+              status: 200,
+              headers: Headers::new(),
+              body: [],
+              conn: Maybe::new(conn),
+              streaming: false,
+              failed: false,
+              bodiless: request.method == "HEAD",
+            }
+            handler(request, response)
+            open = finish(response, keep)
+          },
+          _ => { open = false },
+        }
+      },
+      err(problem) => {
+        // A client that went quiet, or went away, is owed nothing.
+        if problem != "timed out" and problem.contains("closed") == false {
+          let status = match problem == "a body too large" {
+            true => 413,
+            false => 400,
+          }
+          refuse(conn, status, problem)
+          linger(conn)
+        }
+        open = false
+      },
+    }
+  }
+  conn.close()
+}
+
+// A server that is listening and has not begun to answer.
+struct Server {
+  listener: net::Listener,
+  // The most a request's body may be.
+  max_body: Int,
+}
+
+// Starts listening at an address, ":8080" or "127.0.0.1:0".
+fn listen(address: Str, max_body: Int?) Server!Str {
+  let listener = try net::listen(address)
+  Result::ok(Server{listener: listener, max_body: max_body.or(body_limit)})
+}
+
+impl Server {
+  // The address being listened at, which tells the port when the system
+  // picked it.
+  fn address() Str {
+    self.listener.address()
+  }
+
+  // Answers requests with `handler` until the server is closed, each
+  // connection in a fiber of its own.
+  //
+  // The handler is shared by every connection's fiber, which the ownership
+  // rules have no way to say yet: a program built with the collector off
+  // cannot use a server.
+  fn serve(handler: fn(Request, &mut Response)) {
+    let limit = self.max_body
+    mut open = true
+    while open {
+      match self.listener.accept() {
+        ok(conn) => {
+          async::start(fn() {
+            serve_conn(conn, handler, limit)
+          })
+        },
+        err(_) => { open = false },
+      }
+    }
+  }
+
+  // Stops listening, which ends `serve`. Requests being answered are
+  // finished.
+  fn close() {
+    self.listener.close()
+  }
+}
+
+// Listens at an address and answers requests with `handler`. It returns
+// only if listening fails or stops.
+fn serve(address: Str, handler: fn(Request, &mut Response)) Void!Str {
+  let server = try listen(address)
+  server.serve(handler)
+  Result::ok(())
+}
+
+// Where a request is to be sent: the host and port to connect to, the
+// name to give as Host, and what to ask for.
+private struct Place {
+  address: Str,
+  host: Str,
+  target: Str,
+}
+
+private fn place(url: Str) Place!Str {
+  match url.starts_with("https://") {
+    true => Result::err("https is not supported yet: ard/http has no TLS"),
+    false => {
+      match url.starts_with("http://") {
+        false => Result::err("an address has to begin with http://"),
+        true => {
+          let rest = url.trim_prefix("http://")
+          mut host = rest
+          mut target = "/"
+          match rest.index_of("/") {
+            slash => {
+              host = rest.slice(0, slash).or("")
+              target = rest.slice(slash, rest.size()).or("/")
+            },
+            _ => {
+              match rest.index_of("?") {
+                mark => {
+                  host = rest.slice(0, mark).or("")
+                  target = "/" + rest.slice(mark, rest.size()).or("")
+                },
+                _ => (),
+              }
+            },
+          }
+          // A port is what follows the last colon, unless that colon is
+          // inside the brackets of an IPv6 address.
+          let has_port = match host.last_index_of(":") {
+            colon => colon > host.last_index_of("]").or(-1),
+            _ => false,
+          }
+          match host == "" {
+            true => Result::err("an address with no host"),
+            false => {
+              match has_port {
+                true => {
+                  Result::ok(
+                    Place{
+                      address: host,
+                      host: host,
+                      target: target,
+                    },
+                  )
+                },
+                false => {
+                  Result::ok(
+                    Place{
+                      address: host + ":80",
+                      host: host,
+                      target: target,
+                    },
+                  )
+                },
+              }
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
+// Sends a request and waits for the response. `request.target` is the
+// address to ask, `http://host:port/path`. `timeout` is the longest to
+// wait to connect, and then for each part of the response to arrive.
+fn send(request: Request, timeout: Int?) Response!Str {
+  let to = try place(request.target)
+  let conn = try net::dial(to.address, timeout)
+  let out: &mut [Byte] = &mut []
+  out.write("{request.method} {to.target} HTTP/1.1\r\n")
+  if request.headers.has("Host") == false {
+    out.write("Host: {to.host}\r\n")
+  }
+  if request.headers.has("Content-Length") == false and (request.body.size() > 0 or request.method == "POST" or request.method == "PUT" or request.method == "PATCH") {
+    out.write("Content-Length: {request.body.size()}\r\n")
+  }
+  if request.headers.has("Connection") == false {
+    out.write("Connection: close\r\n")
+  }
+  write_headers(out, request.headers)
+  out.append(request.body)
+  let answer = match conn.write(out.*, timeout) {
+    ok(_) => read_response(conn, request.method == "HEAD", timeout),
+    err(problem) => Result::err(problem),
+  }
+  conn.close()
+  answer
+}
+
+private fn read_response(conn: net::Conn, bodiless: Bool, timeout: Int?) Response!Str {
+  let stream = &mut Stream::new(conn, timeout)
+  mut status = 0
+  mut headers = Headers::new()
+  // A status in the hundreds says to go on waiting for the real one.
+  while status < 200 {
+    let line = try stream.line()
+    let parts = Str::split(line, " ")
+    match line.starts_with("HTTP/1.") and parts.size() >= 2 {
+      false => try Result::err("not a response"),
+      true => {
+        status = try Int::parse(parts.at(1).or("")) -> _ { Result::err("a status that is not a number") }
+        if status < 100 {
+          try Result::err("a status that is not one")
+        }
+      },
+    }
+    headers = try stream.headers()
+  }
+  let empty = bodiless or status == 204 or status == 304
+  let body: [Byte] = match empty {
+    true => [],
+    false => try stream.body(headers, 1073741824, true),
+  }
+  Result::ok(
+    Response{
+      status: status,
+      headers: headers,
+      body: body,
+      conn: Maybe::new(),
+      streaming: false,
+      failed: false,
+      bodiless: bodiless,
+    },
+  )
+}
+
+// Asks for what is at an address.
+fn get(url: Str, timeout: Int?) Response!Str {
+  send(Request::new("GET", url), timeout)
+}
+
+// Sends a body to an address, saying what kind of thing it is.
+fn post(url: Str, own body: [Byte], content_type: Str, timeout: Int?) Response!Str {
+  let headers = &mut Headers::new()
+  headers.add("Content-Type", content_type)
+  send(
+    Request{
+      method: "POST",
+      target: url,
+      path: "",
+      query: "",
+      headers: headers.*,
+      body: body,
+      remote: "",
+    },
+    timeout,
+  )
+}

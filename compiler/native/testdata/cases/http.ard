@@ -1,0 +1,196 @@
+use ard/async
+use ard/http
+use ard/net
+
+use go:fmt
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got [{got}], want [{want}]")
+  }
+}
+
+// What a server here answers with.
+fn handle(request: http::Request, response: &mut http::Response) {
+  if request.path == "/hello" {
+    response.headers.set("Content-Type", "text/plain")
+    response.write_text("hello {request.query} from {request.method}")
+  } else if request.path == "/echo" {
+    response.status = 201
+    response.headers.set("X-Kind", request.headers.get("content-type").or("none"))
+    response.write(request.body)
+  } else if request.path == "/stream" {
+    response.headers.set("Content-Type", "text/event-stream")
+    for n in 1..3 {
+      response.write_text("data: {n}\n\n")
+      response.flush().expect("a client still there")
+    }
+    response.write_text("data: done\n\n")
+  } else if request.path == "/empty" {
+    response.status = 204
+  } else {
+    response.status = 404
+    response.write_text("no {request.path}")
+  }
+}
+
+// Everything the other end sends until it is done, as text.
+fn drain(conn: net::Conn) Str {
+  let all: &mut [Byte] = &mut []
+  mut more = true
+  while more {
+    match conn.read(65536) {
+      ok(data) => {
+        if data.size() == 0 {
+          more = false
+        } else {
+          all.append(data)
+        }
+      },
+      err(e) => { more = false },
+    }
+  }
+  Str::from(all.*)
+}
+
+// Sends bytes as they are and returns all that comes back.
+fn raw(address: Str, text: Str) Str {
+  let conn = net::dial(address).expect("a connection")
+  conn.write(text.bytes()).expect("sent")
+  let back = drain(conn)
+  conn.close()
+  back
+}
+
+// The response to a streamed request, as it is sent.
+fn wire(address: Str) Str {
+  raw(address, "GET /stream HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+}
+
+// What comes back for bytes that are not a request.
+fn nonsense(address: Str) Str {
+  raw(address, "hello there\r\n\r\n")
+}
+
+fn main() {
+  let server = http::listen("127.0.0.1:0", max_body: 64).expect("listening")
+  let address = server.address()
+  let base = "http://{address}"
+  let done = Chan::new<Bool>(1)
+  async::start(fn() {
+    server.serve(handle)
+    let _ = done.send(true)
+  })
+
+  let hello = http::get("{base}/hello?name=ard").expect("a response")
+  check(
+    "a GET",
+    "{hello.status} {hello.text()} {hello.headers.get("content-type").or("?")} {hello.headers.get("Content-Length").or("?")}",
+    "200 hello name=ard from GET text/plain 23",
+  )
+
+  let echoed = http::post("{base}/echo", "some body".bytes(), "text/x-test").expect("a response")
+  check(
+    "a POST",
+    "{echoed.status} {echoed.text()} {echoed.headers.get("x-kind").or("?")}",
+    "201 some body text/x-test",
+  )
+
+  let missing = http::get("{base}/nowhere").expect("a response")
+  check("a status that is not 200", "{missing.status} {missing.text()}", "404 no /nowhere")
+
+  let empty = http::get("{base}/empty").expect("a response")
+  check("a response with no body", "{empty.status} {empty.body.size()}", "204 0")
+
+  let head = http::send(http::Request::new("HEAD", "{base}/hello")).expect("a response")
+  check(
+    "a HEAD",
+    "{head.status} {head.body.size()} {head.headers.get("Content-Length").or("?")}",
+    "200 0 16",
+  )
+
+  let stream = http::get("{base}/stream").expect("a response")
+  check(
+    "a response sent in pieces",
+    "{stream.headers.get("Transfer-Encoding").or("?")} {stream.text().replace_all("\n\n", "|")}",
+    "chunked data: 1|data: 2|data: 3|data: done|",
+  )
+  check(
+    "as it is on the wire",
+    "{wire(address).contains("\r\n9\r\ndata: 1\n\n\r\n9\r\ndata: 2\n\n\r\n")}",
+    "true",
+  )
+
+  // Two requests on one connection, the second saying it is the last.
+  let both = raw(
+    address,
+    "GET /hello?a HTTP/1.1\r\nHost: x\r\n\r\nGET /hello?b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+  )
+  check(
+    "two requests on a connection",
+    "{both.contains("hello a from GET")} {both.contains("hello b from GET")} {Str::split(both, "HTTP/1.1 200 OK").size()}",
+    "true true 3",
+  )
+
+  // A body that comes in pieces, and one cut across two sends.
+  let pieces = raw(
+    address,
+    "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nsome\r\n5;note=x\r\n body\r\n0\r\n\r\n",
+  )
+  check(
+    "a request body in pieces",
+    "{pieces.starts_with("HTTP/1.1 201 Created\r\n")} {pieces.ends_with("\r\n\r\nsome body")}",
+    "true true",
+  )
+  let slow = net::dial(address).expect("a connection")
+  slow.write("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\nConnec".bytes()).expect("sent")
+  slow.write("tion: close\r\n\r\nabc".bytes()).expect("sent")
+  slow.write("def".bytes()).expect("sent")
+  check("a request that arrives in parts", "{drain(slow).ends_with("\r\n\r\nabcdef")}", "true")
+  slow.close()
+
+  check(
+    "what is not a request",
+    "{nonsense(address).starts_with("HTTP/1.1 400 Bad Request\r\n")}",
+    "true",
+  )
+  let large = http::post("{base}/echo", "x".repeat(65).bytes(), "text/plain").expect("a response")
+  check("a body over the limit", "{large.status} {large.text().trim()}", "413 a body too large")
+  check(
+    "a body at the limit",
+    "{http::post("{base}/echo", "x".repeat(64).bytes(), "text/plain").expect("a response").body.size()}",
+    "64",
+  )
+
+  let headers = &mut http::Headers::new()
+  headers.add("Accept", "a")
+  headers.add("accept", "b")
+  check(
+    "two values under a name",
+    "{headers.values("ACCEPT").size()} {headers.get("Accept").or("?")}",
+    "2 a",
+  )
+  headers.set("Accept", "c")
+  check(
+    "one put in their place",
+    "{headers.values("accept").size()} {headers.get("accept").or("?")} {headers.has("x")}",
+    "1 c false",
+  )
+
+  match http::get("https://example.com/") {
+    ok(_) => panic("https answered"),
+    err(e) => check("https", e, "https is not supported yet: ard/http has no TLS"),
+  }
+  match http::get("example.com") {
+    ok(_) => panic("an address with no scheme answered"),
+    err(e) => check("no scheme", e, "an address has to begin with http://"),
+  }
+
+  server.close()
+  let _ = done.recv()
+  match http::get("{base}/hello") {
+    ok(_) => panic("a closed server answered"),
+    err(_) => (),
+  }
+  fmt::Println("every request answered")
+}
