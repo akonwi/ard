@@ -86,9 +86,16 @@ impl Parser {
 
   // The bytes from one place up to another, as text.
   fn mut text(start: Int, end: Int) Str {
-    let part: &mut [Byte] = &mut []
-    part.append(self.src, start, end)
-    Str::from(part.*)
+    // An end past the last byte is brought in to it: what is asked for
+    // may be more than is there.
+    mut to = end
+    if to > self.src.size() {
+      to = self.src.size()
+    }
+    match self.src.slice(start: start, end: to) {
+      part => Str::from(part),
+      _ => "",
+    }
   }
 
   fn mut fail(message: Str) SyntaxError {
@@ -225,11 +232,15 @@ impl Parser {
   fn mut string() Str!SyntaxError {
     // The opening quote.
     self.pos =+ 1
+    // Text with no backslash in it is the bytes between its quotes, and is
+    // made from them where they are. Only text with an escape is put
+    // together in `out`, a run of plain bytes at a time: `plain` is where
+    // the run being read began.
     let out: &mut [Byte] = &mut []
+    mut escapes = false
+    mut found = ""
     mut problem = ""
     mut going = true
-    // Bytes that stand for themselves are taken a run at a time: `plain`
-    // is where the run being read began.
     mut plain = self.pos
     while going {
       let c = self.peek()
@@ -237,13 +248,19 @@ impl Parser {
         problem = "text that does not end"
         going = false
       } else if c == '"' {
-        out.append(self.src, plain, self.pos)
+        if escapes {
+          out.append(self.src, plain, self.pos)
+          found = Str::from(out.*)
+        } else {
+          found = self.text(plain, self.pos)
+        }
         self.pos =+ 1
         going = false
       } else if c < 32 {
         problem = "a control character in text"
         going = false
       } else if c == '\\' {
+        escapes = true
         out.append(self.src, plain, self.pos)
         self.pos =+ 1
         problem = self.escape(out)
@@ -254,7 +271,7 @@ impl Parser {
       }
     }
     match problem == "" {
-      true => Result::ok(Str::from(out.*)),
+      true => Result::ok(found),
       false => Result::err(self.fail(problem)),
     }
   }

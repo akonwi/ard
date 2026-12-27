@@ -8049,8 +8049,13 @@ func (c *Checker) checkStrStatic(s *parse.StaticFunction) (Expression, bool) {
 		if list, ok := arg.Type().(*List); ok && (list.Of().equal(Byte) || list.Of().equal(Rune)) {
 			return &ScalarFrom{Value: arg, Target: Str}, true
 		}
-		legacy := fmt.Sprintf("Str::from expects [Byte] or [Rune], got %s", arg.Type().String())
-		c.addDiagnostic(invalidConversionDiagnostic{LegacyMessage: legacy, Span: c.sourceSpan(s.Function.Args[0].Value.GetLocation()), Label: fmt.Sprintf("expected `[Byte]` or `[Rune]`, but found `%s`", arg.Type())}.build())
+		// A slice is a view of part of a list, so text is made from that
+		// part alone: one copy, with no list made in between.
+		if slice, ok := arg.Type().(*Slice); ok && (slice.Of().equal(Byte) || slice.Of().equal(Rune)) {
+			return &ScalarFrom{Value: arg, Target: Str}, true
+		}
+		legacy := fmt.Sprintf("Str::from expects [Byte] or [Rune], or a slice of either, got %s", arg.Type().String())
+		c.addDiagnostic(invalidConversionDiagnostic{LegacyMessage: legacy, Span: c.sourceSpan(s.Function.Args[0].Value.GetLocation()), Label: fmt.Sprintf("expected `[Byte]`, `[Rune]` or a slice of either, but found `%s`", arg.Type())}.build())
 		return nil, true
 	}
 	return nil, false

@@ -33,6 +33,32 @@ func TestGoTargetStrFrom(t *testing.T) {
 			want: "true",
 		},
 		{
+			name: "from a slice of bytes, which is only that part",
+			input: `fn main() Str {
+  let bytes = "hello wörld".bytes()
+  Str::from(bytes.slice(start: 6, end: 12).expect("bounds")) + "|" + Str::from(bytes.slice(start: 5, end: 5).expect("bounds")) + "|" + Str::from(bytes.slice(end: 5).expect("bounds"))
+}`,
+			want: `"wörld||hello"`,
+		},
+		{
+			name: "text from a slice does not change with the list",
+			input: `fn main() Str {
+  let bytes = &mut "abc".bytes()
+  let text = Str::from(bytes.slice(end: 2).expect("bounds"))
+  bytes.set(0, 'z')
+  text
+}`,
+			want: `"ab"`,
+		},
+		{
+			name: "from a slice of runes",
+			input: `fn main() Str {
+  let runes = "añb".runes()
+  Str::from(runes.slice(start: 1).expect("bounds"))
+}`,
+			want: `"ñb"`,
+		},
+		{
 			name: "invalid utf-8 bytes are carried through unchecked",
 			input: `fn main() Int {
   let partial: &mut [Byte] = &mut []

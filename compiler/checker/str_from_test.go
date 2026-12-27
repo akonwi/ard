@@ -22,6 +22,24 @@ func TestStrFrom(t *testing.T) {
 let s: Str = Str::from(raw)`,
 		},
 		{
+			name: "from a slice of bytes",
+			input: `let raw = "hello".bytes()
+let s: Str = Str::from(raw.slice(start: 1, end: 3).expect("bounds"))`,
+		},
+		{
+			name: "from a slice of runes",
+			input: `let raw = "hello".runes()
+let s: Str = Str::from(raw.slice(end: 2).expect("bounds"))`,
+		},
+		{
+			name: "rejects a slice of anything else",
+			input: `let raw = [1, 2, 3]
+let s = Str::from(raw.slice().expect("bounds"))`,
+			diagnostics: []checker.Diagnostic{
+				{Kind: checker.Error, Message: "Str::from expects [Byte] or [Rune], or a slice of either, got Slice<Int>"},
+			},
+		},
+		{
 			name:  "from is not optional",
 			input: `let s: Str? = Str::from("x".bytes())`,
 			diagnostics: []checker.Diagnostic{
@@ -32,14 +50,14 @@ let s: Str = Str::from(raw)`,
 			name:  "rejects a non-list argument",
 			input: `let s = Str::from("hi")`,
 			diagnostics: []checker.Diagnostic{
-				{Kind: checker.Error, Message: "Str::from expects [Byte] or [Rune], got Str"},
+				{Kind: checker.Error, Message: "Str::from expects [Byte] or [Rune], or a slice of either, got Str"},
 			},
 		},
 		{
 			name:  "rejects a non-byte-or-rune list",
 			input: `let s = Str::from([1, 2, 3])`,
 			diagnostics: []checker.Diagnostic{
-				{Kind: checker.Error, Message: "Str::from expects [Byte] or [Rune], got [Int]"},
+				{Kind: checker.Error, Message: "Str::from expects [Byte] or [Rune], or a slice of either, got [Int]"},
 			},
 		},
 		{

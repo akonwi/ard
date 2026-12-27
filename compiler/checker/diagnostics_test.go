@@ -743,7 +743,7 @@ func TestLiteralAndConversionDiagnosticsAreStructured(t *testing.T) {
 		{"integer overflow", "let value: Int8 = 128\n", checker.DiagnosticCodeNumericLiteralOverflow, "Integer literal 128 overflows Int8"},
 		{"float overflow", "let value: Float32 = 340282400000000000000000000000000000000.0\n", checker.DiagnosticCodeNumericLiteralOverflow, "Float literal 340282400000000000000000000000000000000.0 overflows Float32"},
 		{"negative unsigned overflow", "let value: Uint8 = -1\n", checker.DiagnosticCodeNumericLiteralOverflow, "Integer literal -1 overflows Uint8"},
-		{"string conversion", "Str::from([1])\n", checker.DiagnosticCodeInvalidConversion, "Str::from expects [Byte] or [Rune], got [Int]"},
+		{"string conversion", "Str::from([1])\n", checker.DiagnosticCodeInvalidConversion, "Str::from expects [Byte] or [Rune], or a slice of either, got [Int]"},
 		{"numeric conversion", "Int8::from(\"1\")\n", checker.DiagnosticCodeInvalidConversion, "Int8::from expects a numeric value, got Str"},
 		{"missing cast target", "use ard/unsafe\nunsafe::cast(1)\n", checker.DiagnosticCodeInvalidFunctionTypeArgs, "unsafe::cast requires exactly one explicit type argument"},
 	}

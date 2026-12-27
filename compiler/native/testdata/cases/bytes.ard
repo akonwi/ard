@@ -62,4 +62,15 @@ fn main() {
   for ch in "aé" {
     fmt::Println(ch)
   }
+  let whole = "hello wörld".bytes()
+  fmt::Println(
+    Str::from(whole.slice(start: 6, end: 12).expect("bounds")),
+    Str::from(whole.slice(start: 5, end: 5).expect("bounds")).size(),
+    Str::from(whole.slice(end: 5).expect("bounds")),
+    Str::from("añb".runes().slice(start: 1).expect("bounds")),
+  )
+  let changing = &mut "abc".bytes()
+  let before = Str::from(changing.slice(end: 2).expect("bounds"))
+  changing.set(0, 'z')
+  fmt::Println(before, Str::from(changing.*))
 }

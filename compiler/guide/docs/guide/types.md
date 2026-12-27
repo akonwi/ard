@@ -60,6 +60,8 @@ let from_bytes: Str = Str::from(bytes)
 let from_runes: Str = Str::from(runes)
 ```
 
+`Str::from` also takes a [slice](/stdlib/slice-type) of bytes or runes, and makes text of that part alone: `Str::from(bytes.slice(start: 6, end: 11).expect("bounds"))`. The part is copied once, with no list made in between.
+
 `Str::from([Byte])` mirrors Go's `string([]byte)` conversion; validate bytes first if your program needs to reject invalid UTF-8.
 
 ### Literals take the type that is expected

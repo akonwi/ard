@@ -392,13 +392,14 @@ func (m *mover) fresh(e *air.Expr) bool {
 		// what one inside it returns is.
 		return true
 	case air.ExprScalarConvert:
-		// `Str::from` of a list of bytes or runes makes a string with bytes
-		// of its own. Every other conversion is between numbers.
+		// `Str::from` of a list of bytes or runes, or of a slice of one,
+		// makes a string with bytes of its own. Every other conversion is
+		// between numbers.
 		to, from := m.a.types.info(e.Type), (*air.TypeInfo)(nil)
 		if e.Target != nil {
 			from = m.a.types.info(e.Target.Type)
 		}
-		return to != nil && from != nil && to.Kind == air.TypeStr && from.Kind == air.TypeList
+		return to != nil && from != nil && to.Kind == air.TypeStr && (from.Kind == air.TypeList || from.Kind == air.TypeSlice)
 	case air.ExprTryResult, air.ExprTryMaybe:
 		// What `try` hands out is as new as what it unwraps, and it takes a
 		// result whose error it may have to return.
