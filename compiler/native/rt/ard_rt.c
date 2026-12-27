@@ -1141,10 +1141,14 @@ static ard_str short_float(double v, int single) {
   char buf[64];
   if (isnan(v)) return str_cstr("NaN");
   if (isinf(v)) return str_cstr(v < 0 ? "-Inf" : "+Inf");
-  int precision = 1, most = single ? 9 : 17;
-  for (; precision < most; precision++) {
-    snprintf(buf, sizeof buf, "%.*e", precision - 1, v);
-    if (single ? strtof(buf, NULL) == (float)v : strtod(buf, NULL) == v) break;
+  // If some number of digits reads back the same, so does every greater
+  // number, so the fewest is found by halving: five tries, not seventeen.
+  int low = 1, precision = single ? 9 : 17;
+  while (low < precision) {
+    int mid = (low + precision) / 2;
+    snprintf(buf, sizeof buf, "%.*e", mid - 1, v);
+    if (single ? strtof(buf, NULL) == (float)v : strtod(buf, NULL) == v) precision = mid;
+    else low = mid + 1;
   }
   snprintf(buf, sizeof buf, "%.*e", precision - 1, v);
   char *e = strchr(buf, 'e');

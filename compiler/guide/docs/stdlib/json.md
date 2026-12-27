@@ -141,4 +141,6 @@ Text nested more than 1000 deep is refused, so that text from outside
 cannot use up the stack.
 
 To take typed values out of a `json::Value` one at a time, without a
-struct for the whole of it, use [`ard/decode`](/stdlib/decode).
+struct for the whole of it, use [`ard/decode`](/stdlib/decode). That is
+also the way to read a type whose JSON is not the one `json::decode` would
+give it: write its decoder by hand.
