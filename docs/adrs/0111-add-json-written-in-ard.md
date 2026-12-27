@@ -104,6 +104,36 @@ private fn __json_encode_0(out: &mut [Byte], value: Story) {
 `json::encode(story)` is then `json::encode_with(story, __json_encode_0)`,
 and a list of stories is written by `json::list_encoder(__json_encode_0)`.
 
+A decoder reads straight from the text. A struct's goes through the
+members of an object once, as they come, gives each to the reader of the
+field it is for and reads past the rest, so no `json::Value` is made on
+the way:
+
+```ard
+private fn __json_decode_0(r: &mut json::Parser) Story!decode::Err {
+  mut field0: Str? = Maybe::new()
+  mut going = try decode::open_object(r)
+  while going {
+    let name = try decode::read_name(r)
+    if name == "title" {
+      let value = try decode::read_string(r) -> e { Result::err(decode::nest(e, "title")) }
+      field0 = Maybe::new(value)
+    } else {
+      let skipped = try decode::skip(r)
+    }
+    going = try decode::next_member(r)
+  }
+  let value0 = try decode::required(move field0, "title")
+  Result::ok(Story{title: value0})
+}
+```
+
+The reader of a list, a map or a value that may be absent is a function of
+its own too, so that reading makes no function value as the program runs.
+One difference follows from reading in one pass: text that has the wrong
+kind of value in one place and is not JSON further on is reported for the
+first, where reading it whole first would report the second.
+
 Because what is written is Ard, no target knows about JSON: the Go target,
 the native target and the ownership rules see ordinary functions. Because
 it is written only for what a call reaches, a module that does not use
@@ -133,6 +163,11 @@ they make.
   Go's and this one agree on names and omissions, but reading a struct
   with a skipped field, Go leaves the field at its zero value where this
   one refuses the struct unless the field may be absent.
+- Measured against Go 1.27's `encoding/json` on a 52 KB document of 200
+  structs: on the native target, reading into structs takes about the
+  same time and writing them about half as long again; on the Go target
+  writing takes the same time and reading about 1.7 times as long, most of
+  it collection, part of which is `text.bytes()` copying the text.
 - Two faults that had nothing to do with JSON turned up in programs built
   without the collector, and are fixed with it: a function value made only
   to be called, `maker()(x)`, was never freed, and neither was the buffer a

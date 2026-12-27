@@ -36,6 +36,10 @@ import (
 // `__json::encode_with(story, __json_encode_0)`. A list of stories is
 // written by `__json::list_encoder(__json_encode_0)`. Nothing is written
 // for a type no call reaches.
+//
+// A decoder reads straight from the text, through a `json::Parser`, with
+// no `json::Value` made on the way: a struct's goes through the members
+// of an object once and gives each to the reader of its field.
 
 const (
 	// JSONModulePath and DecodeModulePath are the modules the generated
@@ -271,26 +275,47 @@ func (c *Checker) writeStructEncoder(name, alias string, def *StructDef) {
 	fmt.Fprintf(&c.json.source, "private fn %s(out: &mut [Byte], value: %s) {\n%s}\n\n", name, alias, body.String())
 }
 
-// writeStructDecoder writes the function that reads a struct from an
-// object, field by field.
+// writeStructDecoder writes the function that reads a struct from the text
+// of an object. It goes through the members once, as they come, gives each
+// to the reader of the field it is for, and reads past the rest. A name
+// that comes twice leaves the later value, as it does for other readers of
+// JSON.
 func (c *Checker) writeStructDecoder(name, alias string, def *StructDef) {
-	var body strings.Builder
+	var locals, arms, checks strings.Builder
 	var parts []string
+	first := true
 	for i, f := range jsonFields(def) {
-		absent, isMaybe := f.typ.(*Maybe)
-		switch {
-		case f.options.Skip:
+		if f.options.Skip {
 			parts = append(parts, fmt.Sprintf("%s: Maybe::new()", f.name))
 			continue
-		case isMaybe:
+		}
+		key := ardQuote(f.key)
+		orElse := "} else if"
+		if first {
+			orElse = "    if"
+			first = false
+		}
+		nested := fmt.Sprintf("-> e { Result::err(%s::nest(e, %s)) }", decodeAlias, key)
+		if absent, isMaybe := f.typ.(*Maybe); isMaybe {
 			// Absent when the member is missing, and when it is null.
 			inner, _ := c.jsonCodec(absent.Of(), true)
-			fmt.Fprintf(&body, "  let field%d = try %s::optional_field(%s, %s)(data)\n", i, decodeAlias, ardQuote(f.key), inner)
-		default:
-			decoder, _ := c.jsonCodec(f.typ, true)
-			fmt.Fprintf(&body, "  let field%d = try %s::field(%s, %s)(data)\n", i, decodeAlias, ardQuote(f.key), decoder)
+			fmt.Fprintf(&locals, "  mut field%d: %s = Maybe::new()\n", i, c.jsonTypeText(f.typ))
+			fmt.Fprintf(&arms, "%s name == %s {\n      let absent = try %s::read_null(r) %s\n      if absent {\n        field%d = Maybe::new()\n      } else {\n        let value = try %s(r) %s\n        field%d = Maybe::new(value)\n      }\n    ",
+				orElse, key, decodeAlias, nested, i, inner, nested, i)
+			parts = append(parts, fmt.Sprintf("%s: field%d", f.name, i))
+			continue
 		}
-		parts = append(parts, fmt.Sprintf("%s: field%d", f.name, i))
+		reader, _ := c.jsonCodec(f.typ, true)
+		fmt.Fprintf(&locals, "  mut field%d: %s = Maybe::new()\n", i, c.jsonTypeText(&Maybe{of: f.typ}))
+		fmt.Fprintf(&arms, "%s name == %s {\n      let value = try %s(r) %s\n      field%d = Maybe::new(value)\n    ", orElse, key, reader, nested, i)
+		fmt.Fprintf(&checks, "  let value%d = try %s::required(move field%d, %s)\n", i, decodeAlias, i, key)
+		parts = append(parts, fmt.Sprintf("%s: value%d", f.name, i))
+	}
+	skip := fmt.Sprintf("let skipped = try %s::skip(r)", decodeAlias)
+	if first {
+		arms.WriteString("    " + skip + "\n")
+	} else {
+		arms.WriteString("} else {\n      " + skip + "\n    }\n")
 	}
 	// A struct with type arguments is built under the name of its
 	// declaration, which is what has the fields; the arguments follow from
@@ -299,8 +324,51 @@ func (c *Checker) writeStructDecoder(name, alias string, def *StructDef) {
 	if canonical := canonicalStructDefinition(def); canonical != nil && canonical != def {
 		built = c.jsonAliasFor("declaration "+jsonTypeKey(canonical.ModulePath, canonical), canonical)
 	}
-	fmt.Fprintf(&c.json.source, "private fn %s(data: %s::Value) %s!%s::Err {\n%s  Result::ok(%s{%s})\n}\n\n",
-		name, jsonAlias, alias, decodeAlias, body.String(), built, strings.Join(parts, ", "))
+	fmt.Fprintf(&c.json.source, "private fn %s(r: &mut %s::Parser) %s!%s::Err {\n%s  mut going = try %s::open_object(r)\n  while going {\n    let name = try %s::read_name(r)\n%s    going = try %s::next_member(r)\n  }\n%s  Result::ok(%s{%s})\n}\n\n",
+		name, jsonAlias, alias, decodeAlias, locals.String(), decodeAlias, decodeAlias, arms.String(), decodeAlias, checks.String(), built, strings.Join(parts, ", "))
+}
+
+// jsonTypeText writes a type as generated code names it. A struct or an
+// enum goes by the name it was given there.
+func (c *Checker) jsonTypeText(t Type) string {
+	switch typ := t.(type) {
+	case *List:
+		return "[" + c.jsonTypeText(typ.Of()) + "]"
+	case *Map:
+		return "[" + c.jsonTypeText(typ.Key()) + ": " + c.jsonTypeText(typ.Value()) + "]"
+	case *Maybe:
+		if _, nested := typ.Of().(*Maybe); nested {
+			return "(" + c.jsonTypeText(typ.Of()) + ")?"
+		}
+		return c.jsonTypeText(typ.Of()) + "?"
+	case *StructDef:
+		return c.jsonAliasFor(jsonTypeKey(typ.ModulePath, typ), typ)
+	case *Enum:
+		return c.jsonAliasFor(jsonTypeKey(typ.ModulePath, typ), typ)
+	case *Union:
+		if c.isJSONValue(typ) {
+			return jsonAlias + "::Value"
+		}
+	}
+	return t.String()
+}
+
+// writeComposedReader writes the reader of a list, a map or a value that
+// may be absent, as a function of its own, so that reading one makes no
+// function value as the program runs.
+func (c *Checker) writeComposedReader(name string, t Type, with string, of Type) {
+	inner, _ := c.jsonCodec(of, true)
+	fmt.Fprintf(&c.json.source, "private fn %s(r: &mut %s::Parser) %s!%s::Err {\n  %s::%s(r, %s)\n}\n\n",
+		name, jsonAlias, c.jsonResultText(t), decodeAlias, decodeAlias, with, inner)
+}
+
+// jsonResultText writes a type where a function's result is declared,
+// which needs a value that may be absent set apart from the error.
+func (c *Checker) jsonResultText(t Type) string {
+	if _, absent := t.(*Maybe); absent {
+		return "(" + c.jsonTypeText(t) + ")"
+	}
+	return c.jsonTypeText(t)
 }
 
 // writeEnumCodec writes the encoder or the decoder of an enum, which is
@@ -315,7 +383,7 @@ func (c *Checker) writeEnumCodec(name, alias string, enum *Enum, decode bool) {
 		out.WriteString("  }\n}\n\n")
 		return
 	}
-	fmt.Fprintf(out, "private fn %s(data: %s::Value) %s!%s::Err {\n  let number = try %s::int(data)\n  match number {\n",
+	fmt.Fprintf(out, "private fn %s(r: &mut %s::Parser) %s!%s::Err {\n  let number = try %s::read_int(r)\n  match number {\n",
 		name, jsonAlias, alias, decodeAlias, decodeAlias)
 	for _, variant := range enum.Values {
 		fmt.Fprintf(out, "    %d => Result::ok(%s::%s),\n", variant.Value, alias, variant.Name)
@@ -385,33 +453,36 @@ var jsonNumberNames = map[Type]string{
 func (c *Checker) jsonCodec(t Type, decode bool) (text, why string) {
 	scalar := func(name string) string {
 		if decode {
-			return decodeAlias + "::" + name
+			return decodeAlias + "::read_" + name
 		}
 		return jsonAlias + "::write_" + name
 	}
-	wrap := func(of Type, encoder, decoder string) (string, string) {
-		inner, why := c.jsonCodec(of, decode)
-		if why != "" {
+	// A writer of a list, a map or a value that may be absent is made from
+	// the writer of what it holds. A reader of one is a function of its own.
+	wrap := func(of Type, encoder, reader string) (string, string) {
+		if _, why := c.jsonCodec(of, decode); why != "" {
 			return "", why
 		}
-		if decode {
-			return fmt.Sprintf("%s::%s(%s)", decodeAlias, decoder, inner), ""
+		if !decode {
+			inner, _ := c.jsonCodec(of, false)
+			return fmt.Sprintf("%s::%s(%s)", jsonAlias, encoder, inner), ""
 		}
-		return fmt.Sprintf("%s::%s(%s)", jsonAlias, encoder, inner), ""
+		name, fresh := c.jsonFunctionFor("composed "+c.jsonTypeText(t), true)
+		if fresh {
+			c.writeComposedReader(name, t, reader, of)
+		}
+		return name, ""
 	}
 	switch t {
 	case nil:
 		return "", "a type that could not be resolved"
 	case Str:
 		if decode {
-			return decodeAlias + "::string", ""
+			return decodeAlias + "::read_string", ""
 		}
 		return jsonAlias + "::write_text", ""
 	case Bool:
-		if decode {
-			return decodeAlias + "::boolean", ""
-		}
-		return jsonAlias + "::write_bool", ""
+		return scalar("bool"), ""
 	case Float64:
 		return scalar("float"), ""
 	}
@@ -420,14 +491,14 @@ func (c *Checker) jsonCodec(t Type, decode bool) (text, why string) {
 	}
 	switch typ := t.(type) {
 	case *List:
-		return wrap(typ.Of(), "list_encoder", "list")
+		return wrap(typ.Of(), "list_encoder", "read_list")
 	case *Maybe:
-		return wrap(typ.Of(), "maybe_encoder", "nullable")
+		return wrap(typ.Of(), "maybe_encoder", "read_nullable")
 	case *Map:
 		if typ.Key() != Str {
 			return "", "a map whose keys are not text"
 		}
-		return wrap(typ.Value(), "map_encoder", "map")
+		return wrap(typ.Value(), "map_encoder", "read_map")
 	case *StructDef:
 		key := jsonTypeKey(typ.ModulePath, typ)
 		alias := c.jsonAliasFor(key, typ)
@@ -449,7 +520,7 @@ func (c *Checker) jsonCodec(t Type, decode bool) (text, why string) {
 	case *Union:
 		if c.isJSONValue(typ) {
 			if decode {
-				return decodeAlias + "::any", ""
+				return decodeAlias + "::read_any", ""
 			}
 			return jsonAlias + "::write", ""
 		}
@@ -588,7 +659,7 @@ func (c *Checker) checkJSONCall(s *parse.StaticFunction, name string) (Expressio
 	text := fmt.Sprintf("%s::encode_with(%s, %s)", jsonAlias, placeholder, codec)
 	argType := of
 	if decode {
-		text = fmt.Sprintf("%s::unmarshal(%s, %s)", decodeAlias, placeholder, codec)
+		text = fmt.Sprintf("%s::read_all(%s, %s)", decodeAlias, placeholder, codec)
 		argType = Str
 	}
 	generated := parse.Parse([]byte("fn __json_site() {\n  "+text+"\n}\n"), c.filePath)

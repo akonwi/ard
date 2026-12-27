@@ -334,3 +334,290 @@ fn float32(data: json::Value) Float32!Err {
 fn unreadable(name: Str) Err {
   fail(name)
 }
+
+// Reading straight from text.
+//
+// The readers below take typed values out of JSON text as it is read, with
+// no `json::Value` made on the way. `json::decode<T>(text)` is built from
+// them: the compiler writes a reader for each struct, which goes through
+// an object's members once and gives each to the reader of its field.
+//
+// A reader is any `fn(&mut json::Parser) $T!Err`. It starts at the first
+// byte of a value and leaves the parser just past it.
+
+// Runs a reader over a whole text. Nothing may follow the value but white
+// space.
+fn read_all(text: Str, read: fn(&mut json::Parser) $T!Err) $T!Error {
+  let r = &mut json::Parser{
+    src: text.bytes(),
+    pos: 0,
+    depth: 0,
+    fault: Maybe::new(),
+  }
+  r.space()
+  match read(r) {
+    ok(value) => {
+      r.space()
+      match r.pos < r.src.size() {
+        true => {
+          Result::err(
+            box_error(ParseErr{message: "invalid JSON: something after the value at byte {r.pos}"}),
+          )
+        },
+        false => Result::ok(value),
+      }
+    },
+    err(e) => {
+      match r.fault {
+        fault => Result::err(box_error(ParseErr{message: "invalid JSON: {fault}"})),
+        _ => Result::err(box_error(move e)),
+      }
+    },
+  }
+}
+
+// The text is not JSON. What is wrong with it is kept by the parser, and
+// is what `read_all` reports.
+private fn broken(r: &mut json::Parser, own fault: json::SyntaxError) Err {
+  r.fault = Maybe::new(fault)
+  fail("JSON")
+}
+
+// What is here is not the kind of value wanted. It is read past, so that
+// text which is not JSON at all is reported as that.
+private fn wrong(r: &mut json::Parser, expected: Str) Err {
+  match r.value() {
+    ok(_) => fail(expected),
+    err(e) => broken(r, move e),
+  }
+}
+
+// Any value, as it is.
+fn read_any(r: &mut json::Parser) json::Value!Err {
+  match r.value() {
+    ok(value) => Result::ok(value),
+    err(e) => Result::err(broken(r, move e)),
+  }
+}
+
+// Reads past a value that nothing wants.
+fn skip(r: &mut json::Parser) Bool!Err {
+  match r.value() {
+    ok(_) => Result::ok(true),
+    err(e) => Result::err(broken(r, move e)),
+  }
+}
+
+fn read_string(r: &mut json::Parser) Str!Err {
+  match r.peek() == '"' {
+    true => {
+      match r.string() {
+        ok(text) => Result::ok(text),
+        err(e) => Result::err(broken(r, move e)),
+      }
+    },
+    false => Result::err(wrong(r, "a string")),
+  }
+}
+
+// Whether the value here is null, which is read past if it is.
+fn read_null(r: &mut json::Parser) Bool!Err {
+  match r.peek() == 'n' {
+    true => {
+      let value = try read_any(r)
+      Result::ok(true)
+    },
+    false => Result::ok(false),
+  }
+}
+
+// Nothing for null, and otherwise what the reader given reads.
+fn read_nullable(r: &mut json::Parser, item: fn(&mut json::Parser) $T!Err) ($T?)!Err {
+  let absent = try read_null(r)
+  match absent {
+    true => Result::ok(Maybe::new()),
+    false => {
+      let value = try item(r)
+      Result::ok(Maybe::new(value))
+    },
+  }
+}
+
+// Goes into a list or an object, and says whether it has anything in it.
+private fn open(r: &mut json::Parser, close: Byte) Bool!Err {
+  r.pos =+ 1
+  r.depth =+ 1
+  match r.depth > json::depth_limit {
+    true => Result::err(broken(r, r.fail("lists and objects inside one another too deeply"))),
+    false => {
+      r.space()
+      match r.peek() == close {
+        true => {
+          r.pos =+ 1
+          r.depth =- 1
+          Result::ok(false)
+        },
+        false => Result::ok(true),
+      }
+    },
+  }
+}
+
+// After a value in a list or an object: whether another follows.
+private fn next(r: &mut json::Parser, close: Byte, otherwise: Str) Bool!Err {
+  r.space()
+  let c = r.peek()
+  if c == ',' {
+    r.pos =+ 1
+    r.space()
+    Result::ok(true)
+  } else if c == close and r.pos < r.src.size() {
+    r.pos =+ 1
+    r.depth =- 1
+    Result::ok(false)
+  } else {
+    Result::err(broken(r, r.fail(otherwise)))
+  }
+}
+
+// Goes into an object, and says whether it has a member.
+fn open_object(r: &mut json::Parser) Bool!Err {
+  match r.peek() == '{' {
+    true => open(r, '}'),
+    false => Result::err(wrong(r, "an object")),
+  }
+}
+
+// The name of the member here. The parser is left at its value.
+fn read_name(r: &mut json::Parser) Str!Err {
+  match r.peek() == '"' {
+    false => Result::err(broken(r, r.fail("expected a name in quotes"))),
+    true => {
+      match r.string() {
+        err(e) => Result::err(broken(r, move e)),
+        ok(name) => {
+          r.space()
+          match r.peek() == ':' {
+            false => Result::err(broken(r, r.fail("expected `:` after a name"))),
+            true => {
+              r.pos =+ 1
+              r.space()
+              Result::ok(name)
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
+// After a member's value: whether another member follows.
+fn next_member(r: &mut json::Parser) Bool!Err {
+  next(r, '}', "expected `,` or `}}`")
+}
+
+// The value of a field that has to be there.
+fn required(own found: $T?, name: Str) $T!Err {
+  match found {
+    value => Result::ok(value),
+    _ => Result::err(Err{expected: "a value", path: [name]}),
+  }
+}
+
+fn read_list(r: &mut json::Parser, item: fn(&mut json::Parser) $T!Err) [$T]!Err {
+  match r.peek() == '[' {
+    false => Result::err(wrong(r, "a list")),
+    true => {
+      let out: &mut [$T] = &mut []
+      mut going = try open(r, ']')
+      while going {
+        let value = try item(r) -> e { Result::err(nest(e, "{out.size()}")) }
+        out.push(value)
+        going = try next(r, ']', "expected `,` or `]`")
+      }
+      Result::ok(out.*)
+    },
+  }
+}
+
+fn read_map(r: &mut json::Parser, item: fn(&mut json::Parser) $T!Err) [Str: $T]!Err {
+  let out: &mut [Str: $T] = &mut [:]
+  mut going = try open_object(r)
+  while going {
+    let name = try read_name(r)
+    let value = try item(r) -> e { Result::err(nest(e, name)) }
+    out.set(name, value)
+    going = try next_member(r)
+  }
+  Result::ok(out.*)
+}
+
+fn read_int8(r: &mut json::Parser) Int8!Err {
+  let value = try read_any(r)
+  int8(value)
+}
+
+fn read_int16(r: &mut json::Parser) Int16!Err {
+  let value = try read_any(r)
+  int16(value)
+}
+
+fn read_int32(r: &mut json::Parser) Int32!Err {
+  let value = try read_any(r)
+  int32(value)
+}
+
+fn read_int64(r: &mut json::Parser) Int64!Err {
+  let value = try read_any(r)
+  int64(value)
+}
+
+fn read_uint(r: &mut json::Parser) Uint!Err {
+  let value = try read_any(r)
+  uint(value)
+}
+
+fn read_uint8(r: &mut json::Parser) Uint8!Err {
+  let value = try read_any(r)
+  uint8(value)
+}
+
+fn read_uint16(r: &mut json::Parser) Uint16!Err {
+  let value = try read_any(r)
+  uint16(value)
+}
+
+fn read_uint32(r: &mut json::Parser) Uint32!Err {
+  let value = try read_any(r)
+  uint32(value)
+}
+
+fn read_uint64(r: &mut json::Parser) Uint64!Err {
+  let value = try read_any(r)
+  uint64(value)
+}
+
+fn read_byte(r: &mut json::Parser) Byte!Err {
+  let value = try read_any(r)
+  byte(value)
+}
+
+fn read_float32(r: &mut json::Parser) Float32!Err {
+  let value = try read_any(r)
+  float32(value)
+}
+
+fn read_int(r: &mut json::Parser) Int!Err {
+  let value = try read_any(r)
+  int(value)
+}
+
+fn read_float(r: &mut json::Parser) Float64!Err {
+  let value = try read_any(r)
+  float(value)
+}
+
+fn read_bool(r: &mut json::Parser) Bool!Err {
+  let value = try read_any(r)
+  boolean(value)
+}

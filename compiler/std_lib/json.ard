@@ -74,6 +74,9 @@ struct Parser {
   src: [Byte],
   pos: Int,
   depth: Int,
+  // What was wrong with the text, for a reader that reports something
+  // else by its own kind of error. `ard/decode` keeps it here.
+  fault: SyntaxError?,
 }
 
 impl Parser {
@@ -217,23 +220,28 @@ impl Parser {
     let out: &mut [Byte] = &mut []
     mut problem = ""
     mut going = true
+    // Bytes that stand for themselves are taken a run at a time: `plain`
+    // is where the run being read began.
+    mut plain = self.pos
     while going {
       let c = self.peek()
       if self.pos >= self.src.size() {
         problem = "text that does not end"
         going = false
       } else if c == '"' {
+        out.append(self.src, plain, self.pos)
         self.pos =+ 1
         going = false
       } else if c < 32 {
         problem = "a control character in text"
         going = false
       } else if c == '\\' {
+        out.append(self.src, plain, self.pos)
         self.pos =+ 1
         problem = self.escape(out)
         going = problem == ""
+        plain = self.pos
       } else {
-        out.push(c)
         self.pos =+ 1
       }
     }
@@ -451,6 +459,7 @@ fn parse(text: Str) Value!SyntaxError {
     src: text.bytes(),
     pos: 0,
     depth: 0,
+    fault: Maybe::new(),
   }
   p.space()
   let value = try p.value()

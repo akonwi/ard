@@ -68,6 +68,21 @@ let owners = decode::unmarshal(text, decode::field("owners", decode::list(owner)
 | `decode::optional_field(name, decoder)` | the same, and nothing when the member is missing or `null` |
 | `decode::path(names, decoder)` | a value reached through several objects |
 
+## Reading straight from text
+
+The decoders above work on a `json::Value`, which is read whole first.
+`json::decode` does not: the readers it is made of take values out of the
+text as it is read. They are there for a reader written by hand as well. A
+reader is a `fn(&mut json::Parser) T!decode::Err`, and
+`decode::read_all(text, reader)` runs one over a text.
+
+| | |
+|---|---|
+| `decode::read_string`, `read_int`, `read_float`, `read_bool`, `read_any`, `read_int8` … | a value of that kind |
+| `decode::read_list(r, reader)`, `read_map(r, reader)`, `read_nullable(r, reader)` | a list, an object by its names, or nothing for `null` |
+| `decode::open_object(r)`, `read_name(r)`, `next_member(r)`, `skip(r)` | going through an object's members one at a time |
+| `decode::required(found, name)` | the value of a member that has to be there |
+
 ## Errors
 
 A `decode::Err` has what was `expected` and the `path` to where it was not
