@@ -1153,10 +1153,29 @@ static ard_str short_float(double v, int single) {
     // Go spells the exponent with at least two digits, as C does.
     return str_cstr(buf);
   }
-  int decimals = precision - 1 - exponent;
-  if (decimals < 0) decimals = 0;
-  snprintf(buf, sizeof buf, "%.*f", decimals, v);
-  return str_cstr(buf);
+  // Written out from the digits found, so that a large number ends in
+  // zeros, as Go writes it, and not in the digits of the nearest float.
+  char digits[32];
+  int count = 0;
+  for (char *c = buf; c < e; c++)
+    if (*c >= '0' && *c <= '9') digits[count++] = *c;
+  char out[64];
+  int at = 0;
+  if (buf[0] == '-') out[at++] = '-';
+  if (exponent < 0) {
+    out[at++] = '0';
+    out[at++] = '.';
+    for (int i = -1; i > exponent; i--) out[at++] = '0';
+    for (int i = 0; i < count; i++) out[at++] = digits[i];
+  } else {
+    for (int i = 0; i <= exponent; i++) out[at++] = i < count ? digits[i] : '0';
+    if (count > exponent + 1) {
+      out[at++] = '.';
+      for (int i = exponent + 1; i < count; i++) out[at++] = digits[i];
+    }
+  }
+  out[at] = 0;
+  return str_cstr(out);
 }
 
 ard_str ard_str_from_float_short(double v) { return short_float(v, 0); }

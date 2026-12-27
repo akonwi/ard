@@ -94,3 +94,19 @@ func TestPad(t *testing.T) {
 		}
 	}
 }
+
+func TestFloatText(t *testing.T) {
+	for value, want := range map[float64]string{
+		2.5: "2.5", 100: "100", 0.001: "0.001", -0.1: "-0.1", 1.0 / 3.0: "0.3333333333333333",
+		1000000: "1000000", 123456789: "123456789", 12345678901234567890: "12345678901234567000",
+		1e20: "100000000000000000000", 1e21: "1e+21", 1.5e21: "1.5e+21",
+		0.0001: "0.0001", 0.00001: "1e-05", 0: "0",
+	} {
+		if got := FloatText(value, 64); got != want {
+			t.Errorf("FloatText(%v) = %q, want %q", value, got, want)
+		}
+	}
+	if got := FloatText(float32(0.1), 32); got != "0.1" {
+		t.Errorf("a Float32 tenth is %q", got)
+	}
+}

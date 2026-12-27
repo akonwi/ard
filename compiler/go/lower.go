@@ -6357,6 +6357,12 @@ func (l *lowerer) toStringExpr(typeID air.TypeID, expr ast.Expr) ast.Expr {
 		switch l.program.Types[typeID-1].Kind {
 		case air.TypeRune:
 			return &ast.CallExpr{Fun: l.ident("string"), Args: []ast.Expr{expr}}
+		case air.TypeFloat64:
+			return &ast.CallExpr{Fun: l.runtimeQualified("FloatText"), Args: []ast.Expr{expr, intLit(64)}}
+		case air.TypeScalar:
+			if l.program.Types[typeID-1].Name == "Float32" {
+				return &ast.CallExpr{Fun: l.runtimeQualified("FloatText"), Args: []ast.Expr{expr, intLit(32)}}
+			}
 		}
 	}
 	return &ast.CallExpr{Fun: l.qualified("fmt", "fmt", "Sprint"), Args: []ast.Expr{expr}}

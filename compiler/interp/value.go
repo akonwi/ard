@@ -3,6 +3,7 @@ package interp
 import (
 	"errors"
 	"fmt"
+	ardrt "github.com/akonwi/ard/compiler/runtime"
 	"math"
 	"strconv"
 	"strings"
@@ -302,7 +303,7 @@ func ValueToString(v Value) string {
 	case ValFloat:
 		// The fewest digits that read back as the same number, as every
 		// target writes a float.
-		return fmt.Sprint(v.Float())
+		return ardrt.FloatText(v.Float(), 64)
 	case ValBool:
 		if v.Num != 0 {
 			return "true"

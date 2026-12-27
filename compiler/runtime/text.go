@@ -69,6 +69,26 @@ func FormatInt[T integer](value T, base int, signed bool) string {
 	return strconv.FormatUint(uint64(value), base)
 }
 
+// FloatText writes a float with the fewest digits that read back as the same
+// number of its width. It is written out in full from a hundred-thousandth
+// up to a thousand million million million, and with an exponent beyond
+// those, where the digits would be mostly zeros.
+func FloatText[T float](value T, bits int) string {
+	wide := float64(value)
+	switch {
+	case math.IsNaN(wide):
+		return "NaN"
+	case math.IsInf(wide, 1):
+		return "+Inf"
+	case math.IsInf(wide, -1):
+		return "-Inf"
+	}
+	if size := math.Abs(wide); size != 0 && (size < 1e-4 || size >= 1e21) {
+		return strconv.FormatFloat(wide, 'e', -1, bits)
+	}
+	return strconv.FormatFloat(wide, 'f', -1, bits)
+}
+
 // FormatFloat writes a number with a set count of digits after the point.
 func FormatFloat[T float](value T, digits int) string {
 	if digits < 0 {

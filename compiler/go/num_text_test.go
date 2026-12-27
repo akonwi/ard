@@ -68,6 +68,8 @@ fn main() {
   check("a Float32", "{single.or(0.0)} {Float32::parse("1e39").is_none()}", "0.5 true")
 
   check("a float as it is", "{2.5} {100.0} {0.001} {-0.1}", "2.5 100 0.001 -0.1")
+  check("a large float in full", "{1000000.0} {123456789.0} {12345678901234567890.0}", "1000000 123456789 12345678901234567000")
+  check("a float too large or small to write in full", "{1000000000000000000000.0} {0.00001} {0.0001}", "1e+21 1e-05 0.0001")
   check("a float with nothing lost", "{1.0 / 3.0}", "0.3333333333333333")
   check("a float's own method", 2.5.to_str(), "2.5")
 
