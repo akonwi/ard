@@ -3511,6 +3511,14 @@ static void offload_call(void (*call)(void *), void *arg, int for_long) {
   atomic_fetch_sub(&calls_out, 1);
 }
 
+// step_aside puts a fiber that has stopped at the back of the queue every
+// worker takes from.
+static void step_aside(void *arg) {
+  fiber *f = arg;
+  shared_put(f, f, 1);
+  wake_one();
+}
+
 static void offload_call_counted(void (*call)(void *), void *arg, int for_long) {
   worker *w = self();
   // With one fiber there is nothing else to run. Otherwise the last worker
@@ -3524,7 +3532,15 @@ static void offload_call_counted(void (*call)(void *), void *arg, int for_long) 
     // What this worker has queued is for the others to take meanwhile.
     if (run_len(w) > 0) wake_one();
     blocking(call, arg);
-    if (threads_started) atomic_fetch_sub(&blocked_workers, 1);
+    if (threads_started) {
+      atomic_fetch_sub(&blocked_workers, 1);
+      // A call made here comes straight back to the fiber that made it. A
+      // fiber that makes one call after another would then keep its worker
+      // for as long as it liked, and with every worker kept so, a fiber
+      // made ready by a timer or the poller would never run. So when one
+      // is waiting for a worker, this fiber goes to the back of the queue.
+      if (atomic_load_explicit(&shared_len, memory_order_relaxed) > 0) park(step_aside, w->current);
+    }
     return;
   }
   job j = {call, arg, w->current, NULL};
