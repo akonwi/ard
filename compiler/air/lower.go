@@ -2329,7 +2329,7 @@ func (fl *functionLowerer) declareGenericMethodFunction(module ModuleID, instanc
 			fl.l.defParamOwner = prevOwner
 			return NoFunction, nil, err
 		}
-		methodParams = append(methodParams, Param{Name: p.Name, Type: tid, ABI: lowerABIParamMode(p)})
+		methodParams = append(methodParams, Param{Name: p.Name, Type: tid, ABI: lowerABIParamMode(p), Own: p.Own, ReadOnly: readOnlyPointer(p.Type)})
 	}
 	returnType, err := fl.l.internType(method.ReturnType)
 	fl.l.defParams = prev

@@ -645,6 +645,23 @@ fn each(own shelf: Shelf) Str {
 			want: []string{"4: `rows` was moved in an earlier pass through this loop [4: moved here: taken by `for own`]"},
 		},
 		{
+			name: "a method of a generic struct takes what its parameter says it owns",
+			body: `struct Slot<$T> {
+  held: Chan<$T>,
+}
+
+impl Slot {
+  fn fill(own value: $T) {
+    let _ = self.held.send(value)
+  }
+}
+
+fn main() {
+  let slot = Slot{held: Chan::new<[Int]>(1)}
+  slot.fill([1])
+}`,
+		},
+		{
 			name: "an item taken twice",
 			body: `fn main() {
   for own row in [[1], [2]] {
