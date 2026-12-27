@@ -1053,7 +1053,9 @@ func (m *mover) expr(e *air.Expr, how string) {
 // declared `own`; every other argument, a method's receiver included, stays
 // with the caller.
 func (m *mover) call(e *air.Expr) {
-	m.expr(e.Target, "")
+	// What is called is read where it is: a function value made only to be
+	// called, as in `maker()(x)`, is a temporary like any argument.
+	m.operand(e.Target)
 	var order []int
 	// takes reports how the callee takes argument i, or "" when it does not.
 	takes := func(int) string { return "" }

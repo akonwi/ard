@@ -1867,6 +1867,10 @@ void ard_list_sort(ard_list list, size_t elem_size, uint8_t leaf, ard_less_fn le
   // the comparison callback allocates.
   uint8_t *scratch = alloc_elems((size_t)(list.len / 2 + 1), elem_size, leaf);
   merge_sort(list.ptr, scratch, list.len, elem_size, less, env);
+#ifdef ARD_NO_COLLECTOR
+  // Every element is back in the list, so the buffer holds nothing.
+  ard_free(scratch);
+#endif
 }
 
 // ---------------------------------------------------------------------------

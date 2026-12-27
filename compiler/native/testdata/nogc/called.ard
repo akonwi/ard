@@ -1,0 +1,58 @@
+use ard/io
+
+struct Box {
+  label: Str,
+}
+
+// A function value that keeps a value of its own.
+fn maker(label: Str) fn(Int) Box!Str {
+  let held = Box{label: label}
+  fn(x: Int) Box!Str {
+    match x > 0 {
+      true => Result::ok(Box{label: "{held.label}{x}"}),
+      false => Result::err("no {held.label}"),
+    }
+  }
+}
+
+// A function value made only to be called is gone after the call.
+fn at_once(n: Int) Box!Str {
+  (maker("a{n}"))(1)
+}
+
+// And when `try` leaves with the error of the second.
+fn tried(n: Int) Box!Str {
+  let a = try (maker("a{n}"))(1)
+  let b = try (maker("b{n}"))(n % 2)
+  Result::ok(Box{label: a.label + b.label})
+}
+
+fn shorter(a: Str, b: Str) Bool {
+  a.size() < b.size()
+}
+
+// A sort works in a buffer of its own, which it gives back.
+fn sorted(n: Int) Int {
+  mut names = ["ccc{n}", "a", "bb"]
+  names.sort(shorter)
+  mut numbers = [n, 3, 1, 2]
+  numbers.sort(fn(a: Int, b: Int) Bool {
+    a < b
+  })
+  names.at(0).or("").size() + numbers.at(0).or(0)
+}
+
+fn size(found: Box!Str) Int {
+  match found {
+    ok(box) => box.label.size(),
+    err(e) => e.size(),
+  }
+}
+
+fn main() {
+  mut seen = 0
+  for n in 1..200 {
+    seen =+ size(at_once(n)) + size(tried(n)) + sorted(n)
+  }
+  io::print("seen {seen}")
+}
