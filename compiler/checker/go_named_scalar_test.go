@@ -37,5 +37,12 @@ fn main() {
 }`,
 			diagnostics: []checker.Diagnostic{{Kind: checker.Error, Message: "Integer literal -1 overflows fs::FileMode"}},
 		},
+		{
+			name: "named Go string type is ordered",
+			input: `use go:html/template
+fn main() Bool {
+  template::HTML("<a>") < template::HTML("<b>")
+}`,
+		},
 	})
 }

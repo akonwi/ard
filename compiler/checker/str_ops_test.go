@@ -32,6 +32,10 @@ func TestStrOperations(t *testing.T) {
 		{name: "bytes that cannot change take no text", body: "fn main(out: [Byte]) {\n  out.write(\"text\")\n}", want: "write"},
 		{name: "a list of something else takes no text", body: "fn main() {\n  let out: &mut [Int] = &mut []\n  out.write(\"text\")\n}", want: "write"},
 		{name: "write takes text", body: "fn main() {\n  let out: &mut [Byte] = &mut []\n  out.write(65)\n}", want: "Str"},
+		{name: "strings are ordered", body: "fn main(a: Str, b: Str) Bool {\n  a < b or a <= b or a > b or a >= b\n}"},
+		{name: "a chain of strings is ordered", body: "fn main(a: Str, b: Str) Bool {\n  \"a\" <= a < b\n}"},
+		{name: "a string is not ordered against a number", body: "fn main(a: Str) Bool {\n  a < 1\n}", want: "Cannot compare different types"},
+		{name: "a string is not ordered against a rune", body: "fn main(a: Str) Bool {\n  a < 'a'\n}", want: "Cannot compare different types"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

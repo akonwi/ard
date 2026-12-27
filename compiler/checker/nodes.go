@@ -1102,6 +1102,44 @@ func (n *StrAddition) Type() Type {
 	return Str
 }
 
+// StrLess, StrLessEqual, StrGreater and StrGreaterEqual order two strings
+// byte by byte, which for UTF-8 is the order of their code points.
+type StrLess struct {
+	Left  Expression
+	Right Expression
+}
+
+func (n *StrLess) Type() Type {
+	return Bool
+}
+
+type StrLessEqual struct {
+	Left  Expression
+	Right Expression
+}
+
+func (n *StrLessEqual) Type() Type {
+	return Bool
+}
+
+type StrGreater struct {
+	Left  Expression
+	Right Expression
+}
+
+func (n *StrGreater) Type() Type {
+	return Bool
+}
+
+type StrGreaterEqual struct {
+	Left  Expression
+	Right Expression
+}
+
+func (n *StrGreaterEqual) Type() Type {
+	return Bool
+}
+
 type Equality struct {
 	Left, Right Expression
 }

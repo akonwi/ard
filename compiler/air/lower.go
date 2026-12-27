@@ -4786,6 +4786,14 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 		return fl.lowerBinary(ExprGt, typeID, e.Left, e.Right)
 	case *checker.FloatGreaterEqual:
 		return fl.lowerBinary(ExprGte, typeID, e.Left, e.Right)
+	case *checker.StrLess:
+		return fl.lowerBinary(ExprLt, typeID, e.Left, e.Right)
+	case *checker.StrLessEqual:
+		return fl.lowerBinary(ExprLte, typeID, e.Left, e.Right)
+	case *checker.StrGreater:
+		return fl.lowerBinary(ExprGt, typeID, e.Left, e.Right)
+	case *checker.StrGreaterEqual:
+		return fl.lowerBinary(ExprGte, typeID, e.Left, e.Right)
 	case *checker.And:
 		return fl.lowerBinary(ExprAnd, typeID, e.Left, e.Right)
 	case *checker.Or:

@@ -127,6 +127,21 @@ Str::split("hé", "")               // ["h", "é"]
 Str::join(["a", "b", "c"], ", ")   // "a, b, c"
 ```
 
+### Comparing
+
+`==` and `!=` test whether two strings are the same. `<`, `<=`, `>` and `>=`
+put them in order byte by byte, which for UTF-8 is the order of their
+characters' code points. A string comes before any longer string it begins,
+and every capital letter in ASCII comes before every small one. There is no
+order by language or locale.
+
+```ard
+"apple" < "banana"   // true
+"app" < "apple"      // true
+"Zebra" < "apple"    // true
+names.sort(fn(a: Str, b: Str) Bool { a.to_lower() < b.to_lower() })
+```
+
 ### Building text
 
 Putting a string together a piece at a time with `"{so_far}{piece}"` copies

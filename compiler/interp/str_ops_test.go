@@ -25,6 +25,7 @@ func TestStrOps(t *testing.T) {
 		{name: "a number written", body: `Int::format(255, base: 16) + " " + Float64::format(0.75, digits: 3)`, want: "ff 0.750"},
 		{name: "padded", body: `"ff".pad_start(6, "0") + "|" + "a".pad_end(3, ".")`, want: "0000ff|a.."},
 		{name: "text written into bytes", body: "let out: &mut [Byte] = &mut []\n  out.write(\"ab\")\n  out.write(\"cd\")\n  \"{out.size()} {out.at(3).or(0)}\"", want: "4 100"},
+		{name: "strings in order", body: `"{"apple" < "banana"} {"app" <= "apple"} {"b" > "abc"} {"é" >= "z"} {"a" < "a"}"`, want: "true true true true false"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

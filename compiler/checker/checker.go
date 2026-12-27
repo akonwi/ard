@@ -6276,6 +6276,18 @@ func (c *Checker) validateUnsafeCatchResultsInExpression(expr Expression, result
 	case *StrAddition:
 		c.validateUnsafeCatchResultsInExpression(e.Left, resultType, loc)
 		c.validateUnsafeCatchResultsInExpression(e.Right, resultType, loc)
+	case *StrLess:
+		c.validateUnsafeCatchResultsInExpression(e.Left, resultType, loc)
+		c.validateUnsafeCatchResultsInExpression(e.Right, resultType, loc)
+	case *StrLessEqual:
+		c.validateUnsafeCatchResultsInExpression(e.Left, resultType, loc)
+		c.validateUnsafeCatchResultsInExpression(e.Right, resultType, loc)
+	case *StrGreater:
+		c.validateUnsafeCatchResultsInExpression(e.Left, resultType, loc)
+		c.validateUnsafeCatchResultsInExpression(e.Right, resultType, loc)
+	case *StrGreaterEqual:
+		c.validateUnsafeCatchResultsInExpression(e.Left, resultType, loc)
+		c.validateUnsafeCatchResultsInExpression(e.Right, resultType, loc)
 	case *Equality:
 		c.validateUnsafeCatchResultsInExpression(e.Left, resultType, loc)
 		c.validateUnsafeCatchResultsInExpression(e.Right, resultType, loc)
@@ -9683,8 +9695,13 @@ func (c *Checker) addInvalidArithmetic(operator string, left, right Expression, 
 }
 
 func (c *Checker) addInvalidRelational(operator string, left, right Expression, leftLoc, rightLoc parse.Location, legacy string) {
+	unsupported := left.Type().equal(right.Type())
+	if unsupported {
+		// Both sides are one type, and that type has no order.
+		legacy = fmt.Sprintf("Type %s does not support %s ordering", left.Type(), operator)
+	}
 	c.addDiagnostic(invalidRelationalDiagnostic{
-		Operator: operator, LeftType: left.Type(), RightType: right.Type(), LeftSpan: c.sourceSpan(leftLoc), RightSpan: c.sourceSpan(rightLoc), LegacyMessage: legacy, Unsupported: left.Type().equal(right.Type()),
+		Operator: operator, LeftType: left.Type(), RightType: right.Type(), LeftSpan: c.sourceSpan(leftLoc), RightSpan: c.sourceSpan(rightLoc), LegacyMessage: legacy, Unsupported: unsupported,
 	}.build())
 }
 
@@ -10561,6 +10578,9 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						if isRelationalFloatLike(left.Type()) {
 							return &FloatGreater{left, right}
 						}
+						if isRelationalStrLike(left.Type()) {
+							return &StrGreater{left, right}
+						}
 					}
 					c.addInvalidRelational(">", left, right, s.Left.GetLocation(), s.Right.GetLocation(), "Cannot compare different types")
 					return nil
@@ -10582,6 +10602,9 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						}
 						if isRelationalFloatLike(left.Type()) {
 							return &FloatGreaterEqual{left, right}
+						}
+						if isRelationalStrLike(left.Type()) {
+							return &StrGreaterEqual{left, right}
 						}
 					}
 					c.addInvalidRelational(">=", left, right, s.Left.GetLocation(), s.Right.GetLocation(), "Cannot compare different types")
@@ -10605,6 +10628,9 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						if isRelationalFloatLike(left.Type()) {
 							return &FloatLess{left, right}
 						}
+						if isRelationalStrLike(left.Type()) {
+							return &StrLess{left, right}
+						}
 					}
 					c.addInvalidRelational("<", left, right, s.Left.GetLocation(), s.Right.GetLocation(), "Cannot compare different types")
 					return nil
@@ -10626,6 +10652,9 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						}
 						if isRelationalFloatLike(left.Type()) {
 							return &FloatLessEqual{left, right}
+						}
+						if isRelationalStrLike(left.Type()) {
+							return &StrLessEqual{left, right}
 						}
 					}
 					c.addInvalidRelational("<=", left, right, s.Left.GetLocation(), s.Right.GetLocation(), "Cannot compare different types")
@@ -12400,6 +12429,12 @@ func isRelationalFloatLike(t Type) bool {
 	}
 	prim := foreignScalarPrimitive(t)
 	return prim == Float64 || prim == Float32
+}
+
+// isRelationalStrLike reports whether t is text, which is ordered byte by
+// byte.
+func isRelationalStrLike(t Type) bool {
+	return t == Str || foreignScalarPrimitive(t) == Str
 }
 
 func isArithmeticIntegerLike(t Type) bool { return isRelationalIntegerLike(t) }
@@ -15328,6 +15363,9 @@ func (c *Checker) buildComparison(leftExpr parse.Expression, op parse.Operator, 
 		if isRelationalFloatLike(left.Type()) {
 			return &FloatGreater{left, right}
 		}
+		if isRelationalStrLike(left.Type()) {
+			return &StrGreater{left, right}
+		}
 		c.addInvalidRelational(">", left, right, leftExpr.GetLocation(), rightExpr.GetLocation(), "The '>' operator can only be used for Int or Float64")
 		return nil
 
@@ -15337,6 +15375,9 @@ func (c *Checker) buildComparison(leftExpr parse.Expression, op parse.Operator, 
 		}
 		if isRelationalFloatLike(left.Type()) {
 			return &FloatGreaterEqual{left, right}
+		}
+		if isRelationalStrLike(left.Type()) {
+			return &StrGreaterEqual{left, right}
 		}
 		c.addInvalidRelational(">=", left, right, leftExpr.GetLocation(), rightExpr.GetLocation(), "The '>=' operator can only be used for Int or Float64")
 		return nil
@@ -15348,6 +15389,9 @@ func (c *Checker) buildComparison(leftExpr parse.Expression, op parse.Operator, 
 		if isRelationalFloatLike(left.Type()) {
 			return &FloatLess{left, right}
 		}
+		if isRelationalStrLike(left.Type()) {
+			return &StrLess{left, right}
+		}
 		c.addInvalidRelational("<", left, right, leftExpr.GetLocation(), rightExpr.GetLocation(), "The '<' operator can only be used for Int or Float64")
 		return nil
 
@@ -15357,6 +15401,9 @@ func (c *Checker) buildComparison(leftExpr parse.Expression, op parse.Operator, 
 		}
 		if isRelationalFloatLike(left.Type()) {
 			return &FloatLessEqual{left, right}
+		}
+		if isRelationalStrLike(left.Type()) {
+			return &StrLessEqual{left, right}
 		}
 		c.addInvalidRelational("<=", left, right, leftExpr.GetLocation(), rightExpr.GetLocation(), "The '<=' operator can only be used for Int or Float64")
 		return nil
