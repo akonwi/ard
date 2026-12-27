@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/akonwi/ard/compiler/ardcache"
 	"golang.org/x/mod/module"
@@ -142,8 +143,8 @@ type Fetcher struct {
 	Proxy string
 	// Override is ARD_GOROOT: an existing installation of Version to use.
 	Override string
-	// Progress, when set, is told about a download.
-	Progress io.Writer
+	// Progress, when set, is told when a download begins and ends.
+	Progress Progress
 	// Client fetches from the proxy; http.DefaultClient when nil.
 	Client *http.Client
 }
@@ -182,7 +183,14 @@ func (f *Fetcher) Resolve() (Toolchain, error) {
 	if isInstalled(tc) {
 		return tc, nil
 	}
-	if err := f.fetch(dir); err != nil {
+	if f.Progress != nil {
+		f.Progress.Begin(fmt.Sprintf("Downloading Go %s for %s/%s", strings.TrimPrefix(f.Version, "go"), f.GOOS, f.GOARCH))
+	}
+	err := f.fetch(dir)
+	if f.Progress != nil {
+		f.Progress.End(err)
+	}
+	if err != nil {
 		return Toolchain{}, err
 	}
 	return tc, nil
@@ -241,9 +249,6 @@ func (f *Fetcher) fetch(dir string) error {
 		return err
 	}
 	version := moduleVersion(f.Version, f.GOOS, f.GOARCH)
-	if f.Progress != nil {
-		fmt.Fprintf(f.Progress, "Downloading Go %s for %s (once per Ard release)...\n", strings.TrimPrefix(f.Version, "go"), host)
-	}
 	archive, err := os.CreateTemp(parent, ".tmp-*.zip")
 	if err != nil {
 		return err
@@ -394,36 +399,94 @@ func restoreGoModFiles(dir string) error {
 	})
 }
 
-var (
-	defaultMu       sync.Mutex
-	defaultResolved *Toolchain
-	defaultProgress io.Writer
-)
+// Progress is told when a download of the toolchain begins and ends. Begin
+// and End are called on the goroutine that resolves the toolchain, which may
+// hold locks of its caller, so they must not wait on anything else.
+type Progress interface {
+	// Begin reports that a download, described by title, has started.
+	Begin(title string)
+	// End reports that it finished, with the error that ended it, if any.
+	End(err error)
+}
 
-// SetProgress makes Current report a download to w. The CLI passes stderr;
-// the language server leaves it unset and fetches silently.
-func SetProgress(w io.Writer) {
-	defaultMu.Lock()
-	defer defaultMu.Unlock()
-	defaultProgress = w
+// WriterProgress reports a download as one line written to w.
+func WriterProgress(w io.Writer) Progress {
+	return writerProgress{w: w}
+}
+
+type writerProgress struct {
+	w io.Writer
+}
+
+func (p writerProgress) Begin(title string) {
+	fmt.Fprintf(p.w, "%s (once per Ard release)...\n", title)
+}
+
+// End writes nothing: a failure reaches the user as the command's error.
+func (p writerProgress) End(error) {}
+
+// failureRetryDelay is how long Current answers with a failed resolution
+// before trying again, so a language server without a network does not
+// start a download for every analysis.
+const failureRetryDelay = time.Minute
+
+// resolution remembers the outcome of resolving the toolchain: a success for
+// the rest of the process, a failure for failureRetryDelay.
+type resolution struct {
+	mu       sync.Mutex
+	resolved *Toolchain
+	err      error
+	failedAt time.Time
+	now      func() time.Time
+	progress Progress
+	resolve  func(Progress) (Toolchain, error)
+}
+
+func (r *resolution) get() (Toolchain, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.resolved != nil {
+		return *r.resolved, nil
+	}
+	if r.err != nil && r.now().Sub(r.failedAt) < failureRetryDelay {
+		return Toolchain{}, r.err
+	}
+	tc, err := r.resolve(r.progress)
+	if err != nil {
+		r.err, r.failedAt = err, r.now()
+		return Toolchain{}, err
+	}
+	r.resolved, r.err = &tc, nil
+	return tc, nil
+}
+
+func (r *resolution) setProgress(p Progress) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.progress = p
+}
+
+var current = &resolution{
+	now: time.Now,
+	resolve: func(p Progress) (Toolchain, error) {
+		f := NewFetcher(ardcache.Dir())
+		f.Progress = p
+		return f.Resolve()
+	},
+}
+
+// SetProgress makes Current report a download to p. The CLI reports to
+// stderr and the language server to the editor.
+func SetProgress(p Progress) {
+	current.setProgress(p)
 }
 
 // Current resolves the toolchain for this host from the environment, keeping
-// it in the Ard cache, and remembers the answer for the rest of the process.
+// it in the Ard cache. A success is remembered for the rest of the process
+// and a failure for a minute. Callers that arrive during a download wait for
+// it rather than starting another.
 func Current() (Toolchain, error) {
-	defaultMu.Lock()
-	defer defaultMu.Unlock()
-	if defaultResolved != nil {
-		return *defaultResolved, nil
-	}
-	f := NewFetcher(ardcache.Dir())
-	f.Progress = defaultProgress
-	tc, err := f.Resolve()
-	if err != nil {
-		return Toolchain{}, err
-	}
-	defaultResolved = &tc
-	return tc, nil
+	return current.get()
 }
 
 // GoCommand returns a go command for args run by the current toolchain in dir,

@@ -20,6 +20,7 @@ import (
 
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/lsp/analysis"
+	"github.com/akonwi/ard/compiler/toolchain"
 )
 
 // stdio wraps os.Stdin and os.Stdout into a single io.ReadWriteCloser.
@@ -50,6 +51,7 @@ type Server struct {
 	conn                     jsonrpc2.Conn
 	projectRoot              string
 	watchFilesDynamicSupport bool
+	workDoneProgressSupport  bool
 
 	// lifecycleMu guards the shutdown and exit requests the editor has sent.
 	lifecycleMu       sync.Mutex
@@ -359,6 +361,7 @@ func (s *Server) handleInitialize(ctx context.Context, reply jsonrpc2.Replier, r
 		s.projectRoot = string(params.RootURI)
 	}
 	s.watchFilesDynamicSupport = params.Capabilities.Workspace != nil && params.Capabilities.Workspace.DidChangeWatchedFiles != nil && params.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration
+	s.workDoneProgressSupport = params.Capabilities.Window != nil && params.Capabilities.Window.WorkDoneProgress
 	s.engineMu.Unlock()
 
 	result := &protocol.InitializeResult{
@@ -390,6 +393,16 @@ func (s *Server) handleInitialize(ctx context.Context, reply jsonrpc2.Replier, r
 }
 
 func (s *Server) handleInitialized(ctx context.Context, reply jsonrpc2.Replier, req jsonrpc2.Request) error {
+	if s.conn != nil {
+		// Show a download of the Go toolchain in the editor, and start it now
+		// rather than in the middle of the first request that needs Go
+		// (ADR 0090). Requests that need it meanwhile wait for it.
+		s.engineMu.Lock()
+		workDone := s.workDoneProgressSupport
+		s.engineMu.Unlock()
+		toolchain.SetProgress(newToolchainProgress(s.conn, workDone))
+		go func() { _, _ = toolchain.Current() }()
+	}
 	if s.watchFilesDynamicSupport && s.conn != nil {
 		// client/registerCapability is a request. Calling it on the JSON-RPC
 		// reader deadlocks: conn.run cannot deliver the response while this

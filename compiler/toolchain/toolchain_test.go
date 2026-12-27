@@ -3,6 +3,7 @@ package toolchain
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/mod/sumdb/dirhash"
 )
@@ -94,7 +96,7 @@ func TestResolveFetchesVerifiesAndUnpacks(t *testing.T) {
 	server, hits := fakeProxy(t, testVersion, "linux", "amd64", data)
 	f := testFetcher(t, server.URL, zipHash(t, data))
 	var progress bytes.Buffer
-	f.Progress = &progress
+	f.Progress = WriterProgress(&progress)
 
 	tc, err := f.Resolve()
 	if err != nil {
@@ -143,7 +145,7 @@ func TestResolveUsesCachedToolchainWithoutNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	var progress bytes.Buffer
-	f.Progress = &progress
+	f.Progress = WriterProgress(&progress)
 	if _, err := f.Resolve(); err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +170,52 @@ func TestResolveRejectsHashMismatch(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Join(f.CacheDir, "toolchains"))
 	if len(entries) != 0 {
 		t.Fatalf("toolchains dir not empty after a failed fetch: %v", entries)
+	}
+}
+
+// recordingProgress records the progress events of a fetch.
+type recordingProgress struct {
+	events []string
+}
+
+func (p *recordingProgress) Begin(title string) { p.events = append(p.events, "begin: "+title) }
+func (p *recordingProgress) End(err error) {
+	if err != nil {
+		p.events = append(p.events, "end: failed")
+		return
+	}
+	p.events = append(p.events, "end: ok")
+}
+
+func TestResolveReportsBeginAndEndOfADownload(t *testing.T) {
+	data := fakeToolchainZip(t, testVersion, "linux", "amd64")
+	server, _ := fakeProxy(t, testVersion, "linux", "amd64", data)
+	f := testFetcher(t, server.URL, zipHash(t, data))
+	progress := &recordingProgress{}
+	f.Progress = progress
+	if _, err := f.Resolve(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Resolve(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"begin: Downloading Go 1.99.0 for linux/amd64", "end: ok"}
+	if strings.Join(progress.events, "|") != strings.Join(want, "|") {
+		t.Fatalf("events = %q, want %q", progress.events, want)
+	}
+}
+
+func TestResolveReportsAFailedDownload(t *testing.T) {
+	data := fakeToolchainZip(t, testVersion, "linux", "amd64")
+	server, _ := fakeProxy(t, testVersion, "linux", "amd64", data)
+	f := testFetcher(t, server.URL, zipHash(t, fakeToolchainZip(t, "go1.98.0", "linux", "amd64")))
+	progress := &recordingProgress{}
+	f.Progress = progress
+	if _, err := f.Resolve(); err == nil {
+		t.Fatal("Resolve succeeded with a wrong hash")
+	}
+	if len(progress.events) != 2 || progress.events[1] != "end: failed" {
+		t.Fatalf("events = %q, want a begin and a failed end", progress.events)
 	}
 }
 
@@ -304,6 +352,39 @@ func TestCommandRunsInDirWithMatchingPWD(t *testing.T) {
 	}
 	if len(pwds) != 1 || pwds[0] != dir {
 		t.Fatalf("PWD = %q, want exactly [%q]", pwds, dir)
+	}
+}
+
+func TestResolutionRemembersAFailureForAWhile(t *testing.T) {
+	now := time.Unix(0, 0)
+	calls := 0
+	fail := true
+	r := &resolution{
+		now: func() time.Time { return now },
+		resolve: func(Progress) (Toolchain, error) {
+			calls++
+			if fail {
+				return Toolchain{}, errors.New("offline")
+			}
+			return Toolchain{GOROOT: "/go"}, nil
+		},
+	}
+	if _, err := r.get(); err == nil {
+		t.Fatal("first resolution succeeded")
+	}
+	now = now.Add(failureRetryDelay / 2)
+	if _, err := r.get(); err == nil || calls != 1 {
+		t.Fatalf("within the delay: err = %v, calls = %d, want the remembered failure", err, calls)
+	}
+	fail = false
+	now = now.Add(failureRetryDelay)
+	tc, err := r.get()
+	if err != nil || tc.GOROOT != "/go" || calls != 2 {
+		t.Fatalf("after the delay: %v, %v, calls = %d, want a retry that succeeds", tc, err, calls)
+	}
+	fail = true
+	if _, err := r.get(); err != nil || calls != 2 {
+		t.Fatalf("after a success: err = %v, calls = %d, want the remembered toolchain", err, calls)
 	}
 }
 

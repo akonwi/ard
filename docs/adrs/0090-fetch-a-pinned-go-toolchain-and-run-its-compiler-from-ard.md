@@ -76,8 +76,11 @@ uses `use go:`). Commands that do not need Go, such as `format`, `guide` and
   never looks complete, and concurrent `ard` processes do not corrupt each
   other.
 - **Progress.** The CLI reports the download on stderr once. The language
-  server fetches without asking. It reports the download only as work-done
-  progress, and analysis that does not need Go goes on meanwhile.
+  server fetches without asking, starting as soon as the editor connects. It
+  reports the download only as work-done progress, or as log messages to an
+  editor without work-done progress, and analysis that does not need Go goes
+  on meanwhile. A failed download is not retried for a minute, so an editor
+  without a network does not start one for every analysis.
 - **Ahead of time.** `ard toolchain fetch` fetches the toolchain without
   building anything, for CI images and machines that will be offline.
 - **Cleaning.** `ard cache clean` keeps toolchains, as it keeps Git

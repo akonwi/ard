@@ -60,8 +60,9 @@ func Run(argv []string) int {
 	}
 
 	if argv[1] != "lsp" {
-		// The language server fetches the toolchain silently (ADR 0090).
-		toolchain.SetProgress(os.Stderr)
+		// The language server reports a toolchain download to the editor
+		// instead (ADR 0090).
+		toolchain.SetProgress(toolchain.WriterProgress(os.Stderr))
 	}
 
 	switch argv[1] {

@@ -15,7 +15,7 @@ import (
 // that toolchain instead of fetching it again.
 func Main(m *testing.M) {
 	if os.Getenv("ARD_GOROOT") == "" {
-		toolchain.SetProgress(os.Stderr)
+		toolchain.SetProgress(toolchain.WriterProgress(os.Stderr))
 		tc, err := toolchain.Current()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "toolchaintest: %v\n", err)
