@@ -51,6 +51,11 @@ type Server struct {
 	projectRoot              string
 	watchFilesDynamicSupport bool
 
+	// lifecycleMu guards the shutdown and exit requests the editor has sent.
+	lifecycleMu       sync.Mutex
+	shutdownRequested bool
+	exitRequested     bool
+
 	// documentStateMu makes DocumentCache metadata and analysis workspace
 	// overlays transition as one state for concurrent snapshot capture.
 	documentStateMu sync.Mutex
@@ -86,18 +91,39 @@ func NewServer() *Server {
 	return s
 }
 
-// Run starts the LSP server on stdin/stdout and blocks until the connection closes.
+// errExitWithoutShutdown is what Run returns when the editor sends exit
+// without shutdown first; the LSP specification asks for exit code 1 then.
+var errExitWithoutShutdown = errors.New("the editor sent exit without shutdown")
+
+// Run starts the LSP server on stdin/stdout and blocks until the editor sends
+// exit or the connection closes.
 func (s *Server) Run(ctx context.Context) error {
-	rwc := &stdio{
+	return s.serve(ctx, &stdio{
 		ReadCloser:  os.Stdin,
 		WriteCloser: os.Stdout,
-	}
+	})
+}
+
+// serve runs the server over rwc until the editor sends exit or the
+// connection closes. After exit it returns nil if shutdown came first and
+// errExitWithoutShutdown otherwise.
+func (s *Server) serve(ctx context.Context, rwc io.ReadWriteCloser) error {
 	stream := resilientStream{inner: jsonrpc2.NewStream(rwc)}
 	conn := jsonrpc2.NewConn(stream)
 	s.conn = conn
 
 	conn.Go(ctx, s.jsonRPCHandler())
 	<-conn.Done()
+
+	s.lifecycleMu.Lock()
+	exited, shutdown := s.exitRequested, s.shutdownRequested
+	s.lifecycleMu.Unlock()
+	if exited {
+		if shutdown {
+			return nil
+		}
+		return errExitWithoutShutdown
+	}
 	return conn.Err()
 }
 
@@ -266,6 +292,13 @@ func (s *Server) dispatch(ctx context.Context, reply jsonrpc2.Replier, req jsonr
 		}
 	}()
 
+	if method != protocol.MethodExit && s.afterShutdown() {
+		if _, isCall := req.(*jsonrpc2.Call); isCall {
+			_ = safeReply(ctx, nil, fmt.Errorf("%w: the server is shutting down", jsonrpc2.ErrInvalidRequest))
+		}
+		return nil
+	}
+
 	var err error
 	if handler, ok := s.handlers[method]; ok {
 		err = handler(ctx, safeReply, req)
@@ -403,11 +436,31 @@ func (s *Server) registerWatchedFiles(ctx context.Context, conn jsonrpc2.Conn, r
 }
 
 func (s *Server) handleShutdown(ctx context.Context, reply jsonrpc2.Replier, req jsonrpc2.Request) error {
+	s.lifecycleMu.Lock()
+	s.shutdownRequested = true
+	s.lifecycleMu.Unlock()
 	return reply(ctx, nil, nil)
 }
 
+// handleExit ends the connection, which makes Run return. It runs on the
+// JSON-RPC reader, and closing the stream from there stops the read loop.
 func (s *Server) handleExit(ctx context.Context, reply jsonrpc2.Replier, req jsonrpc2.Request) error {
-	return reply(ctx, nil, nil)
+	s.lifecycleMu.Lock()
+	s.exitRequested = true
+	s.lifecycleMu.Unlock()
+	err := reply(ctx, nil, nil)
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+	return err
+}
+
+// afterShutdown reports whether the editor has sent shutdown. Requests other
+// than exit are then invalid.
+func (s *Server) afterShutdown() bool {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	return s.shutdownRequested
 }
 
 func (s *Server) scheduleDiagnostics(docURI uri.URI) {
