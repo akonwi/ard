@@ -123,6 +123,18 @@ uint8_t ard_str_starts_with(ard_str s, ard_str prefix);
 uint8_t ard_str_ends_with(ard_str s, ard_str suffix);
 ard_str ard_str_replace(ard_str s, ard_str old, ard_str with, int64_t limit);
 ard_str ard_str_trim(ard_str s);
+ard_str ard_str_trim_start(ard_str s);
+ard_str ard_str_trim_end(ard_str s);
+ard_str ard_str_trim_prefix(ard_str s, ard_str prefix);
+ard_str ard_str_trim_suffix(ard_str s, ard_str suffix);
+int64_t ard_str_index_of(ard_str s, ard_str sub);
+int64_t ard_str_last_index_of(ard_str s, ard_str sub);
+ard_str ard_str_repeat(ard_str s, int64_t count);
+ard_list ard_str_split(ard_str s, ard_str sep);
+ard_str ard_str_join(ard_list parts, ard_str sep);
+ard_str ard_str_to_lower(ard_str s);
+ard_str ard_str_to_upper(ard_str s);
+void ard_list_write(ard_list *list, ard_str text);
 ard_str ard_str_slice(ard_str s, int64_t start, int64_t end);
 // ard_str_at reads the rune at a rune index; it returns 0 when out of range
 // and otherwise 1 with the rune in *out.

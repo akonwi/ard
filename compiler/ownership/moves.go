@@ -381,7 +381,7 @@ func (m *mover) fresh(e *air.Expr) bool {
 		air.ExprStrConcat, air.ExprToStr, air.ExprStrTrim, air.ExprStrReplace, air.ExprStrReplaceAll,
 		air.ExprStrSlice, air.ExprStrBytes, air.ExprStrRunes,
 		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv, air.ExprMakeChannel, air.ExprMakeClosure,
-		air.ExprListPop, air.ExprDiscardingFunctionCoercion:
+		air.ExprListPop, air.ExprDiscardingFunctionCoercion, air.ExprStrOp:
 		// An adapted function is a new function value around the original.
 		return true
 	case air.ExprMakeError:

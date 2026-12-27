@@ -82,6 +82,71 @@ The newline after the opening backtick and the newline before the closing line
 are delimiters, not content. Add an extra blank line when the value needs a
 leading or trailing newline.
 
+## Methods
+
+A string is not changed by any of these: each gives a new value.
+
+| | |
+|---|---|
+| `s.size()` | how many bytes it has |
+| `s.is_empty()` | whether it has none |
+| `s.at(index)` | the character at a place, or nothing |
+| `s.slice(start, end)` | the part from one byte up to another, or nothing if they are not in it |
+| `s.bytes()`, `s.runes()` | its bytes, or its characters, as a list |
+| `s.contains(sub)` | whether another string is in it |
+| `s.starts_with(str)`, `s.ends_with(str)` | |
+| `s.index_of(sub)`, `s.last_index_of(sub)` | the byte where another string first or last starts in it, or nothing |
+| `s.replace(old, new)`, `s.replace_all(old, new)` | with the first, or every, `old` made `new` |
+| `s.to_lower()`, `s.to_upper()` | in lower or upper case, for every alphabet that has them |
+| `s.trim()`, `s.trim_start()`, `s.trim_end()` | without the white space at both ends, or one |
+| `s.trim_prefix(str)`, `s.trim_suffix(str)` | without `str` at the start or end, if it is there |
+| `s.repeat(count)` | the string `count` times over |
+
+`index_of` gives a place counted in bytes, which is what `slice` takes:
+
+```ard
+let line = "name=Ada Lovelace"
+let key = line.slice(0, line.index_of("=").or(0)).or("")   // "name"
+```
+
+### Splitting and joining
+
+Both are functions on `Str`, not methods of a string.
+
+`Str::split(input, separator)` is the pieces of a string between each place
+the separator is found, empty ones included. With an empty separator the
+pieces are the string's characters.
+
+`Str::join(parts, separator)` is the strings of a list with the separator
+between each and the next.
+
+```ard
+Str::split("a,b,,c", ",")          // ["a", "b", "", "c"]
+Str::split("hé", "")               // ["h", "é"]
+Str::join(["a", "b", "c"], ", ")   // "a, b, c"
+```
+
+### Building text
+
+Putting a string together a piece at a time with `"{so_far}{piece}"` copies
+everything so far at each step. A list of bytes is the place to build in: it
+grows as it goes, and `write` adds the bytes of a string to it.
+
+```ard
+let out: &mut [Byte] = &mut []
+out.write("<ul>")
+for name in names {
+  out.write("<li>")
+  out.write(name)
+  out.write("</li>")
+}
+out.write("</ul>")
+let html = Str::from(out.*)
+```
+
+When the size is known, `let out = &mut List::new<Byte>(cap: count)` makes
+room ahead of time.
+
 ## Limitations
 
 A raw string cannot contain a backtick directly because backslashes are

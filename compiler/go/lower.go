@@ -3660,6 +3660,10 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return l.lowerUnsafeIsNil(fn, expr)
 	case air.ExprMath:
 		return l.lowerMath(fn, expr)
+	case air.ExprStrOp:
+		return l.lowerStrOp(fn, expr)
+	case air.ExprListWrite:
+		return l.lowerListWrite(fn, expr)
 	case air.ExprEq, air.ExprNotEq:
 		payload := expr.BinaryPayload()
 		if payload == nil || payload.Left == nil || payload.Right == nil {

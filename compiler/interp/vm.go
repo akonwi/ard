@@ -791,6 +791,50 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			stack[sp-1] = BoolVal(strings.HasSuffix(stack[sp-1].Str, stack[sp].Str))
 		case OpStrTrim:
 			stack[sp-1] = StrVal(strings.TrimSpace(stack[sp-1].Str))
+		case OpStrOp:
+			var second Value
+			if inst.C == 2 {
+				sp--
+				second = stack[sp]
+			}
+			first := stack[sp-1]
+			switch name := strOps[inst.A]; name {
+			case "split":
+				pieces := strings.Split(first.Str, second.Str)
+				control.allocate(memoryObject)
+				elems := control.allocValues(len(pieces))
+				for i, piece := range pieces {
+					elems[i] = StrVal(piece)
+				}
+				stack[sp-1] = NewListVal(elems)
+			case "join":
+				items := first.Deref().Obj.(*ListVal).Elems
+				parts := make([]string, len(items))
+				for i, item := range items {
+					parts[i] = item.Str
+				}
+				stack[sp-1] = StrVal(strings.Join(parts, second.Str))
+			case "index_of", "last_index_of":
+				at := strings.Index(first.Str, second.Str)
+				if name == "last_index_of" {
+					at = strings.LastIndex(first.Str, second.Str)
+				}
+				if at < 0 {
+					stack[sp-1] = NoneVal()
+				} else {
+					stack[sp-1] = control.some(IntVal(int64(at)))
+				}
+			default:
+				stack[sp-1] = StrVal(strOp(name, first.Str, second))
+			}
+		case OpListWrite:
+			sp--
+			l := stack[sp-1].Deref().Obj.(*ListVal)
+			text := stack[sp].Str
+			for i := 0; i < len(text); i++ {
+				l.Elems = control.pushList(l.Elems, ByteVal(text[i]))
+			}
+			stack[sp-1] = VoidVal()
 		case OpMath:
 			var second Value
 			if inst.C == 2 {

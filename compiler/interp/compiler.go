@@ -905,6 +905,36 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 		c.code[jEnd].A = int32(len(c.code))
 
 	// Control flow
+	case air.ExprStrOp:
+		payload, _ := e.Payload.(*air.StrOpExprPayload)
+		if payload == nil {
+			return fmt.Errorf("a string operation with no name")
+		}
+		op, ok := strOpIndex[payload.Op]
+		if !ok {
+			return fmt.Errorf("unknown string operation %s", payload.Op)
+		}
+		operands := len(e.Args)
+		if e.Target != nil {
+			if err := c.compileExpr(e.Target); err != nil {
+				return err
+			}
+			operands++
+		}
+		for i := range e.Args {
+			if err := c.compileExpr(&e.Args[i]); err != nil {
+				return err
+			}
+		}
+		c.emit(OpStrOp, int32(op), 0, int32(operands))
+	case air.ExprListWrite:
+		if err := c.compileExpr(e.Target); err != nil {
+			return err
+		}
+		if err := c.compileExpr(&e.Args[0]); err != nil {
+			return err
+		}
+		c.emit(OpListWrite, 0, 0, 0)
 	case air.ExprMath:
 		payload, _ := e.Payload.(*air.MathExprPayload)
 		if payload == nil {

@@ -86,6 +86,17 @@ lines.reserve(1_000)   // room for 1,000 more before it grows
 
 [`List::new(cap:)`](/stdlib/list/) makes a list that starts with room.
 
+### `fn write(text: Str)`
+
+For a list of bytes: add the bytes of a string through a `&mut [Byte]` pointer. It is what makes such a list a place to build text in; see [Building text](/guide/strings/#building-text).
+
+```ard
+let out: &mut [Byte] = &mut []
+out.write("Hello, ")
+out.write(name)
+let greeting = Str::from(out.*)
+```
+
 ### `fn prepend(value: T) Int`
 
 Insert `value` at the beginning through a `&mut [T]` pointer and return the new length.

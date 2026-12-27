@@ -4460,6 +4460,26 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 			return nil, err
 		}
 		return &Expr{Kind: ExprUnsafeCast, Type: typeID, Target: value, Payload: &UnsafeCastExprPayload{TargetType: targetTypeID, Pointer: mutable}}, nil
+	case *checker.StrSplit:
+		input, err := fl.lowerExpr(e.Input)
+		if err != nil {
+			return nil, err
+		}
+		separator, err := fl.lowerExpr(e.Separator)
+		if err != nil {
+			return nil, err
+		}
+		return &Expr{Kind: ExprStrOp, Type: typeID, Target: input, Args: []Expr{*separator}, Payload: &StrOpExprPayload{Op: "split"}}, nil
+	case *checker.StrJoin:
+		parts, err := fl.lowerExpr(e.Parts)
+		if err != nil {
+			return nil, err
+		}
+		separator, err := fl.lowerExpr(e.Separator)
+		if err != nil {
+			return nil, err
+		}
+		return &Expr{Kind: ExprStrOp, Type: typeID, Args: []Expr{*parts, *separator}, Payload: &StrOpExprPayload{Op: "join"}}, nil
 	case *checker.MathCall:
 		of, err := fl.internType(e.Of)
 		if err != nil {
@@ -5214,6 +5234,25 @@ func (fl *functionLowerer) lowerStrMethod(typeID TypeID, method *checker.StrMeth
 		kind = ExprToStr
 	case checker.StrTrim:
 		kind = ExprStrTrim
+	case checker.StrToLower, checker.StrToUpper, checker.StrRepeat, checker.StrTrimPrefix, checker.StrTrimSuffix,
+		checker.StrTrimStart, checker.StrTrimEnd, checker.StrIndexOf, checker.StrLastIndexOf:
+		// The newer methods are one kind of expression, told apart by name.
+		expected = nil
+		switch method.Kind {
+		case checker.StrTrimPrefix, checker.StrTrimSuffix, checker.StrIndexOf, checker.StrLastIndexOf:
+			expected = []TypeID{strType}
+		case checker.StrRepeat:
+			expected = []TypeID{intType}
+		}
+		target, err := fl.lowerExpr(method.Subject)
+		if err != nil {
+			return nil, err
+		}
+		args, err := fl.lowerArgsWithTypeIDs(method.Args, expected)
+		if err != nil {
+			return nil, err
+		}
+		return &Expr{Kind: ExprStrOp, Type: typeID, Target: target, Args: args, Payload: &StrOpExprPayload{Op: checker.StrMethodName(method.Kind)}}, nil
 	default:
 		return nil, fmt.Errorf("unsupported AIR Str method %d", method.Kind)
 	}
@@ -5313,6 +5352,13 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 	case checker.ListReserve:
 		kind = ExprListReserve
 		expected = []TypeID{intType}
+	case checker.ListWrite:
+		kind = ExprListWrite
+		strType, err := fl.l.internType(checker.Str)
+		if err != nil {
+			return nil, err
+		}
+		expected = []TypeID{strType}
 	case checker.ListAppend:
 		kind = ExprListAppend
 		if len(method.Args) != 3 {
@@ -5328,7 +5374,7 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 	}
 
 	switch kind {
-	case ExprListPush, ExprListPrepend, ExprListSet, ExprListSort, ExprListSwap, ExprListPop, ExprListAppend, ExprListReserve:
+	case ExprListPush, ExprListPrepend, ExprListSet, ExprListSort, ExprListSwap, ExprListPop, ExprListAppend, ExprListReserve, ExprListWrite:
 		fl.markFieldWriteRootSlot(target)
 	}
 	args, err := fl.lowerArgsWithTypeIDs(method.Args, expected)

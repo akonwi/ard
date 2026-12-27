@@ -12,6 +12,9 @@ var (
 		StrReplaceAll: "replace_all",
 		StrStartsWith: "starts_with", StrEndsWith: "ends_with",
 		StrToStr: "to_str", StrTrim: "trim",
+		StrToLower: "to_lower", StrToUpper: "to_upper", StrRepeat: "repeat",
+		StrTrimPrefix: "trim_prefix", StrTrimSuffix: "trim_suffix", StrTrimStart: "trim_start", StrTrimEnd: "trim_end",
+		StrIndexOf: "index_of", StrLastIndexOf: "last_index_of",
 	}
 	byteMethodNames   = map[ByteMethodKind]string{ByteToStr: "to_str"}
 	runeMethodNames   = map[RuneMethodKind]string{RuneToStr: "to_str"}
@@ -23,9 +26,9 @@ var (
 		ListAt: "at", ListSlice: "slice", ListIsEmpty: "is_empty", ListToList: "to_list",
 		ListPrepend: "prepend", ListPush: "push", ListSet: "set",
 		ListSize: "size", ListSort: "sort", ListSwap: "swap", ListTruncate: "truncate",
-		ListPop: "pop", ListAppend: "append", ListReserve: "reserve",
+		ListPop: "pop", ListAppend: "append", ListReserve: "reserve", ListWrite: "write",
 	}
-	listMemberNames  = []string{"append", "at", "pop", "prepend", "push", "reserve", "set", "size", "slice", "sort", "swap", "truncate"}
+	listMemberNames  = []string{"append", "at", "pop", "prepend", "push", "reserve", "set", "size", "slice", "sort", "swap", "truncate", "write"}
 	sliceMemberNames = []string{"at", "is_empty", "set", "size", "slice", "swap", "to_list"}
 	mapMethodNames   = map[MapMethodKind]string{
 		MapKeys: "keys", MapSize: "size", MapGet: "get", MapSet: "set",
@@ -204,4 +207,9 @@ func BuiltinMemberNames(receiver Type) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// StrMethodName is the name a Str method is called by.
+func StrMethodName(kind StrMethodKind) string {
+	return strMethodNames[kind]
 }

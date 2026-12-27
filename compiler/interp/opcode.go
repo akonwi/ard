@@ -110,6 +110,11 @@ const (
 	OpStrStartsWith
 	OpStrEndsWith
 	OpStrTrim
+	// OpStrOp is one of the newer operations on strings: A is its place in
+	// strOps, C is how many operands it takes.
+	OpStrOp
+	// OpListWrite: text = pop(); listRef = pop(); add the text's bytes.
+	OpListWrite
 	// OpMath is an operation of `ard/math`: A is its place in mathOps, B
 	// is 1 when the operands are floats, C is how many operands it takes.
 	OpMath

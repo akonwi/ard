@@ -291,11 +291,29 @@ func (s str) get(name string) Type {
 			Parameters: []Parameter{},
 			ReturnType: Str,
 		}
-	case "trim":
+	case "trim", "trim_start", "trim_end", "to_lower", "to_upper":
 		return &FunctionDef{
 			Name:       name,
 			Parameters: []Parameter{},
 			ReturnType: Str,
+		}
+	case "repeat":
+		return &FunctionDef{
+			Name:       name,
+			Parameters: []Parameter{{Name: "count", Type: Int}},
+			ReturnType: Str,
+		}
+	case "trim_prefix", "trim_suffix":
+		return &FunctionDef{
+			Name:       name,
+			Parameters: []Parameter{{Name: "str", Type: Str}},
+			ReturnType: Str,
+		}
+	case "index_of", "last_index_of":
+		return &FunctionDef{
+			Name:       name,
+			Parameters: []Parameter{{Name: "sub", Type: Str}},
+			ReturnType: MakeMaybe(Int),
 		}
 	default:
 		return nil
@@ -795,6 +813,18 @@ func (l List) get(name string) Type {
 			Mutates:    true,
 			Name:       name,
 			Parameters: []Parameter{{Name: "count", Type: Int}},
+			ReturnType: Void,
+		}
+	case "write":
+		// Adds the bytes of a string to a list of bytes: what makes such a
+		// list a place to build text in.
+		if !l.of.equal(Byte) {
+			return nil
+		}
+		return &FunctionDef{
+			Mutates:    true,
+			Name:       name,
+			Parameters: []Parameter{{Name: "text", Type: Str}},
 			ReturnType: Void,
 		}
 	default:

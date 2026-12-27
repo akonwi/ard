@@ -1099,6 +1099,8 @@ func validateExprPayload(expr Expr) error {
 		compatible = expr.Kind == ExprConstInt || expr.Kind == ExprConstFloat || expr.Kind == ExprConstStr
 	case *MathExprPayload:
 		compatible = expr.Kind == ExprMath
+	case *StrOpExprPayload:
+		compatible = expr.Kind == ExprStrOp
 	case *EmbeddedBlobExprPayload:
 		compatible = expr.Kind == ExprEmbeddedText || expr.Kind == ExprEmbeddedBytes
 	case *EmbeddedSetExprPayload:
@@ -1190,7 +1192,7 @@ func callExprPayloadAllowed(kind ExprKind) bool {
 	case ExprFunctionRef, ExprCall, ExprMakeClosure, ExprCallClosure, ExprMakeListSized,
 		ExprListAtChecked, ExprListSlice, ExprListIsEmpty, ExprListToList,
 		ExprListPrepend, ExprListPush, ExprListSet, ExprListSize, ExprListSort, ExprListSwap, ExprListTruncate,
-		ExprListPop, ExprListAppend, ExprListReserve,
+		ExprListPop, ExprListAppend, ExprListReserve, ExprListWrite,
 		ExprStrAt, ExprStrSlice, ExprStrBytes, ExprStrRunes, ExprStrSize, ExprStrIsEmpty,
 		ExprStrContains, ExprStrReplace, ExprStrReplaceAll, ExprStrStartsWith, ExprStrEndsWith,
 		ExprToStr, ExprStrTrim, ExprMapSet:

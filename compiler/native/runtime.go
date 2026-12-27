@@ -8,13 +8,15 @@ import (
 // The C sources of the native runtime. They are compiled and linked into
 // every native program.
 //
-//go:embed rt/ard_rt.h rt/ard_rt.c
+//go:generate go run ./rt/casegen
+
+//go:embed rt/ard_rt.h rt/ard_rt.c rt/ard_case.h
 var runtimeFS embed.FS
 
 // RuntimeSources returns the runtime's files by name.
 func RuntimeSources() (map[string][]byte, error) {
 	out := map[string][]byte{}
-	for _, name := range []string{"ard_rt.h", "ard_rt.c"} {
+	for _, name := range []string{"ard_rt.h", "ard_rt.c", "ard_case.h"} {
 		data, err := runtimeFS.ReadFile("rt/" + name)
 		if err != nil {
 			return nil, err
@@ -71,6 +73,18 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_str_ends_with":          {"ss", 'b', false},
 	"ard_str_replace":            {"sssi", 's', false},
 	"ard_str_trim":               {"s", 's', false},
+	"ard_str_trim_start":         {"s", 's', false},
+	"ard_str_trim_end":           {"s", 's', false},
+	"ard_str_to_lower":           {"s", 's', false},
+	"ard_str_to_upper":           {"s", 's', false},
+	"ard_str_split":              {"ss", 'l', false},
+	"ard_str_repeat":             {"si", 's', false},
+	"ard_str_trim_prefix":        {"ss", 's', false},
+	"ard_str_trim_suffix":        {"ss", 's', false},
+	"ard_str_index_of":           {"ss", 'i', false},
+	"ard_str_last_index_of":      {"ss", 'i', false},
+	"ard_str_join":               {"ls", 's', false},
+	"ard_list_write":             {"ps", 'v', false},
 	"ard_str_slice":              {"sii", 's', false},
 	"ard_str_at":                 {"sip", 'b', false},
 	"ard_str_bytes":              {"s", 'l', false},

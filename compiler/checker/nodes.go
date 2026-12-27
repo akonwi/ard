@@ -502,7 +502,35 @@ const (
 	StrEndsWith
 	StrToStr
 	StrTrim
+	StrToLower
+	StrToUpper
+	StrRepeat
+	StrTrimPrefix
+	StrTrimSuffix
+	StrTrimStart
+	StrTrimEnd
+	StrIndexOf
+	StrLastIndexOf
 )
+
+// StrJoin is `Str::join(parts, separator)`: the strings of a list, with the
+// separator between each and the next.
+type StrJoin struct {
+	Parts     Expression
+	Separator Expression
+}
+
+func (s *StrJoin) Type() Type { return Str }
+
+// StrSplit is `Str::split(input, separator)`: the pieces of a string between
+// each place the separator is found. It is a function on Str and not a
+// method of a string, as ADR 0026 decided when it took the method away.
+type StrSplit struct {
+	Input     Expression
+	Separator Expression
+}
+
+func (s *StrSplit) Type() Type { return MakeList(Str) }
 
 type StrMethod struct {
 	Subject Expression
@@ -536,8 +564,10 @@ func (s *StrMethod) Type() Type {
 		return Bool
 	case StrToStr:
 		return Str
-	case StrTrim:
+	case StrTrim, StrToLower, StrToUpper, StrRepeat, StrTrimPrefix, StrTrimSuffix, StrTrimStart, StrTrimEnd:
 		return Str
+	case StrIndexOf, StrLastIndexOf:
+		return MakeMaybe(Int)
 	default:
 		return Void
 	}
@@ -682,6 +712,7 @@ const (
 	ListPop
 	ListAppend
 	ListReserve
+	ListWrite
 )
 
 type ListMethod struct {

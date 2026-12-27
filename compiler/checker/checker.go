@@ -7954,6 +7954,57 @@ func (c *Checker) createPrimitiveMethodNode(subject Expression, methodName strin
 // continue normal resolution. (#283)
 func (c *Checker) checkStrStatic(s *parse.StaticFunction) (Expression, bool) {
 	switch s.Function.Name {
+	case "split":
+		if len(s.Function.TypeArgs) > 0 {
+			c.addInvalidFunctionTypeArguments("Str::split", 0, len(s.Function.TypeArgs), false, s.GetLocation(), "Str::split does not take type arguments")
+			return nil, true
+		}
+		if len(s.Function.Args) != 2 {
+			c.addArgumentCount("2", len(s.Function.Args), s.GetLocation(), "")
+			return nil, true
+		}
+		checked := make([]Expression, 2)
+		for i, arg := range s.Function.Args {
+			if arg.Name != "" {
+				c.addUnknownNamedArgument(arg.Name, arg.GetLocation(), "Str::split takes the string and then what to split it at")
+				return nil, true
+			}
+			checked[i] = c.checkExprAs(arg.Value, Str)
+			if checked[i] == nil {
+				return nil, true
+			}
+			if !c.areCompatible(Str, checked[i].Type()) {
+				c.addTypeMismatch(Str, checked[i].Type(), arg.Value.GetLocation())
+				return nil, true
+			}
+		}
+		return &StrSplit{Input: checked[0], Separator: checked[1]}, true
+	case "join":
+		if len(s.Function.TypeArgs) > 0 {
+			c.addInvalidFunctionTypeArguments("Str::join", 0, len(s.Function.TypeArgs), false, s.GetLocation(), "Str::join does not take type arguments")
+			return nil, true
+		}
+		if len(s.Function.Args) != 2 {
+			c.addArgumentCount("2", len(s.Function.Args), s.GetLocation(), "")
+			return nil, true
+		}
+		wanted := []Type{MakeList(Str), Str}
+		checked := make([]Expression, 2)
+		for i, arg := range s.Function.Args {
+			if arg.Name != "" {
+				c.addUnknownNamedArgument(arg.Name, arg.GetLocation(), "Str::join takes the strings and then what goes between them")
+				return nil, true
+			}
+			checked[i] = c.checkExprAs(arg.Value, wanted[i])
+			if checked[i] == nil {
+				return nil, true
+			}
+			if !c.areCompatible(wanted[i], checked[i].Type()) {
+				c.addTypeMismatch(wanted[i], checked[i].Type(), arg.Value.GetLocation())
+				return nil, true
+			}
+		}
+		return &StrJoin{Parts: checked[0], Separator: checked[1]}, true
 	case "from":
 		if len(s.Function.TypeArgs) > 0 {
 			c.addInvalidFunctionTypeArguments("Str::from", 0, len(s.Function.TypeArgs), false, s.GetLocation(), "Str::from does not take type arguments")
@@ -8180,6 +8231,24 @@ func (c *Checker) createStrMethod(subject Expression, methodName string, args []
 		kind = StrToStr
 	case "trim":
 		kind = StrTrim
+	case "to_lower":
+		kind = StrToLower
+	case "to_upper":
+		kind = StrToUpper
+	case "repeat":
+		kind = StrRepeat
+	case "trim_prefix":
+		kind = StrTrimPrefix
+	case "trim_suffix":
+		kind = StrTrimSuffix
+	case "trim_start":
+		kind = StrTrimStart
+	case "trim_end":
+		kind = StrTrimEnd
+	case "index_of":
+		kind = StrIndexOf
+	case "last_index_of":
+		kind = StrLastIndexOf
 	default:
 		// Fallback for unknown methods
 		panic(fmt.Sprintf("Unknown Str method: %s", methodName))
@@ -8297,6 +8366,8 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 		kind = ListAppend
 	case "reserve":
 		kind = ListReserve
+	case "write":
+		kind = ListWrite
 	default:
 		panic(fmt.Sprintf("Unknown List method: %s", methodName))
 	}
@@ -8312,7 +8383,7 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 			c.requireCopyable(generics, span)
 		}
 	}
-	if kind == ListPush || kind == ListPrepend || kind == ListTruncate || kind == ListAppend || kind == ListPop || kind == ListReserve {
+	if kind == ListPush || kind == ListPrepend || kind == ListTruncate || kind == ListAppend || kind == ListPop || kind == ListReserve || kind == ListWrite {
 		var sym Symbol
 		switch variable := subject.(type) {
 		case Variable:
@@ -8339,7 +8410,7 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 
 func isListMethodName(name string) bool {
 	switch name {
-	case "at", "slice", "is_empty", "to_list", "prepend", "push", "set", "size", "sort", "swap", "truncate", "pop", "append", "reserve":
+	case "at", "slice", "is_empty", "to_list", "prepend", "push", "set", "size", "sort", "swap", "truncate", "pop", "append", "reserve", "write":
 		return true
 	default:
 		return false

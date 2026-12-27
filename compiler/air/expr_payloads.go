@@ -21,6 +21,13 @@ type TextExprPayload struct {
 
 func (*TextExprPayload) exprPayload() {}
 
+// StrOpExprPayload names the operation an ExprStrOp performs.
+type StrOpExprPayload struct {
+	Op string
+}
+
+func (*StrOpExprPayload) exprPayload() {}
+
 // MathExprPayload names the operation an ExprMath performs.
 type MathExprPayload struct {
 	Op string

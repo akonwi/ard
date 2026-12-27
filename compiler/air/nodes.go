@@ -161,6 +161,14 @@ const (
 	// ExprListReserve makes room in the Target list for at least Args[0]
 	// more items. It changes nothing a program can see.
 	ExprListReserve
+	// ExprListWrite adds the bytes of the string in Args[0] to the Target
+	// list of bytes.
+	ExprListWrite
+	// ExprStrOp is an operation on strings named by its StrOpExprPayload:
+	// a method of the Target string, such as "to_lower" or "split", with
+	// its arguments in Args; or "join", with no Target, of the list of
+	// strings in Args[0] and the separator in Args[1].
+	ExprStrOp
 	// ExprMath is one of the operations of `ard/math` on the numbers in
 	// Args, named by its MathExprPayload: an operation on Float64 such as
 	// "sqrt", or "min", "max" or "abs" on numbers of the expression's type.

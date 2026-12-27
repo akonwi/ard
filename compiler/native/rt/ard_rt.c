@@ -3,6 +3,7 @@
 #define _DARWIN_C_SOURCE
 #define _DEFAULT_SOURCE
 #include "ard_rt.h"
+#include "ard_case.h"
 
 #include <alloca.h>
 #include <dirent.h>
@@ -1291,6 +1292,175 @@ ard_str ard_str_trim(ard_str s) {
   return own_bytes((ard_str){s.ptr + start, end - start});
 }
 
+// space_start and space_end are how many bytes of white space a string
+// begins and ends with.
+static int64_t space_start(ard_str s) {
+  int64_t start = 0;
+  while (start < s.len) {
+    int width;
+    int32_t r = utf8_decode(s.ptr + start, s.len - start, &width);
+    if (!is_space_rune(r)) break;
+    start += width;
+  }
+  return start;
+}
+
+static int64_t space_end(ard_str s, int64_t start) {
+  int64_t end = s.len;
+  while (end > start) {
+    int64_t at = end - 1;
+    while (at > start && (s.ptr[at] & 0xC0) == 0x80 && end - at < 4) at--;
+    int width;
+    int32_t r = utf8_decode(s.ptr + at, end - at, &width);
+    if (at + width != end || !is_space_rune(r)) break;
+    end = at;
+  }
+  return end;
+}
+
+ard_str ard_str_trim_start(ard_str s) {
+  int64_t start = space_start(s);
+  return own_bytes((ard_str){s.ptr + start, s.len - start});
+}
+
+ard_str ard_str_trim_end(ard_str s) { return own_bytes((ard_str){s.ptr, space_end(s, 0)}); }
+
+ard_str ard_str_trim_prefix(ard_str s, ard_str prefix) {
+  if (!ard_str_starts_with(s, prefix)) return own_bytes(s);
+  return own_bytes((ard_str){s.ptr + prefix.len, s.len - prefix.len});
+}
+
+ard_str ard_str_trim_suffix(ard_str s, ard_str suffix) {
+  if (!ard_str_ends_with(s, suffix)) return own_bytes(s);
+  return own_bytes((ard_str){s.ptr, s.len - suffix.len});
+}
+
+// Where a string is first found in another, counted in bytes, or -1.
+int64_t ard_str_index_of(ard_str s, ard_str sub) { return str_index(s, sub, 0); }
+
+// Where a string is last found in another, counted in bytes, or -1.
+int64_t ard_str_last_index_of(ard_str s, ard_str sub) {
+  for (int64_t i = s.len - sub.len; i >= 0; i--)
+    if (sub.len == 0 || memcmp(s.ptr + i, sub.ptr, (size_t)sub.len) == 0) return i;
+  return -1;
+}
+
+ard_str ard_str_repeat(ard_str s, int64_t count) {
+  if (count < 0) ard_panic_cstr("a string cannot be repeated a negative number of times");
+  if (count == 0 || s.len == 0) return (ard_str){(const uint8_t *)"", 0};
+  if (s.len > INT64_MAX / count) ard_panic_cstr("a string repeated that many times is too long");
+  int64_t len = s.len * count;
+  uint8_t *out = alloc_bytes((size_t)len + 1);
+  for (int64_t i = 0; i < count; i++) memcpy(out + i * s.len, s.ptr, (size_t)s.len);
+  out[len] = 0;
+  return (ard_str){out, len};
+}
+
+// ard_str_split cuts a string at each place a separator is found, keeping
+// the pieces that are empty. With an empty separator the pieces are the
+// string's characters. Each piece has bytes of its own in a program that
+// frees its values, and shares the string's otherwise.
+ard_list ard_str_split(ard_str s, ard_str sep) {
+  int64_t count = 0;
+  if (sep.len == 0) {
+    for (int64_t pos = 0; pos < s.len; count++) {
+      int width;
+      utf8_decode(s.ptr + pos, s.len - pos, &width);
+      pos += width;
+    }
+    ard_list out = ard_list_make(count, count, sizeof(ard_str), 0);
+    ard_str *pieces = out.ptr;
+    int64_t pos = 0;
+    for (int64_t i = 0; i < count; i++) {
+      int width;
+      utf8_decode(s.ptr + pos, s.len - pos, &width);
+      pieces[i] = own_bytes((ard_str){s.ptr + pos, width});
+      pos += width;
+    }
+    return out;
+  }
+  count = 1;
+  for (int64_t at = str_index(s, sep, 0); at >= 0; at = str_index(s, sep, at + sep.len)) count++;
+  ard_list out = ard_list_make(count, count, sizeof(ard_str), 0);
+  ard_str *pieces = out.ptr;
+  int64_t from = 0;
+  for (int64_t i = 0; i < count; i++) {
+    int64_t at = i + 1 < count ? str_index(s, sep, from) : s.len;
+    pieces[i] = own_bytes((ard_str){s.ptr + from, at - from});
+    from = at + sep.len;
+  }
+  return out;
+}
+
+// ard_str_join is the strings of a list with a separator between each and
+// the next.
+ard_str ard_str_join(ard_list parts, ard_str sep) {
+  const ard_str *items = parts.ptr;
+  int64_t len = 0;
+  for (int64_t i = 0; i < parts.len; i++) len += items[i].len + (i > 0 ? sep.len : 0);
+  if (len == 0) return (ard_str){(const uint8_t *)"", 0};
+  uint8_t *out = alloc_bytes((size_t)len + 1), *w = out;
+  for (int64_t i = 0; i < parts.len; i++) {
+    if (i > 0 && sep.len > 0) {
+      memcpy(w, sep.ptr, (size_t)sep.len);
+      w += sep.len;
+    }
+    if (items[i].len > 0) memcpy(w, items[i].ptr, (size_t)items[i].len);
+    w += items[i].len;
+  }
+  out[len] = 0;
+  return (ard_str){out, len};
+}
+
+// to_case maps a rune to its upper (0) or lower (1) case, by the table Go
+// uses, so that a string changes case the same way on every target.
+static int32_t to_case(int which, int32_t r) {
+  if (r < 0x80) {
+    if (which == 0 && r >= 'a' && r <= 'z') return r - 32;
+    if (which == 1 && r >= 'A' && r <= 'Z') return r + 32;
+    return r;
+  }
+  size_t lo = 0, hi = sizeof case_ranges / sizeof case_ranges[0];
+  while (lo < hi) {
+    size_t m = (lo + hi) / 2;
+    const case_range *range = &case_ranges[m];
+    if (range->lo <= r && r <= range->hi) {
+      int32_t delta = which == 0 ? range->upper : range->lower;
+      // A range of pairs runs upper, lower, upper, lower from an upper.
+      if (delta == CASE_PAIRS) return range->lo + (((r - range->lo) & ~1) | which);
+      return r + delta;
+    }
+    if (r < range->lo) hi = m;
+    else lo = m + 1;
+  }
+  return r;
+}
+
+static ard_str str_to_case(ard_str s, int which) {
+  if (s.len == 0) return (ard_str){(const uint8_t *)"", 0};
+  // A rune and its other case can differ in width, by a byte or two.
+  uint8_t *out = alloc_bytes((size_t)s.len * 3 + 1);
+  int64_t len = 0;
+  for (int64_t pos = 0; pos < s.len;) {
+    int width;
+    int32_t r = utf8_decode(s.ptr + pos, s.len - pos, &width);
+    int32_t mapped = to_case(which, r);
+    if (mapped == r) {
+      // Copied as it is, so that bytes that are not UTF-8 stay what they were.
+      memcpy(out + len, s.ptr + pos, (size_t)width);
+      len += width;
+    } else {
+      len += utf8_encode(mapped, out + len);
+    }
+    pos += width;
+  }
+  out[len] = 0;
+  return (ard_str){out, len};
+}
+
+ard_str ard_str_to_lower(ard_str s) { return str_to_case(s, 1); }
+ard_str ard_str_to_upper(ard_str s) { return str_to_case(s, 0); }
+
 ard_str ard_str_slice(ard_str s, int64_t start, int64_t end) {
   return own_bytes((ard_str){s.ptr + start, end - start});
 }
@@ -1441,6 +1611,20 @@ void ard_list_truncate(ard_list *list, int64_t to, size_t elem_size, uint8_t lea
   if (to >= list->len) return;
   if (!leaf) memset((uint8_t *)list->ptr + (size_t)to * elem_size, 0, (size_t)(list->len - to) * elem_size);
   list->len = to;
+}
+
+// ard_list_write adds the bytes of a string to a list of bytes.
+void ard_list_write(ard_list *list, ard_str text) {
+  if (text.len == 0) return;
+  void *replaced = NULL;
+  if (list->len + text.len > list->cap) {
+    replaced = list->ptr;
+    list_grow(list, list->len + text.len, 1, 1);
+  }
+  // Copied before the old storage goes, in case the text is in it.
+  memcpy((uint8_t *)list->ptr + list->len, text.ptr, (size_t)text.len);
+  list->len += text.len;
+  if (replaced) release(replaced);
 }
 
 // ard_list_reserve makes room for at least count more items, and no more
