@@ -1,0 +1,48 @@
+// Sharing a value between fibers.
+
+// A value that one fiber at a time may use. The value is inside the mutex,
+// and the only ways to it take its turn: there is no reading or changing
+// it without waiting for whoever has it.
+//
+// A mutex is shared by copying it, as a channel is: every copy is the same
+// mutex.
+//
+// The value is kept in a channel with room for one. Using it takes it out,
+// which a second fiber has to wait for, and puts it back.
+struct Mutex<$T> {
+  slot: Chan<$T>,
+}
+
+// Makes a mutex around a value, which is the mutex's from then on.
+fn Mutex::new(own value: $T) Mutex<$T> {
+  let slot = Chan::new<$T>(1)
+  let _ = slot.send(value)
+  Mutex{slot: slot}
+}
+
+impl Mutex {
+  // Runs `use` with the value, which it may change. No other fiber has the
+  // value until `use` returns.
+  //
+  // `use` must not use this mutex itself: it would wait for the value it
+  // is holding.
+  fn with(use: fn(&mut $T)) {
+    mut held = self.slot.recv().expect("a mutex always gets its value back")
+    use(&mut held)
+    let _ = self.slot.send(held)
+  }
+
+  // A copy of the value as it is now.
+  fn get() $T {
+    let held = self.slot.recv().expect("a mutex always gets its value back")
+    let seen = held.copy()
+    let _ = self.slot.send(held)
+    seen
+  }
+
+  // Replaces the value.
+  fn set(own value: $T) {
+    let _ = self.slot.recv()
+    let _ = self.slot.send(value)
+  }
+}

@@ -1,0 +1,64 @@
+use ard/async
+use ard/io
+use ard/sync
+
+struct Tally {
+  seen: Int,
+  names: [Str],
+}
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got {got}, want {want}")
+  }
+}
+
+fn round(n: Int) Int {
+  let count = sync::Mutex::new(n - n)
+  let tally = sync::Mutex::new(Tally{seen: 0, names: []})
+  let done = Chan::new<Bool>(8)
+  for worker in 1..8 {
+    async::start(fn() {
+      for i in 1..200 {
+        count.with(fn(n: &mut Int) {
+          n.* = n.* + 1
+        })
+      }
+      tally.with(fn(t: &mut Tally) {
+        t.seen = t.seen + worker
+        t.names.push("worker {worker}")
+      })
+      let _ = done.send(true)
+    })
+  }
+  for worker in 1..8 {
+    let _ = done.recv()
+  }
+  check("every addition counted", "{count.get()}", "1600")
+  let after = tally.get()
+  check("a struct changed by each fiber", "{after.seen} {after.names.size()}", "36 8")
+
+  // What get gives is a copy: changing it changes nothing in the mutex.
+  let copy = &mut tally.get()
+  copy.names.push("one more")
+  check("a copy is the caller's own", "{copy.names.size()} {tally.get().names.size()}", "9 8")
+
+  count.set(7)
+  check("a value replaced", "{count.get()}", "7")
+
+  // A copy of a mutex is the same mutex.
+  let same = count
+  same.with(fn(n: &mut Int) {
+    n.* = n.* * 2
+  })
+  check("a copy of the mutex", "{count.get()}", "14")
+  count.get()
+}
+
+fn main() {
+  mut seen = 0
+  for n in 1..40 {
+    seen =+ round(n)
+  }
+  io::print("seen {seen}")
+}

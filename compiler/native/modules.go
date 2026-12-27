@@ -2,10 +2,12 @@ package native
 
 import (
 	"embed"
+	"slices"
 	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/std_lib"
 )
 
 // The `ard/` modules the native target implements itself, in Ard, on top of
@@ -20,8 +22,21 @@ var moduleFS embed.FS
 // Modules returns the native target's own `ard/` modules for one checked
 // program.
 func Modules() *checker.TargetModules {
-	return checker.NewTargetModules(moduleSources("lib"), runtimePackage()).WithoutCollector(moduleSources("lib/owned"))
+	sources := moduleSources("lib")
+	for _, path := range sharedOwned {
+		source, err := std_lib.Find(path)
+		if err != nil {
+			panic(err)
+		}
+		sources[path] = string(source)
+	}
+	return checker.NewTargetModules(sources, runtimePackage()).WithoutCollector(moduleSources("lib/owned"))
 }
+
+// sharedOwned are the modules of the standard library every target shares
+// that are written to the ownership rules. The target takes them as its
+// own, so that a program built without the collector frees what they own.
+var sharedOwned = []string{"ard/sync"}
 
 // moduleSources returns the source of each module in a directory by its
 // import path.
@@ -51,6 +66,9 @@ func moduleSources(dir string) map[string]string {
 // are not, unless the target supplies its own in their place.
 func FollowsOwnership(module air.Module) bool {
 	if !strings.HasPrefix(module.Path, "ard/") {
+		return true
+	}
+	if slices.Contains(sharedOwned, module.Path) {
 		return true
 	}
 	name := strings.TrimPrefix(module.Path, "ard/") + ".ard"
