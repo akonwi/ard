@@ -1901,6 +1901,13 @@ func namedTypeRequiresTypeArguments(t Type) bool {
 }
 
 func collectGenericsFromType(t Type, params *[]string, seen map[string]bool) {
+	collectGenericsIn(t, params, seen, map[*Union]bool{})
+}
+
+// collectGenericsIn is collectGenericsFromType with the unions it is inside
+// of. A union may hold itself, as `type Tree = Leaf | [Tree]` does, and is
+// looked through once.
+func collectGenericsIn(t Type, params *[]string, seen map[string]bool, inside map[*Union]bool) {
 	switch t := t.(type) {
 	case *TypeVar:
 		if !seen[t.name] {
@@ -1908,45 +1915,49 @@ func collectGenericsFromType(t Type, params *[]string, seen map[string]bool) {
 			seen[t.name] = true
 		}
 	case *List:
-		collectGenericsFromType(t.of, params, seen)
+		collectGenericsIn(t.of, params, seen, inside)
 	case *Slice:
-		collectGenericsFromType(t.of, params, seen)
+		collectGenericsIn(t.of, params, seen, inside)
 	case *FixedArray:
-		collectGenericsFromType(t.of, params, seen)
+		collectGenericsIn(t.of, params, seen, inside)
 	case *MutableRef:
-		collectGenericsFromType(t.of, params, seen)
+		collectGenericsIn(t.of, params, seen, inside)
 	case *Union:
+		if inside[t] {
+			return
+		}
+		inside[t] = true
 		for _, member := range t.Types {
-			collectGenericsFromType(member, params, seen)
+			collectGenericsIn(member, params, seen, inside)
 		}
 	case *Chan:
-		collectGenericsFromType(t.of, params, seen)
+		collectGenericsIn(t.of, params, seen, inside)
 	case *Receiver:
-		collectGenericsFromType(t.of, params, seen)
+		collectGenericsIn(t.of, params, seen, inside)
 	case *Sender:
-		collectGenericsFromType(t.of, params, seen)
+		collectGenericsIn(t.of, params, seen, inside)
 	case *Map:
-		collectGenericsFromType(t.key, params, seen)
-		collectGenericsFromType(t.value, params, seen)
+		collectGenericsIn(t.key, params, seen, inside)
+		collectGenericsIn(t.value, params, seen, inside)
 	case *FunctionDef:
 		for _, p := range t.Parameters {
-			collectGenericsFromType(p.Type, params, seen)
+			collectGenericsIn(p.Type, params, seen, inside)
 		}
 		if t.ReturnType != nil {
-			collectGenericsFromType(t.ReturnType, params, seen)
+			collectGenericsIn(t.ReturnType, params, seen, inside)
 		}
 	case *Maybe:
-		collectGenericsFromType(t.of, params, seen)
+		collectGenericsIn(t.of, params, seen, inside)
 	case *Result:
-		collectGenericsFromType(t.val, params, seen)
-		collectGenericsFromType(t.err, params, seen)
+		collectGenericsIn(t.val, params, seen, inside)
+		collectGenericsIn(t.err, params, seen, inside)
 	case *Tuple:
 		for _, element := range t.elements {
-			collectGenericsFromType(element, params, seen)
+			collectGenericsIn(element, params, seen, inside)
 		}
 	case *ForeignType:
 		for _, typeArg := range t.TypeArgs {
-			collectGenericsFromType(typeArg, params, seen)
+			collectGenericsIn(typeArg, params, seen, inside)
 		}
 	case *StructDef:
 		if len(t.TypeArgs) == 0 {
@@ -1958,7 +1969,7 @@ func collectGenericsFromType(t Type, params *[]string, seen map[string]bool) {
 			}
 		}
 		for _, typeArg := range t.TypeArgs {
-			collectGenericsFromType(typeArg, params, seen)
+			collectGenericsIn(typeArg, params, seen, inside)
 		}
 	}
 }

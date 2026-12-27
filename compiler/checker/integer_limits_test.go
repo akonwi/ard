@@ -51,3 +51,19 @@ func TestIntegerLimits(t *testing.T) {
 		})
 	}
 }
+
+// A union may hold itself through a list. Collecting the type parameters of
+// a function that mentions it used to follow the union into itself without
+// end.
+func TestAUnionMayHoldItself(t *testing.T) {
+	source := "struct Leaf {\n  name: Str,\n}\n\nstruct Branch {\n  children: [Tree],\n}\n\ntype Tree = Leaf | Branch | [Tree]\n\nfn count(tree: Tree) Int {\n  match tree {\n    Leaf(l) => 1,\n    Branch(b) => b.children.size(),\n    _ => 0,\n  }\n}\n"
+	result := parse.Parse([]byte(source), "test.ard")
+	if len(result.Errors) > 0 {
+		t.Fatalf("parse errors: %v", result.Errors)
+	}
+	c := New("test.ard", result.Program, nil, CheckOptions{})
+	c.Check()
+	if diagnostics := c.Diagnostics(); len(diagnostics) != 0 {
+		t.Fatalf("unexpected diagnostics: %v", diagnostics)
+	}
+}
