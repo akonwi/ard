@@ -120,6 +120,36 @@ program the tests run in. `ard test` reports the test as panicked and starts
 again from the next one. A test after a panic therefore does not see what the
 tests before it left behind.
 
+### Tests that wait
+
+A test of a sleep, a retry or a time limit would take as long as the time it
+tests. `testing::virtual_time()` makes the clock virtual for the rest of the
+test that calls it:
+
+```ard
+use ard/net
+use ard/testing
+use ard/time
+
+test fn a_dial_gives_up_after_its_time() Void!Str {
+  testing::virtual_time()
+  let start = time::now()
+  let result = net::dial("10.255.255.1:81", timeout: 30 * time::second)
+  try testing::assert(result.is_err(), "nothing answers there")
+  testing::assert(time::since(start) >= 30 * time::second, "it waited its thirty seconds")
+}
+```
+
+When the program has nothing to do but wait for a time, that time comes at
+once, and `time::now` says it has gone by. This test takes a moment, and
+finds that thirty seconds passed.
+
+The clock stands still while the program waits for anything else: a file, a
+line of input, a child process, or a socket with something to say. So it is
+for tests whose waiting is all inside the program. A test that waits on
+another program should keep the real clock, which every test has unless it
+asks.
+
 ## What is missing
 
 - Windows.

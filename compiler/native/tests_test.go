@@ -137,3 +137,61 @@ func TestRunTestsWithNoTests(t *testing.T) {
 		t.Fatalf("outcomes = %v, err = %v, want neither", outcomes, err)
 	}
 }
+
+// A test that asks for a virtual clock has one until it ends, and the test
+// after it has the real clock again.
+func TestATestCanAskForAVirtualClock(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	program, cases := testProgramForTest(t, `use ard/testing
+use ard/time
+
+test fn an_hour_goes_by() Void!Str {
+  testing::virtual_time()
+  let start = time::now()
+  time::sleep(time::hour)
+  let took = time::since(start)
+  testing::assert(took >= time::hour and took < 2 * time::hour, "an hour's sleep took {took}")
+}
+
+test fn the_next_test_waits() Void!Str {
+  let start = time::now()
+  time::sleep(300 * time::millisecond)
+  let took = time::since(start)
+  testing::assert(took >= 300 * time::millisecond and took < time::minute, "a short sleep took {took}")
+}
+
+test fn and_can_ask_again() Void!Str {
+  testing::virtual_time()
+  time::sleep(time::hour)
+  testing::pass()
+}
+`)
+	start := time.Now()
+	var stdout, stderr bytes.Buffer
+	outcomes, err := RunTests(program, cases, TestOptions{Stdout: &stdout, Stderr: &stderr})
+	if err != nil {
+		t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+	}
+	if len(outcomes) != 3 {
+		t.Fatalf("got %d outcomes, want 3: %+v", len(outcomes), outcomes)
+	}
+	for _, outcome := range outcomes {
+		if outcome.Status != "pass" {
+			t.Errorf("%s: %s %s", outcome.Name, outcome.Status, outcome.Message)
+		}
+	}
+	// A test is timed on the real clock: the hour took no time, and the
+	// test between the two that asked really waited.
+	if outcomes[0].Duration > 30*time.Second || outcomes[2].Duration > 30*time.Second {
+		t.Errorf("an hour of virtual sleep took %s and %s", outcomes[0].Duration, outcomes[2].Duration)
+	}
+	if outcomes[1].Duration < 300*time.Millisecond {
+		t.Errorf("the test with the real clock took %s, want the 300ms it slept", outcomes[1].Duration)
+	}
+	if took := time.Since(start); took > 2*time.Minute {
+		t.Errorf("the run took %s", took)
+	}
+}

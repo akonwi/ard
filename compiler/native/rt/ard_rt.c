@@ -955,10 +955,12 @@ static void gc_report(void) {
   fprintf(stderr, "ard: %lld collections, %lld objects live\n", (long long)gc_cycles, (long long)objects);
 }
 
-static int virtual_time;
+static _Atomic int virtual_time;
+static int virtual_always;
 
 void ard_rt_init(void *base) {
-  virtual_time = getenv("ARD_VIRTUAL_TIME") != NULL;
+  virtual_always = getenv("ARD_VIRTUAL_TIME") != NULL;
+  atomic_store(&virtual_time, virtual_always);
   workers_init(base);
   if (getenv("ARD_GC_TRACE")) atexit(gc_report);
 }
@@ -1833,7 +1835,9 @@ static pthread_cond_t sched_wake = PTHREAD_COND_INITIALIZER;
 static _Atomic int64_t sleeping;
 
 // Virtual time, for testing a program that waits without waiting for it.
-// With ARD_VIRTUAL_TIME set, the clock is the real one plus `time_skew`,
+// A test asks for it with `testing::virtual_time()`, and has it until the
+// test ends; ARD_VIRTUAL_TIME gives it to a whole program. While it is on,
+// the clock is the real one plus `time_skew`,
 // and when the whole program is waiting and only a timer could wake any of
 // it, the skew grows by the time left until that timer: the wait is over at
 // once, and the program sees the time it asked for go by.
@@ -1842,7 +1846,7 @@ static _Atomic int64_t sleeping;
 // and no call that was moved off the workers is still being made. `activity`
 // counts fibers made ready, so that one woken while this was being found
 // out is seen.
-static int virtual_time;
+static _Atomic int virtual_time;
 static _Atomic uint64_t time_skew;
 static _Atomic uint64_t activity;
 static _Atomic int64_t calls_out;
@@ -1937,7 +1941,7 @@ static _Atomic int64_t shared_len;
 
 // shared_put adds a chain of count fibers, linked through next.
 static void shared_put(fiber *first, fiber *last, int64_t count) {
-  if (virtual_time) atomic_fetch_add(&activity, 1);
+  if (atomic_load_explicit(&virtual_time, memory_order_relaxed)) atomic_fetch_add(&activity, 1);
   last->next = NULL;
   spin_lock(&shared_lock);
   if (shared_tail) shared_tail->next = first;
@@ -2038,7 +2042,7 @@ static fiber *shared_take(worker *w) {
 // ready puts a parked fiber on the calling worker's queue. A sleeping worker
 // is woken to take it unless one is already looking for work.
 static void ready(fiber *f) {
-  if (virtual_time) atomic_fetch_add(&activity, 1);
+  if (atomic_load_explicit(&virtual_time, memory_order_relaxed)) atomic_fetch_add(&activity, 1);
   run_put(self(), f);
   wake_one();
 }
@@ -2480,7 +2484,7 @@ static void *timer_main(void *arg) {
       pthread_cond_wait(&timers_changed, &timers_lock);
       continue;
     }
-    if (virtual_time) {
+    if (atomic_load(&virtual_time)) {
       // Long enough for a fiber that is about to be woken to be: by a
       // report from the system that is on its way, or by a fiber that is
       // on its way to running. If nothing has stirred by then and the
@@ -2514,6 +2518,16 @@ static void *timer_main(void *arg) {
     pthread_cond_timedwait(&timers_changed, &timers_lock, &until);
   }
   return NULL;
+}
+
+// ard_test_virtual_time makes the clock virtual until the test that asked
+// is over. The timer thread may be waiting out a time on the real clock,
+// so it is told to look again.
+void ard_test_virtual_time(void) {
+  pthread_mutex_lock(&timers_lock);
+  atomic_store(&virtual_time, 1);
+  pthread_cond_signal(&timers_changed);
+  pthread_mutex_unlock(&timers_lock);
 }
 
 int64_t ard_clock_monotonic(void) { return (int64_t)now_ns(); }
@@ -5391,9 +5405,12 @@ void ard_rt_run_tests(const ard_test_fn *tests, int64_t count) {
     snprintf(line, sizeof line, "start %lld\n", (long long)n);
     test_note(results, line, NULL, 0);
     ard_str message = {(const uint8_t *)"", 0};
-    uint64_t began = now_ns();
+    // A test is timed on the real clock, and a clock it made virtual is
+    // real again for the next.
+    uint64_t began = now_ns() - atomic_load(&time_skew);
     int passed = tests[n](&message);
-    uint64_t took = now_ns() - began;
+    uint64_t took = now_ns() - atomic_load(&time_skew) - began;
+    atomic_store(&virtual_time, virtual_always);
     if (passed) {
       snprintf(line, sizeof line, "pass %lld %llu\n", (long long)n, (unsigned long long)took);
       test_note(results, line, NULL, 0);

@@ -186,6 +186,7 @@ void ard_async_start(void *fn, void *env); // fn is uint8_t (*)(void *env)
 // ard_sleep parks the calling fiber for at least the given time. Its thread
 // runs other fibers meanwhile.
 void ard_sleep(int64_t nanoseconds);
+void ard_test_virtual_time(void);
 // Nanoseconds on a clock that only moves forward, and nanoseconds since the
 // start of 1970 in UTC by the system's clock.
 int64_t ard_clock_monotonic(void);

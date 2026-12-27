@@ -1,0 +1,30 @@
+use ard/rt
+
+// What a test returns, and how it checks what it finds.
+
+fn fail(message: Str) Void!Str {
+  Result::err(message)
+}
+
+fn pass() Void!Str {
+  Result::ok(())
+}
+
+fn assert(condition: Bool, message: Str) Void!Str {
+  match condition {
+    true => Result::ok(()),
+    false => Result::err(message),
+  }
+}
+
+// Makes the clock virtual for the rest of the test that calls it. When the
+// program has nothing to do but wait for a time, that time comes at once,
+// and `time::now` says it has gone by. A test of a sleep, a retry or a time
+// limit then takes no longer than its own work.
+//
+// The clock stands still while the program waits for anything else: a file,
+// a line of input, a child process, or a socket that has something to say.
+// The next test has the real clock again.
+fn virtual_time() {
+  rt::test_virtual_time()
+}

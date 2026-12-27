@@ -104,6 +104,7 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_write":                  {"rs", 'v', false},
 	"ard_async_start":            {"pp", 'v', false},
 	"ard_sleep":                  {"i", 'v', false},
+	"ard_test_virtual_time":      {"", 'v', false},
 	"ard_clock_monotonic":        {"", 'i', false},
 	"ard_clock_wall":             {"", 'i', false},
 	"ard_net_listen":             {"s", 'i', false},

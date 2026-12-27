@@ -108,6 +108,7 @@ const runtimePackagePath = "ard/rt"
 // so a function is added here and there, and nowhere else.
 var runtimeModuleFuncs = map[string]string{
 	"sleep":               "ard_sleep",
+	"test_virtual_time":   "ard_test_virtual_time",
 	"clock_monotonic":     "ard_clock_monotonic",
 	"clock_wall":          "ard_clock_wall",
 	"net_listen":          "ard_net_listen",
