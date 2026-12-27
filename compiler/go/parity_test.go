@@ -4178,7 +4178,7 @@ func normalizeReflectValue(v reflect.Value) any {
 	if err := os.WriteFile(filepath.Join(tempDir, "runner.go"), []byte(runner), 0o644); err != nil {
 		t.Fatalf("write runner: %v", err)
 	}
-	if err := writeGeneratedRuntimePackage(tempDir); err != nil {
+	if err := writeGeneratedRuntimePackage(newWorkspaceWriter(tempDir)); err != nil {
 		t.Fatalf("write generated runtime: %v", err)
 	}
 	goMod := "module generated\n\ngo 1.27.0\n"
@@ -4210,7 +4210,7 @@ func runGoTargetSourceStdout(t *testing.T, input string) string {
 		t.Fatalf("generate sources: %v", err)
 	}
 	writeGeneratedSourcesForTest(t, tempDir, sources)
-	if err := writeGeneratedRuntimePackage(tempDir); err != nil {
+	if err := writeGeneratedRuntimePackage(newWorkspaceWriter(tempDir)); err != nil {
 		t.Fatalf("write generated runtime: %v", err)
 	}
 	goMod := "module generated\n\ngo 1.27.0\n"

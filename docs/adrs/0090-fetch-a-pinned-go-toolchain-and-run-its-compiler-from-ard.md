@@ -171,8 +171,11 @@ The build is split between the `go` command and Ard:
   output was linked from, with the output's size and modification time, and
   links again when either changes, as the `go` command does with build IDs.
 - **Only changed files are written to `ard-out`.** The workspace is no longer
-  removed and regenerated on every build. Generated Go stays on disk for
-  reading and for runtime positions (ADR 0087).
+  removed and regenerated on every build: a file whose content is unchanged
+  is left alone, and files an earlier build wrote that this one does not are
+  removed. Generated Go stays on disk for reading and for runtime positions
+  (ADR 0087). As before, `ard-out/go` keeps only the workspace of the latest
+  command (`run`, `build` or `test`).
 
 A build Ard does not reproduce is left to `go build`, with the same flags:
 `GOFLAGS` that change how code is compiled in ways Ard does not apply
@@ -206,7 +209,8 @@ same build. That is the subject of a later ADR.
   checked on every host. It has been checked on macOS with nanotech (cgo,
   Objective-C and system frameworks) and on Linux arm64 with gcc (cgo, a
   system library through `#cgo LDFLAGS`, C++ linked with `CXX`, and the race
-  detector). Windows is not yet checked.
+  detector). Windows is not checked; Ard is not released for Windows yet, and
+  it must be checked before it is.
 - Most of the recompile cascade measured on cooper goes away. An edit to a
   function body in `core/node` that `go build` answered in 1.9 to 2.4s
   (every importer recompiled) takes 0.3s, because only `core/node`
