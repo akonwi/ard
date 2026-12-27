@@ -45,6 +45,11 @@ fn main() {
   let calls = &mut 0
   check("arguments", "{math::max(counted(calls, 2), counted(calls, 9))} {math::abs(counted(calls, -6))} {calls.*}", "9 6 3")
 
+  // A number written in the program is that number, to its last digit.
+  check("a float written out", "{3.141592653589793} {0.1234567890123456} {1.0000000001}", "3.141592653589793 0.1234567890123456 1.0000000001")
+  check("pi and e", "{math::pi} {math::e}", "3.141592653589793 2.718281828459045")
+  let third: Float32 = 0.33333334
+  check("a Float32 written out", "{third}", "0.33333334")
   near("a square root", math::sqrt(2.0), 1.4142135623730951)
   near("a cube root", math::cbrt(27.0), 3.0)
   near("a power", math::pow(2.0, 10.0), 1024.0)

@@ -1,6 +1,9 @@
 package checker
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 type TypedIntLiteral struct {
 	Value int
@@ -26,6 +29,6 @@ func (f *TypedFloatLiteral) String() string {
 	if f.Text != "" {
 		return f.Text
 	}
-	return fmt.Sprintf("%g", f.Value)
+	return strconv.FormatFloat(f.Value, 'g', -1, 64)
 }
 func (f *TypedFloatLiteral) Type() Type { return f.Typed }

@@ -149,7 +149,9 @@ type FloatLiteral struct {
 }
 
 func (f *FloatLiteral) String() string {
-	return strconv.FormatFloat(f.Value, 'g', 10, 64)
+	// Every digit the value needs: this is the literal as the targets
+	// compile it, and fewer would make it another number.
+	return strconv.FormatFloat(f.Value, 'g', -1, 64)
 }
 
 func (f *FloatLiteral) Type() Type {
