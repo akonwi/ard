@@ -1,0 +1,169 @@
+use ard/decode
+use ard/json
+
+use go:fmt
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got [{got}], want [{want}]")
+  }
+}
+
+// What went wrong, for a decoder that should have failed.
+fn why(found: Str!Error) Str {
+  match found {
+    ok(value) => "ok: {value}",
+    err(e) => "{e}",
+  }
+}
+
+struct Owner {
+  name: Str,
+  admin: Bool,
+}
+
+// A decoder written by hand, out of the ones the module has.
+fn owner(data: json::Value) Owner!decode::Err {
+  let name = try (decode::field("name", decode::string))(data)
+  let admin = try (decode::field("admin", decode::boolean))(data)
+  Result::ok(Owner{name: name, admin: admin})
+}
+
+fn main() {
+  let text = `{{"title": "Ard", "stars": 12, "ratio": 0.5, "whole": 3.0, "open": true, "tags": ["a", "b"], "owner": {{"name": "ak", "admin": true}}, "nick": null, "scores": {{"x": 1, "y": 2}}, "rows": [[1, 2], [3]]}}`
+
+  check("text", decode::unmarshal(text, decode::field("title", decode::string)).or("?"), "Ard")
+  check(
+    "a whole number",
+    "{decode::unmarshal(text, decode::field("stars", decode::int)).or(0)}",
+    "12",
+  )
+  check(
+    "a number written with a fraction of nothing",
+    "{decode::unmarshal(text, decode::field("whole", decode::int)).or(0)}",
+    "3",
+  )
+  check(
+    "a float",
+    "{decode::unmarshal(text, decode::field("ratio", decode::float)).or(0.0)}",
+    "0.5",
+  )
+  check(
+    "a whole number as a float",
+    "{decode::unmarshal(text, decode::field("stars", decode::float)).or(0.0)}",
+    "12",
+  )
+  check(
+    "a truth value",
+    "{decode::unmarshal(text, decode::field("open", decode::boolean)).or(false)}",
+    "true",
+  )
+
+  let tags = decode::unmarshal(
+    text,
+    decode::field("tags", decode::list(decode::string)),
+  ).expect("tags")
+  check("a list", Str::join(tags, "+"), "a+b")
+  let rows = decode::unmarshal(
+    text,
+    decode::field("rows", decode::list(decode::list(decode::int))),
+  ).expect("rows")
+  check(
+    "lists of lists",
+    "{rows.size()} {rows.at(0).or([]).size()} {rows.at(1).or([]).at(0).or(0)}",
+    "2 2 3",
+  )
+  let scores = decode::unmarshal(
+    text,
+    decode::field("scores", decode::map(decode::int)),
+  ).expect("scores")
+  check(
+    "an object by its names",
+    "{scores.size()} {scores.get("x").or(0)} {scores.get("y").or(0)}",
+    "2 1 2",
+  )
+
+  check(
+    "down a path",
+    decode::unmarshal(text, decode::path(["owner", "name"], decode::string)).or("?"),
+    "ak",
+  )
+  let found = decode::unmarshal(text, decode::field("owner", owner)).expect("an owner")
+  check("a decoder written by hand", "{found.name} {found.admin}", "ak true")
+
+  let nick = decode::unmarshal(
+    text,
+    decode::field("nick", decode::nullable(decode::string)),
+  ).expect("a nick")
+  check("nothing where null is written", "{nick.is_none()}", "true")
+  let title = decode::unmarshal(
+    text,
+    decode::field("title", decode::nullable(decode::string)),
+  ).expect("a title")
+  check("something where it is", title.or("?"), "Ard")
+  let missing = decode::unmarshal(
+    text,
+    decode::optional_field("absent", decode::string),
+  ).expect("no error")
+  check("nothing where a field is missing", "{missing.is_none()}", "true")
+  let present = decode::unmarshal(
+    text,
+    decode::optional_field("title", decode::string),
+  ).expect("no error")
+  check("something where an optional field is there", present.or("?"), "Ard")
+
+  check(
+    "the wrong kind",
+    why(decode::unmarshal(text, decode::field("stars", decode::string))),
+    "expected a string at stars",
+  )
+  check(
+    "a number that is not whole",
+    "{decode::unmarshal(text, decode::field("ratio", decode::int)).is_err()}",
+    "true",
+  )
+  check(
+    "a missing field",
+    why(decode::unmarshal(text, decode::field("absent", decode::string))),
+    "expected a value at absent",
+  )
+  check(
+    "where in a list",
+    "{decode::unmarshal(text, decode::field("tags", decode::list(decode::int))).is_err()}",
+    "true",
+  )
+  match decode::unmarshal(text, decode::field("rows", decode::list(decode::list(decode::string)))) {
+    ok(_) => panic("numbers read as text"),
+    err(e) => check("where, through two lists", "{e}", "expected a string at rows.0.0"),
+  }
+  check(
+    "down a path that stops",
+    why(decode::unmarshal(text, decode::path(["owner", "email"], decode::string))),
+    "expected a value at owner.email",
+  )
+  check(
+    "a field of what is not an object",
+    why(decode::unmarshal(text, decode::path(["title", "x"], decode::string))),
+    "expected an object at title",
+  )
+  check(
+    "text that is not JSON",
+    why(decode::unmarshal("{{oops", decode::string)),
+    "invalid JSON: expected a name in quotes at byte 1",
+  )
+
+  // A value read once and decoded more than once.
+  let doc = decode::from_json(text).expect("a document")
+  check("run on a value", decode::run(doc, decode::field("title", decode::string)).or("?"), "Ard")
+  match decode::run(doc, decode::field("open", decode::int)) {
+    ok(_) => panic("a truth value read as a number"),
+    err(e) => {
+      check(
+        "an error to read",
+        "{e.expected} {e.path.size()} {e}",
+        "a number 1 expected a number at open",
+      )
+    },
+  }
+  fmt::Println("every value decoded")
+}

@@ -1,0 +1,241 @@
+use ard/json
+
+// Typed data out of a JSON value, with errors that say where.
+//
+// A decoder is any `fn(json::Value) $T!Err`. The ones here read the plain
+// kinds of value, and build larger decoders out of smaller ones:
+//
+//   let title = try decode::unmarshal(text, decode::field("title", decode::string))
+//
+// `json::decode<T>(text)` uses these to read a struct the compiler knows
+// the fields of; they are for a document whose shape is not a type's.
+
+// What a decoder expected and did not find, and the way to where: the
+// names and places it went through, outermost first.
+struct Err {
+  expected: Str,
+  path: [Str],
+}
+
+impl Err {
+  fn to_str() Str {
+    match self.path.size() == 0 {
+      true => "expected {self.expected}",
+      false => "expected {self.expected} at {Str::join(self.path, ".")}",
+    }
+  }
+}
+
+impl Error for Err {
+  fn error() Str {
+    self.to_str()
+  }
+}
+
+private struct ParseErr {
+  message: Str,
+}
+
+impl Error for ParseErr {
+  fn error() Str {
+    self.message
+  }
+}
+
+private fn box_error(error: Error) Error {
+  error
+}
+
+private fn fail(expected: Str) Err {
+  Err{expected: expected, path: []}
+}
+
+// The same error, one step further out.
+fn nest(err: Err, segment: Str) Err {
+  let path = &mut [segment]
+  path.append(err.path)
+  Err{expected: err.expected, path: path.*}
+}
+
+// Reads JSON text into a value.
+fn from_json(text: Str) json::Value!Str {
+  match json::parse(text) {
+    ok(value) => Result::ok(value),
+    err(e) => Result::err("invalid JSON: {e}"),
+  }
+}
+
+// Reads JSON text and decodes what it holds.
+fn unmarshal(text: Str, decoder: fn(json::Value) $T!Err) $T!Error {
+  match from_json(text) {
+    ok(data) => {
+      match decoder(data) {
+        ok(value) => Result::ok(value),
+        err(e) => Result::err(box_error(e)),
+      }
+    },
+    err(message) => Result::err(box_error(ParseErr{message: message})),
+  }
+}
+
+// Runs a decoder on a value.
+fn run(data: json::Value, decoder: fn(json::Value) $T!Err) $T!Err {
+  decoder(data)
+}
+
+fn string(data: json::Value) Str!Err {
+  match data {
+    Str(value) => Result::ok(value),
+    _ => Result::err(fail("a string")),
+  }
+}
+
+// A whole number, which JSON may have written with a fraction of nothing.
+fn int(data: json::Value) Int!Err {
+  match data {
+    Int(n) => Result::ok(n),
+    Float64(value) => {
+      match Int::try(value) {
+        n => Result::ok(n),
+        _ => Result::err(fail("an integer")),
+      }
+    },
+    _ => Result::err(fail("a number")),
+  }
+}
+
+fn float(data: json::Value) Float64!Err {
+  match data {
+    Float64(value) => Result::ok(value),
+    Int(n) => Result::ok(Float64::fit(n)),
+    _ => Result::err(fail("a number")),
+  }
+}
+
+fn boolean(data: json::Value) Bool!Err {
+  match data {
+    Bool(value) => Result::ok(value),
+    _ => Result::err(fail("a boolean")),
+  }
+}
+
+// The value as it is.
+fn any(data: json::Value) json::Value!Err {
+  Result::ok(data)
+}
+
+// Nothing for JSON's null; anything else is for the decoder given.
+fn nullable(decoder: fn(json::Value) $T!Err) fn(json::Value) ($T?)!Err {
+  fn(data: json::Value) ($T?)!Err {
+    match data {
+      json::Null(n) => Result::ok(Maybe::new()),
+      _ => {
+        let value = try decoder(data)
+        Result::ok(Maybe::new(value))
+      },
+    }
+  }
+}
+
+fn list(decoder: fn(json::Value) $T!Err) fn(json::Value) [$T]!Err {
+  fn(data: json::Value) [$T]!Err {
+    match data {
+      json::Array(array) => {
+        let out: &mut [$T] = &mut []
+        for item, idx in array.items {
+          let value = try decoder(item) -> e { Result::err(nest(e, "{idx}")) }
+          out.push(value)
+        }
+        Result::ok(out.*)
+      },
+      _ => Result::err(fail("a list")),
+    }
+  }
+}
+
+// An object's values by their names, each read by the decoder given.
+fn map(decoder: fn(json::Value) $T!Err) fn(json::Value) [Str: $T]!Err {
+  fn(data: json::Value) [Str: $T]!Err {
+    match data {
+      json::Object(object) => {
+        let out: &mut [Str: $T] = &mut [:]
+        for member in object.members {
+          let value = try decoder(member.value) -> e { Result::err(nest(e, member.name)) }
+          out.set(member.name, value)
+        }
+        Result::ok(out.*)
+      },
+      _ => Result::err(fail("an object")),
+    }
+  }
+}
+
+fn field(name: Str, decoder: fn(json::Value) $T!Err) fn(json::Value) $T!Err {
+  fn(data: json::Value) $T!Err {
+    match data {
+      json::Object(object) => {
+        match object.get(name) {
+          value => {
+            let decoded = try decoder(value) -> e { Result::err(nest(e, name)) }
+            Result::ok(decoded)
+          },
+          _ => Result::err(Err{expected: "a value", path: [name]}),
+        }
+      },
+      _ => Result::err(fail("an object")),
+    }
+  }
+}
+
+// A field that may be missing from its object, or be null in it: nothing
+// for either.
+fn optional_field(name: Str, decoder: fn(json::Value) $T!Err) fn(json::Value) ($T?)!Err {
+  fn(data: json::Value) ($T?)!Err {
+    match data {
+      json::Object(object) => {
+        match object.get(name) {
+          value => {
+            match value {
+              json::Null(n) => Result::ok(Maybe::new()),
+              _ => {
+                let decoded = try decoder(value) -> e { Result::err(nest(e, name)) }
+                Result::ok(Maybe::new(decoded))
+              },
+            }
+          },
+          _ => Result::ok(Maybe::new()),
+        }
+      },
+      _ => Result::err(fail("an object")),
+    }
+  }
+}
+
+fn path(names: [Str], decoder: fn(json::Value) $T!Err) fn(json::Value) $T!Err {
+  fn(data: json::Value) $T!Err {
+    walk_path(data, names, 0, decoder)
+  }
+}
+
+fn walk_path(data: json::Value, names: [Str], index: Int, decoder: fn(json::Value) $T!Err) $T!Err {
+  match index >= names.size() {
+    true => decoder(data),
+    false => {
+      let name = names.at(index).expect("bounds checked")
+      match data {
+        json::Object(object) => {
+          match object.get(name) {
+            value => {
+              match walk_path(value, names, index + 1, decoder) {
+                ok(decoded) => Result::ok(decoded),
+                err(e) => Result::err(nest(e, name)),
+              }
+            },
+            _ => Result::err(Err{expected: "a value", path: [name]}),
+          }
+        },
+        _ => Result::err(fail("an object")),
+      }
+    },
+  }
+}
