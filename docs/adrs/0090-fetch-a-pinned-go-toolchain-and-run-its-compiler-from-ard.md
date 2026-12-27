@@ -204,7 +204,9 @@ same build. That is the subject of a later ADR.
   command did before. Linking a program that uses cgo through `go list`
   archives (external linking, `#cgo LDFLAGS` carried in archives) must be
   checked on every host. It has been checked on macOS with nanotech (cgo,
-  Objective-C and system frameworks).
+  Objective-C and system frameworks) and on Linux arm64 with gcc (cgo, a
+  system library through `#cgo LDFLAGS`, C++ linked with `CXX`, and the race
+  detector). Windows is not yet checked.
 - Most of the recompile cascade measured on cooper goes away. An edit to a
   function body in `core/node` that `go build` answered in 1.9 to 2.4s
   (every importer recompiled) takes 0.3s, because only `core/node`

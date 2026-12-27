@@ -458,3 +458,21 @@ func gitCommit(t *testing.T, dir string) {
 		}
 	}
 }
+
+func TestBuildLinksCxxWithTheCxxCompiler(t *testing.T) {
+	for _, tool := range []string{"cc", "c++"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no %s", tool)
+		}
+	}
+	dir := workspace(t, map[string]string{
+		"ffi/ffi.go":   "package ffi\n\n// #cgo LDFLAGS: -lm\n// #include <math.h>\n// int twice(int x);\nimport \"C\"\n\nimport \"app/shared\"\n\nfunc Shout(s string) string { return shared.Upper(s) + string(rune('0'+C.twice(C.int(C.sqrt(4))))) }\n",
+		"ffi/twice.cc": "#include <vector>\nextern \"C\" int twice(int x) { std::vector<int> v{x, x}; return v[0] + v[1]; }\n",
+	})
+	opts := testOptions(t, dir)
+	opts.Env = append(opts.Env, "CGO_ENABLED=1")
+	mustRun(t, opts)
+	if got := runProgram(t, opts.Output); !strings.HasPrefix(got, "hello inner FFI4") {
+		t.Fatalf("output = %q", got)
+	}
+}
