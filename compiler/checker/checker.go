@@ -29,6 +29,8 @@ type Program struct {
 	AmbiguousTraitMethods map[MethodOwner]map[string]bool
 	RequiredGoMethods     map[MethodOwner]map[string]*FunctionDef
 	ForeignInterfaceImpls map[MethodOwner][]*ForeignType
+	// exports are the functions the module exports to C (ADR 0092).
+	exports []exportDecl
 }
 
 type Module interface {
@@ -918,6 +920,9 @@ func (c Checker) isMutable(expr Expression) bool {
 }
 
 type Checker struct {
+	// imported marks the check of a module another module imports, rather
+	// than of the program's root.
+	imported                          bool
 	diagnostics                       []Diagnostic
 	input                             *parse.Program
 	scope                             *SymbolTable
@@ -1447,6 +1452,10 @@ func (c *Checker) Check() {
 	c.checkRecursiveStructLayouts()
 	c.checkGenericInstantiationCycles()
 	c.validatePublicAPI()
+	c.checkExportAttributes()
+	if !c.imported {
+		c.checkDuplicateExports()
+	}
 
 	// now that we're done with the aliases, use module paths for the import keys
 	for alias, mod := range c.program.Imports {
@@ -1484,6 +1493,7 @@ func (c *Checker) Module() Module {
 func check(input *parse.Program, moduleResolver *ModuleResolver, filePath string, modulePath string, options CheckOptions) (Module, []Diagnostic) {
 	c := New(filePath, input, moduleResolver, options)
 	c.modulePath = modulePath
+	c.imported = true
 
 	c.Check()
 
@@ -3557,6 +3567,9 @@ func referenceTraitProjection(expected Type, actual Expression) (Expression, boo
 // concrete reference provenance (ADR 0057).
 func (c *Checker) destinationConversion(expected Type, actual Expression) (Expression, bool) {
 	if converted, ok := c.interfaceConversion(expected, actual); ok {
+		return converted, true
+	}
+	if converted, ok := handleAsUintptr(expected, actual); ok {
 		return converted, true
 	}
 	return referenceTraitProjection(expected, actual)
@@ -12739,6 +12752,9 @@ func (c *Checker) checkFunctionWithSignature(def *parse.FunctionDeclaration, ini
 
 	fn.LocalNamed = localNamed
 	fn.Location = def.GetLocation()
+	if init == nil && signature == nil && !localNamed {
+		c.checkExport(def, fn)
+	}
 
 	if paramABI, foreignABI := c.foreignABIParameters[def]; foreignABI {
 		for i := range fn.Parameters {

@@ -27,6 +27,8 @@ type importAliasKey struct {
 }
 
 type lowerer struct {
+	// exports are the functions exported to C, as modules are lowered.
+	exports                  []air.Export
 	program                  *air.Program
 	packageName              string
 	tempCounter              int
@@ -104,6 +106,9 @@ func (l *lowerer) ident(name string) *ast.Ident {
 type loweredFile struct {
 	file  *ast.File
 	lines *lineTable
+	// source, when set, is the file's Go source, for a file the target
+	// writes as text rather than lowers, such as one with //export lines.
+	source []byte
 }
 
 func (l *lowerer) moduleSourceFile(moduleID air.ModuleID) string {
@@ -152,6 +157,13 @@ func lowerProgram(program *air.Program, options Options) (map[string]*ast.File, 
 	}
 	files := make(map[string]*ast.File, len(units))
 	for name, unit := range units {
+		if unit.file == nil {
+			file, err := parser.ParseFile(token.NewFileSet(), name, unit.source, parser.ParseComments)
+			if err != nil {
+				return nil, err
+			}
+			unit.file = file
+		}
 		files[name] = unit.file
 	}
 	return files, nil
@@ -233,6 +245,13 @@ func lowerProgramWithLines(program *air.Program, options Options) (map[string]lo
 	if file := l.literalHelpers.file(); file != nil {
 		files["internal/ard/inferred_literals.go"] = loweredFile{file: file}
 	}
+	if len(l.exports) > 0 {
+		source, err := exportPackageSource(l.exports)
+		if err != nil {
+			return nil, err
+		}
+		files[exportPackageDir+"/ardexport.go"] = loweredFile{source: source}
+	}
 	return files, nil
 }
 
@@ -258,7 +277,11 @@ func (l *lowerer) synthesizeEntryMain(rootID air.FunctionID, entryModuleID air.M
 		Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(importPath)},
 	}}}
 	mainDecl := &ast.FuncDecl{Name: l.ident("main"), Type: &ast.FuncType{Params: &ast.FieldList{}}, Body: &ast.BlockStmt{List: []ast.Stmt{stmt}}}
-	return &ast.File{Name: l.ident("main"), Decls: []ast.Decl{importDecl, mainDecl}}, nil
+	decls := []ast.Decl{importDecl, mainDecl}
+	if blank := l.exportingModuleImports(entryModuleID); blank != nil {
+		decls = append([]ast.Decl{blank}, decls...)
+	}
+	return &ast.File{Name: l.ident("main"), Decls: decls}, nil
 }
 
 func (l *lowerer) lowerModule(module air.Module, goFile string) (loweredFile, error) {
@@ -317,6 +340,14 @@ func (l *lowerer) lowerModule(module air.Module, goFile string) (loweredFile, er
 			return loweredFile{}, fmt.Errorf("module %s function %s: %w", module.Path, fn.Name, err)
 		}
 		decls = append(decls, decl)
+		if fn.Export != nil {
+			init, err := l.exportInit(fn)
+			if err != nil {
+				return loweredFile{}, fmt.Errorf("module %s function %s: %w", module.Path, fn.Name, err)
+			}
+			decls = append(decls, init)
+			l.exports = append(l.exports, *fn.Export)
+		}
 	}
 	mutableDecls, err := l.markedMutableTraitRefDecls()
 	if err != nil {
@@ -343,6 +374,11 @@ func (l *lowerer) lowerModule(module air.Module, goFile string) (loweredFile, er
 				})
 			}
 			decls = append([]ast.Decl{importDecl}, decls...)
+		}
+	}
+	if l.entryAsMainPackage && module.ID == l.entryMainModuleID {
+		if blank := l.exportingModuleImports(module.ID); blank != nil {
+			decls = append([]ast.Decl{blank}, decls...)
 		}
 	}
 	return loweredFile{

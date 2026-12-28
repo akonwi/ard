@@ -1,0 +1,389 @@
+package checker
+
+import (
+	"fmt"
+	"go/token"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/akonwi/ard/compiler/cimport"
+	"github.com/akonwi/ard/compiler/parse"
+)
+
+const exportAttributeName = "export"
+
+// CExport is a top-level Ard function C can call (ADR 0092): its C name and
+// its C signature, as C spells the types, such as "int32_t" or "void *".
+type CExport struct {
+	Name   string
+	Params []string
+	Result string
+}
+
+// Declaration is the C prototype of the export.
+func (e CExport) Declaration() string {
+	params := "void"
+	if len(e.Params) > 0 {
+		params = strings.Join(e.Params, ", ")
+	}
+	return fmt.Sprintf("%s %s(%s);", e.Result, e.Name, params)
+}
+
+// exportDecl is an export as the program declares it, for finding exports
+// that share a C name.
+type exportDecl struct {
+	name string
+	span SourceSpan
+}
+
+// cScalarTypes are the C spellings of the Ard types an export can take and
+// return, by Ard name.
+var cScalarTypes = map[string]string{
+	"Int8": "int8_t", "Int16": "int16_t", "Int32": "int32_t", "Int64": "int64_t",
+	"Uint8": "uint8_t", "Byte": "uint8_t", "Uint16": "uint16_t", "Uint32": "uint32_t", "Uint64": "uint64_t",
+	"Uint": "size_t", "Uintptr": "uintptr_t",
+	"Float32": "float", "Float64": "double", "Bool": "bool",
+}
+
+// cDeclaredType is the C type of an export's parameter or result as the
+// source writes it, before checking. cAlias is the module's name for ard/c.
+// The header C sources include is written from these, before the program
+// is checked, since checking compiles those sources.
+func cDeclaredType(t parse.DeclaredType, cAlias string) (string, bool) {
+	if t == nil || t.IsNullable() {
+		return "", false
+	}
+	switch t := t.(type) {
+	case *parse.FloatType:
+		return "double", true
+	case *parse.BooleanType:
+		return "bool", true
+	case *parse.MutableType:
+		if !t.Pointer || t.ReadOnly {
+			return "", false
+		}
+		inner, ok := cDeclaredType(t.Inner, cAlias)
+		if !ok || inner == "void *" || inner == "uintptr_t" && !isScalarDeclaredType(t.Inner) {
+			return "", false
+		}
+		return inner + " *", true
+	case *parse.CustomType:
+		if c, ok := cScalarTypes[t.Name]; ok && len(t.TypeArgs) == 0 {
+			return c, true
+		}
+		if cAlias == "" {
+			return "", false
+		}
+		switch t.Name {
+		case cAlias + "::Pointer":
+			if len(t.TypeArgs) == 0 {
+				return "void *", true
+			}
+		case cAlias + "::Handle":
+			if len(t.TypeArgs) == 1 {
+				return "uintptr_t", true
+			}
+		}
+	}
+	return "", false
+}
+
+func isScalarDeclaredType(t parse.DeclaredType) bool {
+	custom, ok := t.(*parse.CustomType)
+	return ok && custom.Name == "Uintptr"
+}
+
+// cTypeOf is the C type of a checked Ard type an export takes or returns.
+func cTypeOf(t Type) (string, bool) {
+	switch t {
+	case Float64:
+		return "double", true
+	case Bool:
+		return "bool", true
+	case Byte:
+		return "uint8_t", true
+	}
+	if scalar, ok := t.(*scalarType); ok {
+		c, ok := cScalarTypes[scalar.name]
+		return c, ok
+	}
+	if ref, ok := t.(*MutableRef); ok && !ref.readOnly {
+		inner, ok := cTypeOf(ref.of)
+		if !ok || strings.HasSuffix(inner, "*") {
+			return "", false
+		}
+		if _, isForeign := ref.of.(*ForeignType); isForeign {
+			return "", false
+		}
+		return inner + " *", true
+	}
+	if foreign, ok := t.(*ForeignType); ok && !foreign.Pointer && foreign.Namespace == cimport.RuntimeModulePath {
+		switch foreign.Name {
+		case cimport.GoPrefix + "Pointer":
+			return "void *", true
+		case cimport.GoPrefix + "Handle":
+			return "uintptr_t", true
+		}
+	}
+	return "", false
+}
+
+// cAliasOf is the name a module imports ard/c under, if it does.
+func cAliasOf(program *parse.Program) string {
+	for _, imp := range program.Imports {
+		if imp.Path == CModulePath {
+			return imp.Name
+		}
+	}
+	return ""
+}
+
+// exportAttribute finds a declaration's #export attribute.
+func exportAttribute(attributes []parse.Attribute) (parse.Attribute, bool) {
+	for _, attribute := range attributes {
+		if attribute.Namespace == nil && attribute.Name.Name == exportAttributeName {
+			return attribute, true
+		}
+	}
+	return parse.Attribute{}, false
+}
+
+// exportName is the C name an #export attribute gives a function named
+// name, or "" when its argument is not a name.
+func exportName(attribute parse.Attribute, name string) string {
+	if len(attribute.Arguments) == 0 {
+		return name
+	}
+	if len(attribute.Arguments) != 1 || attribute.Arguments[0].Name != "" || attribute.Arguments[0].Value.Kind != parse.AttributeString {
+		return ""
+	}
+	return attribute.Arguments[0].Value.Text
+}
+
+// declaredExport is the export a top-level function declares, as the source
+// writes it, when its name and types are C's.
+func declaredExport(def *parse.FunctionDeclaration, cAlias string) (CExport, bool) {
+	attribute, ok := exportAttribute(def.Attributes)
+	if !ok {
+		return CExport{}, false
+	}
+	export := CExport{Name: exportName(attribute, def.Name), Result: "void"}
+	if exportNameProblem(export.Name) != "" {
+		return CExport{}, false
+	}
+	for _, param := range def.Parameters {
+		c, ok := cDeclaredType(param.Type, cAlias)
+		if !ok {
+			return CExport{}, false
+		}
+		export.Params = append(export.Params, c)
+	}
+	if def.ReturnType != nil {
+		if _, void := def.ReturnType.(*parse.VoidType); !void {
+			c, ok := cDeclaredType(def.ReturnType, cAlias)
+			if !ok {
+				return CExport{}, false
+			}
+			export.Result = c
+		}
+	}
+	return export, true
+}
+
+// DeclaredExports are the exports a module declares, as its source writes
+// them, for the header C sources include.
+func DeclaredExports(program *parse.Program) []CExport {
+	cAlias := cAliasOf(program)
+	var exports []CExport
+	for _, statement := range program.Statements {
+		def, ok := statement.(*parse.FunctionDeclaration)
+		if !ok {
+			continue
+		}
+		if export, ok := declaredExport(def, cAlias); ok {
+			exports = append(exports, export)
+		}
+	}
+	return exports
+}
+
+var cIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var cKeywords = map[string]bool{
+	"auto": true, "break": true, "case": true, "char": true, "const": true, "continue": true,
+	"default": true, "do": true, "double": true, "else": true, "enum": true, "extern": true,
+	"float": true, "for": true, "goto": true, "if": true, "inline": true, "int": true, "long": true,
+	"register": true, "restrict": true, "return": true, "short": true, "signed": true, "sizeof": true,
+	"static": true, "struct": true, "switch": true, "typedef": true, "union": true, "unsigned": true,
+	"void": true, "volatile": true, "while": true, "bool": true, "true": true, "false": true,
+}
+
+// exportNameProblem says why name cannot name an export, or "".
+func exportNameProblem(name string) string {
+	switch {
+	case !cIdentifier.MatchString(name):
+		return fmt.Sprintf("%q is not a C name", name)
+	case cKeywords[name]:
+		return fmt.Sprintf("%q is a C keyword", name)
+	case token.Lookup(name).IsKeyword() || name == "init" || name == "main" || name == "C" || name == "unsafe" || name == exportHooksName:
+		return fmt.Sprintf("Ard's generated Go reserves %q", name)
+	case strings.HasPrefix(name, "_cgo") || strings.HasPrefix(name, "_C"):
+		return fmt.Sprintf("cgo reserves names that start with %q", name[:2])
+	}
+	return ""
+}
+
+// exportHooksName is the variable the generated Go uses to reach exported
+// functions from C.
+const exportHooksName = "ArdHooks"
+
+// checkExportAttributes rejects #export on anything but a top-level
+// function.
+func (c *Checker) checkExportAttributes() {
+	for _, statement := range c.input.Statements {
+		if _, ok := statement.(*parse.FunctionDeclaration); ok {
+			continue
+		}
+		if attribute, ok := exportAttribute(parse.DeclarationAttributes(statement)); ok {
+			c.addAttributeDiagnostic(DiagnosticCodeInvalidAttributeArgument, "#export applies only to top-level functions", "Invalid #export", attribute.GetLocation())
+		}
+	}
+}
+
+// checkExport checks a top-level function's #export attribute, if any, and
+// records the export on fn.
+func (c *Checker) checkExport(def *parse.FunctionDeclaration, fn *FunctionDef) {
+	attribute, ok := exportAttribute(def.Attributes)
+	if !ok {
+		return
+	}
+	invalid := func(message string, location parse.Location) {
+		c.addAttributeDiagnostic(DiagnosticCodeInvalidAttributeArgument, message, "Invalid #export", location)
+	}
+	name := exportName(attribute, def.Name)
+	if name == "" {
+		invalid("#export takes at most one argument, the C name as a string, such as #export(\"ntOnFrame\")", attribute.GetLocation())
+		return
+	}
+	if problem := exportNameProblem(name); problem != "" {
+		invalid(fmt.Sprintf("Cannot export %s as %s: %s", def.Name, name, problem), attribute.GetLocation())
+		return
+	}
+	switch {
+	case def.IsTest:
+		invalid("A test cannot be exported", attribute.GetLocation())
+		return
+	case len(def.TypeParams) > 0 || len(fn.GenericParams) > 0 || len(genericParamsForFunction(fn)) > 0:
+		invalid("A generic function cannot be exported", attribute.GetLocation())
+		return
+	}
+	cAlias := cAliasOf(c.input)
+	export := CExport{Name: name, Result: "void"}
+	typeProblem := func(t Type, declared parse.DeclaredType, what string, location parse.Location) (string, bool) {
+		checked, ok := cTypeOf(t)
+		if !ok {
+			invalid(fmt.Sprintf("An exported function's %s must have a C type, such as Int32, Float64, &mut Int32, c::Pointer or c::Handle<T>, not %s", what, t), location)
+			return "", false
+		}
+		if written, ok := cDeclaredType(declared, cAlias); !ok || written != checked {
+			invalid(fmt.Sprintf("Write the C type of an exported function's %s directly, as %s rather than through an alias", what, t), location)
+			return "", false
+		}
+		return checked, true
+	}
+	valid := true
+	for i, param := range def.Parameters {
+		if i >= len(fn.Parameters) || fn.Parameters[i].Type == nil {
+			return
+		}
+		cType, ok := typeProblem(fn.Parameters[i].Type, param.Type, "parameter "+param.Name, param.GetLocation())
+		valid = valid && ok
+		export.Params = append(export.Params, cType)
+	}
+	if fn.ReturnType != nil && fn.ReturnType != Void {
+		location := def.GetLocation()
+		if def.ReturnType != nil {
+			location = def.ReturnType.GetLocation()
+		}
+		cType, ok := typeProblem(fn.ReturnType, def.ReturnType, "result", location)
+		valid = valid && ok
+		export.Result = cType
+	}
+	if !valid {
+		return
+	}
+	fn.Export = &export
+	c.program.exports = append(c.program.exports, exportDecl{name: name, span: c.sourceSpan(attribute.GetLocation())})
+}
+
+// checkDuplicateExports reports exports anywhere in the program that share
+// a C name, which C cannot tell apart.
+func (c *Checker) checkDuplicateExports() {
+	var all []exportDecl
+	seenModules := map[*Program]bool{}
+	var walk func(program *Program)
+	walk = func(program *Program) {
+		if program == nil || seenModules[program] {
+			return
+		}
+		seenModules[program] = true
+		all = append(all, program.exports...)
+		paths := make([]string, 0, len(program.Imports))
+		for name := range program.Imports {
+			paths = append(paths, name)
+		}
+		sort.Strings(paths)
+		for _, name := range paths {
+			if module := program.Imports[name]; module != nil {
+				walk(module.Program())
+			}
+		}
+	}
+	walk(c.program)
+	first := map[string]exportDecl{}
+	for _, export := range all {
+		original, duplicate := first[export.name]
+		if !duplicate {
+			first[export.name] = export
+			continue
+		}
+		message := fmt.Sprintf("Two functions are exported to C as %s", export.name)
+		diagnostic := newLabeledDiagnostic(Error, message, "Duplicate export", message,
+			DiagnosticLabel{Span: export.span, Message: "exported as " + export.name + " here"},
+			DiagnosticLabel{Span: original.span, Message: "and here"})
+		diagnostic.Code = DiagnosticCodeDuplicateAttribute
+		c.addDiagnostic(diagnostic)
+	}
+}
+
+// handleAsUintptr passes a c::Handle where a Uintptr is expected, as C's
+// uintptr_t, as the integer C holds for it (ADR 0092).
+func handleAsUintptr(expected Type, actual Expression) (Expression, bool) {
+	if expected != Uintptr || actual == nil {
+		return nil, false
+	}
+	foreign, ok := actual.Type().(*ForeignType)
+	if !ok || foreign.Pointer || foreign.Namespace != cimport.RuntimeModulePath || foreign.Name != cimport.GoPrefix+"Handle" {
+		return nil, false
+	}
+	method, ok := foreign.get("uintptr").(*FunctionDef)
+	if !ok {
+		return nil, false
+	}
+	return &ForeignMethodCall{
+		Subject:   actual,
+		Target:    foreign.Target,
+		Namespace: foreign.Namespace,
+		Qualifier: foreign.Qualifier,
+		Receiver:  foreign.Name,
+		Symbol:    cimport.GoPrefix + "uintptr",
+		Call:      &FunctionCall{Name: "uintptr", signature: method, ReturnType: method.ReturnType},
+	}, true
+}
+
+// HasExports reports whether the module exports functions to C, which C
+// may call though no Ard code does.
+func (p *Program) HasExports() bool {
+	return p != nil && len(p.exports) > 0
+}

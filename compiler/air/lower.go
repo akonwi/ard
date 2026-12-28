@@ -45,6 +45,9 @@ func LowerModulesWithOptions(modules []checker.Module, options LowerOptions) (*P
 			return nil, err
 		}
 	}
+	if err := l.lowerExportingModules(modules); err != nil {
+		return nil, err
+	}
 	if err := l.lowerAllModuleGlobals(); err != nil {
 		return nil, err
 	}
@@ -670,6 +673,7 @@ func (l *lowerer) declareFunction(module ModuleID, def *checker.FunctionDef) (Fu
 		},
 		IsTest:  def.IsTest,
 		Private: def.Private,
+		Export:  airExport(def.Export),
 	})
 	l.program.Modules[module].Functions = appendUniqueFunction(l.program.Modules[module].Functions, id)
 	if def.Name == "main" {
@@ -6729,4 +6733,46 @@ func isMutableReferenceProducer(expr checker.Expression) bool {
 	}
 	call, ok := expr.(*checker.ForeignFunctionCall)
 	return ok && call.PointerResult
+}
+
+func airExport(export *checker.CExport) *Export {
+	if export == nil {
+		return nil
+	}
+	return &Export{Name: export.Name, Params: append([]string(nil), export.Params...), Result: export.Result}
+}
+
+// lowerExportingModules lowers every imported module that exports functions
+// to C (ADR 0092). Modules are otherwise lowered when Ard code refers to
+// them, but C may be the only caller of an export.
+func (l *lowerer) lowerExportingModules(roots []checker.Module) error {
+	seen := map[string]bool{}
+	var walk func(module checker.Module) error
+	walk = func(module checker.Module) error {
+		if module == nil || seen[module.Path()] {
+			return nil
+		}
+		seen[module.Path()] = true
+		program := module.Program()
+		if program == nil {
+			return nil
+		}
+		if program.HasExports() && !l.loweredModules[module.Path()] {
+			if err := l.lowerModule(module); err != nil {
+				return err
+			}
+		}
+		for _, imported := range l.sortedImports(program) {
+			if err := walk(imported); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, root := range roots {
+		if err := walk(root); err != nil {
+			return err
+		}
+	}
+	return nil
 }

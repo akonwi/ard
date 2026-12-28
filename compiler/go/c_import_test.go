@@ -161,3 +161,92 @@ fn main() {
 		}
 	}
 }
+
+const eventsHeader = `#include <stdint.h>
+void fire(int32_t code);
+double measure(void);
+void listen(uintptr_t context);
+void emit(int32_t code);
+const char *label(void);
+`
+
+const eventsSource = `#include "events.h"
+#include "ard_export.h"
+static uintptr_t saved;
+void fire(int32_t code) { on_code(code); }
+double measure(void) { double width = 0; int32_t n = ardMeasure(&width); return width * n; }
+void listen(uintptr_t context) { saved = context; }
+void emit(int32_t code) { on_event(code, saved); }
+const char *label(void) { return ard_label(); }
+`
+
+func TestCCallsExportedArdFunctions(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/events/events.h": eventsHeader,
+		"ffi/events/events.c": eventsSource,
+		"labels.ard": `use ard/c
+use c:ffi/libc
+
+let text = libc::strdup("from ard")
+
+#export
+fn ard_label() c::Pointer {
+  text
+}
+`,
+		"main.ard": `use ard/c
+use c:ffi/events
+use go:fmt
+use capp/labels
+
+#export
+fn on_code(code: Int32) {
+  fmt::Println("code", code)
+}
+
+#export("ardMeasure")
+fn measure(width: &mut Float64) Int32 {
+  width.* = 2.5
+  let n: Int32 = 4
+  n
+}
+
+#export
+private fn on_event(code: Int32, context: c::Handle<fn(Int32)>) {
+  context.value()(code)
+}
+
+fn main() {
+  events::fire(7)
+  fmt::Println("measure", events::measure())
+  let handle = c::handle<fn(Int32)>(fn(code: Int32) {
+    fmt::Println("handled", code)
+  })
+  events::listen(handle)
+  events::emit(9)
+  handle.delete()
+  fmt::Println(c::string(events::label()).or("NULL"))
+}
+`,
+		"ffi/libc/libc.h": "#include <string.h>\n",
+	})
+	got := runCProject(t, mainPath)
+	want := "code 7\nmeasure 10\nhandled 9\nfrom ard\n"
+	if got != want {
+		t.Fatalf("output =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestExportsAcrossModulesShareOneCNamespace(t *testing.T) {
+	mainPath := writeCProject(t, "", map[string]string{
+		"events.ard": "#export\nfn on_event() {}\n\nfn ready() {}\n",
+		"main.ard":   "use capp/events\n\n#export(\"on_event\")\nfn handle() {}\n\nfn main() {\n  events::ready()\n}\n",
+	})
+	got := checkCProject(t, mainPath)
+	for _, want := range []string{"Two functions are exported to C as on_event", "events.ard", "main.ard"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("diagnostics do not mention %q:\n%s", want, got)
+		}
+	}
+}

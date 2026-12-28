@@ -155,6 +155,10 @@ func (a *PlatformAnalysis) addIssue(issue platformIssue) {
 
 func (a *PlatformAnalysis) readAttributes(member *platformMember, attributes []parse.Attribute) {
 	for _, attribute := range attributes {
+		if attribute.Namespace == nil && attribute.Name.Name == exportAttributeName {
+			// Checked with the declaration (ADR 0092).
+			continue
+		}
 		if attribute.Namespace != nil || attribute.Name.Name != platformAttributeName {
 			a.addIssue(platformIssue{
 				code:     DiagnosticCodeUnknownAttribute,

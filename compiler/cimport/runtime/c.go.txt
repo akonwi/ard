@@ -64,6 +64,9 @@ func (h C_Handle[T]) C_value() T { return h.h.Value().(T) }
 // C_delete releases the value.
 func (h C_Handle[T]) C_delete() { h.h.Delete() }
 
+// C_uintptr is the integer C holds for h.
+func (h C_Handle[T]) C_uintptr() uintptr { return uintptr(h.h) }
+
 // HandleOf is the handle C passed back as an integer.
 func HandleOf[T any](h uintptr) C_Handle[T] { return C_Handle[T]{cgo.Handle(h)} }
 

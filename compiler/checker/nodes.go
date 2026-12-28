@@ -1289,9 +1289,11 @@ type FunctionDef struct {
 	InferReturnTypeFromBody bool
 	Mutates                 bool
 	IsTest                  bool
-	Body                    *Block
-	Private                 bool
-	GenericBindings         map[string]Type
+	// Export is set for a top-level function exported to C (ADR 0092).
+	Export          *CExport
+	Body            *Block
+	Private         bool
+	GenericBindings map[string]Type
 	// requiredComparable records receiver or function generic parameters whose
 	// use in this body requires Go's comparable constraint.
 	requiredComparable map[string]SourceSpan

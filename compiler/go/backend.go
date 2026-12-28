@@ -84,6 +84,10 @@ func GenerateSources(program *air.Program, options Options) (map[string][]byte, 
 	}
 	out := make(map[string][]byte, len(generated)+1)
 	for name, unit := range generated {
+		if unit.file == nil {
+			out[name] = unit.source
+			continue
+		}
 		source, err := renderFileWithLines(unit.file, unit.lines)
 		if err != nil {
 			return nil, err

@@ -115,6 +115,8 @@ type goSession struct {
 	// its generated package binds (ADR 0092).
 	cNames   map[cImportKey]map[string]bool
 	cRuntime bool
+	// cExports are the exports the session's C headers declare, by name.
+	cExports map[string]checker.CExport
 }
 
 type cImportKey struct{ packageID, name string }
@@ -208,6 +210,11 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, moduleResolver 
 		if covered && (imports.CRuntime && !session.cRuntime) {
 			covered = false
 		}
+		for _, export := range imports.CExports {
+			if declared, ok := session.cExports[export.Name]; !ok || declared.Declaration() != export.Declaration() {
+				covered = false
+			}
+		}
 		for _, use := range imports.C {
 			bound := session.cNames[cImportKey{use.PackageID, use.Name}]
 			if bound == nil {
@@ -269,7 +276,17 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, moduleResolver 
 			cNames[key][name] = true
 		}
 	}
+	cExports := map[string]checker.CExport{}
+	if session != nil {
+		maps.Copy(cExports, session.cExports)
+	}
+	for _, export := range imports.CExports {
+		cExports[export.Name] = export
+	}
 	unionImports := checker.ForeignImports{Go: union, CRuntime: cRuntime}
+	for _, name := range slices.Sorted(maps.Keys(cExports)) {
+		unionImports.CExports = append(unionImports.CExports, cExports[name])
+	}
 	for key, names := range cNames {
 		unionImports.C = append(unionImports.C, checker.CImportUse{PackageID: key.packageID, Name: key.name, Names: slices.Sorted(maps.Keys(names))})
 	}
@@ -283,7 +300,7 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, moduleResolver 
 	if err := resolver.PrimeImports(moduleResolver, unionImports); err != nil {
 		panic(fmt.Sprintf("prime fresh Go resolver session: %v", err))
 	}
-	session = &goSession{resolver: &lockedGoResolver{inner: resolver}, modHash: sig, settings: settings, primed: primed, cNames: cNames, cRuntime: cRuntime}
+	session = &goSession{resolver: &lockedGoResolver{inner: resolver}, modHash: sig, settings: settings, primed: primed, cNames: cNames, cRuntime: cRuntime, cExports: cExports}
 	e.goSessions[target] = session
 	return session.resolver
 }

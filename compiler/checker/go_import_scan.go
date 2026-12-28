@@ -43,6 +43,9 @@ type ForeignImports struct {
 	// C holds every `use c:` import, with the C names the program uses
 	// through it (ADR 0092).
 	C []CImportUse
+	// CExports are the functions the program exports to C, as its source
+	// declares them, for the header C sources include.
+	CExports []CExport
 	// CRuntime reports that the program imports C or `ard/c`, and so needs
 	// the ard/c Go package.
 	CRuntime bool
@@ -96,6 +99,7 @@ func CollectForeignImports(resolver *ModuleResolver, entries ...GoImportScanEntr
 			program = SelectPlatform(program, targetFor())
 		}
 		var uses map[string]map[string]bool
+		result.CExports = append(result.CExports, DeclaredExports(program)...)
 		for _, imp := range program.Imports {
 			if imp.Kind == parse.ImportKindGo {
 				path := imp.Path
@@ -163,6 +167,7 @@ func CollectForeignImports(resolver *ModuleResolver, entries ...GoImportScanEntr
 		sort.Strings(use.Names)
 		result.C = append(result.C, use)
 	}
+	sort.Slice(result.CExports, func(i, j int) bool { return result.CExports[i].Name < result.CExports[j].Name })
 	sort.Slice(result.C, func(i, j int) bool {
 		if result.C[i].PackageID != result.C[j].PackageID {
 			return result.C[i].PackageID < result.C[j].PackageID
