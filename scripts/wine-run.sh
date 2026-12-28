@@ -60,12 +60,16 @@ container cp "$exe" "$ARD_WINE_CONTAINER:$dir/program.exe" > /dev/null || exit 1
 # Wine says a few things of its own on the error output before the program
 # has said anything. They are kept apart and left out.
 noise='^$\|rosetta error\|XDG_RUNTIME_DIR\|wine32 is missing\|multiarch needs\|dpkg --add-architecture\|apt-get install wine32'
-if [ -t 0 ]; then
-  input=(container exec "$ARD_WINE_CONTAINER")
-  from="< /dev/null"
-else
+# The program is handed this one's input only when there is some: a pipe or
+# a file. `container` keeps a pipe of its own open for good after each run
+# that it is asked to pass input to, and a Mac with thousands of those
+# gives every new pipe room for 512 bytes.
+if [ -p /dev/stdin ] || [ -f /dev/stdin ]; then
   input=(container exec -i "$ARD_WINE_CONTAINER")
   from=""
+else
+  input=(container exec "$ARD_WINE_CONTAINER")
+  from="< /dev/null"
 fi
 # Wine writes a file's name in the bytes of the locale, and a container has
 # none set unless it is given one.
