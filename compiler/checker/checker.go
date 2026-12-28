@@ -419,6 +419,8 @@ func (c *Checker) checkAddressOf(s *parse.MutRef, operand Expression) Expression
 		c.addDiagnostic(nonWritableAddressDiagnostic{
 			Span:            operandSpan,
 			DeclarationSpan: expressionBindingSpan(operand),
+			Element:         c.inUnwritableElement(operand),
+			SingleOwner:     c.singleOwnerValues(),
 		}.build())
 		return nil
 	}
@@ -501,6 +503,40 @@ func isReferenceType(t Type) bool {
 		return true
 	}
 	return isPointerForeign(t)
+}
+
+// inUnwritableElement reports whether a place is an element of a list or a
+// slice that cannot be changed where it is held, or lies in one: `xs[i]` or
+// `xs[i].field` where `xs` is not behind a `&mut` pointer. Such a place is
+// not writable however its binding was declared.
+func (c *Checker) inUnwritableElement(expr Expression) bool {
+	for {
+		switch e := expr.(type) {
+		case *InstanceProperty:
+			if isReferenceValued(e.Subject) {
+				return false
+			}
+			expr = e.Subject
+		case *ForeignFieldAccess:
+			if isReferenceValued(e.Subject) {
+				return false
+			}
+			expr = e.Subject
+		case *ListMethod:
+			if e.Kind != ListIndex {
+				return false
+			}
+			if _, array := indexedElement(e.Subject.Type()); !array {
+				return !c.permitsInteriorMutation(e.Subject)
+			}
+			if isReferenceValued(e.Subject) {
+				return false
+			}
+			expr = e.Subject
+		default:
+			return false
+		}
+	}
 }
 
 // isAddressablePlace reports whether an explicit borrow may target the

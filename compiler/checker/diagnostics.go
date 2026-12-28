@@ -681,21 +681,34 @@ func (d pointerToPointerDiagnostic) build() Diagnostic {
 }
 
 // nonWritableAddressDiagnostic reports `&mut` applied to a place that is not
-// writable (ADR 0073).
+// writable (ADR 0073). Element says the place is, or is in, an element of a
+// list or a slice that cannot be changed where it is held, which a `mut`
+// binding does not alter.
 type nonWritableAddressDiagnostic struct {
 	Span            SourceSpan
 	DeclarationSpan *SourceSpan
+	Element         bool
+	SingleOwner     bool
 }
 
 func (d nonWritableAddressDiagnostic) build() Diagnostic {
+	text := "`&mut` requires a writable place: a `mut` binding, a field of a writable place, or a place reached through a `&mut` pointer. Use `&` for a read-only pointer."
+	declared := "declared with `let`"
+	if d.Element {
+		text = "A writable pointer to an element of a list or a slice is taken through a `&mut` pointer to it. Use `&` for a read-only pointer."
+		if d.SingleOwner {
+			text = "A writable pointer to an element is taken through a `mut` binding or a `&mut` pointer. Use `&` for a read-only pointer."
+		}
+		declared = "declared here"
+	}
 	return mutationDiagnostic(
 		DiagnosticCodeNonWritableAddress,
 		"Cannot take a writable pointer to a place that is not writable",
 		"Cannot take a writable pointer",
-		"`&mut` requires a writable place: a `mut` binding, a field of a writable place, or a place reached through a `&mut` pointer. Use `&` for a read-only pointer.",
+		text,
 		DiagnosticLabel{Span: d.Span, Message: "this place is not writable"},
 		d.DeclarationSpan,
-		"declared with `let`",
+		declared,
 	)
 }
 

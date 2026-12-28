@@ -1,6 +1,7 @@
 package checker_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/akonwi/ard/compiler/checker"
@@ -417,4 +418,57 @@ impl View for Counter {
 struct Holder<$T> { tag: $T, view: mut View }
 let counter = Counter{value: 0}
 let holder = Holder<Int>{tag: 0, view: &counter}`, true)
+}
+
+// A writable pointer to an element is refused where the list cannot be
+// changed, and says so, rather than that a `mut` binding was made with
+// `let`.
+func TestWritableAddressOfElementSaysWhyItIsRefused(t *testing.T) {
+	tests := []struct {
+		name, source  string
+		wantSecondary string
+		wantInHelp    string
+	}{
+		{
+			name:          "an element of a list in a mut binding",
+			source:        "mut user = new_user()\nlet tag = &mut user.tags[0]\n",
+			wantSecondary: "declared here",
+			wantInHelp:    "through a `&mut` pointer to it",
+		},
+		{
+			name:          "an element of a list held by a mut binding",
+			source:        "mut tags = [\"a\"]\nlet tag = &mut tags[0]\n",
+			wantSecondary: "declared here",
+			wantInHelp:    "through a `&mut` pointer to it",
+		},
+		{
+			name:          "a field of an element of a list in a mut binding",
+			source:        "mut users = [new_user()]\nlet profile = &mut users[0].profile\n",
+			wantSecondary: "declared here",
+			wantInHelp:    "through a `&mut` pointer to it",
+		},
+		{
+			name:          "a field of a let binding",
+			source:        "let user = new_user()\nlet profile = &mut user.profile\n",
+			wantSecondary: "declared with `let`",
+			wantInHelp:    "a `mut` binding",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := parse.Parse([]byte(pointerPrelude+test.source), "main.ard")
+			if len(result.Errors) > 0 {
+				t.Fatalf("parse errors: %v", result.Errors)
+			}
+			c := checker.New("main.ard", checker.WrapStatementRuns(result.Program), nil)
+			c.Check()
+			diagnostic := requireDiagnosticCode(t, c.Diagnostics(), checker.DiagnosticCodeNonWritableAddress)
+			if len(diagnostic.Secondary) != 1 || diagnostic.Secondary[0].Message != test.wantSecondary {
+				t.Fatalf("secondary = %#v, want one saying %q", diagnostic.Secondary, test.wantSecondary)
+			}
+			if !strings.Contains(diagnostic.Text, test.wantInHelp) {
+				t.Fatalf("text = %q, want %q in it", diagnostic.Text, test.wantInHelp)
+			}
+		})
+	}
 }
