@@ -155,13 +155,19 @@ C types map to Ard types:
 | `size_t`, `uintptr_t` | `Uint`, `Uintptr` |
 | enums | their integer type, with constants as values |
 | structs, by value | an Ard struct with the same fields, copied across |
-| `T *` | `&mut T`, or `c::Pointer` for `void *`, `char *` and incomplete types |
+| `T *` parameter | `&mut T`, or `c::Pointer` for `void *`, `char *` and incomplete types; `&mut c::Pointer` for `T **` |
+| `T *` result or field | `c::Pointer`, since C may return NULL and Ard cannot know what it points into |
 | `char *` parameter | `Str`, copied to a temporary C string freed after the call, or `c::Pointer` |
 | `uintptr_t`, or `void *` used as context | `c::Handle<T>` where the program says so (see below) |
 | function pointer | an `#export`ed Ard function (below) |
 | macros that are integer or float constants | constants |
 
 `long` and `size_t` follow the target platform, as `Int` does today.
+
+A constant from a macro has no C type, so, as an untyped constant does in Go,
+it takes the integer type its context expects when its value fits:
+`rc == sqlite3::SQLITE_OK` compares with `rc`'s `Int32`. This holds for
+untyped Go constants too, such as `math::MaxInt8`.
 
 `c::Pointer`, `c::Handle` and the functions below come from a module the
 compiler provides, `ard/c` (`use ard/c`).
@@ -260,16 +266,20 @@ use c:ffi/host
 
 ### How it builds
 
-For each C import Ard generates a Go package in the build workspace: a cgo
+For each C import Ard generates a Go package in its cache: a cgo
 preamble with the flags (including `#cgo pkg-config:`) and `#include`s, a
-project directory's sources, a Go
-function per C function the program calls, converting values as above, and
-Go `//export` functions for Ard's exports. cgo allows only declarations in
-the preamble of a file with `//export`, so the C the package defines, such as
-the casts that pass a handle as `void *`, goes in a file of its own. Everything else is the Go build of
-ADRs 0090 and 0091, which turns cgo on for the package and chooses its C
-compiler. The checker resolves names and types from the same package, so the
-check and the build agree.
+project directory's sources, a Go function per C function the program calls,
+converting values as above, and Go `//export` functions for Ard's exports. cgo
+allows only declarations in the preamble of a file with `//export`, so the C
+the package defines, such as the casts that pass a handle as `void *`, goes in
+a file of its own. The checker sees the C names as the import's members; in
+the Go package each is the C name after `C_`, so that Go exports it, and the
+generated code uses those names. The ard/c package and each import's package
+are Go modules written once, to directories named by their content, and given
+to the go command as replaced dependencies, as dependencies' Go modules are.
+Everything else is the Go build of ADRs 0090 and 0091, which turns cgo on for
+the package and chooses its C compiler. The checker resolves names and types
+from the same package, so the check and the build agree.
 
 ### Not in this decision
 
