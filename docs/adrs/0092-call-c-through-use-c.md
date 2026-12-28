@@ -264,7 +264,9 @@ For each C import Ard generates a Go package in the build workspace: a cgo
 preamble with the flags (including `#cgo pkg-config:`) and `#include`s, a
 project directory's sources, a Go
 function per C function the program calls, converting values as above, and
-Go `//export` functions for Ard's exports. Everything else is the Go build of
+Go `//export` functions for Ard's exports. cgo allows only declarations in
+the preamble of a file with `//export`, so the C the package defines, such as
+the casts that pass a handle as `void *`, goes in a file of its own. Everything else is the Go build of
 ADRs 0090 and 0091, which turns cgo on for the package and chooses its C
 compiler. The checker resolves names and types from the same package, so the
 check and the build agree.
