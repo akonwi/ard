@@ -209,9 +209,13 @@ follow a C convention, as nanotech's camelCase callbacks do. C has one
 namespace for the whole program, unlike Ard's modules, so two exports with
 the same C name are an error, reported at both.
 
-Its parameters and result must have C types from the table above. Ard
-declares it to C in a generated header the import's sources include. This
-replaces the 23 `//export` functions in nanotech's Go.
+Its parameters and result must have C types from the table above, written
+as such rather than through an alias. Ard declares every export to C in a
+generated header, `ard_export.h`, that a project C directory's sources
+include (`#include "ard_export.h"`). The header is written from the
+exports as the source declares them, before checking, because checking
+compiles those sources. This replaces the 23 `//export` functions in
+nanotech's Go.
 
 An exported function can also be passed where C takes a function pointer,
 as C libraries take callbacks (`qsort`'s comparator, `sqlite3_exec`'s row
