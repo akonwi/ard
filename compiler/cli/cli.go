@@ -89,7 +89,7 @@ func Run(argv []string) int {
 				}
 				return 0
 			}
-			if err := check(args.Input, args.Platform); err != nil {
+			if err := check(args.Input, checker.BuildOptions{Platform: args.Platform, CC: args.CC, CXX: args.CXX}); err != nil {
 				ReportError(os.Stderr, err)
 				return 1
 			}
@@ -109,7 +109,7 @@ func Run(argv []string) int {
 			var loaded *frontend.LoadResult
 			if err := profile.Time("frontend.load_module", func() error {
 				var loadErr error
-				loaded, loadErr = frontend.LoadModule(inputPath)
+				loaded, loadErr = frontend.LoadModuleWithOptions(inputPath, frontend.LoadOptions{Build: checker.BuildOptions{CC: args.CC, CXX: args.CXX}})
 				return loadErr
 			}); err != nil {
 				ReportError(os.Stderr, err)
@@ -148,7 +148,7 @@ func Run(argv []string) int {
 				ReportError(os.Stderr, err)
 				return 1
 			}
-			if _, err := buildGoBinaryWithOptions(args.Input, args.Output, checker.BuildOptions{Release: args.Release, Overrides: args.Overrides, Platform: args.Platform}, args.Race, args.NoSourceMap); err != nil {
+			if _, err := buildGoBinaryWithOptions(args.Input, args.Output, checker.BuildOptions{Release: args.Release, Overrides: args.Overrides, Platform: args.Platform, CC: args.CC, CXX: args.CXX}, args.Race, args.NoSourceMap); err != nil {
 				ReportError(os.Stderr, err)
 				return 1
 			}
@@ -338,15 +338,15 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage: ard <command> [args]
 
 Commands:
-  check [--platform <os>/<arch> | --all-platforms] <file.ard>
+  check [--platform <os>/<arch> | --all-platforms] [--cc <command>] <file.ard>
                                       Type-check a program for one or every platform
-  run [--race] [--no-source-map] <file.ard> [args...]
+  run [--race] [--no-source-map] [--cc <command>] <file.ard> [args...]
                                       Run a program
   build <file.ard> [--out <path>] [--release] [--race] [--no-source-map]
-        [--define <name=value>] [--platform <os>/<arch>]
+        [--define <name=value>] [--platform <os>/<arch>] [--cc <command>]
                                       Build a program (--release keeps Go debug sections)
   test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]
-                                      Run Ard tests
+       [--cc <command>]               Run Ard tests
   add <git-source@ref> [as alias]    Add or update a Git dependency and lock it
   update [alias...]                  Update Git dependencies to their latest commit
   remove <alias>                     Remove a direct dependency
@@ -363,6 +363,8 @@ Commands:
 Flags:
   --race                             Build with Go's race detector (run, build, test)
   --no-source-map                    Report generated Go positions instead of Ard source (run, build, test)
+  --cc <command>, --cxx <command>    C and C++ compilers for cgo, such as "zig cc -target x86_64-linux-gnu"
+                                      (check, run, build, test)
 `)
 }
 
@@ -1032,8 +1034,8 @@ func dependencyManifestEntry(dep checker.DependencyInfo) string {
 	return fmt.Sprintf("%s = { git = %q, commit = %q }", dep.Alias, dep.Git, dep.Commit)
 }
 
-func check(inputPath string, target platform.Platform) error {
-	_, err := frontend.LoadModuleWithOptions(inputPath, frontend.LoadOptions{Build: checker.BuildOptions{Platform: target}})
+func check(inputPath string, options checker.BuildOptions) error {
+	_, err := frontend.LoadModuleWithOptions(inputPath, frontend.LoadOptions{Build: options})
 	return err
 }
 
@@ -1041,6 +1043,8 @@ type checkArgs struct {
 	Input        string
 	Platform     platform.Platform
 	AllPlatforms bool
+	// CC and CXX are the C and C++ compilers from --cc and --cxx.
+	CC, CXX string
 }
 
 func parseCheckArgs(args []string) (checkArgs, error) {
@@ -1059,6 +1063,14 @@ func parseCheckArgs(args []string) (checkArgs, error) {
 			i++
 		case "--all-platforms":
 			result.AllPlatforms = true
+		case "--cc", "--cxx":
+			current := map[string]*string{"--cc": &result.CC, "--cxx": &result.CXX}[arg]
+			value, err := parseCompilerFlag(args, i, *current)
+			if err != nil {
+				return checkArgs{}, err
+			}
+			*current = value
+			i++
 		default:
 			if strings.HasPrefix(arg, "-") {
 				return checkArgs{}, fmt.Errorf("unknown flag: %s", arg)
@@ -1071,6 +1083,13 @@ func parseCheckArgs(args []string) (checkArgs, error) {
 	}
 	if seenPlatform && result.AllPlatforms {
 		return checkArgs{}, fmt.Errorf("--platform and --all-platforms cannot be combined")
+	}
+	if result.AllPlatforms && (result.CC != "" || result.CXX != "") {
+		flag := "--cc"
+		if result.CC == "" {
+			flag = "--cxx"
+		}
+		return checkArgs{}, fmt.Errorf("%s cannot be combined with --all-platforms: one C compiler cannot build for every platform", flag)
 	}
 	if result.Input == "" {
 		return checkArgs{}, fmt.Errorf("expected filepath argument")
@@ -1089,6 +1108,19 @@ func parsePlatformFlag(args []string, index int, seen bool) (platform.Platform, 
 	return platform.Parse(args[index+1])
 }
 
+// parseCompilerFlag reads the command given to --cc or --cxx (ADR 0091) at
+// args[index]. current is the value already read, if any.
+func parseCompilerFlag(args []string, index int, current string) (string, error) {
+	flag := args[index]
+	if current != "" {
+		return "", fmt.Errorf("%s may be provided only once", flag)
+	}
+	if index+1 >= len(args) || strings.TrimSpace(args[index+1]) == "" || strings.HasPrefix(args[index+1], "-") {
+		return "", fmt.Errorf("%s requires a command", flag)
+	}
+	return args[index+1], nil
+}
+
 // checkAllPlatforms checks inputPath once for each distinct selection of its
 // `#platform` declarations (ADR 0082) and reports whether every check passed.
 func checkAllPlatforms(inputPath string) bool {
@@ -1105,7 +1137,7 @@ func checkAllPlatforms(inputPath string) bool {
 		if len(targets) > 1 {
 			fmt.Fprintf(os.Stderr, "Checking for %s\n", target)
 		}
-		if err := check(inputPath, target); err != nil {
+		if err := check(inputPath, checker.BuildOptions{Platform: target}); err != nil {
 			failed = true
 			if !diagnostics.IsAlreadyReported(err) {
 				ReportError(os.Stderr, err)
@@ -1131,6 +1163,7 @@ type runArgs struct {
 	Input       string
 	Race        bool
 	NoSourceMap bool
+	CC, CXX     string
 	ProgramArgs []string
 }
 
@@ -1147,6 +1180,14 @@ func parseRunArgs(args []string) (runArgs, error) {
 		case "--no-source-map":
 			result.NoSourceMap = true
 			args = args[1:]
+		case "--cc", "--cxx":
+			current := map[string]*string{"--cc": &result.CC, "--cxx": &result.CXX}[args[0]]
+			value, err := parseCompilerFlag(args, 0, *current)
+			if err != nil {
+				return runArgs{}, err
+			}
+			*current = value
+			args = args[2:]
 		default:
 			goto doneFlags
 		}
@@ -1175,6 +1216,7 @@ type buildArgs struct {
 	NoSourceMap bool
 	Overrides   []checker.BuildOverride
 	Platform    platform.Platform
+	CC, CXX     string
 }
 
 func parseBuildArgs(args []string) (buildArgs, error) {
@@ -1234,6 +1276,14 @@ func parseBuildArgs(args []string) (buildArgs, error) {
 			}
 			result.Overrides = append(result.Overrides, checker.BuildOverride{Name: name, Value: value})
 			i++
+		case "--cc", "--cxx":
+			current := map[string]*string{"--cc": &result.CC, "--cxx": &result.CXX}[arg]
+			value, err := parseCompilerFlag(args, i, *current)
+			if err != nil {
+				return buildArgs{}, err
+			}
+			*current = value
+			i++
 		default:
 			if strings.HasPrefix(arg, "-") {
 				return buildArgs{}, fmt.Errorf("unknown flag: %s", arg)
@@ -1290,6 +1340,7 @@ type testArgs struct {
 	FailFast    bool
 	Race        bool
 	NoSourceMap bool
+	CC, CXX     string
 }
 
 func parseTestArgs(args []string) (testArgs, error) {
@@ -1310,6 +1361,14 @@ func parseTestArgs(args []string) (testArgs, error) {
 				return testArgs{}, fmt.Errorf("--filter requires a value")
 			}
 			result.Filter = args[i+1]
+			i++
+		case "--cc", "--cxx":
+			current := map[string]*string{"--cc": &result.CC, "--cxx": &result.CXX}[arg]
+			value, err := parseCompilerFlag(args, i, *current)
+			if err != nil {
+				return testArgs{}, err
+			}
+			*current = value
 			i++
 		default:
 			if strings.HasPrefix(arg, "-") {
@@ -1461,7 +1520,7 @@ func runGoTests(args testArgs) bool {
 		return false
 	}
 
-	loadedModules, projectInfo, err := loadGoTestModules(profile, inputPath, files, filter)
+	loadedModules, projectInfo, err := loadGoTestModules(profile, inputPath, files, filter, checker.BuildOptions{CC: args.CC, CXX: args.CXX})
 	if err != nil {
 		ReportError(os.Stderr, err)
 		return false
@@ -1573,7 +1632,7 @@ func runGoTests(args testArgs) bool {
 	return testsPassed
 }
 
-func loadGoTestModules(profile *pipelineProfile, inputPath string, files []string, filter string) ([]loadedGoTestModule, *checker.ProjectInfo, error) {
+func loadGoTestModules(profile *pipelineProfile, inputPath string, files []string, filter string, options checker.BuildOptions) ([]loadedGoTestModule, *checker.ProjectInfo, error) {
 	startDir := inputPath
 	if info, err := os.Stat(inputPath); err != nil || !info.IsDir() {
 		startDir = filepath.Dir(inputPath)
@@ -1581,7 +1640,7 @@ func loadGoTestModules(profile *pipelineProfile, inputPath string, files []strin
 	var resolver *checker.ModuleResolver
 	if err := profile.Time("test.init_resolver", func() error {
 		var resolverErr error
-		resolver, resolverErr = checker.NewModuleResolver(startDir)
+		resolver, resolverErr = checker.NewModuleResolverWithOptions(startDir, options)
 		return resolverErr
 	}); err != nil {
 		return nil, nil, err
@@ -1596,6 +1655,7 @@ func loadGoTestModules(profile *pipelineProfile, inputPath string, files []strin
 	if err := profile.Time("frontend.init_go_resolver", func() error {
 		goResolver = checker.NewGoPackagesResolver(projectInfo.RootPath, projectInfo.Go.BuildTags)
 		goResolver.DependencyModuleRoots = checker.DependencyGoModuleRoots(projectInfo)
+		goResolver.UseProjectCToolchain(projectInfo)
 		return nil
 	}); err != nil {
 		return nil, projectInfo, err

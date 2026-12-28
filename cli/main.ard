@@ -14,6 +14,8 @@ struct CheckArgs {
   input: Str,
   target: platform::Platform,
   all_platforms: Bool,
+  cc: Str,
+  cxx: Str,
 }
 
 fn parse_check_args(args: [Str]) CheckArgs!Error {
@@ -21,6 +23,8 @@ fn parse_check_args(args: [Str]) CheckArgs!Error {
   mut target = platform::Platform{}
   mut seen_platform = false
   mut all_platforms = false
+  mut cc = ""
+  mut cxx = ""
   mut index = 0
   while index < args.size() {
     let arg = args.at(index).or("")
@@ -33,6 +37,14 @@ fn parse_check_args(args: [Str]) CheckArgs!Error {
         index =+ 1
       },
       "--all-platforms" => { all_platforms = true },
+      "--cc" => {
+        cc = try compiler_arg(arg, cc, args.at(index + 1).or(""))
+        index =+ 1
+      },
+      "--cxx" => {
+        cxx = try compiler_arg(arg, cxx, args.at(index + 1).or(""))
+        index =+ 1
+      },
       _ => {
         let _ = try validate_input(input, arg)
         input = arg
@@ -42,6 +54,18 @@ fn parse_check_args(args: [Str]) CheckArgs!Error {
   }
   if seen_platform and all_platforms {
     Result::err(Error::new("--platform and --all-platforms cannot be combined"))
+  } else if all_platforms and cc != "" {
+    Result::err(
+      Error::new(
+        "--cc cannot be combined with --all-platforms: one C compiler cannot build for every platform",
+      ),
+    )
+  } else if all_platforms and cxx != "" {
+    Result::err(
+      Error::new(
+        "--cxx cannot be combined with --all-platforms: one C compiler cannot build for every platform",
+      ),
+    )
   } else if input == "" {
     Result::err(Error::new("expected filepath argument"))
   } else {
@@ -50,6 +74,8 @@ fn parse_check_args(args: [Str]) CheckArgs!Error {
         input,
         target,
         all_platforms,
+        cc,
+        cxx,
       },
     )
   }
@@ -62,6 +88,17 @@ fn validate_platform_arg(seen: Bool, value: Str) Void!Error {
     Result::err(Error::new("--platform requires <os>/<arch>"))
   } else {
     Result::ok(())
+  }
+}
+
+// compiler_arg reads the command given to --cc or --cxx (ADR 0091).
+fn compiler_arg(flag: Str, current: Str, value: Str) Str!Error {
+  if current != "" {
+    Result::err(Error::new("{flag} may be provided only once"))
+  } else if strings::TrimSpace(value) == "" or strings::HasPrefix(value, "-") {
+    Result::err(Error::new("{flag} requires a command"))
+  } else {
+    Result::ok(value)
   }
 }
 
@@ -79,7 +116,7 @@ fn report_error(error: Error) {
   bootstrap::ReportError(os::Stderr, error)
 }
 
-fn check(input: Str, target: platform::Platform) Bool {
+fn check(input: Str, options: checker::BuildOptions) Bool {
   let output = os::Stderr
   let color = match terminal::color_enabled(output) {
     true => diagnostics::ColorAlways,
@@ -88,7 +125,7 @@ fn check(input: Str, target: platform::Platform) Bool {
   match frontend::LoadModuleWithOptions(
     input,
     frontend::LoadOptions{
-      Build: checker::BuildOptions{Platform: target},
+      Build: options,
       DiagnosticWriter: output,
       DiagnosticRenderOptions: diagnostics::RenderOptions{Color: color},
     },
@@ -121,7 +158,8 @@ fn check_targets(input: Str, targets: [platform::Platform]) Int {
     if targets.size() > 1 {
       fmt::Fprintln(os::Stderr, "Checking for {name}")
     }
-    if not check(input, target) {
+    let options = checker::BuildOptions{Platform: target}
+    if not check(input, options) {
       failed = true
     }
   }
@@ -147,11 +185,18 @@ fn run_check(args: [Str]) Int {
 fn check_with_options(options: CheckArgs) Int {
   if options.all_platforms {
     check_all(options.input)
-  } else if check(options.input, options.target) {
-    fmt::Println("✅ No errors found")
-    0
   } else {
-    1
+    let build = checker::BuildOptions{
+      Platform: options.target,
+      CC: options.cc,
+      CXX: options.cxx,
+    }
+    if check(options.input, build) {
+      fmt::Println("✅ No errors found")
+      0
+    } else {
+      1
+    }
   }
 }
 

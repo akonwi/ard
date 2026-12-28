@@ -176,27 +176,27 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
   )
   for cmd in [
     &mut cobra::Command{
-      Use: "check [--platform <os>/<arch> | --all-platforms] <file.ard>",
+      Use: "check [--platform <os>/<arch> | --all-platforms] [--cc <command>] [--cxx <command>] <file.ard>",
       GroupID: "build",
       Short: "Type-check a program",
-      Long: "Type-check a program. Use --platform to check one target or --all-platforms to check each distinct platform variant.",
+      Long: "Type-check a program. Use --platform to check one target or --all-platforms to check each distinct platform variant. Use --cc to name a C compiler for a platform's cgo packages.",
       Example: "  ard check main.ard\n  ard check --platform linux/amd64 main.ard\n  ard check --all-platforms main.ard",
     },
     &mut cobra::Command{
-      Use: "run [--race] [--no-source-map] <file.ard> [args...]",
+      Use: "run [--race] [--no-source-map] [--cc <command>] [--cxx <command>] <file.ard> [args...]",
       GroupID: "build",
       Short: "Run a program",
       Example: "  ard run main.ard --verbose",
     },
     &mut cobra::Command{
-      Use: "build <file.ard> [--out <path>] [--release] [--race] [--no-source-map] [--define <name=value>] [--platform <os>/<arch>]",
+      Use: "build <file.ard> [--out <path>] [--release] [--race] [--no-source-map] [--define <name=value>] [--platform <os>/<arch>] [--cc <command>] [--cxx <command>]",
       GroupID: "build",
       Short: "Build an executable",
-      Long: "Build an executable. Use --release to keep Go debug sections.",
-      Example: "  ard build main.ard --out app",
+      Long: "Build an executable. Use --release to keep Go debug sections. Use --cc to name a C compiler for cgo when Ard has none for the platform.",
+      Example: "  ard build main.ard --out app\n  ard build main.ard --platform ios-sim/arm64\n  ard build main.ard --platform linux/amd64 --cc \"zig cc -target x86_64-linux-gnu\"",
     },
     &mut cobra::Command{
-      Use: "test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map] [--watch]",
+      Use: "test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map] [--cc <command>] [--cxx <command>] [--watch]",
       GroupID: "build",
       Short: "Run Ard tests",
       Long: "Run Ard tests. Use --watch to rerun when source files change and edit the filter interactively.",
