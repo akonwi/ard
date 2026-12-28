@@ -1012,6 +1012,14 @@ func (m *mover) expr(e *air.Expr, how string) {
 		m.expr(e.Target, how)
 		return
 	case air.ExprTraitUpcast, air.ExprToAny, air.ExprInterfaceConversion:
+		if e.Kind == air.ExprTraitUpcast && e.Target != nil && how != "" && m.a.types.isPointer(e.Target.Type) && !m.a.types.isPointer(e.Type) {
+			// The trait value refers to what the pointer points at, and
+			// its type does not say so: kept, it would outlast that value.
+			m.report("a trait value made from a pointer only borrows the value, so it cannot be kept",
+				"pass it where it is used, or make it from a copy of the value", air.SourcePos{}, "")
+			m.expr(e.Target, "")
+			return
+		}
 		// The value made here owns what it was made from when that is new
 		// or is taken along with it, and borrows it otherwise.
 		if e.Target != nil && (how != "" || m.fresh(e.Target)) {

@@ -129,6 +129,11 @@ it is written in, and the value is freed when that statement is done. A call
 cannot hand such a pointer back; bind the value to a name first. A binding
 keeps the value for as long as the binding lasts: `let xs = &mut []`.
 
+A trait value made from a pointer, as when a `&Square` is passed where a
+`Shape` is wanted, refers to the value the pointer points at. It is good
+for the call it is passed to and cannot be bound, stored or returned. A
+trait value made from the value itself owns it.
+
 ## Taking the items of a list
 
 A `for` loop lends each item to its body. To keep the items, write `own`

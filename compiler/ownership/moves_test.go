@@ -973,6 +973,43 @@ fn main() {
   made.is_ok() and outcome.is_ok() and sizes(outcome).is_ok()
 }`,
 		},
+		{
+			name: "a trait value made from a pointer is good where it is passed",
+			body: `trait Sized {
+  fn size() Int
+}
+
+impl Sized for Bag {
+  fn size() Int {
+    self.items.size()
+  }
+}
+
+fn measure(sized: Sized) Int {
+  sized.size()
+}
+
+fn through(bag: &Bag) Int {
+  measure(bag)
+}`,
+		},
+		{
+			name: "a trait value made from a pointer cannot be kept",
+			body: `trait Sized {
+  fn size() Int
+}
+
+impl Sized for Bag {
+  fn size() Int {
+    self.items.size()
+  }
+}
+
+fn keep(bag: &Bag) Sized {
+  bag
+}`,
+			want: []string{"12: a trait value made from a pointer only borrows the value, so it cannot be kept"},
+		},
 	}
 	offset := strings.Count(bagDecl, "\n")
 	for _, tt := range tests {

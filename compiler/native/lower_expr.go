@@ -697,7 +697,13 @@ func (c *fnCtx) traitUpcast(e *air.Expr) (Temp, error) {
 		return NoTemp, err
 	}
 	if c.typeOf(value) == c.l.traitT {
-		return NoTemp, fmt.Errorf("native: converting one trait value to another is not supported yet")
+		if p.Impl >= 0 {
+			return NoTemp, fmt.Errorf("native: a trait value cannot be made from the value of another trait yet")
+		}
+		// `mut Counter` read as a `Counter`: the same trait, and the same
+		// value, which the trait value it came from still refers to. Its
+		// table frees nothing, since what made it only pointed at the value.
+		return value, nil
 	}
 	owns := c.drops != nil && c.drops.Owning[e] && !isRef
 	data := value

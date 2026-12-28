@@ -76,6 +76,35 @@ fn check(n: Int) Int!Error {
   }
 }
 
+trait Meter {
+  fn mut add(n: Int)
+
+  fn total() Int
+}
+
+struct Log {
+  seen: [Int],
+}
+
+impl Meter for Log {
+  fn mut add(n: Int) {
+    self.seen.push(n)
+  }
+
+  fn total() Int {
+    self.seen.size()
+  }
+}
+
+fn reading(meter: Meter) Int {
+  meter.total()
+}
+
+fn record(meter: mut Meter, n: Int) Int {
+  meter.add(n)
+  reading(meter)
+}
+
 fn show(value: Any) Int {
   1
 }
@@ -124,6 +153,11 @@ fn main() {
     }
 
     total =+ show([round, round]) + show("text-{round}")
+
+    // A trait value that may be written, read as one that may not. It is
+    // the same value, which the binding still owns.
+    let log = &mut Log{seen: []}
+    total =+ record(log, round) + record(log, round) + reading(log) + log.seen.size()
   }
   fmt::Println(total)
 }
