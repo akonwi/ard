@@ -1,7 +1,9 @@
 package gobuild
 
 import (
+	"bufio"
 	"context"
+	"go/build/constraint"
 	"os"
 	"path/filepath"
 	"sort"
@@ -53,6 +55,16 @@ type CgoUse struct {
 	// CXX are those of Packages with C++ files, which the C++ compiler
 	// builds and the go command links with.
 	CXX []string
+	// Constrained are the other packages outside the standard library
+	// whose Go files depend on the cgo build tag, so cgo changes what they
+	// contain though they do not call C.
+	Constrained []string
+}
+
+// Needed reports whether turning cgo off would change the program, outside
+// the standard library, whose packages have pure Go versions.
+func (u CgoUse) Needed() bool {
+	return len(u.Packages) > 0 || len(u.Constrained) > 0
 }
 
 // NeedsCgo reports which packages outside Go's standard library have cgo
@@ -92,7 +104,7 @@ func needsCgo(ctx context.Context, opts Options) (CgoUse, int, error) {
 	cache := archiveCache{dir: opts.CacheDir}
 	files := loadFileHashes(cache, opts.Dir)
 	defer files.save()
-	record, _, ranGo, listErr, err := loadGraph(ctx, tc, opts, cache, files)
+	record, key, ranGo, listErr, err := loadGraph(ctx, tc, opts, cache, files)
 	if err != nil {
 		return CgoUse{}, ranGo, err
 	}
@@ -100,15 +112,82 @@ func needsCgo(ctx context.Context, opts Options) (CgoUse, int, error) {
 		return CgoUse{}, ranGo, listErr
 	}
 	var use CgoUse
+	if ranGo == 0 && cache.readRecord("cgo", key, &use) {
+		return use, 0, nil
+	}
 	for _, pkg := range record.Packages {
-		if !pkg.Standard && len(pkg.CgoFiles) > 0 {
+		switch {
+		case pkg.Standard:
+		case len(pkg.CgoFiles) > 0:
 			use.Packages = append(use.Packages, pkg.ImportPath)
 			if len(pkg.CXXFiles) > 0 {
 				use.CXX = append(use.CXX, pkg.ImportPath)
 			}
+		case cgoConstrained(pkg):
+			use.Constrained = append(use.Constrained, pkg.ImportPath)
 		}
 	}
 	sort.Strings(use.Packages)
 	sort.Strings(use.CXX)
+	sort.Strings(use.Constrained)
+	cache.writeRecord("cgo", key, use)
 	return use, ranGo, nil
+}
+
+// cgoConstrained reports whether a build constraint in any of pkg's Go
+// files, included or not, names the cgo tag.
+func cgoConstrained(pkg *listPackage) bool {
+	return ConstrainedOnCgo(pkg.Dir, append(append([]string(nil), pkg.GoFiles...), pkg.IgnoredGoFiles...))
+}
+
+// ConstrainedOnCgo reports whether the build constraints of any of the Go
+// files named, in dir, name the cgo tag, so that whether cgo is on changes
+// which of them a package has.
+func ConstrainedOnCgo(dir string, files []string) bool {
+	for _, name := range files {
+		if strings.HasSuffix(name, ".go") && constraintNamesCgo(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// constraintNamesCgo reports whether the build constraints of the Go file
+// at path, which come before its package clause, name the cgo tag.
+func constraintNamesCgo(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "package ") {
+			return false
+		}
+		if !constraint.IsGoBuild(line) && !constraint.IsPlusBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err == nil && namesTag(expr, "cgo") {
+			return true
+		}
+	}
+	return false
+}
+
+func namesTag(expr constraint.Expr, tag string) bool {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		return e.Tag == tag
+	case *constraint.NotExpr:
+		return namesTag(e.X, tag)
+	case *constraint.AndExpr:
+		return namesTag(e.X, tag) || namesTag(e.Y, tag)
+	case *constraint.OrExpr:
+		return namesTag(e.X, tag) || namesTag(e.Y, tag)
+	}
+	return false
 }

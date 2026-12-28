@@ -8,11 +8,12 @@ import (
 	"hash"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
+	"github.com/akonwi/ard/compiler/ctoolchain"
 	"github.com/akonwi/ard/compiler/toolchain"
 )
 
@@ -58,32 +59,58 @@ func graphKey(tc toolchain.Toolchain, opts Options, files *fileHashes) (string, 
 	}
 	field("goenv", fileContent(goEnvFile(opts.Env)))
 	for _, name := range []string{"CC", "CXX"} {
-		compiler := lookupEnv(opts.Env, name)
+		compiler := ctoolchain.GoSetting(opts.Env, name)
 		if compiler == "" {
-			compiler = map[string]string{"CC": "clang", "CXX": "clang++"}[name]
-			if _, err := exec.LookPath(compiler); err != nil {
-				compiler = map[string]string{"CC": "gcc", "CXX": "g++"}[name]
+			// The go command's default for the host.
+			compiler = map[string]string{"CC": "gcc", "CXX": "g++"}[name]
+			switch runtime.GOOS {
+			case "darwin", "freebsd", "openbsd":
+				compiler = map[string]string{"CC": "clang", "CXX": "clang++"}[name]
 			}
 		}
-		if fields, err := splitQuoted(compiler); err == nil && len(fields) > 0 {
-			if path, err := exec.LookPath(fields[0]); err == nil {
-				field(name, path+" "+fileIdentity(path))
-			}
-		}
+		field(name, compiler+"\n"+ctoolchain.CommandIdentity(compiler))
 	}
 
-	for _, name := range []string{"go.mod", "go.sum"} {
-		data, err := os.ReadFile(filepath.Join(opts.Dir, name))
+	modfile := filepath.Join(opts.Dir, "go.mod")
+	if alternate := modfileFlag(opts.Args, lookupEnv(opts.Env, "GOFLAGS")); alternate != "" {
+		modfile = alternate
+		if !filepath.IsAbs(modfile) {
+			modfile = filepath.Join(opts.Dir, modfile)
+		}
+	}
+	for _, path := range []string{modfile, strings.TrimSuffix(modfile, ".mod") + ".sum"} {
+		data, err := os.ReadFile(path)
 		if err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
-		field(name, string(data))
+		field(path, string(data))
 	}
 
 	if err := hashGoFileHeaders(h, opts.Dir, files); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// modfileFlag is the file a -modfile flag in args or GOFLAGS names, or "".
+// A flag in args wins, as it does for the go command.
+func modfileFlag(args []string, goflags string) string {
+	find := func(args []string) string {
+		for i, arg := range args {
+			arg = "-" + strings.TrimLeft(arg, "-")
+			if value, ok := strings.CutPrefix(arg, "-modfile="); ok {
+				return value
+			}
+			if arg == "-modfile" && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	if file := find(args); file != "" {
+		return file
+	}
+	return find(strings.Fields(goflags))
 }
 
 // hashGoFileHeaders hashes, for every directory holding Go files, the names

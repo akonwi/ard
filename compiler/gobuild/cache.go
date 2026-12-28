@@ -13,7 +13,7 @@ import (
 
 const (
 	// cacheFormat changes whenever what a key covers changes.
-	cacheFormat = "ard-gobuild-v2"
+	cacheFormat = "ard-gobuild-v3"
 	// Entries unused for trimAge are removed, at most once per trimInterval,
 	// as the go command trims its own cache.
 	trimAge      = 5 * 24 * time.Hour

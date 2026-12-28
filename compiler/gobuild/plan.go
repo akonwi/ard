@@ -24,6 +24,7 @@ type listPackage struct {
 	Standard       bool
 	Module         *listModule
 	GoFiles        []string
+	IgnoredGoFiles []string
 	CgoFiles       []string
 	CFiles         []string
 	CXXFiles       []string
@@ -49,7 +50,7 @@ type listModule struct {
 	Replace   *listModule
 }
 
-const listFields = "ImportPath,Name,Dir,DefaultGODEBUG,Standard,Module,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,Imports,ImportMap"
+const listFields = "ImportPath,Name,Dir,DefaultGODEBUG,Standard,Module,GoFiles,IgnoredGoFiles,CgoFiles,CFiles,CXXFiles,MFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,Imports,ImportMap"
 
 // resolve returns the package path imp names in p.
 func (p *listPackage) resolve(imp string) string {

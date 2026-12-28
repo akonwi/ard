@@ -87,3 +87,66 @@ func TestNeedsCgoNamesPackagesWithCxxFiles(t *testing.T) {
 		t.Fatalf("NeedsCgo = %+v, %v; want app/ffi with C++", got, err)
 	}
 }
+
+func TestNeedsCgoNamesPackagesConstrainedOnCgo(t *testing.T) {
+	// No C here, but cgo decides which of these files is compiled, and so
+	// what the package declares.
+	opts := testOptions(t, workspace(t, map[string]string{
+		"shared/with_cgo.go":    "//go:build cgo\n\npackage shared\n\nfunc Thing() string { return \"cgo\" }\n",
+		"shared/without_cgo.go": "//go:build !cgo\n\npackage shared\n\nfunc Other() string { return \"no cgo\" }\n",
+	}))
+	got, err := NeedsCgo(context.Background(), opts)
+	if err != nil || len(got.Packages) != 0 || !slices.Equal(got.Constrained, []string{"app/shared"}) || !got.Needed() {
+		t.Fatalf("NeedsCgo = %+v, %v; want app/shared constrained on cgo", got, err)
+	}
+	plain, err := NeedsCgo(context.Background(), testOptions(t, workspace(t, nil)))
+	if err != nil || plain.Needed() {
+		t.Fatalf("NeedsCgo for a program without cgo = %+v, %v", plain, err)
+	}
+}
+
+func TestNeedsCgoFollowsAnAlternateModfile(t *testing.T) {
+	plain, withCgo := t.TempDir(), t.TempDir()
+	writeFiles(t, plain, map[string]string{
+		"go.mod": "module example.com/dep\n\ngo 1.27\n",
+		"dep.go": "package dep\n\nconst Word = \"plain\"\n",
+	})
+	writeFiles(t, withCgo, map[string]string{
+		"go.mod": "module example.com/dep\n\ngo 1.27\n",
+		"dep.go": "package dep\n\n// int seven(void) { return 7; }\nimport \"C\"\n\nvar Word = string(rune('0' + C.seven()))\n",
+	})
+	alt := func(dir string) string {
+		return "module app\n\ngo 1.27\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => " + dir + "\n"
+	}
+	dir := workspace(t, map[string]string{
+		"ffi/ffi.go": "package ffi\n\nimport \"example.com/dep\"\n\nfunc Shout(s string) string { return dep.Word }\n",
+		"alt.mod":    alt(plain),
+	})
+	opts := testOptions(t, dir, "-modfile=alt.mod")
+	if got, _, err := needsCgo(context.Background(), opts); err != nil || got.Needed() {
+		t.Fatalf("with the plain replacement: %+v, %v", got, err)
+	}
+	writeFiles(t, dir, map[string]string{"alt.mod": alt(withCgo)})
+	got, ran, err := needsCgo(context.Background(), opts)
+	if err != nil || ran != 1 || !slices.Equal(got.Packages, []string{"example.com/dep"}) {
+		t.Fatalf("after editing alt.mod: %+v, ran %d, %v; want example.com/dep", got, ran, err)
+	}
+}
+
+func TestModfileFlag(t *testing.T) {
+	for _, tt := range []struct {
+		args    []string
+		goflags string
+		want    string
+	}{
+		{nil, "", ""},
+		{[]string{"-modfile=a.mod"}, "", "a.mod"},
+		{[]string{"--modfile", "b.mod"}, "", "b.mod"},
+		{nil, "-mod=mod -modfile=c.mod", "c.mod"},
+		{[]string{"-modfile=a.mod"}, "-modfile=c.mod", "a.mod"},
+	} {
+		if got := modfileFlag(tt.args, tt.goflags); got != tt.want {
+			t.Errorf("modfileFlag(%q, %q) = %q, want %q", tt.args, tt.goflags, got, tt.want)
+		}
+	}
+}
