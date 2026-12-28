@@ -78,12 +78,8 @@ fn fallback(ch: Chan<Node>) Node? {
   Maybe::new(picked)
 }
 
-fn missing(n: Int) Node!Str {
-  Result::err("none at {n}")
-}
-
 fn other(own found: Node?, n: Int) Int!Str {
-  let node = found.or(try missing(n))
+  let node = found.or(try Result::err("none at {n}"))
   Result::ok(node.value)
 }
 

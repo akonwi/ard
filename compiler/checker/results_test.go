@@ -404,6 +404,24 @@ func TestTry(t *testing.T) {
 			diagnostics: []checker.Diagnostic{},
 		},
 		{
+			name: "try on a new Result takes its value type from the parameter it is passed to",
+			input: `
+				fn pick(found: Int?) Int!Str {
+					let n = found.or(try Result::err("none"))
+					Result::ok(n)
+				}
+				fn double(n: Int) Int {
+					n * 2
+				}
+				fn twice(found: Bool) Int!Str {
+					Result::ok(double(try Result::err("none")))
+				}
+				fn first(found: Int?) Int? {
+					let n = found.or(try Maybe::new())
+					Maybe::new(n)
+				}`,
+		},
+		{
 			name: "try can only be used in functions",
 			input: `
 					let res: Int!Bool = Result::ok(2)

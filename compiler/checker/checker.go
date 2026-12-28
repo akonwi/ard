@@ -14406,6 +14406,17 @@ func (c *Checker) checkVariadicSpreadArgument(expr parse.Expression, expectedEle
 	return checked
 }
 
+// isTryOfConstructor reports whether the expression is `try` on a Result or
+// a Maybe made where it is written, such as `try Result::err(e)`.
+func isTryOfConstructor(try *parse.Try) bool {
+	constructor, ok := try.Expression.(*parse.StaticFunction)
+	if !ok {
+		return false
+	}
+	target := constructor.Target.String()
+	return target == "Result" || target == "Maybe"
+}
+
 func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []parse.Expression, fnDefCopy *FunctionDef, genericScope *SymbolTable, numOmittedArgs int, expectedReturn Type, callLocation parse.Location, tailSpread bool) ([]Expression, *FunctionDef) {
 	// Create the full argument list including synthesized Maybe::new() calls for omitted arguments
 	// Need to maintain parameter order, so use indexed assignment instead of appending
@@ -14580,6 +14591,16 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 						c.spansTruncate(spansMark)
 						checkedArg = c.checkExprAsArgument(resolvedExprs[i], maybeExpected.Of(), fnDefCopy.Parameters[i])
 					}
+				}
+			case *parse.Try:
+				// `try Result::err(e)` and `try Maybe::new()` have no value
+				// of their own to say what type they are, so the parameter
+				// says it, as an annotated binding would:
+				// `found.or(try Result::err("none"))`.
+				if isTryOfConstructor(arg) && firstUnresolvedCallTypeVar(expectedType) == nil && !hasGenericsInType(expectedType) {
+					checkedArg = c.checkExprAsArgument(resolvedExprs[i], expectedType, fnDefCopy.Parameters[i])
+				} else {
+					checkedArg = c.checkExpr(resolvedExprs[i])
 				}
 			default:
 				// A character literal takes the parameter's type where that
