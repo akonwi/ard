@@ -77,7 +77,7 @@ func CollectGoImportPaths(resolver *ModuleResolver, entries ...GoImportScanEntry
 				goPaths[path] = true
 				continue
 			}
-			if strings.HasPrefix(imp.Path, "ard/") || resolver == nil {
+			if imp.Kind == parse.ImportKindC || strings.HasPrefix(imp.Path, "ard/") || resolver == nil {
 				continue
 			}
 			resolved, err := resolver.ResolveImport(entry.ModulePath, imp.Path)

@@ -858,7 +858,7 @@ func (s *Snapshot) signature(filePath string, content []byte, program *parse.Pro
 		deps := make([]dep, 0, len(prog.Imports))
 		known := true
 		for _, imp := range prog.Imports {
-			if imp.Kind == parse.ImportKindGo || strings.HasPrefix(imp.Path, "ard/") {
+			if imp.IsForeign() || strings.HasPrefix(imp.Path, "ard/") {
 				continue
 			}
 			resolved, err := moduleResolver.ResolveImport(importerModulePath, imp.Path)

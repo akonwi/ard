@@ -261,7 +261,7 @@ func snapImportsFile(snap *analysis.Snapshot, path string, defFileCanon string) 
 	}
 	root := snap.Engine().ProjectRoot()
 	for _, imp := range program.Imports {
-		if imp.Kind == parse.ImportKindGo || strings.HasPrefix(imp.Path, "ard/") {
+		if imp.IsForeign() || strings.HasPrefix(imp.Path, "ard/") {
 			continue
 		}
 		// Project-relative resolution mirrors the signature computation:

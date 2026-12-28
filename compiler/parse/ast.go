@@ -60,6 +60,9 @@ type ImportKind string
 const (
 	ImportKindModule ImportKind = ""
 	ImportKindGo     ImportKind = "go"
+	// ImportKindC is a C library declared in ard.toml or a project C
+	// directory under ffi/ (ADR 0092).
+	ImportKindC ImportKind = "c"
 )
 
 type Import struct {
@@ -74,6 +77,12 @@ type Import struct {
 
 func (p Import) String() string {
 	return p.Name
+}
+
+// IsForeign reports whether the import names Go or C rather than an Ard
+// module.
+func (p Import) IsForeign() bool {
+	return p.Kind == ImportKindGo || p.Kind == ImportKindC
 }
 
 // Alias returns the name the import is referenced by: the explicit alias

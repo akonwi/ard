@@ -210,8 +210,11 @@ func (p printer) renderImport(item parse.Import) string {
 }
 
 func renderImportPath(item parse.Import) string {
-	if item.Kind == parse.ImportKindGo {
+	switch item.Kind {
+	case parse.ImportKindGo:
 		return "go:" + item.Path
+	case parse.ImportKindC:
+		return "c:" + item.Path
 	}
 	return item.Path
 }
