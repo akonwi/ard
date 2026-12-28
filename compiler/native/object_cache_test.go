@@ -118,3 +118,22 @@ func TestBuildWithoutObjectCache(t *testing.T) {
 		t.Fatalf("objects were kept with the cache off")
 	}
 }
+
+// A program is built into a directory that is not there yet, which is made.
+func TestBuildMakesTheDirectoryOfItsOutput(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	program, err := frontendForTest("main.ard", "use ard/io\n\nfn main() {\n  io::print(\"built\")\n}\n")
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	binary := filepath.Join(t.TempDir(), "out", "bin", "program")
+	if err := Build(program, BuildOptions{Output: binary}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	out, err := exec.Command(binary).Output()
+	if err != nil || strings.TrimSpace(string(out)) != "built" {
+		t.Fatalf("run: %q, %v", out, err)
+	}
+}

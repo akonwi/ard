@@ -231,6 +231,10 @@ func compile(files map[string][]byte, options BuildOptions) error {
 	if err != nil {
 		return err
 	}
+	// The linker does not make the directory it is told to write in.
+	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+		return err
+	}
 	cache := newObjectCache(cc, args, headers.Sum(nil))
 	if options.WorkDir != "" || cache.dir == "" {
 		// The sources are wanted, or there is nowhere else to build.
