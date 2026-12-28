@@ -168,3 +168,31 @@ func TestTypedMaybeResultABI(t *testing.T) {
 		}
 	}
 }
+
+// `ok()` and `err()` give the side a Result has as a Maybe, and `expect_err`
+// its error, or a panic with the message when there is a value.
+func TestResultSides(t *testing.T) {
+	p, err := interp.NewEngine().Compile("sides.ard", `fn parse(n: Int) Int!Str {
+  match n > 0 {
+    true => Result::ok(n),
+    false => Result::err("not positive: {n}"),
+  }
+}
+fn run() Str {
+  let good = parse(4)
+  let bad = parse(0)
+  "{good.ok().or(0)} {good.err().is_none()} {bad.ok().is_none()} {bad.err().or("none")} {bad.expect_err("an error")} {parse(-1).err().or("none")}"
+}
+fn crash() Str { parse(2).expect_err("wanted an error") }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Call0[string](context.Background(), "run")
+	want := "4 true true not positive: 0 not positive: 0 not positive: -1"
+	if err != nil || got != want {
+		t.Fatalf("run = %q, %v; want %q", got, err, want)
+	}
+	if _, err := p.Call0[string](context.Background(), "crash"); err == nil || !strings.Contains(err.Error(), "wanted an error") {
+		t.Fatalf("crash: %v", err)
+	}
+}

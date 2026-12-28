@@ -799,6 +799,9 @@ const (
 	ResultMap
 	ResultMapErr
 	ResultAndThen
+	ResultExpectErr
+	ResultOk
+	ResultErr
 )
 
 type ResultMethod struct {

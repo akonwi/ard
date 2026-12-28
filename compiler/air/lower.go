@@ -5519,6 +5519,9 @@ func (fl *functionLowerer) lowerResultMethod(typeID TypeID, method *checker.Resu
 	if err != nil {
 		return nil, err
 	}
+	if method.Kind == checker.ResultOk || method.Kind == checker.ResultErr {
+		return fl.lowerResultSide(typeID, subjectType, target, method.Kind == checker.ResultOk)
+	}
 	args, err := fl.lowerBuiltinOrArgs(method.Kind == checker.ResultOr, method.Args, typeID)
 	if err != nil {
 		return nil, err
@@ -5528,6 +5531,8 @@ func (fl *functionLowerer) lowerResultMethod(typeID TypeID, method *checker.Resu
 	switch method.Kind {
 	case checker.ResultExpect:
 		kind = ExprResultExpect
+	case checker.ResultExpectErr:
+		kind = ExprResultExpectErr
 	case checker.ResultOr:
 		kind = ExprResultOr
 	case checker.ResultIsOk:
@@ -5544,6 +5549,44 @@ func (fl *functionLowerer) lowerResultMethod(typeID TypeID, method *checker.Resu
 		return nil, fmt.Errorf("unsupported AIR Result method %d", method.Kind)
 	}
 	return &Expr{Kind: kind, Type: typeID, Target: target, Args: args}, nil
+}
+
+// lowerResultSide lowers `result.ok()` and `result.err()`: a Maybe that
+// holds the Result's value, or its error, when that is the side it has. The
+// Result is evaluated once into a hidden local, and the side is taken out
+// of it only after it is known to be there:
+//
+//	let $result = <target>
+//	if $result.is_ok() { Maybe::new($result.expect("")) } else { Maybe::new() }
+func (fl *functionLowerer) lowerResultSide(typeID, subjectType TypeID, target *Expr, ok bool) (*Expr, error) {
+	maybe, isMaybe := fl.l.typeInfo(typeID)
+	if !isMaybe || maybe.Kind != TypeMaybe {
+		return nil, fmt.Errorf("Result side lowered with non-Maybe AIR type")
+	}
+	boolType, err := fl.l.internType(checker.Bool)
+	if err != nil {
+		return nil, err
+	}
+	strType, err := fl.l.internType(checker.Str)
+	if err != nil {
+		return nil, err
+	}
+	source := fl.defineLocal("$result", subjectType, false)
+	has, take := ExprResultIsOk, ExprResultExpect
+	if !ok {
+		has, take = ExprResultIsErr, ExprResultExpectErr
+	}
+	message := Expr{Kind: ExprConstStr, Type: strType, Payload: &TextExprPayload{Value: ""}}
+	side := &Expr{Kind: take, Type: maybe.Elem, Target: loadLocal(subjectType, source), Args: []Expr{message}}
+	body := Block{
+		Stmts: []Stmt{{Kind: StmtLet, Local: source, Name: "$result", Type: subjectType, Value: target}},
+		Result: &Expr{Kind: ExprIf, Type: typeID, Payload: &IfExprPayload{
+			Condition: &Expr{Kind: has, Type: boolType, Target: loadLocal(subjectType, source)},
+			Then:      Block{Result: &Expr{Kind: ExprMakeMaybeSome, Type: typeID, Target: side}},
+			Else:      Block{Result: &Expr{Kind: ExprMakeMaybeNone, Type: typeID}},
+		}},
+	}
+	return &Expr{Kind: ExprBlock, Type: typeID, Payload: &BlockExprPayload{Body: body}}, nil
 }
 
 func (fl *functionLowerer) resultMethodSubjectType(method *checker.ResultMethod) (TypeID, error) {

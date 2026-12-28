@@ -9131,6 +9131,12 @@ func (c *Checker) createResultMethod(subject Expression, methodName string, args
 		kind = ResultMapErr
 	case "and_then":
 		kind = ResultAndThen
+	case "expect_err":
+		kind = ResultExpectErr
+	case "ok":
+		kind = ResultOk
+	case "err":
+		kind = ResultErr
 	default:
 		panic(fmt.Sprintf("Unknown Result method: %s", methodName))
 	}

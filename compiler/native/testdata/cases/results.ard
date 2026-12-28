@@ -1,7 +1,11 @@
 use go:fmt
 use go:strconv
 
-enum Color { red, green, blue }
+enum Color {
+  red,
+  green,
+  blue,
+}
 
 type Shape = Int | Str | Bool
 
@@ -54,8 +58,18 @@ fn main() {
     err(e) => fmt::Println("err", e),
   }
   fmt::Println(quarter(8).or(-1), quarter(6).or(-1), quarter(3).or(-1))
-  fmt::Println(parse("4").map(fn(n: Int) Int { n + 1 }).or(0))
+  fmt::Println(
+    parse(
+      "4",
+    ).map(fn(n: Int) Int {
+      n + 1
+    }).or(0),
+  )
   fmt::Println(parse("?").is_err())
+  fmt::Println(parse("4").ok().or(0), parse("?").ok().is_none(), parse("4").err().is_none())
+  fmt::Println(parse("?").err().is_some(), parse("?").expect_err("an error").starts_with("bad: "))
+  let kept = sum("2", "x").err()
+  fmt::Println(kept.or("none").starts_with("bad: "), sum("2", "3").ok().or(0))
   fmt::Println(name(Color::green), Color::blue == Color::blue, Color::red == Color::blue)
   fmt::Println(describe(1), describe("two"), describe(true))
   let grade = 87

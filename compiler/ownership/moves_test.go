@@ -251,6 +251,51 @@ fn main() {
 			want: []string{"7: `kept.pair` cannot be moved out of `kept`"},
 		},
 		{
+			name: "keeping a side of a Result takes the Result",
+			body: `fn parse() [Int]![Str] {
+  Result::ok([1])
+}
+
+fn main() {
+  let parsed = parse()
+  let values = parsed.ok()
+  values.is_some() and parsed.is_ok()
+}`,
+			want: []string{"8: `parsed` is used after it was moved [7: moved here: bound to `values`]"},
+		},
+		{
+			name: "a side of a Result is read where the Result is",
+			body: `fn parse() [Int]![Str] {
+  Result::ok([1])
+}
+
+fn main() {
+  let parsed = parse()
+  parsed.ok().is_some() and parsed.err().is_none() and parsed.is_ok()
+}`,
+		},
+		{
+			name: "a side cannot be kept from a Result that is borrowed",
+			body: `fn problems(parsed: [Int]![Str]) Int {
+  let found = parsed.err()
+  found.or([]).size()
+}`,
+			want: []string{"2: `parsed` cannot be moved: it belongs to the caller"},
+		},
+		{
+			name: "the error taken from a Result takes the Result",
+			body: `fn parse() [Int]![Str] {
+  Result::err(["bad"])
+}
+
+fn main() {
+  let parsed = parse()
+  let found = parsed.expect_err("an error")
+  found.size() + parsed.or([]).size()
+}`,
+			want: []string{"8: `parsed` is used after it was moved [7: moved here: bound to `found`]"},
+		},
+		{
 			name: "a method cannot give away its receiver's field",
 			body: `impl Bag {
   fn take() [Int] {

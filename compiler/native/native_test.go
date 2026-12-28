@@ -235,6 +235,43 @@ func TestIndexOutOfRangeStops(t *testing.T) {
 	}
 }
 
+// `expect_err` on a Result that holds a value stops the program with the
+// message, which is not made otherwise.
+func TestExpectErrStopsWhenThereIsAValue(t *testing.T) {
+	t.Parallel()
+	const program = `use go:fmt
+
+fn say(text: Str) Str {
+  fmt::Println("made the message")
+  text
+}
+
+fn parse(n: Int) Int!Str {
+  match n > 0 {
+    true => Result::ok(n),
+    false => Result::err("not positive"),
+  }
+}
+
+fn main() {
+  fmt::Println(parse(0).expect_err(say("unused")))
+  parse(1).expect_err(say("wanted an error"))
+  fmt::Println("unreachable")
+}
+`
+	stdout, stderr, err := runNativeProcess(t, program)
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 2 {
+		t.Fatalf("want exit status 2, got %v (stdout %q)", err, stdout)
+	}
+	if stdout != "not positive\nmade the message\n" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if stderr != "panic: wanted an error\n" {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
 func TestDeadlockIsReported(t *testing.T) {
 	t.Parallel()
 	_, stderr, err := runNativeProcess(t, `
@@ -1448,7 +1485,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// exits: a channel, a string that was being printed, a table the module
 	// keeps for as long as it runs, and the like.
 	const liveAtExit = 32
-	programs := 45
+	programs := 46
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

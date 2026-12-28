@@ -3211,6 +3211,8 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return l.lowerResultExpect(fn, expr)
 	case air.ExprResultOr:
 		return l.lowerResultOr(fn, expr)
+	case air.ExprResultExpectErr:
+		return l.lowerResultExpectErr(fn, expr)
 	case air.ExprResultMap:
 		return l.lowerResultMap(fn, expr)
 	case air.ExprResultMapErr:
@@ -7118,6 +7120,60 @@ func (l *lowerer) lowerResultExpect(fn air.Function, expr air.Expr) (loweredExpr
 		Cond: okCond,
 		Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{okValue}}}},
 		Else: &ast.BlockStmt{List: panicBody},
+	})
+	return loweredExpr{stmts: stmts, expr: l.ident(temp)}, nil
+}
+
+// lowerResultExpectErr lowers `result.expect_err(message)`: the error, or a
+// panic with the message when the Result holds a value.
+func (l *lowerer) lowerResultExpectErr(fn air.Function, expr air.Expr) (loweredExpr, error) {
+	if expr.Target == nil || len(expr.Args) != 1 {
+		return loweredExpr{}, fmt.Errorf("result expect_err expects target and one arg")
+	}
+	needErr := !l.isVoidType(expr.Type)
+	var stmts []ast.Stmt
+	var okCond, errVal ast.Expr
+	if r, ok, err := l.tryLowerResultPair(fn, *expr.Target, false, needErr); err != nil {
+		return loweredExpr{}, err
+	} else if ok {
+		stmts, okCond, errVal = r.stmts, r.okCond, r.errExpr
+	} else {
+		target, err := l.lowerExpr(fn, *expr.Target)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		resultTemp := l.nextTemp()
+		resultDecls, err := l.declareTemp(expr.Target.Type, resultTemp)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		resultExpr := l.ident(resultTemp)
+		stmts = append(target.stmts, resultDecls...)
+		stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{resultExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{target.expr}})
+		okCond = &ast.SelectorExpr{X: resultExpr, Sel: l.ident("Ok")}
+		errVal = &ast.SelectorExpr{X: resultExpr, Sel: l.ident("Err")}
+	}
+	message, err := l.lowerExpr(fn, expr.Args[0])
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	// The target is evaluated before the branch; the message is evaluated
+	// only when the Result holds a value (ADR 0079).
+	panicBody := lazyOperandBody(message, &ast.ExprStmt{X: &ast.CallExpr{Fun: l.ident("panic"), Args: []ast.Expr{message.expr}}})
+	if !needErr {
+		stmts = append(stmts, &ast.IfStmt{Cond: okCond, Body: &ast.BlockStmt{List: panicBody}})
+		return loweredExpr{stmts: stmts, expr: l.ident("nil")}, nil
+	}
+	temp := l.nextTemp()
+	decls, err := l.declareTemp(expr.Type, temp)
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	stmts = append(stmts, decls...)
+	stmts = append(stmts, &ast.IfStmt{
+		Cond: okCond,
+		Body: &ast.BlockStmt{List: panicBody},
+		Else: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{errVal}}}},
 	})
 	return loweredExpr{stmts: stmts, expr: l.ident(temp)}, nil
 }

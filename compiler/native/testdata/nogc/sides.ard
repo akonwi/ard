@@ -1,0 +1,102 @@
+use ard/io
+
+struct Node {
+  value: Int,
+  next: Node?,
+}
+
+fn parse(n: Int) [Int]![Str] {
+  match n % 2 == 0 {
+    true => Result::ok([n, n + 1]),
+    false => Result::err(["bad {n}", "worse"]),
+  }
+}
+
+fn text(n: Int) Str![Int] {
+  match n % 2 == 0 {
+    true => Result::ok("fine {n}"),
+    false => Result::err([n, n]),
+  }
+}
+
+fn chain(n: Int) Node!Str {
+  match n % 2 == 0 {
+    true => Result::ok(Node{value: n, next: Maybe::new(Node{value: n + 1, next: Maybe::new()})}),
+    false => Result::err("no chain for {n}"),
+  }
+}
+
+fn nothing(n: Int) Void!Str {
+  match n % 2 == 0 {
+    true => Result::ok(()),
+    false => Result::err("nothing for {n}"),
+  }
+}
+
+// Reads each side where the Result is.
+fn looked(n: Int) Int {
+  let parsed = parse(n)
+  mut total = 0
+  if parsed.ok().is_some() {
+    total =+ 1
+  }
+  if parsed.err().is_some() {
+    total =+ 2
+  }
+  total + parse(n).ok().or([]).size() + parse(n).err().or([]).size()
+}
+
+// Keeps a side, which takes the Result.
+fn kept(n: Int) Int {
+  let values = parse(n).ok()
+  let problems = parse(n).err()
+  let named = parse(n)
+  let from_named = named.err()
+  let words = text(n).ok()
+  let numbers = text(n).err()
+  let node = chain(n).ok()
+  let why = chain(n).err()
+  mut total = match values {
+    xs => xs.size(),
+    _ => 0,
+  }
+  total =+ match problems {
+    ps => ps.size(),
+    _ => 0,
+  }
+  total =+ match from_named {
+    ps => ps.size(),
+    _ => 0,
+  }
+  total =+ words.or("").size() + numbers.or([]).size() + why.or("").size()
+  total =+ match node {
+    first => first.value,
+    _ => 0,
+  }
+  total + nothing(n).err().or("").size()
+}
+
+// Takes the error of a Result that has one.
+fn failed(n: Int) Int {
+  let problems = parse(n * 2 + 1).expect_err("an odd number does not parse")
+  let numbers = text(n * 2 + 1).expect_err("nor does it have text")
+  let why = chain(n * 2 + 1).expect_err("or a chain")
+  problems.size() + numbers.size() + why.size() + parse(n * 2 + 1).expect_err("read where it is").size()
+}
+
+// A fallback given for a Result that has an error.
+fn fallen(n: Int) Int {
+  let xs = parse(n).or([])
+  let named = parse(n)
+  let ys = named.or([7])
+  let s = text(n).or("none")
+  xs.size() + ys.size() + s.size()
+}
+
+fn main() {
+  mut total = 0
+  for round in 2000 {
+    total =+ looked(round) + kept(round) + failed(round) + fallen(round)
+  }
+  io::print("{total}")
+}

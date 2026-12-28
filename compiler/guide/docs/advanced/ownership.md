@@ -237,6 +237,20 @@ let count = parsed.map(fn(xs: [Int]) Int { xs.size() })
 A result that is only read where it is made takes nothing:
 `parsed.map(count).is_ok()` leaves `parsed` in place.
 
+## `ok`, `err`, `expect` and `or`
+
+`result.ok()`, `result.err()`, `expect`, `expect_err` and `or` each give
+one side of a `Result`. Read where the `Result` is, they take nothing:
+`parsed.err().is_some()` leaves `parsed` in place. Kept, the side that owns
+storage takes the `Result` with it, and whatever the other side held is
+freed:
+
+```ard
+let parsed: [Int]![Str] = parse(text)
+let problems = parsed.err()
+// parsed has been moved into problems
+```
+
 ## Generic code
 
 Generic code may copy a value of one of its type parameters. Whether that is

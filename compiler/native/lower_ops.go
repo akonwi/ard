@@ -1186,22 +1186,36 @@ func (c *fnCtx) optional(e *air.Expr) (Temp, error) {
 			return c.not(present), nil
 		}
 		return present, nil
-	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr:
-		subject, _, err := c.through(e.Target)
+	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr, air.ExprResultExpectErr:
+		subject, info, err := c.through(e.Target)
 		if err != nil {
 			return NoTemp, err
 		}
-		result := c.copyOf(c.getField(subject, 1))
-		expect := e.Kind == air.ExprMaybeExpect || e.Kind == air.ExprResultExpect
+		// A Maybe and a Result both say first whether the value is there.
+		// `expect_err` wants the other side of a Result: its error.
+		wanted, there := 1, c.getField(subject, 0)
+		if e.Kind == air.ExprResultExpectErr {
+			wanted, there = resultError, c.not(there)
+		}
+		result := c.copyOf(c.getField(subject, wanted))
+		expect := e.Kind != air.ExprMaybeOr && e.Kind != air.ExprResultOr
 		// The fallback or message is evaluated only when the value is
 		// absent (ADR 0079).
 		// What the value was kept in goes once the value is out of it. With
 		// no value that is before the fallback is worked out, which may
 		// leave the function: `next().or(try other)`.
 		unwrapped := c.drops != nil && c.drops.Unwrapped[e]
-		err = c.ifElse(c.not(c.getField(subject, 0)), func() error {
+		err = c.ifElse(c.not(there), func() error {
 			if unwrapped {
 				c.unbox(subject)
+				if e.Kind == air.ExprResultOr {
+					// The Result was taken for its value and has an error
+					// instead, which nothing else is left to free.
+					left := c.copyOf(subject)
+					if err := c.dropAt(info.Error, c.fieldAddr(c.addrOf(left), c.typeOf(left), resultError)); err != nil {
+						return err
+					}
+				}
 			}
 			fallback, err := c.expr(&e.Args[0])
 			if err != nil {

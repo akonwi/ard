@@ -156,6 +156,49 @@ func TestResults(t *testing.T) {
 			diagnostics: []checker.Diagnostic{},
 		},
 		{
+			name: "Result.ok() and Result.err() give each side as a Maybe",
+			input: `
+			fn foo() Int {
+				let res: Int!Str = Result::ok(10)
+				let value: Int? = res.ok()
+				let problem: Str? = res.err()
+				value.or(0) + problem.or("").size()
+			}`,
+			diagnostics: []checker.Diagnostic{},
+		},
+		{
+			name: "Result.expect_err() gives the error",
+			input: `
+			fn foo() Str {
+				let res: Int!Str = Result::err("bad")
+				res.expect_err("wanted an error")
+			}`,
+			diagnostics: []checker.Diagnostic{},
+		},
+		{
+			name: "Result.expect_err() takes a message",
+			input: `
+			fn foo() Str {
+				let res: Int!Str = Result::err("bad")
+				res.expect_err(1)
+			}`,
+			diagnostics: []checker.Diagnostic{
+				{Kind: checker.Error, Message: "Type mismatch: Expected Str, got Int"},
+			},
+		},
+		{
+			name: "Result.err() is not the value's type",
+			input: `
+			fn foo() Int {
+				let res: Int!Str = Result::err("bad")
+				let problem: Int? = res.err()
+				problem.or(0)
+			}`,
+			diagnostics: []checker.Diagnostic{
+				{Kind: checker.Error, Message: "Type mismatch: Expected Int?, got Str?"},
+			},
+		},
+		{
 			name: "Result.map_err() can change err type",
 			input: `
 			fn foo() Int!Int {

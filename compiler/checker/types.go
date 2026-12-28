@@ -1488,6 +1488,24 @@ func (r Result) get(name string) Type {
 			Parameters: []Parameter{{Name: "default", Type: r.val}},
 			ReturnType: r.val,
 		}
+	case "expect_err":
+		return &FunctionDef{
+			Name:       name,
+			Parameters: []Parameter{{Name: "message", Type: Str}},
+			ReturnType: r.err,
+		}
+	case "ok":
+		return &FunctionDef{
+			Name:       name,
+			Parameters: []Parameter{},
+			ReturnType: MakeMaybe(r.val),
+		}
+	case "err":
+		return &FunctionDef{
+			Name:       name,
+			Parameters: []Parameter{},
+			ReturnType: MakeMaybe(r.err),
+		}
 	case "is_ok":
 		return &FunctionDef{
 			Name:       name,

@@ -77,6 +77,35 @@ let value = result.or(0)
 
 The default is evaluated only when the result is an error. When the result is successful, the default expression does not run.
 
+### `expect_err(message: Str) $E`
+
+Return the error or fail with `message`. This is `expect` for the other side, for code that has just established that the result is an error, and for tests of what a failure says.
+
+```ard
+let problem = parse("x").expect_err("expected a failure")
+```
+
+The message is evaluated only when the result is successful.
+
+### `ok() $T?`
+
+Return the success value as a `Maybe`, which is empty when the result is an error. The error is discarded.
+
+```ard
+let first: Int? = parse(text).ok()
+```
+
+### `err() $E?`
+
+Return the error as a `Maybe`, which is empty when the result is successful.
+
+```ard
+match save(file).err() {
+  problem => io::print_error(problem),
+  _ => (),
+}
+```
+
 ### `map(with: fn($T) $U) $U!$E`
 
 Transform the success value while preserving errors.

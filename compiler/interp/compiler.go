@@ -1546,6 +1546,8 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 		c.emit(OpResultIsErr, 0, 0, 0)
 	case air.ExprResultExpect, air.ExprResultOr:
 		return c.compileLazyFallback(e, OpResultIsOk, OpResultUnwrap, e.Kind == air.ExprResultExpect)
+	case air.ExprResultExpectErr:
+		return c.compileLazyFallback(e, OpResultIsErr, OpResultUnwrap, true)
 	case air.ExprResultMap, air.ExprResultAndThen:
 		return c.compileAdapter(e, OpResultIsOk, OpResultUnwrap, OpMakeResultOk, e.Kind == air.ExprResultMap)
 	case air.ExprResultMapErr:

@@ -213,7 +213,7 @@ func (l *lowerer) analyzeUnboxedLocals(fn air.Function) map[air.LocalID]unboxedL
 				checkBlock(p.Catch, air.NoType)
 			}
 			return
-		case air.ExprResultIsOk, air.ExprResultIsErr, air.ExprResultOr, air.ExprResultExpect, air.ExprTryResult:
+		case air.ExprResultIsOk, air.ExprResultIsErr, air.ExprResultOr, air.ExprResultExpect, air.ExprResultExpectErr, air.ExprTryResult:
 			if expr.Target != nil {
 				if id, isDeref, ok := directLocal(*expr.Target); ok && isCandidateUse(id, isDeref) && candidates[id].kind == unboxedResult {
 					// Safe consumer read.

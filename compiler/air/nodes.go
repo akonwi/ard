@@ -268,6 +268,9 @@ const (
 	ExprResultMap
 	ExprResultMapErr
 	ExprResultAndThen
+	// ExprResultExpectErr gives the error of the Result in Target, or
+	// panics with the message in Args when it holds a value instead.
+	ExprResultExpectErr
 	ExprTryResult
 	ExprTryMaybe
 	// Bitwise operators on integers (ADR 0080). The binary kinds carry a

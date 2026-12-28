@@ -42,7 +42,8 @@ var (
 	resultMethodNames = map[ResultMethodKind]string{
 		ResultExpect: "expect", ResultOr: "or", ResultIsOk: "is_ok",
 		ResultIsErr: "is_err", ResultMap: "map", ResultMapErr: "map_err",
-		ResultAndThen: "and_then",
+		ResultAndThen: "and_then", ResultExpectErr: "expect_err",
+		ResultOk: "ok", ResultErr: "err",
 	}
 )
 

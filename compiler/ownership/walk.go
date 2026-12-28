@@ -205,7 +205,7 @@ func placeRoot(e *air.Expr) *air.Expr {
 // taking the expression's value takes the operand's.
 func unwraps(kind air.ExprKind) bool {
 	switch kind {
-	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr:
+	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr, air.ExprResultExpectErr:
 		return true
 	}
 	return false
