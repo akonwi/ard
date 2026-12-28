@@ -293,6 +293,11 @@ func compile(files map[string][]byte, options BuildOptions) error {
 		// Sockets, and the reading of the command line, are in libraries of
 		// the system's that are not linked unless named.
 		link = append(link, "-lws2_32", "-lshell32")
+		if !options.Debug {
+			// What a debugger wants of a Windows program is written to a
+			// file of its own beside it, which a release has no use for.
+			link = append(link, "-s")
+		}
 	}
 	switch {
 	case options.Debug:

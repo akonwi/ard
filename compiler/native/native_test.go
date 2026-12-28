@@ -1609,6 +1609,10 @@ func TestBuildsForAnotherSystem(t *testing.T) {
 			if !bytes.HasPrefix(built, test.magic) || !bytes.Equal(built[test.at:test.at+len(test.want)], test.want) {
 				t.Fatalf("the file starts % x, which is not a program for %s", built[:24], test.target)
 			}
+			// The program is the one file made.
+			if made, _ := os.ReadDir(filepath.Dir(output)); len(made) != 1 {
+				t.Fatalf("the build made %d files, want the program alone", len(made))
+			}
 		})
 	}
 	for target, want := range map[platform.Platform]string{
