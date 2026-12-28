@@ -189,15 +189,25 @@ ownership annotations from headers.
 
 ### Calling Ard from C
 
-A top-level Ard function marked `#export` is callable from C under the given
-name, with C types:
+A top-level Ard function marked `#export` is callable from C under its own
+name, or under the name the attribute gives, with C types:
 
 ```ard
+#export
+fn nt_on_ready() {
+  ...
+}
+
 #export("ntOnFrame")
 fn on_frame(time: Float64) {
   ...
 }
 ```
+
+Ard's function names are already C names, so the name is needed only to
+follow a C convention, as nanotech's camelCase callbacks do. C has one
+namespace for the whole program, unlike Ard's modules, so two exports with
+the same C name are an error, reported at both.
 
 Its parameters and result must have C types from the table above. Ard
 declares it to C in a generated header the import's sources include. This
@@ -233,7 +243,7 @@ let handler = fn(code: Int32) { ... }
 let handle = c::handle(handler)  // c::Handle<fn(Int32)>
 events::listen(handle)           // C keeps it, and calls on_event with it
 
-#export("on_event")
+#export
 fn on_event(code: Int32, context: c::Handle<fn(Int32)>) {
   context.value()(code)
 }
