@@ -129,6 +129,9 @@ type functionLowerer struct {
 	captureByName map[string]LocalID
 	captureLocals []LocalID
 	typeVars      map[string]TypeID
+	// places counts the pointers to a place whose operand is being lowered:
+	// see loadGlobal.
+	places int
 	// directLetValue is the initializer expression of the let statement being
 	// lowered. Pointer-result foreign calls are only representable as direct
 	// let bindings (they become pointer-backed locals); anywhere else they
@@ -636,10 +639,11 @@ func isScalarLiteral(value checker.Expression) bool {
 }
 
 // loadGlobal reads a module-level binding: its value, for a constant one
-// (see constantGlobals), and otherwise the storage that holds it.
+// (see constantGlobals), and otherwise the storage that holds it, which is
+// also what a pointer to a constant one is taken to.
 func (fl *functionLowerer) loadGlobal(global GlobalID) (*Expr, error) {
 	typeID := fl.l.program.Globals[global].Type
-	if value, ok := fl.l.constantGlobals[global]; ok {
+	if value, ok := fl.l.constantGlobals[global]; ok && fl.places == 0 {
 		constant, err := fl.lowerExprWithExpected(value, typeID)
 		if err != nil {
 			return nil, err
@@ -4561,11 +4565,19 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 		}
 		return &Expr{Kind: ExprUnsafeIsNil, Type: typeID, Target: value}, nil
 	case *checker.MutableRefExpr:
-		operand, err := fl.lowerExpr(e.Operand)
+		mode, err := lowerReferenceMode(e.Mode)
 		if err != nil {
 			return nil, err
 		}
-		mode, err := lowerReferenceMode(e.Mode)
+		// A pointer to a place is to where the value is held, so a module's
+		// number is read here as the binding and not as the number.
+		if mode == AddressablePlace {
+			fl.places++
+		}
+		operand, err := fl.lowerExpr(e.Operand)
+		if mode == AddressablePlace {
+			fl.places--
+		}
 		if err != nil {
 			return nil, err
 		}

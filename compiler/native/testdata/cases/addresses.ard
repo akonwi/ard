@@ -22,7 +22,7 @@ enum Colour {
   green,
 }
 
-// Read as the number it is, so a pointer to it is to a copy.
+// Read as the number it is, apart from where a pointer is taken to it.
 let top = 5
 let ratio = 1.5
 let on = true
