@@ -68,13 +68,21 @@ void ard_free(void *p);
 // and then the environment itself.
 void ard_env_free(void *env);
 void ard_gc_collect(void);
-// The collector raises ard_poll when it needs every fiber to stop. Generated
-// code reads it at the end of each pass of a loop, through ARD_POLL, so a
-// fiber that loops without allocating still stops for a collection.
+// ard_poll is raised when a running fiber is wanted to stop: by the
+// collector, which needs every fiber to, and for a fiber that has run a
+// long while with others waiting for its thread. Generated code reads it at
+// the end of each pass of a loop, through ARD_POLL, so a fiber that loops
+// without allocating or waiting still stops for a collection and still
+// gives way. ARD_POLL_COLLECT is for the loops of functions the compiler
+// writes itself, which the runtime calls where a fiber must stay on its
+// thread: there a fiber stops for the collector only.
 extern _Atomic int ard_poll;
 void ard_safepoint(void);
+void ard_safepoint_collect(void);
 #define ARD_POLL() \
   (__builtin_expect(atomic_load_explicit(&ard_poll, memory_order_relaxed), 0) ? ard_safepoint() : (void)0)
+#define ARD_POLL_COLLECT() \
+  (__builtin_expect(atomic_load_explicit(&ard_poll, memory_order_relaxed), 0) ? ard_safepoint_collect() : (void)0)
 int64_t ard_gc_live_bytes(void);
 int64_t ard_gc_cycles(void);
 

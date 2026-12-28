@@ -69,8 +69,13 @@ A call that waits, such as `time::sleep`, a read from a socket or a line of
 input, makes only its own fiber wait. Nothing in a function's signature marks
 it as one that may wait.
 
-A fiber runs until it waits or ends. A fiber that loops without ever waiting
-keeps its thread, though not the others.
+A fiber runs until it waits or ends. One that computes for long without
+waiting is made to give way: when it has had its thread for some hundredths
+of a second and other fibers are queued, it goes to the back of the queue at
+the end of its next pass of a loop. So a program with more busy fibers than
+threads still answers its connections and keeps its timers. A fiber gives
+way only in a loop, and not while C code that called it is waiting for it
+to return.
 
 ## Memory
 
@@ -156,4 +161,3 @@ asks.
 - Building for another system than the one doing the build (`--platform`).
 - `unsafe::is_nil`, which asks about a state only Go's values have.
 - TLS, and so `https://`.
-- Stopping a fiber that never waits.

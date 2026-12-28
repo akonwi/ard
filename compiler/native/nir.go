@@ -260,6 +260,12 @@ type Func struct {
 	SourceFile string
 	// Comment names the Ard declaration for readers of emitted code.
 	Comment string
+	// GivesWay is set for a function written in Ard: at the end of each
+	// pass of one of its loops, its fiber gives way to one that has waited
+	// long for the thread. A function the compiler writes itself is called
+	// by the runtime where a fiber has to stay on its thread, and its loops
+	// stop for the collector only.
+	GivesWay bool
 }
 
 type Global struct {

@@ -707,7 +707,7 @@ func (l *lowerer) lowerInstance(inst *instance) error {
 	if err != nil {
 		return err
 	}
-	f := &Func{Name: inst.sym, Sig: sig, Comment: inst.fn.Name}
+	f := &Func{Name: inst.sym, Sig: sig, Comment: inst.fn.Name, GivesWay: true}
 	if int(inst.fn.Module) >= 0 && int(inst.fn.Module) < len(l.air.Modules) {
 		f.SourceFile = l.air.Modules[inst.fn.Module].SourceFile
 	}

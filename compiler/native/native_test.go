@@ -781,6 +781,140 @@ fn main() {
 	}
 }
 
+// A fiber that computes without waiting gives way to the fibers queued
+// behind it. With one thread, the fiber that would stop the loop can only
+// run if the loop gives it the thread.
+func TestBusyFiberGivesWay(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	program, err := frontendForTest("main.ard", `use ard/async
+use ard/io
+use ard/time
+
+struct Flag {
+  set: Bool,
+}
+
+fn main() {
+  let stop = &mut Flag{set: false}
+  let done = Chan::new<Bool>()
+  async::start(fn() {
+    mut passes = 0
+    while stop.set == false {
+      passes =+ 1
+    }
+    done.send(passes > 0)
+  })
+  time::sleep(30 * time::millisecond)
+  stop.set = true
+  io::print("stopped: {done.recv().or(false)}")
+}
+`)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	binary := filepath.Join(t.TempDir(), "program")
+	if err := Build(program, BuildOptions{Output: binary}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary)
+	cmd.Env = append(os.Environ(), "ARD_THREADS=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("the loop kept the only thread: %v", err)
+	}
+	if string(out) != "stopped: true\n" {
+		t.Fatalf("stdout = %q", out)
+	}
+}
+
+// With every thread taken by a fiber that never waits, a fiber whose sleep
+// is over still gets to run, with the collector and without it.
+func TestBusyFibersGiveWayOnEveryThread(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	const source = `use ard/async
+use ard/io
+use ard/time
+
+fn main() {
+  let start = time::now()
+  let done = Chan::new<Int>(8)
+  for n in 1..4 {
+    async::start(fn() {
+      mut passes = 0
+      while time::since(start) < 1500 * time::millisecond {
+        passes =+ 1
+      }
+      done.send(passes)
+    })
+  }
+  time::sleep(5 * time::millisecond)
+  let woke = time::since(start) / time::millisecond
+  io::print("woke while the others were busy: {woke < 1000}")
+  mut finished = 0
+  for n in 1..4 {
+    match done.recv() {
+      passes => { finished =+ 1 },
+      _ => (),
+    }
+  }
+  io::print("finished: {finished}")
+}
+`
+	for _, collected := range []bool{true, false} {
+		name := "collected"
+		if !collected {
+			name = "without the collector"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			options := BuildOptions{Output: filepath.Join(t.TempDir(), "program")}
+			var program *air.Program
+			var err error
+			if collected {
+				program, err = frontendForTest("main.ard", source)
+			} else {
+				program, err = singleOwnerFrontendForTest("main.ard", source)
+			}
+			if err != nil {
+				t.Fatalf("frontend: %v", err)
+			}
+			if !collected {
+				found, plan := ownership.CheckWithPlan(program, ownership.Options{Include: FollowsOwnership})
+				if len(found) != 0 {
+					t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
+				}
+				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
+				for fn, facts := range plan.Functions {
+					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Boxes: facts.Boxes, Scoped: facts.Scoped}
+				}
+				options.NoCollector = true
+				options.Drops = drops
+			}
+			if err := Build(program, options); err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, options.Output)
+			cmd.Env = append(os.Environ(), "ARD_THREADS=2")
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if want := "woke while the others were busy: true\nfinished: 4\n"; string(out) != want {
+				t.Fatalf("stdout = %q, want %q", out, want)
+			}
+		})
+	}
+}
+
 // The local time is the time in the zone the machine is set to, which a
 // program is told by TZ. The zones here are spelled out, so that the test
 // needs no table of zones installed.

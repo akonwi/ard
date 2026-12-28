@@ -204,6 +204,9 @@ struct worker {
   // its fiber's stack is in use.
   _Atomic int safe;
   void *safe_sp;
+  // Set by the monitor to have the fiber running here give way at the end
+  // of its next pass of a loop.
+  _Atomic int give_way;
 
   // Where a read from a socket lands before it is copied into a string.
   uint8_t *io_buffer;
@@ -531,12 +534,15 @@ static block *refill(worker *w, int leaf, int cls) {
 }
 
 _Atomic int ard_poll;
+// What ard_poll is raised for.
+#define POLL_COLLECT 1
+#define POLL_GIVE_WAY 2
 
 // A program built with ARD_NO_COLLECTOR never collects: its project turned
 // the collector off, so nothing it allocates is reclaimed by tracing.
 static void gc_maybe_collect(worker *w, size_t size) {
 #ifndef ARD_NO_COLLECTOR
-  if (atomic_load_explicit(&ard_poll, memory_order_relaxed)) ard_safepoint();
+  if (atomic_load_explicit(&ard_poll, memory_order_relaxed)) ard_safepoint_collect();
   w->alloc_bytes += size;
   if (w->alloc_bytes < ALLOC_FLUSH) return;
   size_t total = atomic_fetch_add(&bytes_since_gc, w->alloc_bytes) + w->alloc_bytes;
@@ -841,7 +847,7 @@ static pthread_mutex_t gc_lock = PTHREAD_MUTEX_INITIALIZER;
 static void leave_safe(worker *w) {
   for (;;) {
     atomic_store(&w->safe, 0);
-    if (!atomic_load(&ard_poll)) return;
+    if (!(atomic_load(&ard_poll) & POLL_COLLECT)) return;
     atomic_store(&w->safe, 1);
     // The collector holds the lock for as long as it runs.
     pthread_mutex_lock(&gc_lock);
@@ -871,8 +877,16 @@ __attribute__((noinline)) static void spill_and_wait(void) {
   __asm__ volatile("" : : "r"(&registers) : "memory");
 }
 
+void ard_safepoint_collect(void) {
+  if (atomic_load(&ard_poll) & POLL_COLLECT) spill_and_wait();
+}
+
+static void give_way(void);
+
 void ard_safepoint(void) {
-  if (atomic_load(&ard_poll)) spill_and_wait();
+  int poll = atomic_load(&ard_poll);
+  if (poll & POLL_COLLECT) spill_and_wait();
+  if (poll & POLL_GIVE_WAY) give_way();
 }
 
 // mark_stacks marks from every fiber's stack but the collector's own. A
@@ -932,7 +946,7 @@ void ard_gc_collect(void) {
     spill_and_wait();
     return;
   }
-  atomic_store(&ard_poll, 1);
+  atomic_fetch_or(&ard_poll, POLL_COLLECT);
   for (int i = 0; i < nworkers; i++) {
     worker *other = &workers[i];
     if (other == w) continue;
@@ -942,7 +956,7 @@ void ard_gc_collect(void) {
     }
   }
   collect(w);
-  atomic_store(&ard_poll, 0);
+  atomic_fetch_and(&ard_poll, ~POLL_COLLECT);
   pthread_mutex_unlock(&gc_lock);
 }
 
@@ -2107,7 +2121,8 @@ uint8_t ard_map_next(void *map, int64_t *cursor, void **key, void **value) {
 // Every fiber has its own stack and runs until it blocks on a channel or
 // returns. Fibers run in parallel: each worker thread runs the fibers in its
 // own queue, and a worker with nothing to do takes fibers from another's.
-// A fiber that never blocks is never preempted.
+// A fiber that has kept its thread for long is made to give way to the
+// others: see "Giving way".
 // ---------------------------------------------------------------------------
 
 #define FIBER_STACK ((size_t)1 << 20)
@@ -2490,6 +2505,11 @@ static int any_queued(void) {
   return 0;
 }
 
+// Set while the thread that has long-running fibers give way is asleep
+// because nothing runs. See "Giving way".
+static _Atomic int monitor_asleep;
+static void monitor_kick(void);
+
 // stop_looking ends a worker's turn at looking for work because it found
 // some. If nobody else is looking, another worker is woken in case there is
 // more than this one can run.
@@ -2560,6 +2580,7 @@ static fiber *find_work(worker *w) {
       pthread_cond_wait(&sched_wake, &sched_lock);
     }
     atomic_fetch_sub(&nidle, 1);
+    if (atomic_load_explicit(&monitor_asleep, memory_order_relaxed)) monitor_kick();
     if (wake_pending > 0) {
       // Woken to look for work, and already counted as looking.
       wake_pending--;
@@ -2647,6 +2668,102 @@ static void park(void (*after)(void *), void *arg) {
   finish_switch();
 }
 
+// ---------------------------------------------------------------------------
+// Giving way
+//
+// A fiber runs until it waits, so one that computes for long would keep its
+// thread from every fiber queued behind it. A monitor thread looks at the
+// workers every so often. One that has run the same fiber since the last
+// look, while fibers are queued, is told to have it give way: the fiber
+// sees that at the end of its next pass of a loop, goes to the back of the
+// shared queue, and its thread runs what was waiting.
+//
+// A fiber gives way only in loops written in Ard, where nothing of the
+// runtime's is on its stack that belongs to its thread. A fiber with no
+// loop, such as one deep in recursion, is not stopped.
+// ---------------------------------------------------------------------------
+
+// How long a fiber may keep a thread others are waiting for.
+#define GIVE_WAY_NS 10000000
+
+// How many workers have been told to give way and have not yet.
+static _Atomic int giving_way;
+static pthread_mutex_t monitor_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t monitor_wake = PTHREAD_COND_INITIALIZER;
+
+// taken_back ends a request to give way, however it ended.
+static void taken_back(void) {
+  if (atomic_fetch_sub(&giving_way, 1) != 1) return;
+  atomic_fetch_and(&ard_poll, ~POLL_GIVE_WAY);
+  // A request made in between raised the flag before it was lowered here.
+  if (atomic_load(&giving_way) > 0) atomic_fetch_or(&ard_poll, POLL_GIVE_WAY);
+}
+
+static void requeue(void *arg) {
+  fiber *f = arg;
+  shared_put(f, f, 1);
+  wake_one();
+}
+
+__attribute__((noinline)) static void give_way(void) {
+  worker *w = self();
+  // Every worker comes by here while one has been asked, so the others
+  // only look.
+  if (!atomic_load_explicit(&w->give_way, memory_order_relaxed) || !atomic_exchange(&w->give_way, 0)) return;
+  taken_back();
+  fiber *f = w->current;
+  if (!f) return;
+  park(requeue, f);
+}
+
+static void *monitor_main(void *arg) {
+  (void)arg;
+  uint64_t *seen = xcalloc((size_t)nworkers, sizeof *seen);
+  for (;;) {
+    struct timespec pause = {0, GIVE_WAY_NS};
+    nanosleep(&pause, NULL);
+    int started = atomic_load(&nstarted);
+    if (atomic_load(&nidle) == started) {
+      // Nothing is running, so there is nothing to look at until a worker
+      // wakes, and a program that only waits is left asleep.
+      pthread_mutex_lock(&monitor_lock);
+      atomic_store(&monitor_asleep, 1);
+      while (atomic_load(&monitor_asleep) && atomic_load(&nidle) == atomic_load(&nstarted))
+        pthread_cond_wait(&monitor_wake, &monitor_lock);
+      atomic_store(&monitor_asleep, 0);
+      pthread_mutex_unlock(&monitor_lock);
+      continue;
+    }
+    int waiting = any_queued();
+    for (int i = 0; i < started; i++) {
+      worker *w = &workers[i];
+      uint64_t tick = atomic_load_explicit(&w->tick, memory_order_relaxed);
+      int stuck = waiting && tick == seen[i] && !atomic_load(&w->safe);
+      seen[i] = tick;
+      if (atomic_exchange(&w->give_way, 0)) {
+        // Asked at the last look and still not done: the fiber moved on by
+        // itself, or is somewhere it reads no flag, such as a long call
+        // into C. The request is dropped for now, since every loop in the
+        // program runs slower for as long as one stands.
+        taken_back();
+      } else if (stuck) {
+        atomic_store(&w->give_way, 1);
+        atomic_fetch_add(&giving_way, 1);
+        atomic_fetch_or(&ard_poll, POLL_GIVE_WAY);
+      }
+    }
+  }
+  return NULL;
+}
+
+// monitor_kick wakes the monitor when a worker has work again.
+static void monitor_kick(void) {
+  pthread_mutex_lock(&monitor_lock);
+  atomic_store(&monitor_asleep, 0);
+  pthread_cond_signal(&monitor_wake);
+  pthread_mutex_unlock(&monitor_lock);
+}
+
 static void fiber_entry(void) {
   finish_switch();
   fiber *f = self()->current;
@@ -2698,6 +2815,10 @@ static void workers_init(void *base) {
 // fiber, so a program with one fiber stays on one thread.
 static void start_workers(void) {
   threads_started = 1;
+  // With one fiber there is nobody to give way to, so the monitor starts
+  // with the second. The program runs without it if it cannot be started.
+  pthread_t monitor;
+  if (pthread_create(&monitor, NULL, monitor_main, NULL) == 0) pthread_detach(monitor);
   for (int i = 1; i < nworkers; i++) {
     atomic_fetch_add(&nstarted, 1);
     if (pthread_create(&workers[i].thread, NULL, worker_main, &workers[i]) != 0) {

@@ -618,7 +618,11 @@ func (e *cEmitter) instr(in *Instr) error {
 	case OpLoop:
 		// Each pass ends at a safepoint, so that a loop that allocates
 		// nothing still stops when the collector asks (see ard_rt.h).
-		e.line("for (;; ARD_POLL()) {")
+		if e.f != nil && e.f.GivesWay {
+			e.line("for (;; ARD_POLL()) {")
+		} else {
+			e.line("for (;; ARD_POLL_COLLECT()) {")
+		}
 		e.indent++
 		if err := e.instrs(in.Then); err != nil {
 			return err
