@@ -145,7 +145,8 @@ off for every other platform. Ard instead turns it on when the build needs it,
 on any platform:
 
 - a package the program imports, outside Go's standard library, has cgo files
-  (`import "C"`),
+  (`import "C"`), or Go files whose build constraints name `cgo`, so that cgo
+  changes what the package declares,
 - the platform links only through a C compiler, as iOS does, or
 - the build uses `--race` on a platform where Go's race detector needs cgo
   (everywhere but macOS).
@@ -157,16 +158,28 @@ builds as a static binary with no C compiler installed. Today, turning cgo off
 for that is the main reason to set `CGO_ENABLED=0`.
 
 The build decides from the generated program's package graph, as the go
-command lists it with cgo on, and caches the answer with that graph (ADR
-0090), so it asks the go command again only when the program's Go inputs
-change. `ard check` and the language server resolve Go packages with cgo on
-whenever Ard has a C compiler for the platform: a package's types depend on
-cgo only if it has cgo files, and then the build turns cgo on too, so the
-check and the build see the same types without the check asking first.
-`CGO_ENABLED` from the environment still overrides both, as the environment
-does for other Go settings, but no build needs it. When `--race` needs cgo
-and the platform has no race detector at all, Ard reports that, not a missing
-C compiler.
+command lists it with cgo on and the build's own flags (`-mod=mod`, `-race`,
+`-tags`), and caches the answer with that graph (ADR 0090), so it asks the go
+command again only when the program's Go inputs change. The C compilers in
+the environment play no part in the answer and are left out of the question.
+When the go command cannot list the program, Ard reports its error rather
+than guessing that cgo is off.
+
+`ard check` and the language server resolve Go packages with cgo on whenever
+Ard has a C compiler for the platform. Outside the standard library a
+package's files, and so its types, depend on cgo only if it has cgo files or
+constraints naming `cgo`, and then the build turns cgo on too, so the check
+and the build see the same types without the check asking first. When Ard
+has no C compiler, they resolve with cgo off and then ask the go command
+which of the program's packages need cgo by the build's rule, reporting the
+build's error at each import that uses one, even when a `!cgo` fallback
+would have resolved.
+
+`CGO_ENABLED` from the environment or the go env file still overrides both,
+when it is `0` or `1`, as it does for the go command; other values are
+ignored as the go command ignores them. No build needs it. When `--race`
+needs cgo and the platform has no race detector at all, Ard reports that,
+not a missing C compiler.
 
 ### Choosing the C compiler
 
@@ -175,23 +188,29 @@ When a build needs cgo, the C compiler is, in order:
 1. **`--cc`.** `ard build`, `ard run`, `ard test` and `ard check` take
    `--cc <command>`, such as `--cc "zig cc -target x86_64-linux-gnu"`, and
    `--cxx <command>` for C++. Ard uses the command unchanged, adding no
-   target, SDK or version flags. Which compiler works for a platform depends
+   target, SDK or version flags. The C++ compiler is chosen by the same
+   order on its own: `--cxx` alone keeps Ard's C compiler, and `--cc` alone
+   keeps `CXX` from the environment. When `--cc` names a compiler for
+   another platform and no C++ compiler goes with it, a program with C++
+   files is an error asking for `--cxx`. Which compiler works for a platform depends
    on the machine (whether Zig is installed, and where), so it is given per
    build, not recorded in `ard.toml`. `--cc` cannot be combined with
    `--all-platforms`, because one command cannot build for every platform.
-2. **`CC` from the environment**, with `CXX`, used unchanged, as today. CI
-   setups that already set `CC` keep working. A `CC` set with `go env -w`
-   still applies where Ard leaves the choice to the go command (step 4), but
-   Ard's choice for Apple platforms (step 3) replaces it.
+2. **`CC` from the environment or the go env file** (`go env -w CC=…`), with
+   `CXX`, used unchanged, as today. CI setups that already set `CC` keep
+   working.
 3. **Apple platforms on a macOS host.** For `darwin`, `ios` and `ios-sim`,
-   host or not, Ard sets `CC` to
-   `xcrun --sdk <sdk> clang -target <arch>-apple-<os>[-simulator]` followed
+   host or not, Ard asks `xcrun` where the selected Xcode keeps `clang`,
+   `clang++` and the SDK, and sets `CC` to
+   `<clang> -isysroot <sdk> -target <arch>-apple-<os>[-simulator]` followed
    by the version flag, and `CXX` to the same with `clang++`. The SDK is
-   `macosx`, `iphoneos` or `iphonesimulator`. macOS targets need only the
+   `macosx`, `iphoneos` or `iphonesimulator`. Naming them by path, rather
+   than through `xcrun` at build time, makes the command change when the
+   selected Xcode does. macOS targets need only the
    Command Line Tools. iOS needs Xcode. When `xcrun` cannot find the SDK, Ard
    says which to install.
-4. **The host platform otherwise.** The `go` command's default compiler for
-   the host (`gcc`, or `clang` on macOS and the BSDs), as today.
+4. **The host platform otherwise.** The `go` command's compiler for the
+   host (`go env CC`: `gcc`, or `clang` on macOS and the BSDs), as today.
 5. **Anything else.** Ard has no C compiler for the target.
 
 When a build needs cgo and Ard has no C compiler, Ard reports that instead of
@@ -212,9 +231,16 @@ The language server takes no flags, so for it the order starts at `CC`.
 The cgo decision and the C compiler, from `--cc` or Ard's own choice, are part
 of the environment Ard gives the toolchain (`compiler/ctoolchain`). The
 checker's `go list -export`, Ard's own build (ADR 0090), `go build`, `--race`,
-the run cache and `--all-platforms` all use it. Ard's build cache and the run
-cache already include `CC`, `CXX`, `CGO_ENABLED` and the `CGO_*` flags in
-their keys.
+the run cache, `ard test --watch` and `--all-platforms` all use it. Ard's
+build cache and the run cache include `CC`, `CXX`, `CGO_ENABLED` and the
+`CGO_*` flags in their keys, and with them what the compiler commands run:
+the program each names, as found on `PATH`, and the files they name, such as
+an SDK, followed through links, so a different compiler or SDK behind the
+same command is noticed. Both caches also read an alternate `-modfile`,
+whose replacements decide which local directories the program is built
+from. The language server keeps one Go session per platform and starts a
+new one when the project's build tags, `[platforms]` settings or the C
+compiler settings of its environment change.
 
 ### Not in this decision
 

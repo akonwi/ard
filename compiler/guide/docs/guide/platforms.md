@@ -114,7 +114,8 @@ go-to-definition work inside them.
 Go packages that use C through cgo, in a project's `ffi/` directory or in a
 dependency, need a C compiler for the platform being built. Ard turns cgo on
 only when the program needs it: when a package outside Go's standard library
-uses cgo, or the platform requires it. Programs that do not need cgo build
+uses cgo or has files built only with or without it, or the platform
+requires it. Programs that do not need cgo build
 without a C compiler, on any host, and on Linux they are static binaries.
 
 On a Mac, Ard uses Xcode's clang for macOS and iOS, set up for the platform.
