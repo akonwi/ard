@@ -156,7 +156,7 @@ C types map to Ard types:
 | enums | their integer type, with constants as values |
 | structs, by value | an Ard struct with the same fields, copied across |
 | `T *` | `&mut T`, or `c::Pointer` for `void *`, `char *` and incomplete types |
-| `const char *` parameter | `Str`, copied to a temporary C string freed after the call |
+| `char *` parameter | `Str`, copied to a temporary C string freed after the call, or `c::Pointer` |
 | `uintptr_t`, or `void *` used as context | `c::Handle<T>` where the program says so (see below) |
 | function pointer | an `#export`ed Ard function (below) |
 | macros that are integer or float constants | constants |
@@ -298,7 +298,10 @@ check and the build agree.
 - Checking a program with C imports runs cgo, which runs the C compiler; this
   is cached with the package graph, as Go imports are.
 - The type mapping is only as precise as cgo's: `const` is lost, so a `const
-  T *` other than `const char *` is `&mut T`.
+  T *` is `&mut T`, and every `char *` parameter takes a `Str` or a
+  `c::Pointer`, since Ard cannot tell `const char *` (a string) from
+  `char *` (perhaps a buffer C writes to). A `Str` is always copied, so C
+  never writes to Ard's memory.
 - A typo in a C name is reported by cgo; Ard locates it at the use.
 
 ## Alternatives considered
