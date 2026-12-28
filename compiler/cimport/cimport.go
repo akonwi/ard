@@ -61,8 +61,10 @@ func Preamble(imp Import, target platform.Platform) (string, error) {
 			return "", fmt.Errorf("read C directory %s: %w", imp.Name, err)
 		}
 		for _, entry := range entries {
+			// By name: the package cgo compiles the preamble in holds a
+			// copy of each, beside ard_export.h, which they may include.
 			if !entry.IsDir() && filepath.Ext(entry.Name()) == ".h" {
-				headers = append(headers, fmt.Sprintf("#include %q", filepath.Join(imp.Dir, entry.Name())))
+				headers = append(headers, fmt.Sprintf("#include %q", entry.Name()))
 			}
 		}
 		if len(headers) == 0 {
@@ -107,7 +109,10 @@ func quoteFlags(flags []string) string {
 // Request asks for the declarations of Names under Preamble.
 type Request struct {
 	Preamble string
-	Names    []string
+	// Files are written beside the preamble, such as the headers it
+	// includes by name.
+	Files map[string][]byte
+	Names []string
 	// Env is the go command's environment, with the platform and the C
 	// compiler (ADR 0091). cgo is turned on.
 	Env []string
@@ -191,6 +196,14 @@ func Resolve(ctx context.Context, req Request) (*Decls, error) {
 	defer os.RemoveAll(dir)
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module ardcimport\n\ngo 1.27\n"), 0o644); err != nil {
 		return nil, err
+	}
+	for name, data := range req.Files {
+		if name != filepath.Base(name) || name == "go.mod" || filepath.Ext(name) == ".go" {
+			return nil, fmt.Errorf("cannot stage %q beside the preamble", name)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			return nil, err
+		}
 	}
 	decls := &Decls{
 		Functions: map[string]*Function{},

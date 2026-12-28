@@ -435,3 +435,34 @@ fn main() {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestProjectHeadersAndCPlusPlusSourcesUseExports(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/host/host.h": `#include "ard_export.h"
+static inline void notify(int32_t code) { on_code(code); }
+#ifdef __cplusplus
+extern "C"
+#endif
+void run(void);
+`,
+		"ffi/host/host.cc": `#include "host.h"
+void run(void) { notify(4); }
+`,
+		"main.ard": `use c:ffi/host
+use go:fmt
+
+#export
+fn on_code(code: Int32) {
+  fmt::Println("code", code)
+}
+
+fn main() {
+  host::run()
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "code 4\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
