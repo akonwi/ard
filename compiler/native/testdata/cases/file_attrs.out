@@ -1,0 +1,33 @@
+temp dir dir 448 true true
+another true
+temp file file 0 384 true
+second true
+kept
+usual place true
+a prefix with a slash <root>/a/b: Invalid argument
+a directory that is not there <root>/missing/x: No such file or directory
+set mode ok
+mode 416
+set mode ok
+mode 420
+set mode of nothing <root>/missing: No such file or directory
+set modified ok
+modified 1700000000123456789
+set modified ok
+modified -1500000000
+set modified of nothing <root>/missing: No such file or directory
+still twelve bytes 420
+link ok
+link link data.txt twelve bytes
+link to nothing ok
+dangling link false
+link over a file <root>/data.txt: File exists
+set mode through a link ok
+mode 384 link
+hard link ok
+twin file changed through the twin
+after false changed through the twin
+hard link of nothing <root>/missing to <root>/twin2: No such file or directory
+hard link over a file <root>/twin to <root>/dangling: File exists
+temp dir set true
+gone false

@@ -4510,6 +4510,98 @@ ard_list ard_fs_list(ard_str path) {
   return out;
 }
 
+typedef struct attr_call {
+  const char *path;
+  int64_t value;
+  int err;
+} attr_call;
+
+static void mode_run(void *arg) {
+  attr_call *c = arg;
+  c->err = chmod(c->path, (mode_t)(c->value & 07777)) == 0 ? 0 : errno;
+}
+
+static void modified_run(void *arg) {
+  attr_call *c = arg;
+  // The time the file was last read is left as it is.
+  struct timespec times[2] = {{.tv_nsec = UTIME_OMIT}, {0}};
+  int64_t seconds = c->value / 1000000000, nanos = c->value % 1000000000;
+  if (nanos < 0) {
+    // A time before 1970 counts its nanoseconds on from the second before.
+    seconds--;
+    nanos += 1000000000;
+  }
+  times[1].tv_sec = (time_t)seconds;
+  times[1].tv_nsec = (long)nanos;
+  c->err = utimensat(AT_FDCWD, c->path, times, 0) == 0 ? 0 : errno;
+}
+
+static int64_t with_attr(void (*run)(void *), ard_str path, int64_t value) {
+  char name[PATH_MAX];
+  attr_call c = {.path = name, .value = value};
+  c.err = c_path(path, name);
+  if (!c.err) offload(run, &c);
+  return io_error(c.err);
+}
+
+int64_t ard_fs_set_mode(ard_str path, int64_t mode) { return with_attr(mode_run, path, mode); }
+
+int64_t ard_fs_set_modified(ard_str path, int64_t unix_nanos) { return with_attr(modified_run, path, unix_nanos); }
+
+static int symlink_run(const char *target, const char *path) { return symlink(target, path) == 0 ? 0 : errno; }
+
+static int hard_link_run(const char *from, const char *to) { return link(from, to) == 0 ? 0 : errno; }
+
+int64_t ard_fs_link(ard_str target, ard_str path, int64_t hard) {
+  return with_paths(hard ? hard_link_run : symlink_run, target, &path);
+}
+
+ard_str ard_fs_temp_dir(void) {
+  const char *dir = getenv("TMPDIR");
+  return str_cstr(dir && *dir ? dir : "/tmp");
+}
+
+typedef struct temp_call {
+  char path[PATH_MAX];
+  int directory, err;
+} temp_call;
+
+static void temp_run(void *arg) {
+  temp_call *c = arg;
+  if (c->directory) {
+    c->err = mkdtemp(c->path) ? 0 : errno;
+    return;
+  }
+  int fd = mkstemp(c->path);
+  c->err = fd < 0 ? errno : 0;
+  if (fd >= 0) close(fd);
+}
+
+// ard_fs_make_temp makes a file or a directory that was not there, in
+// `dir` or where temporary files go, with a name that starts with `prefix`
+// and ends as the system chooses. Only the user who made it can read it.
+ard_str ard_fs_make_temp(ard_str dir, ard_str prefix, int64_t directory) {
+  temp_call c = {.directory = directory != 0};
+  const char *base = getenv("TMPDIR");
+  if (!base || !*base) base = "/tmp";
+  size_t at = dir.len > 0 ? (size_t)dir.len : strlen(base);
+  static const char ending[] = "XXXXXX";
+  if ((prefix.len > 0 && (memchr(prefix.ptr, '/', (size_t)prefix.len) || memchr(prefix.ptr, 0, (size_t)prefix.len))) ||
+      (dir.len > 0 && memchr(dir.ptr, 0, (size_t)dir.len))) {
+    c.err = EINVAL;
+  } else if (at + 1 + (size_t)prefix.len + sizeof ending > sizeof c.path) {
+    c.err = ENAMETOOLONG;
+  } else {
+    memcpy(c.path, dir.len > 0 ? (const char *)dir.ptr : base, at);
+    if (at > 0 && c.path[at - 1] != '/') c.path[at++] = '/';
+    if (prefix.len > 0) memcpy(c.path + at, prefix.ptr, (size_t)prefix.len);
+    memcpy(c.path + at + prefix.len, ending, sizeof ending);
+    offload(temp_run, &c);
+  }
+  self()->current->io_status = io_error(c.err);
+  return c.err ? (ard_str){NULL, 0} : str_cstr(c.path);
+}
+
 ard_str ard_fs_cwd(void) {
   char path[PATH_MAX];
   if (!getcwd(path, sizeof path)) {

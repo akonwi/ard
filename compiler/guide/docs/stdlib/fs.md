@@ -88,6 +88,43 @@ fn main() {
 }
 ```
 
+## Permissions, times and links
+
+| Function | What it does |
+| --- | --- |
+| `set_mode(path: Str, mode: Int) Void!Str` | Sets the permission bits: `420`, which is 644 in octal, for `rw-r--r--` |
+| `set_modified(path: Str, at: time::Time) Void!Str` | Sets when what the file holds was last changed |
+| `link(target: Str, path: Str) Void!Str` | Makes a symbolic link at `path` that holds `target` |
+| `hard_link(from: Str, to: Str) Void!Str` | Gives the file at `from` a second name, `to` |
+
+`set_mode` and `set_modified` follow a link and change the file it points
+to. A link holds `target` as it is written: one that does not start with `/`
+is looked for from the link's directory, and nothing need be there. The two
+names of a hard link are one file, which is there until both are removed.
+
+## Temporary files
+
+| Function | What it does |
+| --- | --- |
+| `temp_dir() Str` | Where files that need not last are put: what `TMPDIR` names, or `/tmp` |
+| `create_temp_file(prefix: Str, dir: Str?) Str!Str` | Makes a new, empty file and returns its path |
+| `create_temp_dir(prefix: Str, dir: Str?) Str!Str` | Makes a new, empty directory and returns its path |
+
+The name starts with `prefix` and ends as the system chooses, so that
+nothing was there before. It is made in `dir`, or in `temp_dir()` when none
+is given, and only the user who made it can read or write it. Nothing
+removes it: that is the program's to do.
+
+```ard
+use ard/fs
+
+fn main() {
+  let work = fs::create_temp_dir("build-").expect("a place to work")
+  fs::write("{work}/out.txt", "done").expect("write")
+  fs::delete_dir(work).expect("clean up")
+}
+```
+
 ## Open files
 
 A `File` is a file that is open, with a place in it where the next read or

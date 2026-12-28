@@ -156,5 +156,4 @@ asks.
 - Building for another system than the one doing the build (`--platform`).
 - `unsafe::is_nil`, which asks about a state only Go's values have.
 - TLS, UDP and Unix sockets.
-- Setting a file's permissions and times, making links, and temporary files.
 - Stopping a fiber that never waits.

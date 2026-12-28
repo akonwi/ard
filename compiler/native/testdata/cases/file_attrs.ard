@@ -1,0 +1,137 @@
+use ard/env
+use ard/fs
+use ard/time
+
+use go:fmt
+
+fn kind_name(kind: fs::Kind) Str {
+  match kind {
+    fs::Kind::File => "file",
+    fs::Kind::Dir => "dir",
+    fs::Kind::Link => "link",
+    _ => "other",
+  }
+}
+
+fn outcome(label: Str, done: Void!Str, root: Str) {
+  match done {
+    ok(_) => fmt::Println(label, "ok"),
+    // The directory's name is the system's choice, so it is left out.
+    err(e) => fmt::Println(label, e.replace_all(root, "<root>")),
+  }
+}
+
+fn main() {
+  // A directory of the program's own to work in.
+  let root = fs::create_temp_dir("ard-attrs-").expect("temp dir")
+  let info = fs::info(root).expect("temp dir info")
+  fmt::Println(
+    "temp dir",
+    kind_name(info.kind),
+    info.mode,
+    root.starts_with(fs::temp_dir()),
+    root.contains("ard-attrs-"),
+  )
+  let other = fs::create_temp_dir("ard-attrs-").expect("another")
+  fmt::Println("another", other != root)
+  fs::delete_dir(other).expect("remove another")
+
+  // A temporary file: new, empty, and its maker's alone.
+  let scratch = fs::create_temp_file("note-", dir: root).expect("temp file")
+  let made = fs::info(scratch).expect("temp file info")
+  fmt::Println(
+    "temp file",
+    kind_name(made.kind),
+    made.size,
+    made.mode,
+    scratch.starts_with("{root}/note-"),
+  )
+  let second = fs::create_temp_file("note-", dir: root).expect("second")
+  fmt::Println("second", second != scratch)
+  fs::write(scratch, "kept").expect("write")
+  fmt::Println(fs::read(scratch).expect("read"))
+  let anywhere = fs::create_temp_file("ard-attrs-").expect("in the usual place")
+  fmt::Println("usual place", anywhere.starts_with(fs::temp_dir()))
+  fs::delete(anywhere).expect("remove it")
+  outcome(
+    "a prefix with a slash",
+    fs::create_temp_file(
+      "a/b",
+      dir: root,
+    ).map(fn(path: Str) Void {
+      ()
+    }),
+    root,
+  )
+  outcome(
+    "a directory that is not there",
+    fs::create_temp_dir(
+      "x",
+      dir: "{root}/missing",
+    ).map(fn(path: Str) Void {
+      ()
+    }),
+    root,
+  )
+
+  // Permissions.
+  let data = "{root}/data.txt"
+  fs::write(data, "twelve bytes").expect("write")
+  outcome("set mode", fs::set_mode(data, 416), root)
+  fmt::Println("mode", fs::info(data).expect("info").mode)
+  outcome("set mode", fs::set_mode(data, 420), root)
+  fmt::Println("mode", fs::info(data).expect("info").mode)
+  outcome("set mode of nothing", fs::set_mode("{root}/missing", 420), root)
+
+  // The time it was changed, to the nanosecond, before and after 1970.
+  let then = time::Time{unix_nanos: 1700000000123456789, elapsed: Maybe::new()}
+  outcome("set modified", fs::set_modified(data, then), root)
+  fmt::Println("modified", fs::info(data).expect("info").modified.unix_nano())
+  let early = time::Time{unix_nanos: 0 - 1500000000, elapsed: Maybe::new()}
+  outcome("set modified", fs::set_modified(data, early), root)
+  fmt::Println("modified", fs::info(data).expect("info").modified.unix_nano())
+  outcome("set modified of nothing", fs::set_modified("{root}/missing", then), root)
+  fmt::Println("still", fs::read(data).expect("read"), fs::info(data).expect("info").mode)
+
+  // Links.
+  outcome("link", fs::link("data.txt", "{root}/link"), root)
+  fmt::Println(
+    "link",
+    kind_name(fs::link_info("{root}/link").expect("link info").kind),
+    fs::read_link("{root}/link").expect("target"),
+    fs::read("{root}/link").expect("through"),
+  )
+  outcome("link to nothing", fs::link("missing", "{root}/dangling"), root)
+  fmt::Println(
+    "dangling",
+    kind_name(fs::link_info("{root}/dangling").expect("dangling").kind),
+    fs::exists("{root}/dangling"),
+  )
+  outcome("link over a file", fs::link("data.txt", data), root)
+  // Set through a link, the file's are set.
+  outcome("set mode through a link", fs::set_mode("{root}/link", 384), root)
+  fmt::Println(
+    "mode",
+    fs::info(data).expect("info").mode,
+    kind_name(fs::link_info("{root}/link").expect("link").kind),
+  )
+
+  // A second name for one file.
+  outcome("hard link", fs::hard_link(data, "{root}/twin"), root)
+  fs::write("{root}/twin", "changed through the twin").expect("write twin")
+  fmt::Println(
+    "twin",
+    kind_name(fs::link_info("{root}/twin").expect("twin").kind),
+    fs::read(data).expect("read"),
+  )
+  fs::delete(data).expect("remove one name")
+  fmt::Println("after", fs::exists(data), fs::read("{root}/twin").expect("the other name"))
+  outcome("hard link of nothing", fs::hard_link("{root}/missing", "{root}/twin2"), root)
+  outcome("hard link over a file", fs::hard_link("{root}/twin", "{root}/dangling"), root)
+
+  // Where temporary files go is the environment's to say.
+  fmt::Println("temp dir set", env::get("TMPDIR").is_some() or fs::temp_dir() == "/tmp")
+
+  fs::delete_dir(root).expect("clean up")
+  fmt::Println("gone", fs::exists(root))
+}

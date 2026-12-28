@@ -304,6 +304,20 @@ int64_t ard_fs_file_buffer(int64_t handle);
 int64_t ard_fs_file_flush(int64_t handle);
 int64_t ard_io_buffer_output(void);
 int64_t ard_io_flush(void);
+// ard_fs_set_mode sets the permission bits of a file, and
+// ard_fs_set_modified the time what it holds was last changed, in
+// nanoseconds since 1970. Both follow a link.
+int64_t ard_fs_set_mode(ard_str path, int64_t mode);
+int64_t ard_fs_set_modified(ard_str path, int64_t unix_nanos);
+// ard_fs_link makes a symbolic link at `path` that holds `target`, or with
+// `hard` set gives the file at `target` the second name `path`.
+int64_t ard_fs_link(ard_str target, ard_str path, int64_t hard);
+// Where files that need not last are put.
+ard_str ard_fs_temp_dir(void);
+// ard_fs_make_temp makes a new file, or a directory, whose name starts
+// with `prefix`, in `dir` or in ard_fs_temp_dir when that is empty, and
+// returns its path.
+ard_str ard_fs_make_temp(ard_str dir, ard_str prefix, int64_t directory);
 ard_str ard_fs_cwd(void);
 // The path from the root, with no ".", ".." or repeated "/" in it.
 ard_str ard_fs_abs(ard_str path);

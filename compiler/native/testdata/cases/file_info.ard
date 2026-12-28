@@ -28,9 +28,9 @@ fn main() {
   fs::create_dir("meta/sub").expect("mkdir")
   let before = time::now()
   fs::write("meta/data.txt", "twelve bytes").expect("write")
-  process::run("chmod", ["640", "meta/data.txt"]).expect("chmod")
-  process::run("ln", ["-s", "data.txt", "meta/link"]).expect("ln")
-  process::run("ln", ["-s", "missing", "meta/dangling"]).expect("ln")
+  fs::set_mode("meta/data.txt", 416).expect("set mode")
+  fs::link("data.txt", "meta/link").expect("link")
+  fs::link("missing", "meta/dangling").expect("link")
   process::run("mkfifo", ["meta/pipe"]).expect("mkfifo")
 
   show("data", fs::info("meta/data.txt"))

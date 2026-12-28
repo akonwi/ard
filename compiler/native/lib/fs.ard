@@ -169,6 +169,61 @@ fn read_link(path: Str) Str!Str {
   }
 }
 
+// Sets the permission bits of the file at `path`, or of what a link there
+// points to: 420, which is 644 in octal, for rw-r--r--.
+fn set_mode(path: Str, mode: Int) Void!Str {
+  finish(path, rt::fs_set_mode(path, mode))
+}
+
+// Sets when what the file at `path` holds was last changed, as
+// `Info.modified` tells it.
+fn set_modified(path: Str, at: time::Time) Void!Str {
+  finish(path, rt::fs_set_modified(path, at.unix_nano()))
+}
+
+// Makes a symbolic link at `path` that holds `target`, as it is written:
+// a `target` that does not start with "/" is looked for from the link's
+// directory, and nothing need be there.
+fn link(target: Str, path: Str) Void!Str {
+  finish(path, rt::fs_link(target, path, 0))
+}
+
+// Gives the file at `from` a second name, `to`. The two are one file, which
+// is there until both names are removed. They have to be on one disk.
+fn hard_link(from: Str, to: Str) Void!Str {
+  // Either name may be the one at fault, so a failure gives both.
+  finish("{from} to {to}", rt::fs_link(from, to, 1))
+}
+
+// The directory where files that need not last are put: what `TMPDIR`
+// names, or "/tmp".
+fn temp_dir() Str {
+  rt::fs_temp_dir()
+}
+
+private fn temp(prefix: Str, dir: Str?, directory: Int) Str!Str {
+  let path = rt::fs_make_temp(dir.or(""), prefix, directory)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(failure("{dir.or(temp_dir())}/{prefix}", status)),
+    false => Result::ok(path),
+  }
+}
+
+// Makes a new, empty file and returns its path. Its name starts with
+// `prefix` and ends as the system chooses, so that no file was there
+// before. It is made in `dir`, or in `temp_dir()` when none is given, and
+// only the user who made it can read or write it. Nothing removes it.
+fn create_temp_file(prefix: Str, dir: Str?) Str!Str {
+  temp(prefix, dir, 0)
+}
+
+// Makes a new, empty directory and returns its path, named and placed as
+// `create_temp_file` names and places a file.
+fn create_temp_dir(prefix: Str, dir: Str?) Str!Str {
+  temp(prefix, dir, 1)
+}
+
 // Removes a file, or a directory that holds nothing.
 fn delete(path: Str) Void!Str {
   finish(path, rt::fs_remove(path))
