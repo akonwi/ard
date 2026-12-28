@@ -251,3 +251,20 @@ func xcodeSDKAvailable(sdk string) bool {
 	sdkFound[sdk] = found
 	return found
 }
+
+// DescribeCgoUse says which packages use cgo, naming at most two, for
+// messages: "a uses cgo", "a and b use cgo", "a, b and 14 other packages
+// use cgo".
+func DescribeCgoUse(packages []string) string {
+	switch len(packages) {
+	case 0:
+		return ""
+	case 1:
+		return packages[0] + " uses cgo"
+	case 2:
+		return packages[0] + " and " + packages[1] + " use cgo"
+	case 3:
+		return packages[0] + ", " + packages[1] + " and 1 other package use cgo"
+	}
+	return fmt.Sprintf("%s, %s and %d other packages use cgo", packages[0], packages[1], len(packages)-2)
+}

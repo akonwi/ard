@@ -42,6 +42,9 @@ type ProjectInfo struct {
 	// ard.toml, such as minimum OS versions (ADR 0091). Dependencies'
 	// settings are not read.
 	Platforms map[string]manifest.PlatformConfig
+	// CC and CXX are the C and C++ compilers from --cc and --cxx for this
+	// invocation (ADR 0091). Empty means Ard chooses.
+	CC, CXX string
 }
 
 type GoProjectConfig struct {
@@ -1598,6 +1601,8 @@ func NewModuleResolverWithOptions(workingDir string, options BuildOptions) (*Mod
 		return nil, err
 	}
 	project.Platform = options.Platform
+	project.CC = options.CC
+	project.CXX = options.CXX
 
 	return &ModuleResolver{
 		project:                 project,

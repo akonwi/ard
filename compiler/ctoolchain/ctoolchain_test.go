@@ -205,3 +205,20 @@ func TestPlatformRequiresCgo(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeCgoUse(t *testing.T) {
+	tests := []struct {
+		packages []string
+		want     string
+	}{
+		{[]string{"a"}, "a uses cgo"},
+		{[]string{"a", "b"}, "a and b use cgo"},
+		{[]string{"a", "b", "c"}, "a, b and 1 other package use cgo"},
+		{[]string{"a", "b", "c", "d", "e"}, "a, b and 3 other packages use cgo"},
+	}
+	for _, tt := range tests {
+		if got := DescribeCgoUse(tt.packages); got != tt.want {
+			t.Errorf("DescribeCgoUse(%v) = %q, want %q", tt.packages, got, tt.want)
+		}
+	}
+}

@@ -127,6 +127,11 @@ func runCacheEntryName(key string) string {
 }
 
 func buildOrRestoreRunBinary(workspaceDir string, binaryPath string, opts goBuildOptions) error {
+	resolved, err := resolveToolEnv(workspaceDir, opts)
+	if err != nil {
+		return err
+	}
+	opts = resolved
 	env, err := readGoBuildEnv(workspaceDir, goToolEnv(opts))
 	if err != nil {
 		return runCacheBuildFunc(workspaceDir, binaryPath, opts)

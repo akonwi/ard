@@ -22,6 +22,8 @@ type BuildOptions struct {
 	// Platform is the explicit target platform, as from `--target`. When
 	// unset, the go tool's default platform is used.
 	Platform platform.Platform
+	// CC and CXX are the C and C++ compilers from --cc and --cxx (ADR 0091).
+	CC, CXX string
 }
 
 type effectiveBuildValue struct {
