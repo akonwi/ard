@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
@@ -107,12 +108,24 @@ func CompileAIR(prog *air.Program, resolver *HostPackageResolver) (*BytecodeProg
 			return nil, fmt.Errorf("fn %s: %w", fn.Name, err)
 		}
 		bp.Funcs[i] = bf
-		if fn.Kind == air.FunctionDeclared && fn.Name != "" {
+		// The host calls the script's functions by name. Those of the
+		// standard library are not among them, so that one of theirs, such
+		// as a private helper, never answers for the script's own.
+		if fn.Kind == air.FunctionDeclared && fn.Name != "" && !isStandardModule(prog, fn.Module) {
 			bp.FuncByName[fn.Name] = fn.ID
 		}
 	}
 
 	return bp, nil
+}
+
+func isStandardModule(prog *air.Program, id air.ModuleID) bool {
+	for _, module := range prog.Modules {
+		if module.ID == id {
+			return strings.HasPrefix(module.Path, "ard/")
+		}
+	}
+	return false
 }
 
 type progCompiler struct {
