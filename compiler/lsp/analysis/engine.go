@@ -235,7 +235,7 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, goPaths []strin
 // goResolverSettings describes the project settings a Go resolver session
 // loads packages with, other than the platform it is kept under: build
 // tags, and the C compilers and minimum OS versions cgo is built with
-// (ADR 0091), as well as the C compiler settings of the environment.
+// (ADR 0091), as well as the Go and C compiler settings of the environment.
 func goResolverSettings(info *checker.ProjectInfo) string {
 	var b strings.Builder
 	if info != nil {
@@ -249,9 +249,7 @@ func goResolverSettings(info *checker.ProjectInfo) string {
 			fmt.Fprintf(&b, "platform %s min_version=%s\n", name, info.Platforms[name].MinVersion)
 		}
 	}
-	for _, name := range []string{"CC", "CXX", "CGO_ENABLED", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS"} {
-		fmt.Fprintf(&b, "%s=%s\n", name, ctoolchain.GoSetting(os.Environ(), name))
-	}
+	b.WriteString(ctoolchain.EnvSignature(os.Environ()))
 	return b.String()
 }
 
@@ -924,6 +922,9 @@ func (s *Snapshot) signature(filePath string, content []byte, program *parse.Pro
 	// FFI configuration changes invalidate checks.
 	h.Write([]byte(s.engine.manifestSignature()))
 	h.Write([]byte(s.engine.goModSignature()))
+	// So do the environment's Go and C compiler settings, which decide
+	// whether cgo is on and so which Go files packages have.
+	h.Write([]byte(ctoolchain.EnvSignature(os.Environ())))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
