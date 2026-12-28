@@ -18,6 +18,7 @@ import (
 
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/ctoolchain"
+	"github.com/akonwi/ard/compiler/gobuild"
 	"github.com/akonwi/ard/compiler/toolchain"
 	"github.com/akonwi/ard/compiler/version"
 	"golang.org/x/mod/modfile"
@@ -233,6 +234,9 @@ func computeRunCacheKey(workspaceDir string, opts goBuildOptions, env goBuildEnv
 			return "", err
 		}
 	}
+	if err := gobuild.HashOverlay(h, workspaceDir, env.GoFlags, nil); err != nil {
+		return "", err
+	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -264,7 +268,7 @@ func collectLocalGoInputDirs(workspaceDir string, goWork string, goFlags string,
 	}
 
 	goModPath := filepath.Join(workspaceDir, "go.mod")
-	if alternate := goflagsModfile(goFlags); alternate != "" {
+	if alternate := gobuild.ModfileFlag(goFlags, nil); alternate != "" {
 		goModPath = alternate
 		if !filepath.IsAbs(goModPath) {
 			goModPath = filepath.Join(workspaceDir, goModPath)
@@ -318,21 +322,6 @@ func collectLocalGoInputDirs(workspaceDir string, goWork string, goFlags string,
 
 	sort.Strings(dirs)
 	return dirs, nil
-}
-
-// goflagsModfile is the file a -modfile flag in GOFLAGS names, or "".
-func goflagsModfile(goFlags string) string {
-	fields := strings.Fields(goFlags)
-	for i, field := range fields {
-		field = "-" + strings.TrimLeft(field, "-")
-		if value, ok := strings.CutPrefix(field, "-modfile="); ok {
-			return value
-		}
-		if field == "-modfile" && i+1 < len(fields) {
-			return fields[i+1]
-		}
-	}
-	return ""
 }
 
 func hashDirectoryTree(h hash.Hash, label string, root string, skipBin bool) error {

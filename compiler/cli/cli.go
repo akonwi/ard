@@ -105,11 +105,15 @@ func Run(argv []string) int {
 				return 1
 			}
 			inputPath := args.Input
+			if err := checkRaceFirst(args.Race, inputPath, platform.Platform{}); err != nil {
+				ReportError(os.Stderr, err)
+				return 1
+			}
 			profile := newPipelineProfile("run go")
 			var loaded *frontend.LoadResult
 			if err := profile.Time("frontend.load_module", func() error {
 				var loadErr error
-				loaded, loadErr = frontend.LoadModuleWithOptions(inputPath, frontend.LoadOptions{Build: checker.BuildOptions{CC: args.CC, CXX: args.CXX}})
+				loaded, loadErr = frontend.LoadModuleWithOptions(inputPath, frontend.LoadOptions{Build: checker.BuildOptions{CC: args.CC, CXX: args.CXX, Race: args.Race}})
 				return loadErr
 			}); err != nil {
 				ReportError(os.Stderr, err)
@@ -1520,7 +1524,11 @@ func runGoTests(args testArgs) bool {
 		return false
 	}
 
-	loadedModules, projectInfo, err := loadGoTestModules(profile, inputPath, files, filter, checker.BuildOptions{CC: args.CC, CXX: args.CXX})
+	if err := checkRaceFirst(args.Race, inputPath, platform.Platform{}); err != nil {
+		ReportError(os.Stderr, err)
+		return false
+	}
+	loadedModules, projectInfo, err := loadGoTestModules(profile, inputPath, files, filter, checker.BuildOptions{CC: args.CC, CXX: args.CXX, Race: args.Race})
 	if err != nil {
 		ReportError(os.Stderr, err)
 		return false
@@ -1963,7 +1971,25 @@ func buildGoBinary(inputPath string, outputPath string) (string, error) {
 	return buildGoBinaryWithOptions(inputPath, outputPath, checker.BuildOptions{}, false, false)
 }
 
+// checkRaceFirst, for a --race command, reports a platform without a race
+// detector before the program is checked: the checker resolves Go packages
+// with -race, and would report it less clearly at every Go import.
+func checkRaceFirst(race bool, input string, target platform.Platform) error {
+	if !race {
+		return nil
+	}
+	dir := input
+	if info, err := os.Stat(input); err == nil && !info.IsDir() {
+		dir = filepath.Dir(input)
+	}
+	return gotarget.CheckRaceDetector(dir, target)
+}
+
 func buildGoBinaryWithOptions(inputPath string, outputPath string, buildOptions checker.BuildOptions, race bool, noSourceMap bool) (string, error) {
+	buildOptions.Race = race
+	if err := checkRaceFirst(race, inputPath, buildOptions.Platform); err != nil {
+		return "", err
+	}
 	profile := newPipelineProfile("build go")
 	defer profile.Print()
 	var loaded *frontend.LoadResult

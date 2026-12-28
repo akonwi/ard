@@ -690,7 +690,10 @@ func TestRunCacheKeyFollowsAnAlternateModfile(t *testing.T) {
 			}
 		}
 	}
-	alt := filepath.Join(root, "alt.mod")
+	alt := filepath.Join(root, "alt dir", "alt.mod")
+	if err := os.MkdirAll(filepath.Dir(alt), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	writeAlt := func(dep string) {
 		t.Helper()
 		content := "module example.com/app\n\ngo 1.27.0\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => " + dep + "\n"
@@ -698,7 +701,8 @@ func TestRunCacheKeyFollowsAnAlternateModfile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	env := goBuildEnv{GoVersion: "go1.27.4", GOOS: "linux", GOARCH: "amd64", GoFlags: "-mod=mod -modfile=" + alt}
+	// Quoted as the go command splits GOFLAGS; the path has a space.
+	env := goBuildEnv{GoVersion: "go1.27.4", GOOS: "linux", GOARCH: "amd64", GoFlags: "-mod=mod '-modfile=" + alt + "'"}
 	key := func() string {
 		t.Helper()
 		k, err := computeRunCacheKey(workspace, goBuildOptions{}, env, "id")
@@ -719,5 +723,36 @@ func TestRunCacheKeyFollowsAnAlternateModfile(t *testing.T) {
 	writeAlt(v2)
 	if key() == edited {
 		t.Fatal("the key did not change when the alternate modfile did")
+	}
+}
+
+func TestRunCacheKeyFollowsOverlaidFiles(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(t.TempDir(), "main.go")
+	if err := os.WriteFile(replacement, []byte("package main\nfunc main() { println(1) }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	overlay := filepath.Join(t.TempDir(), "overlay.json")
+	data := `{"Replace": {"` + filepath.Join(workspace, "main.go") + `": "` + replacement + `"}}`
+	if err := os.WriteFile(overlay, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := goBuildEnv{GoVersion: "go1.27.4", GOOS: "linux", GOARCH: "amd64", GoFlags: "-overlay=" + overlay}
+	before, err := computeRunCacheKey(workspace, goBuildOptions{}, env, "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacement, []byte("package main\nfunc main() { println(2) }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	after, err := computeRunCacheKey(workspace, goBuildOptions{}, env, "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("the key did not change when an overlaid file did")
 	}
 }

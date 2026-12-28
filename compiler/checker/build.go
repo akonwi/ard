@@ -24,6 +24,9 @@ type BuildOptions struct {
 	Platform platform.Platform
 	// CC and CXX are the C and C++ compilers from --cc and --cxx (ADR 0091).
 	CC, CXX string
+	// Race reports a build with Go's race detector, which selects files
+	// constrained on the race tag.
+	Race bool
 }
 
 type effectiveBuildValue struct {

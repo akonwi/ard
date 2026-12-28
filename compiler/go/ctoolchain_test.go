@@ -52,7 +52,13 @@ func writeFixtureProject(t *testing.T, withCgo bool, ardTOML string) string {
 // platform when zero) and returns the binary's path.
 func buildFixture(t *testing.T, mainPath string, target platform.Platform) (string, error) {
 	t.Helper()
-	loaded, err := frontend.LoadModuleWithOptions(mainPath, frontend.LoadOptions{Build: checker.BuildOptions{Platform: target}})
+	return buildFixtureWith(t, mainPath, checker.BuildOptions{Platform: target})
+}
+
+// buildFixtureWith builds the project at mainPath with options.
+func buildFixtureWith(t *testing.T, mainPath string, options checker.BuildOptions) (string, error) {
+	t.Helper()
+	loaded, err := frontend.LoadModuleWithOptions(mainPath, frontend.LoadOptions{Build: options})
 	if err != nil {
 		return "", fmt.Errorf("load: %w", err)
 	}
@@ -320,17 +326,56 @@ func TestResolveToolEnvAsksForACxxCompilerToGoWithCC(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	linux := platform.Platform{OS: "linux", Arch: "arm64"}
-	_, err := resolveToolEnv(dir, goBuildOptions{platform: linux, cc: "zig cc -target aarch64-linux-gnu"})
+	// Never a host the tests run on.
+	linux := platform.Platform{OS: "freebsd", Arch: "arm64"}
+	_, err := resolveToolEnv(dir, goBuildOptions{platform: linux, cc: "zig cc -target aarch64-freebsd"})
 	var hinted interface{ Hint() string }
 	if err == nil || !errors.As(err, &hinted) {
 		t.Fatalf("resolveToolEnv error = %v, want one with a hint", err)
 	}
-	if !strings.Contains(err.Error(), "app/ffi/fixture has C++ files") || !strings.Contains(hinted.Hint(), `--cxx "zig c++ -target aarch64-linux-gnu"`) {
+	if !strings.Contains(err.Error(), "app/ffi/fixture has C++ files") || !strings.Contains(hinted.Hint(), `--cxx "zig c++ -target aarch64-freebsd"`) {
 		t.Fatalf("error = %q, hint = %q", err, hinted.Hint())
 	}
-	if _, err := resolveToolEnv(dir, goBuildOptions{platform: linux, cc: "zig cc -target aarch64-linux-gnu", cxx: "zig c++ -target aarch64-linux-gnu"}); err != nil {
+	if _, err := resolveToolEnv(dir, goBuildOptions{platform: linux, cc: "zig cc -target aarch64-freebsd", cxx: "zig c++ -target aarch64-freebsd"}); err != nil {
 		t.Fatalf("resolveToolEnv with --cxx: %v", err)
+	}
+	// On the host, the go command's C++ compiler goes with a host --cc.
+	if hostCC, err := exec.LookPath("cc"); err == nil {
+		if _, err := resolveToolEnv(dir, goBuildOptions{cc: hostCC}); err != nil {
+			t.Fatalf("resolveToolEnv with a host --cc: %v", err)
+		}
+	}
+}
+
+func TestResolveToolEnvLetsCCFlagOverrideTheGoEnvFile(t *testing.T) {
+	clearCgoEnv(t)
+	hostCC, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("no C compiler on PATH")
+	}
+	goenv := filepath.Join(t.TempDir(), "env")
+	if err := os.WriteFile(goenv, []byte("CC=./not-a-compiler\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", goenv)
+	for _, withCgo := range []bool{true, false} {
+		dir := t.TempDir()
+		fixture := "package fixture\n\nfunc Twice(x int) int { return 2 * x }\n"
+		if withCgo {
+			fixture = cgoTwice
+		}
+		writeTree(t, dir, map[string]string{
+			"go.mod":               "module app\n\ngo 1.27\n",
+			"main.go":              "package main\n\nimport \"app/ffi/fixture\"\n\nfunc main() { println(fixture.Twice(1)) }\n",
+			"ffi/fixture/twice.go": fixture,
+		})
+		opts, err := resolveToolEnv(dir, goBuildOptions{cc: hostCC})
+		if err != nil {
+			t.Fatalf("cgo %v: resolveToolEnv: %v", withCgo, err)
+		}
+		if env := strings.Join(opts.env, "\n"); !strings.Contains(env, "CC="+hostCC) {
+			t.Fatalf("cgo %v: env does not set --cc: %s", withCgo, env)
+		}
 	}
 }
 
@@ -488,4 +533,86 @@ func slicesContain(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// A race build has the files constrained on the race tag, and the checker
+// resolves Go packages as that build does.
+func TestCheckForARaceBuildSeesRaceFiles(t *testing.T) {
+	clearCgoEnv(t)
+	if runtime.GOOS != "darwin" {
+		if _, err := exec.LookPath("cc"); err != nil {
+			t.Skip("the race detector needs cgo, and there is no C compiler")
+		}
+	}
+	mainPath := writeFixtureProject(t, false, "")
+	dir := filepath.Dir(mainPath)
+	writeTree(t, dir, map[string]string{
+		"ffi/fixture/twice.go": "//go:build race\n\npackage fixture\n\nfunc Twice(x int) int { return 2 * x }\n",
+		"ffi/fixture/other.go": "//go:build !race\n\npackage fixture\n\nfunc Other(x int) int { return x }\n",
+	})
+	var diagnostics strings.Builder
+	if _, err := frontend.LoadModuleWithOptions(mainPath, frontend.LoadOptions{Build: checker.BuildOptions{Race: true}, DiagnosticWriter: &diagnostics}); err != nil {
+		t.Fatalf("check for a race build: %v\n%s", err, diagnostics.String())
+	}
+	diagnostics.Reset()
+	if _, err := frontend.LoadModuleWithOptions(mainPath, frontend.LoadOptions{DiagnosticWriter: &diagnostics}); err == nil {
+		t.Fatal("check without --race found Twice, which only race builds have")
+	}
+}
+
+// A cgo constraint on a file another platform's build has changes nothing
+// for this one, in the check or the build.
+func TestCgoConstraintsForAnotherPlatformNeedNoCompiler(t *testing.T) {
+	clearCgoEnv(t)
+	mainPath := writeFixtureProject(t, false, "")
+	writeTree(t, filepath.Dir(mainPath), map[string]string{
+		"ffi/fixture/extra_linux.go": "//go:build cgo\n\npackage fixture\n\nfunc Extra() {}\n",
+	})
+	windows := platform.Platform{OS: "windows", Arch: "amd64"}
+	var diagnostics strings.Builder
+	if _, err := frontend.LoadModuleWithOptions(mainPath, frontend.LoadOptions{Build: checker.BuildOptions{Platform: windows}, DiagnosticWriter: &diagnostics}); err != nil {
+		t.Fatalf("check for windows/amd64: %v\n%s", err, diagnostics.String())
+	}
+	if _, err := buildFixture(t, mainPath, windows); err != nil {
+		t.Fatalf("build for windows/amd64: %v", err)
+	}
+}
+
+// --cc replaces a broken CC from the environment in the checker even when
+// cgo is off, as it does in the build.
+func TestCheckLetsCCFlagOverrideTheEnvironmentWithCgoOff(t *testing.T) {
+	clearCgoEnv(t)
+	hostCC, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("no C compiler on PATH")
+	}
+	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("CC", "./not-a-compiler")
+	mainPath := writeFixtureProject(t, false, "")
+	var diagnostics strings.Builder
+	if _, err := frontend.LoadModuleWithOptions(mainPath, frontend.LoadOptions{Build: checker.BuildOptions{CC: hostCC}, DiagnosticWriter: &diagnostics}); err != nil {
+		t.Fatalf("check: %v\n%s", err, diagnostics.String())
+	}
+	if _, err := buildFixtureWith(t, mainPath, checker.BuildOptions{CC: hostCC}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+}
+
+// -race in GOFLAGS asks for the race detector as --race does, so a Linux
+// build turns cgo on for it.
+func TestResolveToolEnvCountsRaceFromGOFLAGS(t *testing.T) {
+	clearCgoEnv(t)
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"go.mod":  "module app\n\ngo 1.27\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	})
+	t.Setenv("GOFLAGS", "-race=True")
+	opts, err := resolveToolEnv(dir, goBuildOptions{platform: platform.Platform{OS: "linux", Arch: "amd64"}, cc: "zig cc -target x86_64-linux-gnu"})
+	if err != nil {
+		t.Fatalf("resolveToolEnv: %v", err)
+	}
+	if env := strings.Join(opts.env, "\n"); !strings.Contains(env, "CGO_ENABLED=1") {
+		t.Fatalf("env does not turn cgo on for -race in GOFLAGS:\n%s", env)
+	}
 }

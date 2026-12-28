@@ -45,6 +45,8 @@ type ProjectInfo struct {
 	// CC and CXX are the C and C++ compilers from --cc and --cxx for this
 	// invocation (ADR 0091). Empty means Ard chooses.
 	CC, CXX string
+	// Race reports a build with Go's race detector.
+	Race bool
 }
 
 type GoProjectConfig struct {
@@ -1603,6 +1605,7 @@ func NewModuleResolverWithOptions(workingDir string, options BuildOptions) (*Mod
 	project.Platform = options.Platform
 	project.CC = options.CC
 	project.CXX = options.CXX
+	project.Race = options.Race
 
 	return &ModuleResolver{
 		project:                 project,

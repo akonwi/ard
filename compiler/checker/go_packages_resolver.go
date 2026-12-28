@@ -43,6 +43,8 @@ type GoPackagesResolver struct {
 	// (UseProjectCToolchain, ADR 0091).
 	CC, CXX     string
 	MinVersions map[string]string
+	// Race resolves packages as a build with Go's race detector does.
+	Race bool
 	// missingCompiler, set by loadConfig, is why Ard has no C compiler for
 	// the platform, when it has none and so resolves with cgo off.
 	missingCompiler *ctoolchain.MissingError
@@ -271,16 +273,27 @@ func goPackagesUsingCgo(cfg *packages.Config, roots []string) (map[string][]stri
 		}
 		byPath[pkg.ImportPath] = pkg
 	}
-	needed := map[string]bool{}
-	usesCgo := func(path string) bool {
-		if result, ok := needed[path]; ok {
-			return result
+	// Packages whose constraints name cgo need it only if cgo changes their
+	// files for this platform, which the go command answers with cgo off.
+	// An overlay can put files in place the scan does not read, so then
+	// every package is compared.
+	overlay := gobuild.OverlayActive(ctoolchain.GoSetting(cfg.Env, "GOFLAGS"), cfg.BuildFlags)
+	candidates := map[string][]string{}
+	for path, pkg := range byPath {
+		if !pkg.Standard && len(pkg.CgoFiles) == 0 && (overlay ||
+			gobuild.ConstrainedOnCgo(pkg.Dir, append(append([]string(nil), pkg.GoFiles...), pkg.IgnoredGoFiles...))) {
+			candidates[path] = pkg.GoFiles
 		}
+	}
+	changed := map[string]bool{}
+	if len(candidates) > 0 {
+		if changed, err = gobuild.ChangedByCgo(context.Background(), cfg.Dir, cfg.Env, cfg.BuildFlags, candidates); err != nil {
+			return nil, err
+		}
+	}
+	usesCgo := func(path string) bool {
 		pkg, ok := byPath[path]
-		result := ok && !pkg.Standard && (len(pkg.CgoFiles) > 0 ||
-			gobuild.ConstrainedOnCgo(pkg.Dir, append(append([]string(nil), pkg.GoFiles...), pkg.IgnoredGoFiles...)))
-		needed[path] = result
-		return result
+		return ok && !pkg.Standard && (len(pkg.CgoFiles) > 0 || changed[path])
 	}
 	result := map[string][]string{}
 	for _, root := range roots {
@@ -574,6 +587,9 @@ func (r *GoPackagesResolver) loadConfig() (*packages.Config, error) {
 	if len(r.BuildTags) > 0 {
 		cfg.BuildFlags = []string{"-tags=" + strings.Join(r.BuildTags, ",")}
 	}
+	if r.Race {
+		cfg.BuildFlags = append(cfg.BuildFlags, "-race")
+	}
 	tc, err := toolchain.Current()
 	if err != nil {
 		return nil, err
@@ -583,12 +599,13 @@ func (r *GoPackagesResolver) loadConfig() (*packages.Config, error) {
 }
 
 // UseProjectCToolchain applies a project's C compiler settings: --cc and
-// --cxx, and the minimum OS versions from ard.toml (ADR 0091).
+// --cxx, and the minimum OS versions from ard.toml (ADR 0091), and --race,
+// which also decides which files the build has.
 func (r *GoPackagesResolver) UseProjectCToolchain(info *ProjectInfo) {
 	if info == nil {
 		return
 	}
-	r.CC, r.CXX = info.CC, info.CXX
+	r.CC, r.CXX, r.Race = info.CC, info.CXX, info.Race
 	r.MinVersions = nil
 	if len(info.Platforms) > 0 {
 		r.MinVersions = map[string]string{}
@@ -603,6 +620,8 @@ func (r *GoPackagesResolver) UseProjectCToolchain(info *ProjectInfo) {
 // C compiler for the platform: a package's types depend on cgo only if it has
 // cgo files, and then the build needs cgo too. Without a compiler cgo is off,
 // and a package that needs it fails to resolve; Prime then explains why.
+// --cc and --cxx replace the environment's compilers either way, as they do
+// for the build.
 func (r *GoPackagesResolver) cToolchainEnv(base []string) []string {
 	target := r.Platform
 	if target.IsZero() {
@@ -610,7 +629,7 @@ func (r *GoPackagesResolver) cToolchainEnv(base []string) []string {
 	}
 	r.missingCompiler = nil
 	cgo, userSet := ctoolchain.UserCgo(base)
-	var compiler ctoolchain.Compiler
+	compiler := ctoolchain.Compiler{CC: r.CC, SetCC: r.CC != "", CXX: r.CXX, SetCXX: r.CXX != ""}
 	if !userSet || cgo {
 		chosen, err := ctoolchain.Choose(ctoolchain.Request{
 			Target:      target,
