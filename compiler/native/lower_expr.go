@@ -993,6 +993,16 @@ func (c *fnCtx) reference(e *air.Expr) (Temp, error) {
 	if err != nil {
 		return NoTemp, err
 	}
+	if c.drops != nil && c.drops.Lent[e] {
+		// Nothing owns a cell made here. The pointer is to the value where
+		// the statement keeps it, so that what is written through the
+		// pointer is what the statement frees, or to a copy on the stack
+		// when the value has nothing to free.
+		if slot, ok := c.slotFor[e.Target]; ok && c.drops.Temporaries[e.Target] {
+			return c.addrOf(slot.temp), nil
+		}
+		return c.addrOf(c.copyOf(value)), nil
+	}
 	return c.box(value), nil
 }
 

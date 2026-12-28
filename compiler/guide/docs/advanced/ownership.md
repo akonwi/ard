@@ -124,6 +124,11 @@ different types.
 A method borrows the value it is called on. It cannot move `self`, or a
 field out of it.
 
+A pointer to a new value, as in `total(&[1, 2])`, is good for the statement
+it is written in, and the value is freed when that statement is done. A call
+cannot hand such a pointer back; bind the value to a name first. A binding
+keeps the value for as long as the binding lasts: `let xs = &mut []`.
+
 ## Taking the items of a list
 
 A `for` loop lends each item to its body. To keep the items, write `own`

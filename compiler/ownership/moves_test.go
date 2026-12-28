@@ -871,6 +871,24 @@ fn main() {
 }`,
 			want: []string{"13: `a` is used after it was moved [12: moved here: bound to `b`]"},
 		},
+		{
+			name: "a pointer to a new value is good for the call it is passed to",
+			body: `fn main() {
+  peek(&[1, 2]) + peek(&mut [3])
+}`,
+		},
+		{
+			name: "a call cannot hand back a pointer to a new value it was passed",
+			body: `fn same(xs: &[Int]) &[Int] {
+  xs
+}
+
+fn main() {
+  let kept = same(&[1, 2])
+  kept.size()
+}`,
+			want: []string{"6: the call returns a borrow, and one of its arguments is a value that is gone after this statement"},
+		},
 	}
 	offset := strings.Count(bagDecl, "\n")
 	for _, tt := range tests {

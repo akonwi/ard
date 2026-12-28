@@ -1,0 +1,80 @@
+use ard/async
+use ard/io
+
+struct Point {
+  x: Int,
+  y: Int,
+}
+
+struct Named {
+  name: Str,
+  tags: [Str],
+}
+
+fn size(xs: &[Int]) Int {
+  xs.size()
+}
+
+fn fill(xs: &mut [Int], n: Int) Int {
+  for mut i = 0; i < n; i =+ 1 {
+    xs.push(i)
+  }
+  xs.size()
+}
+
+fn across(p: &Point) Int {
+  p.x
+}
+
+fn bump(p: &mut Point) Int {
+  p.x =+ 1
+  p.x
+}
+
+fn describe(named: &Named) Int {
+  named.name.size() + named.tags.size()
+}
+
+fn make(n: Int) [Int]? {
+  Maybe::new([n, n, n])
+}
+
+fn main() {
+  mut total = 0
+  for mut round = 0; round < 500; round =+ 1 {
+    // A pointer to a new value, made to be read by one call. The value is
+    // kept until the statement is done.
+    total =+ size(&[1, 2, round])
+    total =+ describe(&Named{name: "n{round}", tags: ["a", "b"]})
+    total =+ across(&Point{x: round, y: 2})
+
+    // Written through the pointer, which may move the value's storage.
+    total =+ fill(&mut [], 40)
+    total =+ fill(&mut [1, 2], 3)
+    total =+ bump(&mut Point{x: 1, y: 2})
+
+    // A pointer to a value taken out of a new one, and out of a binding.
+    total =+ size(&make(round).or([1]))
+    total =+ size(&make(round).expect("made"))
+    let held = make(round)
+    total =+ size(&held.expect("held"))
+
+    // Left through `break` with the value still kept.
+    for mut i = 0; i < 5; i =+ 1 {
+      if fill(&mut [i], 3) > 2 {
+        break
+      }
+    }
+
+    // A binding that was borrowed lives in a cell of its own. A fiber that
+    // then takes the binding's value leaves the cell behind.
+    let kept = [1, 2, round]
+    total =+ size(&kept)
+    let done = Chan::new<Int>(1)
+    async::start(fn() {
+      done.send(kept.size())
+    })
+    total =+ done.recv().or(0)
+  }
+  io::print("{total}")
+}

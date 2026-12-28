@@ -79,6 +79,10 @@ type FunctionDrops struct {
 	// with the value they take out of it. Storage the Maybe kept the value
 	// in is freed there.
 	Unwrapped map[*air.Expr]bool
+	// Lent holds the pointers made to a new value only to be read where
+	// they are made. Each points at the value where the statement keeps
+	// it, not at a cell of its own.
+	Lent map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, that it takes a copy of.
 	CaptureCopies map[*air.Expr]map[int]bool
@@ -374,7 +378,7 @@ func (c *fnCtx) giveUp(e *air.Expr, cells bool) {
 		}
 		v := &c.locals[id]
 		switch {
-		case v.boxed && cells:
+		case v.boxed && cells && c.capturesCell(e, id):
 			// The closure has the cell now, whatever is in it.
 			if c.ownsCell(id) {
 				c.emit(Instr{Op: OpCopy, Dst: v.temp, A: c.null()})
@@ -392,6 +396,24 @@ func (c *fnCtx) giveUp(e *air.Expr, cells bool) {
 			}
 		}
 	}
+}
+
+// capturesCell reports whether the closure made by e keeps the cell the
+// binding lives in. One that captures the binding's value instead leaves the
+// cell, now empty, with the function that made it: a binding lives in a cell
+// as soon as anything takes its address, whether or not a closure writes it.
+func (c *fnCtx) capturesCell(e *air.Expr, id air.LocalID) bool {
+	p, _ := e.Payload.(*air.CallExprPayload)
+	if p == nil || p.Function < 0 || int(p.Function) >= len(c.l.air.Functions) {
+		return false
+	}
+	child := &c.l.air.Functions[p.Function]
+	for i, capture := range child.Captures {
+		if i < len(p.CaptureLocals) && p.CaptureLocals[i] == id && capture.Mode == air.CaptureSlot {
+			return true
+		}
+	}
+	return false
 }
 
 // emptyBoxes frees the cell of each binding whose value the expression e

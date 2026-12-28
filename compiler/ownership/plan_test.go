@@ -280,6 +280,10 @@ fn count(xs: [Int]) Int {
   xs.size()
 }
 
+fn peek(xs: &[Int]) Int {
+  xs.size()
+}
+
 fn measure(shape: Shape) Int {
   shape.area()
 }
@@ -301,7 +305,18 @@ fn ticker(n: Int) Chan<Int> {
 		// the plan marks.
 		temporaries map[air.ExprKind]int
 		owning      map[air.ExprKind]int
+		lent        int
 	}{
+		{
+			name:        "new value a call is given a pointer to",
+			body:        "Result::ok(peek(&build(n)) + peek(&mut [n]))",
+			temporaries: map[air.ExprKind]int{air.ExprCall: 1, air.ExprMakeList: 1},
+			lent:        2,
+		},
+		{
+			name: "new value a binding keeps a pointer to",
+			body: "let cell = &mut build(n)\n  Result::ok(peek(cell))",
+		},
 		{
 			name:        "arms of a conditional read in place",
 			body:        "let xs = [n]\n  let size = count(match n > 0 {\n    true => build(n),\n    false => xs,\n  })\n  Result::ok(size)",
@@ -374,6 +389,7 @@ fn ticker(n: Int) Chan<Int> {
 			}
 			facts := plan.Functions[work]
 			temporaries, owning := map[air.ExprKind]int{}, map[air.ExprKind]int{}
+			lent := 0
 			eachExpr(&work.Body, func(e *air.Expr) {
 				if facts.Temporaries[e] {
 					temporaries[e.Kind]++
@@ -381,7 +397,13 @@ fn ticker(n: Int) Chan<Int> {
 				if facts.Owning[e] {
 					owning[e.Kind]++
 				}
+				if facts.Lent[e] {
+					lent++
+				}
 			})
+			if lent != tt.lent {
+				t.Errorf("pointers to a value the statement keeps = %d, want %d", lent, tt.lent)
+			}
 			compare := func(what string, got, want map[air.ExprKind]int) {
 				for kind, n := range want {
 					if got[kind] != n {

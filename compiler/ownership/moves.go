@@ -95,6 +95,12 @@ type FunctionPlan struct {
 	// the Maybe was new. A Maybe that kept the value in storage of its own
 	// has that storage freed there.
 	Unwrapped map[*air.Expr]bool
+	// Lent holds the `&value` and `&mut value` made of a new value where it
+	// is read: an argument to a parameter that is not `own`, a receiver, or
+	// an operand. No binding owns a cell for the value, so it is kept like
+	// any temporary until the statement is done, and the pointer is to
+	// where it is kept.
+	Lent map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, whose value copies implicitly. The closure
 	// keeps a copy, because the binding it read is freed without it.
@@ -293,6 +299,9 @@ type mover struct {
 	// unwrapped holds the unwrappings that take the Maybe with the value;
 	// see FunctionPlan.Unwrapped.
 	unwrapped map[*air.Expr]bool
+	// lent holds the pointers made to a value nothing keeps; see
+	// FunctionPlan.Lent.
+	lent map[*air.Expr]bool
 	// kept holds the bindings the compiler made for the collection a `for
 	// own` loop took. Each owns what is left of it.
 	kept map[air.LocalID]bool
@@ -315,7 +324,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{},
 	}
 	for i, param := range fn.Signature.Params {
@@ -343,7 +352,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Scoped: map[*air.Block][]air.LocalID{}}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Scoped: map[*air.Block][]air.LocalID{}}
 	for blk := range m.scopes {
 		if ending := m.scoped(blk); len(ending) > 0 {
 			plan.Scoped[blk] = ending
@@ -512,6 +521,14 @@ func (m *mover) tried(e *air.Expr, how string) string {
 func (m *mover) operand(e *air.Expr) bool {
 	if e == nil {
 		return false
+	}
+	if payload, _ := e.Payload.(*air.ReferenceExprPayload); e.Kind == air.ExprMutRef && payload != nil && payload.Mode == air.FreshValue {
+		// `&[1, 2]` passed to a call or read on the spot: no binding owns
+		// a cell for the value, so the value is a temporary and the
+		// pointer is to where it is kept until the statement is done.
+		m.lent[e] = true
+		m.operand(e.Target)
+		return true
 	}
 	temporary := m.fresh(e) && (m.movable(e.Type) || m.implicit(e.Type))
 	if temporary {
