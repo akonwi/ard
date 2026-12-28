@@ -120,8 +120,11 @@ func (l *lowerer) isCRuntimeType(typeID air.TypeID, name string) bool {
 	return info.ForeignSymbol == name || strings.HasPrefix(info.ForeignSymbol, name+"[")
 }
 
-// exportInit is the init function that sets the hooks for fn's export.
-func (l *lowerer) exportInit(fn air.Function) (ast.Decl, error) {
+// exportHook is the declaration that sets the hook for fn's export. It is a
+// package variable, declared before the module's globals, so the hook is
+// set before any of the program's startup code can call C, as long as
+// fn's body does not read a global whose initializer calls into C.
+func (l *lowerer) exportHook(fn air.Function) (ast.Decl, error) {
 	export := fn.Export
 	if len(export.Params) != len(fn.Signature.Params) {
 		return nil, fmt.Errorf("export %s: %d C parameters for %d parameters", export.Name, len(export.Params), len(fn.Signature.Params))
@@ -181,11 +184,14 @@ func (l *lowerer) exportInit(fn air.Function) (ast.Decl, error) {
 		Tok: token.ASSIGN,
 		Rhs: []ast.Expr{&ast.FuncLit{Type: hookType, Body: &ast.BlockStmt{List: []ast.Stmt{body}}}},
 	}
-	return &ast.FuncDecl{
-		Name: ast.NewIdent("init"),
-		Type: &ast.FuncType{Params: &ast.FieldList{}},
-		Body: &ast.BlockStmt{List: []ast.Stmt{assign}},
-	}, nil
+	set := &ast.FuncLit{
+		Type: &ast.FuncType{Params: &ast.FieldList{}, Results: &ast.FieldList{List: []*ast.Field{{Type: ast.NewIdent("bool")}}}},
+		Body: &ast.BlockStmt{List: []ast.Stmt{assign, &ast.ReturnStmt{Results: []ast.Expr{ast.NewIdent("true")}}}},
+	}
+	return &ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{&ast.ValueSpec{
+		Names:  []*ast.Ident{ast.NewIdent("_")},
+		Values: []ast.Expr{&ast.CallExpr{Fun: set}},
+	}}}, nil
 }
 
 // exportAddressSource is the C source of internal/ardexport that takes the
@@ -248,19 +254,20 @@ func exportPackageSource(exports []air.Export) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// exportingModuleImports imports, for their init functions alone, the
-// packages of the modules other than except that export functions to C or
-// have #init functions (ADR 0093), so their hooks are set and their #init
-// functions run even when no Ard code calls into them.
-func (l *lowerer) exportingModuleImports(except air.ModuleID) ast.Decl {
-	seen := map[air.ModuleID]bool{except: true}
+// effectImports imports, for their init functions alone, the packages of
+// the modules module imports that export functions to C or have #init
+// functions (ADR 0093), or import one that does. Their hooks are set and
+// their #init functions run even when no Ard code calls into them, and
+// before module's own, as Go initializes a package's imports first.
+func (l *lowerer) effectImports(module air.ModuleID) ast.Decl {
 	var paths []string
-	for _, fn := range l.program.Functions {
-		if fn.Export == nil && !fn.Init || seen[fn.Module] {
+	seen := map[air.ModuleID]bool{}
+	for _, imported := range l.program.Modules[module].Imports {
+		if seen[imported] || !l.reachesEffects(imported, map[air.ModuleID]bool{}) {
 			continue
 		}
-		seen[fn.Module] = true
-		paths = append(paths, l.moduleImportPath(fn.Module))
+		seen[imported] = true
+		paths = append(paths, l.moduleImportPath(imported))
 	}
 	if len(paths) == 0 {
 		return nil
@@ -274,4 +281,34 @@ func (l *lowerer) exportingModuleImports(except air.ModuleID) ast.Decl {
 		})
 	}
 	return decl
+}
+
+// reachesEffects reports whether module, or a module it imports, exports
+// functions to C or has #init functions.
+func (l *lowerer) reachesEffects(module air.ModuleID, visiting map[air.ModuleID]bool) bool {
+	if result, ok := l.effectModules[module]; ok {
+		return result
+	}
+	if visiting[module] {
+		return false
+	}
+	visiting[module] = true
+	result := false
+	for _, fn := range l.program.Functions {
+		if fn.Module == module && (fn.Export != nil || fn.Init) {
+			result = true
+			break
+		}
+	}
+	for _, imported := range l.program.Modules[module].Imports {
+		if result {
+			break
+		}
+		result = l.reachesEffects(imported, visiting)
+	}
+	if l.effectModules == nil {
+		l.effectModules = map[air.ModuleID]bool{}
+	}
+	l.effectModules[module] = result
+	return result
 }

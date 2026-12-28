@@ -41,6 +41,11 @@ func LowerModulesWithOptions(modules []checker.Module, options LowerOptions) (*P
 	// preserve their existing uncached lookup behavior rather than sharing entries.
 	l := newLowerer(options, len(modules))
 	for _, module := range modules {
+		if module != nil {
+			l.roots[module.Path()] = true
+		}
+	}
+	for _, module := range modules {
 		if err := l.lowerModule(module); err != nil {
 			return nil, err
 		}
@@ -66,6 +71,10 @@ func LowerModulesWithOptions(modules []checker.Module, options LowerOptions) (*P
 
 type lowerer struct {
 	program Program
+
+	// roots are the paths of the modules being lowered, whose main is the
+	// program's entry. An imported module's main is an ordinary function.
+	roots map[string]bool
 
 	moduleByPath  map[string]ModuleID
 	moduleByName  map[string]checker.Module
@@ -127,6 +136,7 @@ func newLowerer(options LowerOptions, rootCount int) *lowerer {
 		program: Program{
 			Entry: NoFunction,
 		},
+		roots:         map[string]bool{},
 		moduleByPath:  map[string]ModuleID{},
 		moduleByName:  map[string]checker.Module{},
 		traits:        map[string]TraitID{},
@@ -677,7 +687,7 @@ func (l *lowerer) declareFunction(module ModuleID, def *checker.FunctionDef) (Fu
 		Init:    def.Init,
 	})
 	l.program.Modules[module].Functions = appendUniqueFunction(l.program.Modules[module].Functions, id)
-	if def.Name == "main" {
+	if def.Name == "main" && l.roots[l.program.Modules[module].Path] {
 		l.program.Entry = id
 	}
 	if l.includeTests && def.IsTest {
@@ -6758,35 +6768,47 @@ func airExport(export *checker.CExport) *Export {
 }
 
 // lowerExportingModules lowers every imported module that exports functions
-// to C (ADR 0092) or has #init functions (ADR 0093). Modules are otherwise
-// lowered when Ard code refers to them, but C may be the only caller of an
-// export, and nothing calls an #init function.
+// to C (ADR 0092) or has #init functions (ADR 0093), and every module on an
+// import path to one. Modules are otherwise lowered when Ard code refers to
+// them, but C may be the only caller of an export, and nothing calls an
+// #init function. The modules between keep the import edges that order
+// startup: a module's #init functions run after those of the modules it
+// imports.
 func (l *lowerer) lowerExportingModules(roots []checker.Module) error {
-	seen := map[string]bool{}
-	var walk func(module checker.Module) error
-	walk = func(module checker.Module) error {
-		if module == nil || seen[module.Path()] {
-			return nil
+	reaches := map[string]bool{}
+	visited := map[string]bool{}
+	var walk func(module checker.Module) (bool, error)
+	walk = func(module checker.Module) (bool, error) {
+		if module == nil {
+			return false, nil
 		}
-		seen[module.Path()] = true
+		path := module.Path()
+		if visited[path] {
+			return reaches[path], nil
+		}
+		visited[path] = true
 		program := module.Program()
 		if program == nil {
-			return nil
+			return false, nil
 		}
-		if (program.HasExports() || program.HasInits()) && !l.loweredModules[module.Path()] {
-			if err := l.lowerModule(module); err != nil {
-				return err
-			}
-		}
+		effects := program.HasExports() || program.HasInits()
 		for _, imported := range l.sortedImports(program) {
-			if err := walk(imported); err != nil {
-				return err
+			importedEffects, err := walk(imported)
+			if err != nil {
+				return false, err
+			}
+			effects = effects || importedEffects
+		}
+		reaches[path] = effects
+		if effects && !l.loweredModules[path] {
+			if err := l.lowerModule(module); err != nil {
+				return false, err
 			}
 		}
-		return nil
+		return effects, nil
 	}
 	for _, root := range roots {
-		if err := walk(root); err != nil {
+		if _, err := walk(root); err != nil {
 			return err
 		}
 	}

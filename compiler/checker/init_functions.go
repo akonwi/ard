@@ -46,6 +46,8 @@ func initProblem(attribute parse.Attribute, def *parse.FunctionDeclaration, fn *
 		return "#init takes no arguments"
 	case def.IsTest:
 		return "A test cannot be an #init function"
+	case def.Name == "main":
+		return "main runs after the #init functions, so it cannot be one"
 	case len(def.TypeParams) > 0 || len(fn.GenericParams) > 0 || len(genericParamsForFunction(fn)) > 0:
 		return "An #init function cannot be generic"
 	case len(def.Parameters) > 0:

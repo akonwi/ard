@@ -27,6 +27,8 @@ type importAliasKey struct {
 }
 
 type lowerer struct {
+	// effectModules memoizes reachesEffects.
+	effectModules map[air.ModuleID]bool
 	// exports are the functions exported to C, as modules are lowered.
 	exports                  []air.Export
 	program                  *air.Program
@@ -282,9 +284,6 @@ func (l *lowerer) synthesizeEntryMain(rootID air.FunctionID, entryModuleID air.M
 	}}}
 	mainDecl := &ast.FuncDecl{Name: l.ident("main"), Type: &ast.FuncType{Params: &ast.FieldList{}}, Body: &ast.BlockStmt{List: []ast.Stmt{stmt}}}
 	decls := []ast.Decl{importDecl, mainDecl}
-	if blank := l.exportingModuleImports(entryModuleID); blank != nil {
-		decls = append([]ast.Decl{blank}, decls...)
-	}
 	return &ast.File{Name: l.ident("main"), Decls: decls}, nil
 }
 
@@ -319,6 +318,8 @@ func (l *lowerer) lowerModule(module air.Module, goFile string) (loweredFile, er
 		}
 		decls = append(decls, typeDecls...)
 	}
+	hooksAt := len(decls)
+	var hooks, inits []ast.Decl
 	globalIDs := append([]air.GlobalID(nil), module.Globals...)
 	sort.Slice(globalIDs, func(i, j int) bool { return globalIDs[i] < globalIDs[j] })
 	for _, globalID := range globalIDs {
@@ -345,23 +346,27 @@ func (l *lowerer) lowerModule(module air.Module, goFile string) (loweredFile, er
 		}
 		decls = append(decls, decl)
 		if fn.Export != nil {
-			init, err := l.exportInit(fn)
+			hook, err := l.exportHook(fn)
 			if err != nil {
 				return loweredFile{}, fmt.Errorf("module %s function %s: %w", module.Path, fn.Name, err)
 			}
-			decls = append(decls, init)
+			hooks = append(hooks, hook)
 			l.exports = append(l.exports, *fn.Export)
 		}
 		if fn.Init {
 			// Go runs a package's init functions in the order they are
-			// declared, so #init functions run in source order (ADR 0093).
-			decls = append(decls, &ast.FuncDecl{
+			// declared, after its variables, so #init functions run in
+			// source order, after the module's globals and export hooks
+			// (ADR 0093).
+			inits = append(inits, &ast.FuncDecl{
 				Name: ast.NewIdent("init"),
 				Type: &ast.FuncType{Params: &ast.FieldList{}},
 				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{Fun: l.functionExpr(fn)}}}},
 			})
 		}
 	}
+	decls = append(decls[:hooksAt], append(hooks, decls[hooksAt:]...)...)
+	decls = append(decls, inits...)
 	mutableDecls, err := l.markedMutableTraitRefDecls()
 	if err != nil {
 		return loweredFile{}, err
@@ -389,10 +394,8 @@ func (l *lowerer) lowerModule(module air.Module, goFile string) (loweredFile, er
 			decls = append([]ast.Decl{importDecl}, decls...)
 		}
 	}
-	if l.entryAsMainPackage && module.ID == l.entryMainModuleID {
-		if blank := l.exportingModuleImports(module.ID); blank != nil {
-			decls = append([]ast.Decl{blank}, decls...)
-		}
+	if blank := l.effectImports(module.ID); blank != nil {
+		decls = append([]ast.Decl{blank}, decls...)
 	}
 	return loweredFile{
 		file:  &ast.File{Name: l.ident(l.modulePackageName(module.ID, mainModuleID)), Decls: decls},

@@ -54,13 +54,17 @@ fn generic(value: $T) {}
 
 #init
 #export
-fn exported() {}`,
+fn exported() {}
+
+#init
+fn main() {}`,
 			diagnostics: []checker.Diagnostic{
 				{Kind: checker.Error, Message: "An #init function takes no parameters, but with_param takes 1"},
 				{Kind: checker.Error, Message: "An #init function returns nothing, but with_result returns Int"},
 				{Kind: checker.Error, Message: "#init takes no arguments"},
 				{Kind: checker.Error, Message: "An #init function cannot be generic"},
 				{Kind: checker.Error, Message: "An #init function cannot be exported to C"},
+				{Kind: checker.Error, Message: "main runs after the #init functions, so it cannot be one"},
 			},
 		},
 		{

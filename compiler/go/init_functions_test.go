@@ -86,3 +86,70 @@ fn main() {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestInitFunctionsRunAfterThoseOfTheModulesTheyImport(t *testing.T) {
+	mainPath := writeCProject(t, "", map[string]string{
+		// first sorts before second, so only the import edges order them.
+		"first.ard": `use go:fmt
+use capp/middle
+
+#init
+fn announce() {
+  fmt::Println("first", middle::value())
+}
+`,
+		"middle.ard": `use capp/second as _
+
+fn value() Int { 1 }
+`,
+		"second.ard": `use go:fmt
+
+#init
+fn announce() {
+  fmt::Println("second")
+}
+
+fn main() {
+  fmt::Println("not the entry")
+}
+`,
+		"main.ard": `use go:fmt
+use capp/first as _
+
+fn main() {
+  fmt::Println("main")
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "second\nfirst 1\nmain\n"; got != want {
+		t.Fatalf("output =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestInitFunctionCallsBackThroughC(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/events/events.h": "#include <stdint.h>\nvoid fire(int32_t code);\n",
+		"ffi/events/events.c": "#include \"events.h\"\n#include \"ard_export.h\"\nvoid fire(int32_t code) { on_code(code); }\n",
+		"main.ard": `use c:ffi/events
+use go:fmt
+
+#init
+fn start() {
+  events::fire(1)
+}
+
+#export
+fn on_code(code: Int32) {
+  fmt::Println("code", code)
+}
+
+fn main() {
+  events::fire(2)
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "code 1\ncode 2\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
