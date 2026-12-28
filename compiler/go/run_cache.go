@@ -179,6 +179,7 @@ func computeRunCacheKey(workspaceDir string, opts goBuildOptions, env goBuildEnv
 	writeKV("opt.goflags", opts.goflags)
 	writeKV("opt.platform.os", opts.platform.OS)
 	writeKV("opt.platform.arch", opts.platform.Arch)
+	writeKV("opt.platform.simulator", fmt.Sprintf("%t", opts.platform.Simulator))
 	writeKV("build.args", strings.Join(goBuildArgs("<output>", opts), "\x00"))
 
 	// Effective Go toolchain environment.
