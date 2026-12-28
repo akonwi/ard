@@ -158,7 +158,7 @@ C types map to Ard types:
 | `T *` parameter | `&mut T`, or `c::Pointer` for `void *`, `char *` and incomplete types; `&mut c::Pointer` for `T **` |
 | `T *` result or field | `c::Pointer`, since C may return NULL and Ard cannot know what it points into |
 | `char *` parameter | `Str`, copied to a temporary C string freed after the call, or `c::Pointer` |
-| `uintptr_t`, or `void *` used as context | `c::Handle<T>` where the program says so (see below) |
+| `void *` used as context, or `uintptr_t` | `c::Handle<T>` where the program says so (see below) |
 | function pointer | an `#export`ed Ard function (below) |
 | macros that are integer or float constants | constants |
 
@@ -239,8 +239,11 @@ fn compare(a: c::Pointer, b: c::Pointer) Int32 { ... }
 stdlib::qsort(items, count, size, compare)
 ```
 
-Only exported functions convert; a closure goes through a handle and an
-exported function that takes it, as below. cgo does not keep the types of
+A function pointer is a `c::Pointer` to Ard, and only a reference to an
+exported function itself converts to one, as its C address: not a
+function that is not exported, nor a value that holds an exported one. A
+closure goes through a handle and an exported function that takes it, as
+below. cgo does not keep the types of
 function pointers, so the compiler cannot check that the export's signature
 matches the one C expects; as with a handle's type, that is the program's
 word.
@@ -268,15 +271,19 @@ handle.delete()
 ```
 
 A `c::Handle<T>` keeps an Ard value of type `T` alive and stands for it in
-C as an integer, which C may store and pass back any time. It lowers to Go's
-`runtime/cgo.Handle`. A handle is passed where C takes `uintptr_t`, or
-`void *` used as an opaque context; for `void *`, the generated C casts the
-integer to a pointer and back, because Go must not turn an integer into a
-pointer and C may keep the value after the call returns. `value()` returns
-the Ard value, and `delete()` releases it; a handle that is never deleted
-keeps its value alive for the life of the program. An export declares a
-`c::Handle<T>` parameter for a C parameter of either type; the type `T` is
-the program's word, which C cannot check.
+C, which may store it and pass it back any time. A handle is passed where C
+takes `void *` used as an opaque context, or `uintptr_t`, and an export
+takes and returns one as `void *`, the type C's callbacks give a context.
+`value()` returns the Ard value, and `delete()` releases it; a handle that
+is never deleted keeps its value alive for the life of the program. The
+type `T` is the program's word, which C cannot check.
+
+A handle's identity is the address of a byte Ard allocates in C memory,
+with the value in a table keyed by that address. Go's own
+`runtime/cgo.Handle` numbers handles from 1, and Go must not hold such an
+integer as a pointer: the garbage collector and stack copier reject a
+pointer-typed value such as 1. An address in C memory is a valid pointer
+in Go and a valid integer in C, so the same handle passes as either.
 
 ### Platforms
 
@@ -296,8 +303,8 @@ preamble with the flags (including `#cgo pkg-config:`) and `#include`s, a
 project directory's sources, a Go function per C function the program calls,
 converting values as above, and Go `//export` functions for Ard's exports. cgo
 allows only declarations in the preamble of a file with `//export`, so the C
-the package defines, such as the casts that pass a handle as `void *`, goes in
-a file of its own. The checker sees the C names as the import's members; in
+the package defines, such as the functions that return the addresses of
+exports, goes in a file of its own. The checker sees the C names as the import's members; in
 the Go package each is the C name after `C_`, so that Go exports it, and the
 generated code uses those names. The ard/c package and each import's package
 are Go modules written once, to directories named by their content, and given
