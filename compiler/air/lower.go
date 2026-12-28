@@ -706,6 +706,11 @@ func (l *lowerer) declareFunctionSpecializationWithSignature(module ModuleID, de
 }
 
 func (l *lowerer) declareFunctionSpecializationWithSignatureAndGenericKey(module ModuleID, def *checker.FunctionDef, signature Signature, genericKey string) (FunctionID, error) {
+	if genericKey == "" && def.Export != nil {
+		// An export has one declaration, which carries its C name, however
+		// Ard code reaches it first (ADR 0092).
+		return l.declareFunction(module, def)
+	}
 	if genericKey == "" {
 		if id, ok := l.functions[functionKey(module, def.Name)]; ok {
 			if signaturesEqual(l.program.Functions[id].Signature, signature) {
@@ -4273,6 +4278,15 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 			fields = append(fields, StructFieldValue{Name: field.Name, Value: *value})
 		}
 		return &Expr{Kind: ExprForeignStructInstance, Type: typeID, Payload: &ForeignExprPayload{Target: e.Target, Namespace: e.Namespace, Qualifier: e.Qualifier, Symbol: e.Name, Fields: fields}}, nil
+	case *checker.CFunctionAddress:
+		function, err := fl.lowerExpr(e.Function)
+		if err != nil {
+			return nil, err
+		}
+		if function.Kind != ExprFunctionRef {
+			return nil, fmt.Errorf("the C address of an exported function needs a reference to it")
+		}
+		return &Expr{Kind: ExprCFunctionAddress, Type: typeID, Target: function}, nil
 	case *checker.ForeignScalarConvert:
 		if !checker.ValidForeignScalarConversion(e.Value.Type(), e.Target) {
 			return nil, fmt.Errorf("unsupported foreign scalar conversion: %s -> %s", e.Value.Type().String(), e.Target.String())

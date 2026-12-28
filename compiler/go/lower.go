@@ -157,6 +157,9 @@ func lowerProgram(program *air.Program, options Options) (map[string]*ast.File, 
 	}
 	files := make(map[string]*ast.File, len(units))
 	for name, unit := range units {
+		if !strings.HasSuffix(name, ".go") {
+			continue
+		}
 		if unit.file == nil {
 			file, err := parser.ParseFile(token.NewFileSet(), name, unit.source, parser.ParseComments)
 			if err != nil {
@@ -251,6 +254,7 @@ func lowerProgramWithLines(program *air.Program, options Options) (map[string]lo
 			return nil, err
 		}
 		files[exportPackageDir+"/ardexport.go"] = loweredFile{source: source}
+		files[exportPackageDir+"/addresses.c"] = loweredFile{source: exportAddressSource(l.exports)}
 	}
 	return files, nil
 }
@@ -2954,6 +2958,8 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return l.lowerUnionWrap(fn, expr)
 	case air.ExprMatch:
 		return l.lowerMatch(fn, expr)
+	case air.ExprCFunctionAddress:
+		return l.lowerCFunctionAddress(expr)
 	case air.ExprScalarConvert:
 		if expr.Target == nil {
 			return loweredExpr{}, fmt.Errorf("scalar convert missing target")

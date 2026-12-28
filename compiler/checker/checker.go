@@ -3577,7 +3577,10 @@ func (c *Checker) destinationConversion(expected Type, actual Expression) (Expre
 	if converted, ok := c.interfaceConversion(expected, actual); ok {
 		return converted, true
 	}
-	if converted, ok := handleAsUintptr(expected, actual); ok {
+	if converted, ok := handleConversion(expected, actual); ok {
+		return converted, true
+	}
+	if converted, ok := exportAddress(expected, actual); ok {
 		return converted, true
 	}
 	if converted, ok := unsafePointerConversion(expected, actual); ok {

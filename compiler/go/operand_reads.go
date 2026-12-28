@@ -103,7 +103,8 @@ func (l *lowerer) isStableExpr(expr ast.Expr) bool {
 func (l *lowerer) valueMayChange(expr *air.Expr) bool {
 	switch expr.Kind {
 	case air.ExprConstVoid, air.ExprConstInt, air.ExprConstFloat, air.ExprConstBool, air.ExprConstStr,
-		air.ExprFunctionRef, air.ExprEnumVariant, air.ExprMakeMaybeNone, air.ExprMakeClosure:
+		air.ExprFunctionRef, air.ExprEnumVariant, air.ExprMakeMaybeNone, air.ExprMakeClosure,
+		air.ExprCFunctionAddress:
 		return false
 	case air.ExprCall, air.ExprForeignCall, air.ExprForeignMethodCall, air.ExprCallClosure, air.ExprCallTrait,
 		air.ExprMakeMaybeSome, air.ExprMakeError,

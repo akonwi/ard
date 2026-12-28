@@ -244,39 +244,65 @@ An export's parameters and result must have these types, written directly rather
 | `Bool` | `bool` |
 | `&mut T`, for one of the above | `T *` |
 | `c::Pointer` | `void *` |
-| `c::Handle<T>` | `uintptr_t` |
+| `c::Handle<T>` | `void *` |
 
 An exported function cannot be generic or a test.
 
-## Handles
+## Function Pointers
 
-C can hold an Ard value, such as a closure to call back later, through a `c::Handle`. A handle keeps the value alive and stands for it in C as an integer, which C passes where it takes a `uintptr_t`:
+Pass an exported function where C takes a function pointer, such as a comparator or a callback, and C gets its address:
 
 ```c
-void listen(uintptr_t context);
+void sort_values(int (*compare)(const void *, const void *));
 ```
 
 ```ard
 use ard/c
-use c:ffi/events
-use go:fmt
+use c:ffi/callback
 
-#export
-fn on_event(code: Int32, context: c::Handle<fn(Int32)>) {
-  context.value()(code)
+#export("ard_compare")
+fn compare(a: c::Pointer, b: c::Pointer) Int32 {
+  callback::read_int(a) - callback::read_int(b)
 }
 
 fn main() {
-  let handle = c::handle<fn(Int32)>(fn(code: Int32) {
-    fmt::Println("handled", code)
-  })
-  events::listen(handle)  // C keeps it, and calls on_event with it
-  // ...
-  handle.delete()         // once C will not call back again
+  callback::sort_values(compare)
 }
 ```
 
-`value()` returns the value, and `delete()` releases it. A handle that is never deleted keeps its value alive for the life of the program. C cannot check a handle's type: an export that says it takes a `c::Handle<fn(Int32)>` trusts that C passes one.
+A function pointer is a `c::Pointer` to Ard. Only an exported function converts, and only when it is named directly: a function that is not exported has no C address, and neither does a variable holding one. To give C a closure, pass it through a [handle](#handles) to an exported function that calls it.
+
+C cannot check that the export's parameters match the ones it calls the pointer with, so make them agree.
+
+## Handles
+
+C can hold an Ard value, such as a closure to call back later, through a `c::Handle`. A handle keeps the value alive and stands for it in C as a pointer, which C passes where it takes a `void *` context, or a `uintptr_t`. An export takes it back as a `void *`:
+
+```c
+typedef void (*visit_fn)(void *context, int value);
+void each_value(visit_fn visit, void *context);
+```
+
+```ard
+use ard/c
+use c:ffi/callback
+use go:fmt
+
+#export
+fn visit(context: c::Handle<fn(Int32)>, value: Int32) {
+  context.value()(value)
+}
+
+fn main() {
+  let print = c::handle<fn(Int32)>(fn(value: Int32) {
+    fmt::Println("visit", value)
+  })
+  callback::each_value(visit, print)  // C calls visit with print
+  print.delete()                      // once C will not call back again
+}
+```
+
+`value()` returns the value, and `delete()` releases it. A handle that is never deleted keeps its value alive for the life of the program, and one that is deleted must not be used again. C cannot check a handle's type: an export that says it takes a `c::Handle<fn(Int32)>` trusts that C passes one.
 
 ## Setup Before main
 
@@ -295,7 +321,5 @@ fn lock_main_thread() {
 
 C interop is incremental. Current limitations include:
 
-- an exported function cannot be passed as a C function pointer yet; a function pointer parameter takes a `c::Pointer`;
-- a `c::Handle` passes only where C takes `uintptr_t`, not `void *`;
 - C global variables, unions, bit fields and variadic functions (such as `printf`) are not supported;
 - the language server does not complete C names.

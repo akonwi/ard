@@ -385,6 +385,16 @@ type ForeignScalarConvert struct {
 
 func (f *ForeignScalarConvert) Type() Type { return f.Target }
 
+// CFunctionAddress is the C address of a function exported to C, passed
+// where a c::Pointer is expected, as C takes a function pointer (ADR 0092).
+// Function is the reference to the function.
+type CFunctionAddress struct {
+	Function Expression
+	Target   Type
+}
+
+func (a *CFunctionAddress) Type() Type { return a.Target }
+
 // ScalarFrom is a tiered numeric conversion into a bare sized scalar (Int64,
 // Uint32, ...), a default scalar (Int, Float64, Rune), or a foreign named
 // scalar type (#284, #500), and Str::from building a string from a

@@ -176,7 +176,7 @@ static uintptr_t saved;
 void fire(int32_t code) { on_code(code); }
 double measure(void) { double width = 0; int32_t n = ardMeasure(&width); return width * n; }
 void listen(uintptr_t context) { saved = context; }
-void emit(int32_t code) { on_event(code, saved); }
+void emit(int32_t code) { on_event(code, (void *)saved); }
 const char *label(void) { return ard_label(); }
 `
 
@@ -278,5 +278,95 @@ fn main() {
 	})
 	if got, want := runCProject(t, mainPath), "1 0\n"; got != want {
 		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
+
+const callbackHeader = `typedef void (*visit_fn)(void *context, int value);
+void sort_values(int (*compare)(const void *, const void *));
+void each_value(visit_fn visit, void *context);
+int read_int(const void *p);
+`
+
+const callbackSource = `#include <stdlib.h>
+#include "callback.h"
+static int values[] = {3, 1, 4, 2};
+void sort_values(int (*compare)(const void *, const void *)) {
+  qsort(values, 4, sizeof(int), compare);
+}
+void each_value(visit_fn visit, void *context) {
+  for (int i = 0; i < 4; i++) visit(context, values[i]);
+}
+int read_int(const void *p) { return *(const int *)p; }
+`
+
+func TestCCallsExportsThroughFunctionPointers(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/callback/callback.h": callbackHeader,
+		"ffi/callback/callback.c": callbackSource,
+		"order.ard": `use ard/c
+use c:ffi/callback
+
+#export("ard_compare")
+fn compare(a: c::Pointer, b: c::Pointer) Int32 {
+  callback::read_int(a) - callback::read_int(b)
+}
+`,
+		"main.ard": `use ard/c
+use c:ffi/callback
+use capp/order
+use go:fmt
+
+fn main() {
+  callback::sort_values(order::compare)
+  let print = c::handle<fn(Int32)>(fn(value: Int32) {
+    fmt::Println("visit", value)
+  })
+  callback::each_value(visit, print)
+  print.delete()
+}
+
+#export
+fn visit(context: c::Handle<fn(Int32)>, value: Int32) {
+  context.value()(value)
+}
+`,
+	})
+	got := runCProject(t, mainPath)
+	want := "visit 1\nvisit 2\nvisit 3\nvisit 4\n"
+	if got != want {
+		t.Fatalf("output =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestOnlyExportedFunctionsPassAsCFunctionPointers(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/callback/callback.h": callbackHeader,
+		"ffi/callback/callback.c": callbackSource,
+		"main.ard": `use ard/c
+use c:ffi/callback
+
+fn unexported(a: c::Pointer, b: c::Pointer) Int32 {
+  callback::read_int(a) - callback::read_int(b)
+}
+
+#export
+fn exported(a: c::Pointer, b: c::Pointer) Int32 {
+  callback::read_int(a) - callback::read_int(b)
+}
+
+fn main() {
+  callback::sort_values(unexported)
+  let held = exported
+  callback::sort_values(held)
+}
+`,
+	})
+	got := checkCProject(t, mainPath)
+	for _, want := range []string{"main.ard:14:", "main.ard:16:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("diagnostics do not report %s:\n%s", want, got)
+		}
 	}
 }

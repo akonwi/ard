@@ -111,6 +111,10 @@ func (c *Checker) hoistTopLevelFunctionSignatures() {
 			IsTest:        def.IsTest,
 		}
 		fn.Init = isInit(def, fn)
+		// Uses before the declaration pass an export as its C address.
+		if export, ok := declaredExport(def, cAliasOf(c.input)); ok {
+			fn.Export = &export
+		}
 		// Source functions introduce every generic visible in their signature.
 		// Recording ownership here lets calls distinguish those variables from
 		// generics merely captured by nested closures or receiver methods.

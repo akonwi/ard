@@ -9,7 +9,7 @@ package c
 import "C"
 
 import (
-	"runtime/cgo"
+	"sync"
 	"unsafe"
 )
 
@@ -59,23 +59,61 @@ func C_string(p C_Pointer, length ...int) (string, bool) {
 // C_free calls C's free.
 func C_free(p C_Pointer) { C.free(unsafe.Pointer(p)) }
 
-// C_Handle keeps an Ard value alive and stands for it in C as an integer.
-type C_Handle[T any] struct{ h cgo.Handle }
+// C_Handle keeps an Ard value alive and stands for it in C. Its identity is
+// the address of a byte of C memory, so C can hold it as a uintptr_t or as
+// a void * context, and Go never holds an integer as a pointer.
+type C_Handle[T any] struct{ p unsafe.Pointer }
+
+type handleEntry struct {
+	p     unsafe.Pointer
+	value any
+}
+
+// handles are the live handles' values, by address.
+var handles sync.Map
 
 // C_handle makes a handle for v.
-func C_handle[T any](v T) C_Handle[T] { return C_Handle[T]{cgo.NewHandle(v)} }
+func C_handle[T any](v T) C_Handle[T] {
+	p := C.malloc(1)
+	if p == nil {
+		panic("ard/c: no memory for a handle")
+	}
+	handles.Store(uintptr(p), handleEntry{p: p, value: v})
+	return C_Handle[T]{p}
+}
 
 // C_value is the value h stands for.
-func (h C_Handle[T]) C_value() T { return h.h.Value().(T) }
+func (h C_Handle[T]) C_value() T {
+	entry, ok := handles.Load(uintptr(h.p))
+	if !ok {
+		panic("ard/c: use of a deleted or invalid c::Handle")
+	}
+	return entry.(handleEntry).value.(T)
+}
 
 // C_delete releases the value.
-func (h C_Handle[T]) C_delete() { h.h.Delete() }
+func (h C_Handle[T]) C_delete() {
+	if _, ok := handles.LoadAndDelete(uintptr(h.p)); !ok {
+		panic("ard/c: delete of a deleted or invalid c::Handle")
+	}
+	C.free(h.p)
+}
 
 // C_uintptr is the integer C holds for h.
-func (h C_Handle[T]) C_uintptr() uintptr { return uintptr(h.h) }
+func (h C_Handle[T]) C_uintptr() uintptr { return uintptr(h.p) }
 
-// HandleOf is the handle C passed back as an integer.
-func HandleOf[T any](h uintptr) C_Handle[T] { return C_Handle[T]{cgo.Handle(h)} }
+// C_pointer is the pointer C holds for h, as a void * context.
+func (h C_Handle[T]) C_pointer() C_Pointer { return C_Pointer(h.p) }
 
-// Uintptr is the integer C holds for h.
-func Uintptr[T any](h C_Handle[T]) uintptr { return uintptr(h.h) }
+// HandleOf is the handle C passed back to an export. A handle C made up,
+// or one already deleted, is invalid, and C_value panics.
+func HandleOf[T any](p unsafe.Pointer) C_Handle[T] {
+	entry, ok := handles.Load(uintptr(p))
+	if !ok {
+		return C_Handle[T]{}
+	}
+	return C_Handle[T]{entry.(handleEntry).p}
+}
+
+// HandlePointer is the pointer an export returns to C for h.
+func HandlePointer[T any](h C_Handle[T]) unsafe.Pointer { return h.p }

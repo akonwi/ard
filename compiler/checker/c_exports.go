@@ -64,7 +64,7 @@ func cDeclaredType(t parse.DeclaredType, cAlias string) (string, bool) {
 			return "", false
 		}
 		inner, ok := cDeclaredType(t.Inner, cAlias)
-		if !ok || inner == "void *" || inner == "uintptr_t" && !isScalarDeclaredType(t.Inner) {
+		if !ok || strings.HasSuffix(inner, "*") {
 			return "", false
 		}
 		return inner + " *", true
@@ -81,17 +81,13 @@ func cDeclaredType(t parse.DeclaredType, cAlias string) (string, bool) {
 				return "void *", true
 			}
 		case cAlias + "::Handle":
+			// A handle is a C address, which C holds as a void * context.
 			if len(t.TypeArgs) == 1 {
-				return "uintptr_t", true
+				return "void *", true
 			}
 		}
 	}
 	return "", false
-}
-
-func isScalarDeclaredType(t parse.DeclaredType) bool {
-	custom, ok := t.(*parse.CustomType)
-	return ok && custom.Name == "Uintptr"
 }
 
 // cTypeOf is the C type of a checked Ard type an export takes or returns.
@@ -123,7 +119,7 @@ func cTypeOf(t Type) (string, bool) {
 		case cimport.GoPrefix + "Pointer":
 			return "void *", true
 		case cimport.GoPrefix + "Handle":
-			return "uintptr_t", true
+			return "void *", true
 		}
 	}
 	return "", false
@@ -258,6 +254,9 @@ func (c *Checker) checkExport(def *parse.FunctionDeclaration, fn *FunctionDef) {
 	if !ok {
 		return
 	}
+	// The hoisted signature may carry the export as the source declares it;
+	// only a valid one stays.
+	fn.Export = nil
 	invalid := func(message string, location parse.Location) {
 		c.addAttributeDiagnostic(DiagnosticCodeInvalidAttributeArgument, message, "Invalid #export", location)
 	}
@@ -357,17 +356,31 @@ func (c *Checker) checkDuplicateExports() {
 	}
 }
 
-// handleAsUintptr passes a c::Handle where a Uintptr is expected, as C's
-// uintptr_t, as the integer C holds for it (ADR 0092).
-func handleAsUintptr(expected Type, actual Expression) (Expression, bool) {
-	if expected != Uintptr || actual == nil {
+// isCRuntimeType reports whether t is the ard/c type named name, such as
+// "Pointer" or "Handle".
+func isCRuntimeType(t Type, name string) bool {
+	foreign, ok := t.(*ForeignType)
+	return ok && !foreign.Pointer && foreign.Namespace == cimport.RuntimeModulePath && foreign.Name == cimport.GoPrefix+name
+}
+
+// handleConversion passes a c::Handle where C takes the integer or pointer
+// that stands for it (ADR 0092): a Uintptr, for C's uintptr_t, or a
+// c::Pointer, for a void * context.
+func handleConversion(expected Type, actual Expression) (Expression, bool) {
+	if actual == nil || !isCRuntimeType(actual.Type(), "Handle") {
 		return nil, false
 	}
-	foreign, ok := actual.Type().(*ForeignType)
-	if !ok || foreign.Pointer || foreign.Namespace != cimport.RuntimeModulePath || foreign.Name != cimport.GoPrefix+"Handle" {
+	var method string
+	switch {
+	case expected == Uintptr:
+		method = "uintptr"
+	case isCRuntimeType(expected, "Pointer"):
+		method = "pointer"
+	default:
 		return nil, false
 	}
-	method, ok := foreign.get("uintptr").(*FunctionDef)
+	foreign := actual.Type().(*ForeignType)
+	signature, ok := foreign.get(method).(*FunctionDef)
 	if !ok {
 		return nil, false
 	}
@@ -377,9 +390,30 @@ func handleAsUintptr(expected Type, actual Expression) (Expression, bool) {
 		Namespace: foreign.Namespace,
 		Qualifier: foreign.Qualifier,
 		Receiver:  foreign.Name,
-		Symbol:    cimport.GoPrefix + "uintptr",
-		Call:      &FunctionCall{Name: "uintptr", signature: method, ReturnType: method.ReturnType},
+		Symbol:    cimport.GoPrefix + method,
+		Call:      &FunctionCall{Name: method, signature: signature, ReturnType: signature.ReturnType},
 	}, true
+}
+
+// exportAddress passes a function exported to C where a c::Pointer is
+// expected, as its C address, as C takes a function pointer (ADR 0092).
+// Only a reference to the function itself converts, not a value that holds
+// it, since only the function has a C address.
+func exportAddress(expected Type, actual Expression) (Expression, bool) {
+	if actual == nil || !isCRuntimeType(expected, "Pointer") {
+		return nil, false
+	}
+	var declaration *FunctionDef
+	switch reference := actual.(type) {
+	case *Variable:
+		declaration = reference.sym.callableDeclaration
+	case *ModuleSymbol:
+		declaration = reference.Declaration()
+	}
+	if declaration == nil || declaration.Export == nil {
+		return nil, false
+	}
+	return &CFunctionAddress{Function: actual, Target: expected}, true
 }
 
 // HasExports reports whether the module exports functions to C, which C
