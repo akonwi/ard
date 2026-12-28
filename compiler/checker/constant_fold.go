@@ -196,3 +196,57 @@ func constantLiteral(value *big.Int, t Type) Expression {
 	}
 	return &TypedIntLiteral{Value: int(value.Int64()), Text: value.String(), Typed: t}
 }
+
+// checkUntypedGoConstantAs gives an untyped Go integer constant, such as a C
+// macro (ADR 0092), the integer type its context expects, as Go does, when
+// its value fits. It returns nil otherwise, for the ordinary check.
+func (c *Checker) checkUntypedGoConstantAs(expr parse.Expression, expected Type) Expression {
+	if expected == nil || expected == Int {
+		return nil
+	}
+	goPkg, name, ok := c.untypedGoConstant(expr)
+	if !ok {
+		return nil
+	}
+	primitive := expected
+	if prim := foreignScalarPrimitive(expected); prim != nil {
+		primitive = prim
+	}
+	value := goPkg.IntConstants[name]
+	if !isIntegerScalar(primitive) || value == nil || !c.constantFits(value, expected) {
+		return nil
+	}
+	node := constantLiteral(value, expected)
+	c.recordConstant(node, value)
+	return node
+}
+
+// isUntypedGoConstant reports whether expr names an untyped Go integer
+// constant, which takes its type from the other operand as a literal does.
+func (c *Checker) isUntypedGoConstant(expr parse.Expression) bool {
+	_, _, ok := c.untypedGoConstant(expr)
+	return ok
+}
+
+func (c *Checker) untypedGoConstant(expr parse.Expression) (*GoPackage, string, bool) {
+	property, ok := expr.(*parse.StaticProperty)
+	if !ok {
+		return nil, "", false
+	}
+	target, ok := property.Target.(*parse.Identifier)
+	if !ok {
+		return nil, "", false
+	}
+	name, ok := property.Property.(*parse.Identifier)
+	if !ok {
+		return nil, "", false
+	}
+	goPkg := c.program.GoImports[target.Name]
+	if goPkg == nil || !goPkg.UntypedIntConstants[name.Name] {
+		return nil, "", false
+	}
+	if _, local := c.localStaticFunction(target.Name, name.Name); local {
+		return nil, "", false
+	}
+	return goPkg, name.Name, true
+}

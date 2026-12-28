@@ -11865,8 +11865,8 @@ func (c *Checker) checkScalarOperands(leftExpr, rightExpr parse.Expression) (Exp
 }
 
 func (c *Checker) checkScalarOperandExprs(leftExpr, rightExpr parse.Expression) (Expression, Expression) {
-	leftLit := isUntypedNumLiteral(leftExpr)
-	rightLit := isUntypedNumLiteral(rightExpr)
+	leftLit := isUntypedNumLiteral(leftExpr) || c.isUntypedGoConstant(leftExpr)
+	rightLit := isUntypedNumLiteral(rightExpr) || c.isUntypedGoConstant(rightExpr)
 	if leftLit == rightLit {
 		left := c.checkExpr(leftExpr)
 		if left == nil {
@@ -12069,6 +12069,9 @@ func discardingFunctionTypes(expected Type, actual Type) (*FunctionDef, *Functio
 func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, expectation *typeExpectation, argumentParameter *Parameter) Expression {
 	if literal := c.checkNumericLiteralAs(expr, expectedType); literal != nil {
 		return literal
+	}
+	if constant := c.checkUntypedGoConstantAs(expr, expectedType); constant != nil {
+		return constant
 	}
 	if checked, ok := c.checkGenericFunctionValueAs(expr, expectedType, expectation, argumentParameter); ok {
 		return checked
@@ -13722,8 +13725,9 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 				checkedArg = c.checkExprAsArgument(resolvedExprs[i], expectedType, fnDefCopy.Parameters[i])
 			case *parse.Identifier, *parse.StaticProperty:
 				// A generic function reference is instantiated from the
-				// parameter's function type (issue #593).
-				if c.isGenericFunctionReference(resolvedExprs[i]) {
+				// parameter's function type (issue #593). An untyped Go
+				// constant takes the parameter's integer type.
+				if c.isGenericFunctionReference(resolvedExprs[i]) || c.isUntypedGoConstant(resolvedExprs[i]) {
 					checkedArg = c.checkExprAsArgument(resolvedExprs[i], expectedType, fnDefCopy.Parameters[i])
 				} else {
 					checkedArg = c.checkExpr(resolvedExprs[i])

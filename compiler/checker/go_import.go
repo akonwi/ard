@@ -23,7 +23,11 @@ type GoPackage struct {
 	Constants               map[string]Type
 	// IntConstants holds the exact value of each integer constant, so the
 	// checker can evaluate constant expressions as Go will.
-	IntConstants         map[string]*big.Int
+	IntConstants map[string]*big.Int
+	// UntypedIntConstants marks the integer constants Go declares without a
+	// type, such as C's macros (ADR 0092), which take the integer type their
+	// context expects.
+	UntypedIntConstants  map[string]bool
 	Variables            map[string]Type
 	UnsupportedTypes     map[string]string
 	UnsupportedConstants map[string]string
@@ -79,6 +83,12 @@ func goPackageFromTypesPackage(path string, pkg *types.Package) *GoPackage {
 						goPkg.IntConstants = map[string]*big.Int{}
 					}
 					goPkg.IntConstants[name] = value
+					if basic, ok := constant.Type().(*types.Basic); ok && basic.Info()&types.IsUntyped != 0 {
+						if goPkg.UntypedIntConstants == nil {
+							goPkg.UntypedIntConstants = map[string]bool{}
+						}
+						goPkg.UntypedIntConstants[name] = true
+					}
 				}
 			} else {
 				goPkg.UnsupportedConstants[name] = reason
