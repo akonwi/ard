@@ -497,3 +497,22 @@ fn main() {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestNestedHeaderChangesRebuild(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/v/v.h":             "#include \"include/value.h\"\nstatic inline int value(void) { return VALUE; }\n",
+		"ffi/v/include/value.h": "#define VALUE 1\n",
+		"main.ard":              "use c:ffi/v\nuse go:fmt\n\nfn main() {\n  fmt::Println(v::value())\n}\n",
+	})
+	if got := runCProject(t, mainPath); got != "1\n" {
+		t.Fatalf("output = %q, want 1", got)
+	}
+	nested := filepath.Join(filepath.Dir(mainPath), "ffi/v/include/value.h")
+	if err := os.WriteFile(nested, []byte("#define VALUE 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := runCProject(t, mainPath); got != "2\n" {
+		t.Fatalf("after editing a nested header, output = %q, want 2", got)
+	}
+}
