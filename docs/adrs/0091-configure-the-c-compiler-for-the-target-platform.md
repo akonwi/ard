@@ -145,8 +145,9 @@ off for every other platform. Ard instead turns it on when the build needs it,
 on any platform:
 
 - a package the program imports, outside Go's standard library, has cgo files
-  (`import "C"`), or Go files whose build constraints name `cgo`, so that cgo
-  changes what the package declares,
+  (`import "C"`), or Go files that only a build with cgo, or only one
+  without, has for the target platform, so that cgo changes what the package
+  declares,
 - the platform links only through a C compiler, as iOS does, or
 - the build uses `--race` on a platform where Go's race detector needs cgo
   (everywhere but macOS).
@@ -159,16 +160,20 @@ for that is the main reason to set `CGO_ENABLED=0`.
 
 The build decides from the generated program's package graph, as the go
 command lists it with cgo on and the build's own flags (`-mod=mod`, `-race`,
-`-tags`), and caches the answer with that graph (ADR 0090), so it asks the go
-command again only when the program's Go inputs change. The C compilers in
-the environment play no part in the answer and are left out of the question.
-When the go command cannot list the program, Ard reports its error rather
-than guessing that cgo is off.
+`-tags`) and compilers (`--cc` and `--cxx` in place of the environment's),
+and caches the answer with that graph (ADR 0090), so it asks the go command
+again only when the program's Go inputs change. Packages whose build
+constraints name `cgo` are listed again with cgo off, and count only if
+their files differ, so a constraint on a file for another platform changes
+nothing; with an `-overlay`, whose files the scan for constraints does not
+read, every package is compared. When the go command cannot list the program, Ard reports its error
+rather than guessing that cgo is off.
 
 `ard check` and the language server resolve Go packages with cgo on whenever
-Ard has a C compiler for the platform. Outside the standard library a
-package's files, and so its types, depend on cgo only if it has cgo files or
-constraints naming `cgo`, and then the build turns cgo on too, so the check
+Ard has a C compiler for the platform, and with `-race` for `--race` builds.
+Outside the standard library a package's files, and so its types, depend on
+cgo only if it has cgo files or files cgo adds or removes, and then the
+build turns cgo on too, so the check
 and the build see the same types without the check asking first. When Ard
 has no C compiler, they resolve with cgo off and then ask the go command
 which of the program's packages need cgo by the build's rule, reporting the
@@ -192,7 +197,9 @@ When a build needs cgo, the C compiler is, in order:
    order on its own: `--cxx` alone keeps Ard's C compiler, and `--cc` alone
    keeps `CXX` from the environment. When `--cc` names a compiler for
    another platform and no C++ compiler goes with it, a program with C++
-   files is an error asking for `--cxx`. Which compiler works for a platform depends
+   files is an error asking for `--cxx`; on the host, the go command's own
+   C++ compiler goes with it. `--cc` and `--cxx` replace the environment's
+   compilers even when the build does not use cgo, as they do for checking. Which compiler works for a platform depends
    on the machine (whether Zig is installed, and where), so it is given per
    build, not recorded in `ard.toml`. `--cc` cannot be combined with
    `--all-platforms`, because one command cannot build for every platform.
@@ -234,13 +241,22 @@ checker's `go list -export`, Ard's own build (ADR 0090), `go build`, `--race`,
 the run cache, `ard test --watch` and `--all-platforms` all use it. Ard's
 build cache and the run cache include `CC`, `CXX`, `CGO_ENABLED` and the
 `CGO_*` flags in their keys, and with them what the compiler commands run:
-the program each names, as found on `PATH`, and the files they name, such as
-an SDK, followed through links, so a different compiler or SDK behind the
-same command is noticed. Both caches also read an alternate `-modfile`,
-whose replacements decide which local directories the program is built
-from. The language server keeps one Go session per platform and starts a
-new one when the project's build tags, `[platforms]` settings or the C
-compiler settings of its environment change.
+each word of the command that names a program on `PATH`, so a wrapper such
+as `env cc` is followed to the compiler it starts, the files they name, such
+as an SDK, followed through links, and on macOS the selected Xcode. A
+different compiler or SDK behind the same command is noticed; a wrapper
+script that changes what it runs without changing any of these is not. The
+go command's own build cache, which Ard's build and `go build` share for
+cgo packages, identifies a compiler by asking the command for its version,
+so a wrapper that answers the same for different compilers can get cached
+objects built with the other one, as it does with `go build`.
+Both caches also read an alternate `-modfile` and the files an `-overlay`
+puts in place, which decide what the program is built from. GOFLAGS is read
+from the environment or the go env file and split with its quoting, as the
+go command does. The language server keeps one Go session per platform and
+starts a new one, and checks files again, when the project's build tags,
+`[platforms]` settings or the Go and C compiler settings of its
+environment change.
 
 ### Not in this decision
 
