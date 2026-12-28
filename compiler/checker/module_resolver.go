@@ -47,6 +47,9 @@ type ProjectInfo struct {
 	CC, CXX string
 	// Race reports a build with Go's race detector.
 	Race bool
+	// CModuleRoots maps the Go modules Ard generated for the program's C
+	// imports to their directories (ADR 0092). Checking sets it.
+	CModuleRoots map[string]string
 }
 
 type GoProjectConfig struct {

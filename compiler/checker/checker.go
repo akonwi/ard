@@ -1249,6 +1249,13 @@ func (c *Checker) Check() {
 		}
 		seenImportAliases[imp.Name] = imp.PathLocation
 
+		if imp.Kind == parse.ImportKindC || imp.Path == CModulePath {
+			if pkg := c.resolveCImport(imp); pkg != nil {
+				c.program.GoImports[imp.Name] = pkg
+			}
+			continue
+		}
+
 		if imp.Kind == parse.ImportKindGo {
 			goImportPath := imp.Path
 			if c.moduleResolver != nil {
@@ -4566,7 +4573,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 									c.addTypeMismatch(typ, value.Type(), s.Value.GetLocation())
 									return nil
 								}
-								return &Statement{Stmt: &Reassignment{Target: &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: prop.Name, ValueType: typ, Assignable: true}, Value: value}}
+								return &Statement{Stmt: &Reassignment{Target: &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: typ, Assignable: true}, Value: value}}
 							}
 							if goPkg.Constants[prop.Name] != nil {
 								c.addDiagnostic(nonAssignableStaticPropertyDiagnostic{
@@ -6231,8 +6238,8 @@ func (c *Checker) primeGoResolver() {
 		// module.
 		return
 	}
-	paths := CollectGoImportPaths(c.moduleResolver, GoImportScanEntry{Program: c.input, ModulePath: c.modulePath, Selected: true, Platform: c.targetPlatform()})
-	if len(paths) == 0 {
+	imports := CollectForeignImports(c.moduleResolver, GoImportScanEntry{Program: c.input, ModulePath: c.modulePath, Selected: true, Platform: c.targetPlatform()})
+	if len(imports.Go) == 0 && len(imports.C) == 0 && !imports.CRuntime {
 		return
 	}
 	if resolver == nil {
@@ -6267,7 +6274,7 @@ func (c *Checker) primeGoResolver() {
 	// A coverage miss is reported by the normal import-resolution pass below,
 	// which has the exact importing path and avoids duplicate diagnostics. A
 	// transitive-only miss is reported when that module is checked.
-	_ = resolver.Prime(paths)
+	_ = resolver.PrimeImports(c.moduleResolver, imports)
 }
 
 // mutRefPlaceName renders a place expression for diagnostics without
@@ -6671,7 +6678,7 @@ func (c *Checker) validateForeignStructInstance(foreign *ForeignType, typeArgs [
 			c.addTypeMismatch(fieldType, value.Type(), property.Value.GetLocation())
 			continue
 		}
-		fields = append(fields, StructFieldValue{Name: name, Value: value})
+		fields = append(fields, StructFieldValue{Name: goSymbolName(foreign.Namespace, name), Value: value})
 	}
 	return &ForeignStructInstance{Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Name: foreign.Name, Fields: fields, _type: foreign}
 }
@@ -9548,7 +9555,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					return nil
 				}
 				if fieldType := foreign.Fields[s.Property.Name]; fieldType != nil {
-					return &ForeignFieldAccess{Subject: subj, Target: foreign.Target, Symbol: s.Property.Name, _type: fieldType}
+					return &ForeignFieldAccess{Subject: subj, Target: foreign.Target, Symbol: goSymbolName(foreign.Namespace, s.Property.Name), _type: fieldType}
 				}
 			}
 
@@ -9602,7 +9609,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						return nil
 					}
 					pointer := foreign.Pointer || foreignPointerReceiver
-					return &ForeignMethodValue{Subject: subj, Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Receiver: foreign.Name, Pointer: pointer, Symbol: s.Property.Name, ForeignResultShape: fnDef.ForeignResultShape, _type: fnDef}
+					return &ForeignMethodValue{Subject: subj, Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Receiver: foreign.Name, Pointer: pointer, Symbol: goSymbolName(foreign.Namespace, s.Property.Name), ForeignResultShape: fnDef.ForeignResultShape, _type: fnDef}
 				}
 			}
 
@@ -9840,7 +9847,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					}
 				}
 				pointer := foreign.Pointer || foreignPointerReceiver
-				return &ForeignMethodCall{Subject: subj, Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Receiver: foreign.Name, Pointer: pointer, Symbol: s.Method.Name, ForeignResultShape: fnToUse.ForeignResultShape, Call: &FunctionCall{Name: s.Method.Name, Args: args, TailSpread: tailSpread, signature: fnToUse, ReturnType: fnToUse.ReturnType}}
+				return &ForeignMethodCall{Subject: subj, Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Receiver: foreign.Name, Pointer: pointer, Symbol: goSymbolName(foreign.Namespace, s.Method.Name), ForeignResultShape: fnToUse.ForeignResultShape, Call: &FunctionCall{Name: s.Method.Name, Args: args, TailSpread: tailSpread, signature: fnToUse, ReturnType: fnToUse.ReturnType}}
 			}
 			// Create function call. Named arguments are stored by parameter
 			// index; the call keeps the order they are written in.
@@ -10513,7 +10520,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						args[i] = checkedArg
 					}
 				}
-				return &ForeignFunctionCall{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: name, TypeArgs: callTypeArgs, PointerResult: pointerResult, ForeignResultShape: effectiveFnDef.ForeignResultShape, Call: &FunctionCall{Name: name, Args: args, TailSpread: tailSpread, signature: effectiveFnDef, ReturnType: effectiveFnDef.ReturnType}}
+				return &ForeignFunctionCall{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, name), TypeArgs: callTypeArgs, PointerResult: pointerResult, ForeignResultShape: effectiveFnDef.ForeignResultShape, Call: &FunctionCall{Name: name, Args: args, TailSpread: tailSpread, signature: effectiveFnDef, ReturnType: effectiveFnDef.ReturnType}}
 			}
 
 			var fnDef *FunctionDef
@@ -10935,21 +10942,21 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					switch prop := s.Property.(type) {
 					case *parse.Identifier:
 						if typ := goPkg.Constants[prop.Name]; typ != nil {
-							value := &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: prop.Name, ValueType: typ}
+							value := &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: typ}
 							if constant, ok := goPkg.IntConstants[prop.Name]; ok {
 								c.recordConstant(value, constant)
 							}
 							return value
 						}
 						if typ := goPkg.Variables[prop.Name]; typ != nil {
-							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: prop.Name, ValueType: typ, Assignable: true}
+							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: typ, Assignable: true}
 						}
 						// Imported Go functions are first-class values carrying their
 						// complete Ard-facing callable type. AIR preserves foreign ABI
 						// metadata so targets can synthesize a wrapper only when a
 						// parameter projection genuinely requires one.
 						if def := goPkg.Functions[prop.Name]; def != nil {
-							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: prop.Name, ValueType: def, ForeignResultShape: def.ForeignResultShape}
+							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: def, ForeignResultShape: def.ForeignResultShape}
 						}
 						if _, isGeneric := goPkg.Generics[prop.Name]; isGeneric {
 							qualified := id.Name + "::" + prop.Name

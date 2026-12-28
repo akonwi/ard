@@ -51,6 +51,10 @@ type GoPackagesResolver struct {
 	modulePath      string
 	modulePathErr   error
 	cache           map[string]goPackageResolveResult
+	// cImports and cModuleRoots are the Go packages generated for C
+	// imports, and their modules (ADR 0092).
+	cImports     map[cImportKey]cImportResult
+	cModuleRoots map[string]string
 	// primed marks that the whole-program import pre-scan has loaded every
 	// Go package into one shared go/types universe (ADR 0044). After
 	// priming, a cache miss means the pre-scan failed to collect a path,
@@ -1169,6 +1173,9 @@ func DependencyGoModuleRoots(info *ProjectInfo) map[string]string {
 		if packageID != info.RootPackageID && pkg.Git != "" {
 			add(pkg.RootPath)
 		}
+	}
+	for modulePath, root := range info.CModuleRoots {
+		roots[modulePath] = root
 	}
 	if len(roots) == 0 {
 		return nil

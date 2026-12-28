@@ -11,7 +11,22 @@ import (
 
 // RuntimeModulePath is the Go module, and package, of `ard/c`: the types
 // the generated packages for C imports share, such as c::Pointer.
-const RuntimeModulePath = "ard-c.invalid/c"
+const RuntimeModulePath = ModuleHost + "/c"
+
+// ModuleHost starts the path of every Go package Ard generates for C.
+const ModuleHost = "ard-c.invalid"
+
+// IsGoPath reports whether a Go import path is one Ard generates for C,
+// where Go's C_x is Ard's x.
+func IsGoPath(path string) bool {
+	return path == ModuleHost || strings.HasPrefix(path, ModuleHost+"/")
+}
+
+// ArdName is the Ard name of the Go name goName in a package for C, and
+// whether Ard sees it at all.
+func ArdName(goName string) (string, bool) {
+	return strings.CutPrefix(goName, GoPrefix)
+}
 
 // GoPrefix starts the Go name of every C name Ard can use: C's `nt_run` is
 // `C_nt_run` in Go, so that Go exports it. A field `x` is `C_x`.

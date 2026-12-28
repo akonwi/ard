@@ -3,10 +3,11 @@ package checker
 import (
 	"fmt"
 	"go/constant"
-	"go/token"
 	"go/types"
 	"math"
 	"math/big"
+
+	"github.com/akonwi/ard/compiler/cimport"
 )
 
 // GoPackage is target metadata for a directly imported Go package. It is kept
@@ -62,12 +63,20 @@ func goPackageFromTypesPackage(path string, pkg *types.Package) *GoPackage {
 		UnsupportedFunctions: map[string]string{},
 	}
 	scope := pkg.Scope()
-	for _, name := range scope.Names() {
-		if !token.IsExported(name) {
+	for _, goName := range scope.Names() {
+		name, visible := goVisibleName(pkg, goName)
+		if !visible {
 			continue
 		}
-		obj := scope.Lookup(name)
+		obj := scope.Lookup(goName)
 		if typeName, ok := obj.(*types.TypeName); ok {
+			if alias, ok := typeName.Type().(*types.Alias); ok && cimport.IsGoPath(path) {
+				// A C typedef of a scalar is the scalar itself.
+				if prim, reason := primitiveTypeFromGo(types.Unalias(alias)); reason == "" {
+					goPkg.Types[name] = prim
+					continue
+				}
+			}
 			if typ, reason := exportedNamedTypeFromGo(typeName); reason == "" {
 				goPkg.Types[name] = typ
 			} else {
@@ -701,14 +710,15 @@ func goFieldsForBoundGenericNamedType(named *types.Named, args []Type) (map[stri
 	unsupported := map[string]string{}
 	for i := 0; i < strct.NumFields(); i++ {
 		field := strct.Field(i)
-		if !field.Exported() {
+		name, visible := goVisibleName(field.Pkg(), field.Name())
+		if !visible {
 			continue
 		}
 		bound, reason := boundTypeFromGo(field.Type(), named.TypeParams(), bindings)
 		if reason == "" {
-			fields[field.Name()] = bound
+			fields[name] = bound
 		} else {
-			unsupported[field.Name()] = reason
+			unsupported[name] = reason
 		}
 	}
 	return fields, unsupported
@@ -727,14 +737,15 @@ func goFieldsForStruct(strct *types.Struct) (map[string]Type, map[string]string)
 	unsupported := map[string]string{}
 	for i := 0; i < strct.NumFields(); i++ {
 		field := strct.Field(i)
-		if !field.Exported() {
+		name, visible := goVisibleName(field.Pkg(), field.Name())
+		if !visible {
 			continue
 		}
 		typ, reason := typeFromGoWithMethods(field.Type(), false)
 		if reason == "" {
-			fields[field.Name()] = typ
+			fields[name] = typ
 		} else {
-			unsupported[field.Name()] = reason
+			unsupported[name] = reason
 		}
 	}
 	return fields, unsupported
@@ -751,16 +762,20 @@ func goMethodsForNamedType(named *types.Named, pointer bool) (map[string]*Functi
 	for i := 0; i < methodSet.Len(); i++ {
 		selection := methodSet.At(i)
 		method, ok := selection.Obj().(*types.Func)
-		if !ok || !token.IsExported(method.Name()) {
+		if !ok {
+			continue
+		}
+		name, visible := goVisibleName(method.Pkg(), method.Name())
+		if !visible {
 			continue
 		}
 		declared := method.Origin().Type().(*types.Signature)
 		instantiated := method.Type().(*types.Signature)
-		def, reason := functionDefFromGoMethodSignatures(method.Name(), declared, instantiated)
+		def, reason := functionDefFromGoMethodSignatures(name, declared, instantiated)
 		if reason == "" {
-			methods[method.Name()] = def
+			methods[name] = def
 		} else {
-			unsupported[method.Name()] = reason
+			unsupported[name] = reason
 		}
 	}
 	return methods, unsupported

@@ -18,10 +18,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -109,7 +111,13 @@ type goSession struct {
 	// settings is goResolverSettings for the project the session loaded.
 	settings string
 	primed   map[string]bool // go import paths primed into the session
+	// cNames holds, for each C import primed into the session, the C names
+	// its generated package binds (ADR 0092).
+	cNames   map[cImportKey]map[string]bool
+	cRuntime bool
 }
+
+type cImportKey struct{ packageID, name string }
 
 // NewEngine creates an engine rooted at the given project directory.
 func NewEngine(projectRoot string) *Engine {
@@ -163,13 +171,20 @@ func (r *lockedGoResolver) ResolveGoPackage(path string) (*checker.GoPackage, er
 	return r.inner.ResolveGoPackage(path)
 }
 
+func (r *lockedGoResolver) ResolveCImport(packageID string, name string) (string, map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.inner.ResolveCImport(packageID, name)
+}
+
 // goResolverFor returns the shared primed Go resolver session (ADR 0044 A3).
 // The session is one go/packages load covering every Go import path the
 // workspace has needed, so all Go types within a check share one go/types
 // universe. It is rebuilt when go.mod/go.sum change or when a check needs
 // paths the session has not primed; rebuilds prime the union of previous and
 // newly needed paths so other files' packages stay in the same session.
-func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, goPaths []string) checker.GoPackageResolver {
+func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, moduleResolver *checker.ModuleResolver, imports checker.ForeignImports) checker.GoPackageResolver {
+	goPaths := imports.Go
 	sig := e.goModSignature()
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -190,7 +205,26 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, goPaths []strin
 				break
 			}
 		}
+		if covered && (imports.CRuntime && !session.cRuntime) {
+			covered = false
+		}
+		for _, use := range imports.C {
+			bound := session.cNames[cImportKey{use.PackageID, use.Name}]
+			if bound == nil {
+				covered = false
+				break
+			}
+			for _, name := range use.Names {
+				if !bound[name] {
+					covered = false
+					break
+				}
+			}
+		}
 		if covered {
+			if projectInfo != nil && projectInfo.CModuleRoots == nil {
+				projectInfo.CModuleRoots = session.resolver.inner.CModuleRoots()
+			}
 			return session.resolver
 		}
 	}
@@ -217,6 +251,28 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, goPaths []strin
 		union = append(union, path)
 	}
 	sort.Strings(union)
+	// Likewise keep the C names earlier checks needed bound.
+	cNames := map[cImportKey]map[string]bool{}
+	cRuntime := imports.CRuntime
+	if session != nil {
+		cRuntime = cRuntime || session.cRuntime
+		for key, names := range session.cNames {
+			cNames[key] = maps.Clone(names)
+		}
+	}
+	for _, use := range imports.C {
+		key := cImportKey{use.PackageID, use.Name}
+		if cNames[key] == nil {
+			cNames[key] = map[string]bool{}
+		}
+		for _, name := range use.Names {
+			cNames[key][name] = true
+		}
+	}
+	unionImports := checker.ForeignImports{Go: union, CRuntime: cRuntime}
+	for key, names := range cNames {
+		unionImports.C = append(unionImports.C, checker.CImportUse{PackageID: key.packageID, Name: key.name, Names: slices.Sorted(maps.Keys(names))})
+	}
 	resolver := checker.NewGoPackagesResolver(root, tags)
 	resolver.DependencyModuleRoots = checker.DependencyGoModuleRoots(projectInfo)
 	resolver.Platform = target
@@ -224,10 +280,10 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, goPaths []strin
 	// Prime on a fresh resolver cannot fail: load-level failures (for
 	// example an unreadable go.mod) are recorded per path and surface as
 	// diagnostics at each Go import.
-	if err := resolver.Prime(union); err != nil {
+	if err := resolver.PrimeImports(moduleResolver, unionImports); err != nil {
 		panic(fmt.Sprintf("prime fresh Go resolver session: %v", err))
 	}
-	session = &goSession{resolver: &lockedGoResolver{inner: resolver}, modHash: sig, settings: settings, primed: primed}
+	session = &goSession{resolver: &lockedGoResolver{inner: resolver}, modHash: sig, settings: settings, primed: primed, cNames: cNames, cRuntime: cRuntime}
 	e.goSessions[target] = session
 	return session.resolver
 }
@@ -693,8 +749,8 @@ func (s *Snapshot) check(filePath string, relPath string, program *parse.Program
 	// Pre-scan this check's import closure for Go paths so the shared
 	// session is primed before checking begins (ADR 0044). The module
 	// resolver carries the snapshot overlays, so unsaved edits participate.
-	goPaths := checker.CollectGoImportPaths(moduleResolver, checker.GoImportScanEntry{Program: program, ModulePath: strings.TrimSuffix(relPath, ".ard")})
-	goResolver := s.engine.goResolverFor(projectInfo, goPaths)
+	imports := checker.CollectForeignImports(moduleResolver, checker.GoImportScanEntry{Program: program, ModulePath: strings.TrimSuffix(relPath, ".ard")})
+	goResolver := s.engine.goResolverFor(projectInfo, moduleResolver, imports)
 
 	c := checker.New(relPath, program, moduleResolver, checker.CheckOptions{
 		GoResolver:     goResolver,

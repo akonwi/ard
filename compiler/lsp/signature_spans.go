@@ -99,7 +99,7 @@ func signatureFromRecord(rec checker.SpanRecord) (string, []hoverParam, parse.Lo
 		if node.Call != nil {
 			def = node.Call.Signature()
 			if def != nil {
-				label = voidLabel(functionSignatureString(node.Qualifier+"::"+node.Symbol, def), def)
+				label = voidLabel(functionSignatureString(node.Qualifier+"::"+node.Call.Name, def), def)
 			}
 		}
 	default:

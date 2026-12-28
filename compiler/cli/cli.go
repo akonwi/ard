@@ -1692,15 +1692,15 @@ func loadGoTestModules(profile *pipelineProfile, inputPath string, files []strin
 	}); err != nil {
 		return nil, projectInfo, err
 	}
-	var goImportPaths []string
+	var foreignImports checker.ForeignImports
 	if err := profile.Time("frontend.collect_go_imports", func() error {
-		goImportPaths = checker.CollectGoImportPaths(resolver, scanEntries...)
+		foreignImports = checker.CollectForeignImports(resolver, scanEntries...)
 		return nil
 	}); err != nil {
 		return nil, projectInfo, err
 	}
 	if err := profile.Time("frontend.load_go_packages", func() error {
-		return goResolver.Prime(goImportPaths)
+		return goResolver.PrimeImports(resolver, foreignImports)
 	}); err != nil {
 		return nil, projectInfo, fmt.Errorf("error loading Go packages: %w", err)
 	}

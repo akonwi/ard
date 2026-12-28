@@ -69,9 +69,9 @@ func (f *ForeignType) ComparableTypeArgs() []bool {
 }
 
 func (f *ForeignType) String() string {
-	name := f.Name
+	name := ardTypeName(f.Namespace, f.Name)
 	if f.Qualifier != "" {
-		name = f.Qualifier + "::" + f.Name
+		name = f.Qualifier + "::" + name
 	}
 	if len(f.TypeArgs) > 0 {
 		name += "<"
