@@ -29,6 +29,10 @@ impl Hash {
   }
 }
 
+fn bump(p: &mut Point) {
+  p.x =+ 1
+}
+
 fn check(what: Str, got: Int, want: Int) {
   if got != want {
     panic("{what}: got {got}, want {want}")
@@ -114,6 +118,17 @@ fn main() {
   mut corners: [Point; 2] = [Point{x: 0, y: 0}, Point{x: 1, y: 1}]
   corners[1].x = 7
   check("a field of an element of an array", corners[1].x, 7)
+
+  bump(&mut points[0])
+  check("a pointer to an element", points[0].x, 2)
+  let second = &mut points[1]
+  second.y = 99
+  check("a pointer to an element kept in a binding", points[1].y, 99)
+  bump(&mut corners[1])
+  check("a pointer to an element of an array", corners[1].x, 8)
+  let row = &mut grid[1]
+  row.push(5)
+  check("a pointer to a list in a list", grid[1].size(), 3)
 
   mut board = Board{cells: [[0, 0, 0], [0, 0, 0], [0, 0, 0]]}
   board.cells[1][2] = 8

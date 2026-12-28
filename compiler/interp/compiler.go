@@ -728,6 +728,14 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 				}
 				field := e.Target.Payload.(*air.FieldExprPayload).Field
 				c.emit(OpFieldAddr, int32(field), 0, 0)
+			case air.ExprListAt:
+				if err := c.compileExpr(e.Target.Target); err != nil {
+					return err
+				}
+				if err := c.compileExpr(&e.Target.Args[0]); err != nil {
+					return err
+				}
+				c.emit(OpElemAddr, 0, 0, 0)
 			default:
 				if err := c.compileExpr(e.Target); err != nil {
 					return err

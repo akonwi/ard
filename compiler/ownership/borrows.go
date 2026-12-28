@@ -82,6 +82,43 @@ func place(e *air.Expr) (root air.LocalID, path string, ok bool) {
 	return root, sb.String(), true
 }
 
+// holderOf returns what a borrowed place lies in for the borrow rules: the
+// place itself, or, for a place in an element (`xs[i]`, `xs[i].x`), the
+// collection holding it, since which element is not known until the
+// program runs.
+func holderOf(e *air.Expr) *air.Expr {
+	holder := e
+	for e != nil && e.Target != nil {
+		switch e.Kind {
+		case air.ExprListAt:
+			holder = e.Target
+		case air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+		default:
+			return holder
+		}
+		e = e.Target
+	}
+	return holder
+}
+
+// indexesOf returns the indexes of the elements along a borrowed place.
+func indexesOf(e *air.Expr) []*air.Expr {
+	var indexes []*air.Expr
+	for e != nil && e.Target != nil {
+		switch e.Kind {
+		case air.ExprListAt:
+			if len(e.Args) > 0 {
+				indexes = append(indexes, &e.Args[0])
+			}
+		case air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+		default:
+			return indexes
+		}
+		e = e.Target
+	}
+	return indexes
+}
+
 // via is place for a chain that may also step through a pointer with `.*`:
 // it resolves what a pointer binding is used to reach.
 func via(e *air.Expr) (root air.LocalID, path string, ok bool) {
@@ -376,17 +413,18 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		case air.ExistingReference:
 			return b.loansOf(e.Target)
 		}
-		if root, path, ok := place(e.Target); ok && !b.holder(b.localType(root)) {
+		borrowed := holderOf(e.Target)
+		if root, path, ok := place(borrowed); ok && !b.holder(b.localType(root)) {
 			return loans{loan{root: root, path: path, mutable: !payload.ReadOnly}: b.pos}, false
 		}
-		if root, path, ok := via(e.Target); ok && b.pointer(root) {
+		if root, path, ok := via(borrowed); ok && b.pointer(root) {
 			// A borrow of what a pointer points at is a borrow of whatever
 			// the pointer borrowed, and of the pointer.
 			result = loans{}.add(b.held[root])
 			result[loan{root: root, path: path, mutable: !payload.ReadOnly}] = b.pos
 			return result, false
 		}
-		if root, ok := localOf(placeRoot(e.Target)); ok && b.holder(b.localType(root)) {
+		if root, ok := localOf(placeRoot(borrowed)); ok && b.holder(b.localType(root)) {
 			return b.carried(root), false
 		}
 		return nil, false
@@ -840,7 +878,12 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	case air.ExprMutRef:
 		payload, _ := e.Payload.(*air.ReferenceExprPayload)
 		if payload != nil && payload.Mode == air.AddressablePlace {
-			if root, path, ok := place(e.Target); ok && !b.holder(b.localType(root)) {
+			borrowed := holderOf(e.Target)
+			// What picks the element out is read as the borrow is made.
+			for _, index := range indexesOf(e.Target) {
+				b.expr(index)
+			}
+			if root, path, ok := place(borrowed); ok && !b.holder(b.localType(root)) {
 				if payload.ReadOnly {
 					b.used(root, path, true, "borrowed")
 				} else {
@@ -848,7 +891,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				}
 				return
 			}
-			if root, path, ok := via(e.Target); ok && b.pointer(root) {
+			if root, path, ok := via(borrowed); ok && b.pointer(root) {
 				// A borrow made through a pointer is an access through it.
 				if payload.ReadOnly {
 					b.used(root, path, true, "borrowed")
@@ -857,7 +900,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				}
 				return
 			}
-			if _, ok := localOf(placeRoot(e.Target)); ok {
+			if _, ok := localOf(placeRoot(borrowed)); ok {
 				return
 			}
 		}

@@ -67,9 +67,14 @@ An element is a place, as a field is: what can be written into a field of
 `grid[i].push(v)` change the element where it is held, when `grid` or
 `points` is behind a `&mut` pointer, or is an array in a writable place.
 
-`&mut xs[i]` is still a pointer to a copy of the element, as it was for
-`&mut xs.at(i).expect("")`. A pointer into a list's storage, which growing
-the list can move, is a question of its own.
+`&mut xs[i]` and `&xs[i]` point at the element where it is held, as
+`&mut s.field` points at the field. They are allowed where a pointer to a
+field of `xs` would be. As in Go, a list that grows past its room moves
+its elements to new storage, and a pointer taken before then keeps
+pointing at the old storage, which the collector keeps for as long as the
+pointer lives. With the collector off, the ownership rules treat a pointer
+to an element as a borrow of the whole list, so the list cannot be changed
+while the pointer is in use.
 
 ## Implementation
 
@@ -81,8 +86,9 @@ assignment; native and the interpreter check the index and then store.
 Under the ownership rules (ADR 0090) a read borrows the element and a write
 stores the value it is given, as `set` does.
 
-An element is a place to the checker's rules for writing, to native, which
-finds its address, and to Go, whose `xs[i]` is one.
+An element is a place to the checker's rules for writing and for pointers,
+to native and the interpreter, which find its address, and to Go, whose
+`xs[i]` is one. The ownership rules borrow the collection that holds it.
 
 The interpreter now copies a fixed-size array's elements when it copies the
 array. Until arrays could be written, sharing them was not visible.

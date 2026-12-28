@@ -392,6 +392,15 @@ func (c *Checker) checkAddressOf(s *parse.MutRef, operand Expression) Expression
 			return nil
 		}
 		mode = AddressablePlace
+	case *ListMethod:
+		// `&mut xs[i]` points at the element where the list holds it.
+		if e.Kind == ListIndex {
+			if !c.isAddressablePlace(operand) {
+				c.addDiagnostic(nonAddressableBorrowDiagnostic{Span: operandSpan}.build())
+				return nil
+			}
+			mode = AddressablePlace
+		}
 	case *DerefExpr:
 		// `&pointer.*` names the pointee itself: it copies the pointer.
 		if e.Place {
@@ -515,6 +524,16 @@ func (c *Checker) isAddressablePlace(expr Expression) bool {
 		}
 		return c.isAddressablePlace(e.Subject)
 	case *ForeignFieldAccess:
+		if isReferenceValued(e.Subject) {
+			return true
+		}
+		return c.isAddressablePlace(e.Subject)
+	case *ListMethod:
+		// An element, as a field: of a place, or of something behind a
+		// pointer.
+		if e.Kind != ListIndex {
+			return false
+		}
 		if isReferenceValued(e.Subject) {
 			return true
 		}

@@ -35,6 +35,7 @@ const (
 	OpDeref      // top -> *top.RefPtr()
 	OpSetPointee // val = pop(); ref = pop(); *ref.RefPtr() = CloneValue(val)
 	OpFieldAddr  // ref_or_struct = pop(); push RefVal(&struct.Fields[A])
+	OpElemAddr   // idx = pop(); list = pop(); push a reference to the element, stopping when idx is out of range
 
 	// Arithmetic & bitwise (Int)
 	OpIntAdd

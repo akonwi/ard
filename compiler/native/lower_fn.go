@@ -1089,6 +1089,20 @@ func (c *fnCtx) placeRoot(e *air.Expr) (air.LocalID, bool) {
 				return 0, false
 			}
 			e = e.Target
+		case air.ExprListAt:
+			// An array holds its elements inline; a list or a slice holds
+			// them in storage of their own.
+			if e.Target == nil {
+				return 0, false
+			}
+			elem, isRef, err := c.referent(e.Target.Type)
+			if err != nil || isRef {
+				return 0, false
+			}
+			if info, err := c.l.tt.info(elem); err != nil || info.Kind != air.TypeFixedArray {
+				return 0, false
+			}
+			e = e.Target
 		default:
 			return 0, false
 		}

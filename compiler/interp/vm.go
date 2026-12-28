@@ -369,6 +369,14 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			}
 			sv := target.Obj.(*StructVal)
 			stack[sp-1] = RefVal(&sv.Fields[inst.A])
+		case OpElemAddr:
+			sp--
+			l := stack[sp-1].Deref().Obj.(*ListVal)
+			idx := int(stack[sp].Num)
+			if idx < 0 || idx >= len(l.Elems) {
+				control.panicArd(indexOutOfRange(idx, len(l.Elems)))
+			}
+			stack[sp-1] = RefVal(&l.Elems[idx])
 
 		// Int arithmetic
 		case OpIntAdd:

@@ -88,3 +88,39 @@ fn run() Str {
 		t.Fatalf("run() = %q, want %q", got, want)
 	}
 }
+
+func TestIndexPointerToElement(t *testing.T) {
+	source := `struct Point {
+  x: Int,
+}
+
+fn bump(p: &mut Point) {
+  p.x =+ 1
+}
+
+fn run() Str {
+  let points = &mut [Point{x: 1}, Point{x: 2}]
+  bump(&mut points[0])
+  let second = &mut points[1]
+  second.x = 20
+  mut nums: [Int; 2] = [1, 2]
+  let n = &mut nums[1]
+  n.* = 9
+  let grid = &mut [[1], [2]]
+  let row = &mut grid[0]
+  row.push(3)
+  "{points[0].x} {points[1].x} {nums[1]} {grid[0].size()}"
+}
+`
+	p, err := interp.NewEngine().Compile("index.ard", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Call0[string](context.Background(), "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2 20 9 2"; got != want {
+		t.Fatalf("run() = %q, want %q", got, want)
+	}
+}

@@ -38,6 +38,18 @@ fn update(grid: &mut [[Int]], points: &mut [Point]) {
 }
 ```
 
+`&mut xs[i]` is a pointer to the element in the list. If the list then grows
+past its room, it moves its elements to new storage and the pointer still
+points at the old one, as in Go: take the pointer again after growing the list.
+
+```ard
+fn bump(point: &mut Point) {
+  point.x =+ 1
+}
+
+bump(&mut points[0])   // points[0].x is one more
+```
+
 ```ard
 fn double(values: &mut [Int]) {
   for i in 0..(values.size() - 1) {

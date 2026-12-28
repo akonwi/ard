@@ -444,6 +444,45 @@ fn main() {
 }`,
 		},
 		{
+			name: "a borrow of an element borrows the list",
+			body: `fn main() {
+  mut rows = [[1], [2]]
+  let row = &mut rows[0]
+  rows.push([3])
+  grow(row)
+}`,
+			want: []string{"4: `rows` is changed while `row` still borrows it for writing [3: borrowed for writing here]"},
+		},
+		{
+			name: "a list can be changed once the borrow of its element is done",
+			body: `fn main() {
+  mut rows = [[1], [2]]
+  let row = &mut rows[0]
+  grow(row)
+  rows.push([3])
+}`,
+		},
+		{
+			name: "a borrow of a field of an element borrows the list",
+			body: `fn main() {
+  mut bags = [Bag{items: [1]}]
+  let items = &bags[0].items
+  bags.truncate()
+  read(items)
+}`,
+			want: []string{"4: `bags` is changed while `items` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "the index of a borrowed element is read",
+			body: `fn main() {
+  mut rows = [[1], [2]]
+  let i = [0]
+  let row = &mut rows[take(move i)]
+  take(move i)
+}`,
+			want: []string{"5: `i` is used after it was moved [4: moved here: passed to `take`]"},
+		},
+		{
 			name: "a list cannot be changed in place while it is borrowed",
 			body: `fn main() {
   mut a = [1]
