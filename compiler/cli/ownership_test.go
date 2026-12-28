@@ -93,7 +93,7 @@ func TestOwnershipDiagnostics(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := ownershipDiagnostics([]ownership.Diagnostic{test.in})
+			got := ownership.CheckerDiagnostics([]ownership.Diagnostic{test.in})
 			if len(got) != 1 || !reflect.DeepEqual(got[0], test.want) {
 				t.Fatalf("got %+v, want %+v", got, test.want)
 			}

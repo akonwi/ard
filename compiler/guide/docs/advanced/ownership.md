@@ -23,7 +23,8 @@ else `own` and `move` are accepted and change nothing, and `.copy()` makes a
 copy.
 
 `ard ownership --check main.ard` reports where a program breaks the rules, and
-so does building it.
+so does building it. The language server reports them in the editor as the
+file is typed, once the file has no other errors.
 
 ## Values have one owner
 

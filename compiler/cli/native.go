@@ -142,7 +142,7 @@ func enforceOwnership(out io.Writer, program *air.Program, root string) (*owners
 	if len(found) == 0 {
 		return plan, nil
 	}
-	if err := diagnostics.Render(out, ownershipDiagnostics(found), diagnostics.FileSourceProvider()); err != nil {
+	if err := diagnostics.Render(out, ownership.CheckerDiagnostics(found), diagnostics.FileSourceProvider()); err != nil {
 		return nil, err
 	}
 	return nil, diagnostics.AlreadyReported(fmt.Errorf("%d ownership errors", len(found)))

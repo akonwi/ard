@@ -1083,3 +1083,60 @@ func TestAnalyzeGoesByTheProjectsTarget(t *testing.T) {
 		})
 	}
 }
+
+// A native project that turns the collector off is held to the ownership
+// rules as it is typed, in the file that breaks them, and no other project
+// is.
+func TestAnalyzeAppliesTheOwnershipRulesWithoutTheCollector(t *testing.T) {
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
+	const helper = "fn keep(own xs: [Int]) Int {\n  xs.size()\n}\n\nfn twice(xs: [Int]) Int {\n  let a = xs\n  a.size()\n}\n"
+	const source = "use ard/io\nuse demo/helper\n\nfn main() {\n  let xs = [1, 2, 3]\n  let n = helper::keep(move xs)\n  io::print(\"{n} {xs.size()}\")\n}\n"
+	tests := []struct {
+		name     string
+		manifest string
+		file     string
+		want     string
+		line     int
+	}{
+		{name: "with the collector nothing is asked", manifest: manifest, file: "main.ard"},
+		{name: "without it a value used after it was given away is reported", manifest: manifest + "\n[native]\ncollector = false\n", file: "main.ard", want: "xs", line: 7},
+		{name: "in the file it is in", manifest: manifest + "\n[native]\ncollector = false\n", file: "helper.ard", want: "xs", line: 6},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := writeProject(t, map[string]string{"ard.toml": tt.manifest, "main.ard": source, "helper.ard": helper})
+			fa, err := NewWorkspace(NewEngine(root)).Snapshot().Analyze(filepath.Join(root, tt.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" {
+				if len(fa.Diagnostics) != 0 {
+					t.Fatalf("unexpected diagnostics: %v", fa.Diagnostics)
+				}
+				return
+			}
+			if len(fa.Diagnostics) != 1 {
+				t.Fatalf("diagnostics = %v, want one", fa.Diagnostics)
+			}
+			got := fa.Diagnostics[0]
+			if !strings.Contains(got.Message, tt.want) || got.Location().Start.Row != tt.line {
+				t.Fatalf("diagnostic = %q at line %d, want one about %q at line %d", got.Message, got.Location().Start.Row, tt.want, tt.line)
+			}
+		})
+	}
+}
+
+// A file the checker rejects has no ownership findings yet: they are made
+// of a program that passed it.
+func TestAnalyzeLeavesOwnershipToAFileThatChecks(t *testing.T) {
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n\n[native]\ncollector = false\n"
+	const source = "fn main() {\n  let xs = [1, 2, 3]\n  let ys = xs\n  let n: Str = xs.size()\n}\n"
+	root := writeProject(t, map[string]string{"ard.toml": manifest, "main.ard": source})
+	fa, err := NewWorkspace(NewEngine(root)).Snapshot().Analyze(filepath.Join(root, "main.ard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.Diagnostics) != 1 || fa.Diagnostics[0].Location().Start.Row != 4 {
+		t.Fatalf("diagnostics = %v, want the type error on line 4 alone", fa.Diagnostics)
+	}
+}

@@ -29,9 +29,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/ctoolchain"
 	"github.com/akonwi/ard/compiler/native"
+	"github.com/akonwi/ard/compiler/ownership"
 	"github.com/akonwi/ard/compiler/parse"
 	"github.com/akonwi/ard/compiler/platform"
 )
@@ -810,17 +812,58 @@ func (s *Snapshot) check(filePath string, relPath string, program *parse.Program
 	c.Check()
 
 	module := c.Module()
+	diagnostics := c.Diagnostics()
+	if projectInfo != nil && projectInfo.Target == nativeTarget && projectInfo.NoCollector && len(parseErrors) == 0 {
+		diagnostics = append(diagnostics, ownershipDiagnostics(module, diagnostics, projectInfo.RootPath, filePath)...)
+	}
 	return &FileAnalysis{
 		FilePath:    filePath,
 		Program:     program,
 		ParseErrors: parseErrors,
-		Diagnostics: c.Diagnostics(),
+		Diagnostics: diagnostics,
 		Spans:       c.Spans(),
 		Checked:     module.Program(),
 		Module:      module,
 		Signature:   sig,
 		Platform:    projectInfo.Platform,
 	}, nil
+}
+
+// ownershipDiagnostics returns where a file breaks the ownership rules a
+// native project without the collector is built by (ADR 0090), as building
+// it would report them. The rules are checked on a program that has
+// passed the checker, so a file with errors of that kind has none of
+// these yet.
+func ownershipDiagnostics(module checker.Module, found []checker.Diagnostic, root string, filePath string) (result []checker.Diagnostic) {
+	for _, diagnostic := range found {
+		if diagnostic.Kind == checker.Error {
+			return nil
+		}
+	}
+	// A file that is being typed is not always one the later stages were
+	// written for. Whatever they make of it, the editor keeps its answers.
+	defer func() {
+		if recover() != nil {
+			result = nil
+		}
+	}()
+	program, err := air.Lower(module)
+	if err != nil {
+		return nil
+	}
+	target, err := filepath.Abs(filePath)
+	if err != nil {
+		target = filePath
+	}
+	var here []ownership.Diagnostic
+	for _, diagnostic := range ownership.Check(program, ownership.Options{Root: root, Include: native.FollowsOwnership}) {
+		// The modules a file imports are checked with it, and report in
+		// their own files.
+		if diagnostic.File == target {
+			here = append(here, diagnostic)
+		}
+	}
+	return ownership.CheckerDiagnostics(here)
 }
 
 // signature computes a content signature over the file and its transitive
