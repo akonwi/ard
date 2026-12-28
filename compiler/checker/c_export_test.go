@@ -28,10 +28,18 @@ private fn caret(offset: Int32, x: &mut Float64, y: &mut Float64) Int32 {
 fn count(n: Int) {}
 
 #export
-fn named(text: Str) Bool { true }`,
+fn named(text: Str) Bool { true }
+
+mut total: Int32 = 0
+
+#export
+fn total_ref() &mut Int32 {
+  &mut total
+}`,
 			diagnostics: []checker.Diagnostic{
 				{Kind: checker.Error, Message: "An exported function's parameter n must have a C type, such as Int32, Float64, &mut Int32, c::Pointer or c::Handle<T>, not Int"},
 				{Kind: checker.Error, Message: "An exported function's parameter text must have a C type, such as Int32, Float64, &mut Int32, c::Pointer or c::Handle<T>, not Str"},
+				{Kind: checker.Error, Message: "An exported function cannot return a reference, which would give C a pointer into Ard's memory; return a c::Pointer to C memory instead"},
 			},
 		},
 		{

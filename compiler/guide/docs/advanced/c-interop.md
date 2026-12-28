@@ -177,7 +177,9 @@ let p = c::null()      // NULL
 c::is_null(p)          // true
 ```
 
-A `Str` passed for a `char *` parameter is copied to a C string that is freed when the call returns, so C never writes to Ard's memory. Pass a `c::Pointer` instead for a buffer C keeps or writes to.
+A `Str` passed for a `char *` parameter is copied to a C string that is freed when the call returns, so C never writes to Ard's memory. C must not keep that pointer or return it: a pointer the function returns into its argument dangles. Pass a `c::Pointer` to memory C allocated instead, for a string C keeps, returns or writes to.
+
+An `&mut T` argument points into Ard's memory, and only for the call: C may read and write through it until it returns, but must not keep it.
 
 A returned `char *` is a `c::Pointer`, because C's types do not say who frees it. Copy it into a `Str` with `c::string`, which is `None` for NULL, and free it with `c::free` if the caller owns it:
 
@@ -242,11 +244,11 @@ An export's parameters and result must have these types, written directly rather
 | `Uint`, `Uintptr` | `size_t`, `uintptr_t` |
 | `Float32`, `Float64` | `float`, `double` |
 | `Bool` | `bool` |
-| `&mut T`, for one of the above | `T *` |
+| `&mut T`, for one of the above, as a parameter | `T *` |
 | `c::Pointer` | `void *` |
 | `c::Handle<T>` | `void *` |
 
-An exported function cannot be generic or a test.
+An exported function cannot be generic or a test, and cannot return a reference, which would give C a pointer into Ard's memory.
 
 ## Function Pointers
 

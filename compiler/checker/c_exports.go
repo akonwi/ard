@@ -125,6 +125,11 @@ func cTypeOf(t Type) (string, bool) {
 	return "", false
 }
 
+func isReferenceResult(t parse.DeclaredType) bool {
+	_, ok := t.(*parse.MutableType)
+	return ok
+}
+
 // cAliasOf is the name a module imports ard/c under, if it does.
 func cAliasOf(program *parse.Program) string {
 	for _, imp := range program.Imports {
@@ -178,7 +183,7 @@ func declaredExport(def *parse.FunctionDeclaration, cAlias string) (CExport, boo
 	if def.ReturnType != nil {
 		if _, void := def.ReturnType.(*parse.VoidType); !void {
 			c, ok := cDeclaredType(def.ReturnType, cAlias)
-			if !ok {
+			if !ok || isReferenceResult(def.ReturnType) {
 				return CExport{}, false
 			}
 			export.Result = c
@@ -320,6 +325,12 @@ func (c *Checker) checkExport(def *parse.FunctionDeclaration, fn *FunctionDef) {
 		location := def.GetLocation()
 		if def.ReturnType != nil {
 			location = def.ReturnType.GetLocation()
+		}
+		if _, reference := fn.ReturnType.(*MutableRef); reference {
+			// cgo panics when C is handed a pointer into Go's memory that
+			// it may keep.
+			invalid("An exported function cannot return a reference, which would give C a pointer into Ard's memory; return a c::Pointer to C memory instead", location)
+			return
 		}
 		cType, ok := typeProblem(fn.ReturnType, def.ReturnType, "result", location)
 		valid = valid && ok
