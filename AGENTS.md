@@ -16,7 +16,7 @@ This is a monorepo with the following top-level directories:
   - /compiler/formatter: canonical Ard formatting
   - /compiler/runtime: the minimal shared runtime (`Maybe`, `Result`) generated programs depend on
   - /compiler/std_lib: standard library definitions (intentionally minimal during the FFI reset, see ADR 0034)
-  - /compiler/samples: runnable Ard program samples
+  - /compiler/samples: runnable Ard program samples (`samples/native` holds the ones that read input, written again for the native target)
   - /compiler/cli: Go command handlers shared by the bootstrap and release CLI
   - /compiler/guide: offline documentation reader; `docs/` holds the canonical Markdown/MDX used by both Astro and Ard
   - /compiler/main.go: Go bootstrap CLI entry point

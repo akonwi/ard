@@ -1,0 +1,13 @@
+Guess the number!
+Please input your guess:
+You guessed: 10
+Too low
+Please input your guess:
+You guessed: abc
+not a number
+Please input your guess:
+You guessed: 90
+Too high
+Please input your guess:
+You guessed: 47
+Correct!

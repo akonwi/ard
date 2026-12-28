@@ -1,0 +1,31 @@
+use ard/io
+
+fn main() {
+  let target = 47
+  io::print("Guess the number!")
+
+  mut playing = true
+  while playing {
+    match io::read_line().expect("reading a guess") {
+      line => {
+        io::print("Please input your guess:")
+        let guess = line.trim()
+        io::print("You guessed: {guess}")
+        match Int::parse(guess) {
+          num => {
+            if num < target {
+              io::print("Too low")
+            } else if num > target {
+              io::print("Too high")
+            } else {
+              io::print("Correct!")
+              playing = false
+            }
+          },
+          _ => io::print("not a number"),
+        }
+      },
+      _ => { playing = false },
+    }
+  }
+}

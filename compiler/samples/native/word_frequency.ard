@@ -1,0 +1,45 @@
+use ard/io
+
+struct WordCount {
+  word: Str,
+  count: Int,
+}
+
+fn count_words(words: [Str]) [WordCount] {
+  let counts = &mut Map::new<Int>()
+
+  for word in words {
+    counts.set(word, counts.get(word).or(0) + 1)
+  }
+
+  let res = &mut List::new<WordCount>()
+  for word, count in counts {
+    res.push(WordCount{word, count})
+  }
+  res.*
+}
+
+fn main() {
+  io::print("Enter some text to analyze:")
+  match io::read_line().expect("reading the text") {
+    line => {
+      let words = Str::split(line.trim(), " ")
+      let word_counts = &mut count_words(words)
+
+      io::print("\nWord Frequency Analysis:")
+      io::print("------------------------")
+      io::print("Total words: {words.size()}")
+      io::print("Unique words: {word_counts.size()}")
+
+      io::print("\nMost frequent words:")
+      word_counts.sort(fn(a: WordCount, b: WordCount) Bool {
+        a.count > b.count
+      })
+
+      for entry, rank in word_counts {
+        io::print("{rank + 1}. {entry.word}: {entry.count}")
+      }
+    },
+    _ => io::print("Unable to read input"),
+  }
+}

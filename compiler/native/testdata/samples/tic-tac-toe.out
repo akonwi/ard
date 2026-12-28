@@ -1,0 +1,74 @@
+Starting Game
+---------------
+ |  | 
+-------
+ |  | 
+-------
+ |  | 
+Player X: Your move
+Enter a number between 1 and 9
+---------------
+---------------
+Player X played
+---------------
+X |  | 
+-------
+ |  | 
+-------
+ |  | 
+---------------
+Player O: Your move
+Enter a number between 1 and 9
+---------------
+---------------
+Player O played
+---------------
+X |  | 
+-------
+O |  | 
+-------
+ |  | 
+---------------
+Player X: Your move
+Enter a number between 1 and 9
+---------------
+Invalid move
+Enter a number between 1 and 9
+---------------
+---------------
+Player X played
+---------------
+X | X | 
+-------
+O |  | 
+-------
+ |  | 
+---------------
+Player O: Your move
+Enter a number between 1 and 9
+---------------
+Position already played
+Enter a number between 1 and 9
+---------------
+---------------
+Player O played
+---------------
+X | X | 
+-------
+O | O | 
+-------
+ |  | 
+---------------
+Player X: Your move
+Enter a number between 1 and 9
+---------------
+---------------
+Player X played
+---------------
+X | X | X
+-------
+O | O | 
+-------
+ |  | 
+---------------
+Player X wins!

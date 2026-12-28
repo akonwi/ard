@@ -59,6 +59,42 @@ func runNativeProcess(t *testing.T, source string) (string, string, error) {
 	return stdout.String(), stderr.String(), err
 }
 
+// The samples that read what is typed are written again for the native
+// target, under samples/native, the others being written to Go's own
+// reading of input. Each is given what a person might type and writes what
+// is recorded for it.
+func TestSamplesThatReadInput(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"guess", "tic-tac-toe", "todo-list", "word_frequency"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source, err := os.ReadFile(filepath.Join("..", "samples", "native", name+".ard"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			typed, err := os.ReadFile(filepath.Join("testdata", "samples", name+".in"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(filepath.Join("testdata", "samples", name+".out"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(buildForTest(t, string(source)))
+			cmd.Stdin = bytes.NewReader(typed)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("the program failed: %v\nstderr:\n%s", err, stderr.String())
+			}
+			if got := stdout.String(); got != string(want) {
+				t.Fatalf("stdout mismatch\n got:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
 // buildForTest builds a program and returns the path of its binary.
 func buildForTest(t *testing.T, source string) string {
 	t.Helper()
