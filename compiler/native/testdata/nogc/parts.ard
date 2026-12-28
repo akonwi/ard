@@ -44,6 +44,25 @@ fn sometimes(n: Int) Int {
   kept.size() + text.size()
 }
 
+// Takes apart a pair that has a name, which the pair is then taken from.
+fn named(n: Int) Int {
+  let whole = pair(n)
+  let _, text = whole
+  let numbers, also = whole
+  mut other = pair(n)
+  if n % 2 == 0 {
+    let taken, _ = other
+    other = pair(n + taken.size())
+  }
+  let last, _ = other
+  text.size() + numbers.size() + also.size() + last.size() + given(pair(n))
+}
+
+fn given(own both: ([Int], Str)) Int {
+  let numbers, _ = both
+  numbers.size()
+}
+
 // Looks at a new value through a pointer.
 fn looked(n: Int) Int {
   match &chain(n) {
@@ -73,7 +92,7 @@ fn main() {
   closed.close()
   mut total = 0
   for round in 2000 {
-    total =+ apart(round) + sometimes(round) + looked(round)
+    total =+ apart(round) + sometimes(round) + named(round) + looked(round)
     match fallback(closed) {
       node => { total =+ node.value },
       _ => { total =+ 1 },

@@ -183,6 +183,26 @@ for own name, scores in by_name {
 }
 ```
 
+## Taking a tuple apart
+
+`let numbers, name = pair` gives each element a name. An element that is
+copied when it is taken, such as a string or a number, is copied, and the
+tuple is left as it was. An element that moves, such as a list, takes the
+whole tuple with it: `pair` is moved as `let other = pair` would move it,
+and it cannot be used again.
+
+```ard
+fn longest(own pair: ([Str], Str)) Int {
+  let words, title = pair
+  // `pair` is gone; `words` and `title` own what it held.
+  words.size() + title.size()
+}
+```
+
+An element named `_` is freed with the rest of the tuple. A tuple the
+function may not give away, such as a parameter without `own` or a field,
+is taken apart as a copy: `let words, title = pair.copy()`.
+
 ## What cannot be moved
 
 A value cannot be moved out of something the binding does not own outright:

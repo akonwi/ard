@@ -3,6 +3,7 @@ package ownership
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -315,6 +316,9 @@ type mover struct {
 	// emptied holds the reads that take part of a temporary; see
 	// FunctionPlan.Emptied.
 	emptied map[*air.Expr]bool
+	// apart holds the locals a movable element is read out of with
+	// `local.<element>`. It is filled when first asked for.
+	apart map[air.LocalID]bool
 	// kept holds the bindings the compiler made for the collection a `for
 	// own` loop took. Each owns what is left of it.
 	kept map[air.LocalID]bool
@@ -747,6 +751,16 @@ func (m *mover) stmt(st *air.Stmt) {
 			m.takeInto(st)
 			return
 		}
+		if m.takenApart(st) {
+			// `let xs, s = pair` names an element that moves, so the pair
+			// is taken as `let p = pair` would take it. The binding the
+			// compiler keeps it in owns what the names leave.
+			m.expr(st.Value, "taken apart")
+			m.kept[st.Local] = true
+			delete(m.state.moved, st.Local)
+			delete(m.aliases, st.Local)
+			return
+		}
 		how := ""
 		// `let x = xs[i]` names the element where it is, and bind records
 		// that; it is refused only if the name is then moved.
@@ -817,6 +831,27 @@ func (m *mover) takeInto(st *air.Stmt) {
 	}
 	delete(m.state.moved, st.Local)
 	delete(m.aliases, st.Local)
+}
+
+// takenApart reports whether the statement binds the tuple a destructuring
+// takes apart to a value that already has a place, and the destructuring
+// names an element that moves.
+func (m *mover) takenApart(st *air.Stmt) bool {
+	if st.Kind != air.StmtLet || st.Value == nil || !strings.HasSuffix(m.localName(st.Local), "$tuple") || m.fresh(st.Value) {
+		return false
+	}
+	if m.apart == nil {
+		m.apart = map[air.LocalID]bool{}
+		eachExpr(&m.fn.Body, func(e *air.Expr) {
+			if e.Kind != air.ExprTupleElem || !m.movable(e.Type) {
+				return
+			}
+			if local, ok := localOf(e.Target); ok {
+				m.apart[local] = true
+			}
+		})
+	}
+	return m.apart[st.Local]
 }
 
 // bind records that local now holds value.

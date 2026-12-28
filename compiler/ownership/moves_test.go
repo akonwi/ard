@@ -211,6 +211,46 @@ fn main() {
 			want: []string{"3: `bag.items` cannot be moved out of `bag`"},
 		},
 		{
+			name: "taking a tuple apart takes it when an element moves",
+			body: `fn main() {
+  let pair = ([1], "one")
+  let items, name = pair
+  let again, _ = pair
+  items.size() + name.size() + again.size()
+}`,
+			want: []string{"4: `pair` is used after it was moved [3: moved here: taken apart]"},
+		},
+		{
+			name: "a tuple whose elements are all copied is read where it is",
+			body: `fn main() {
+  let pair = ([1], "one")
+  let _, name = pair
+  let items, also = pair
+  items.size() + name.size() + also.size()
+}`,
+		},
+		{
+			name: "a borrowed tuple cannot be taken apart",
+			body: `fn first(pair: ([Int], Str)) Int {
+  let items, _ = pair
+  items.size()
+}`,
+			want: []string{"2: `pair` cannot be moved: it belongs to the caller"},
+		},
+		{
+			name: "a tuple in a field cannot be taken apart",
+			body: `struct Kept {
+  pair: ([Int], Str),
+}
+
+fn main() {
+  let kept = Kept{pair: ([1], "one")}
+  let items, _ = kept.pair
+  items.size()
+}`,
+			want: []string{"7: `kept.pair` cannot be moved out of `kept`"},
+		},
+		{
 			name: "a method cannot give away its receiver's field",
 			body: `impl Bag {
   fn take() [Int] {

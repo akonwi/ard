@@ -811,10 +811,11 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.used(st.Local, "", false, "bound again")
 		}
 		carried, _ := b.loansOf(st.Value)
-		if !isSourceBinding(b.m.fn, st.Local) && !st.Take {
+		if !isSourceBinding(b.m.fn, st.Local) && !st.Take && !b.m.kept[st.Local] {
 			// A binding the compiler makes for a value it reads in place,
 			// such as the list a `for` loop walks, borrows that value for as
-			// long as it is used. A loop that takes the list borrows nothing.
+			// long as it is used. A loop that takes the list borrows
+			// nothing, and neither does a tuple taken to be taken apart.
 			carried = carried.add(b.inPlace(st.Value))
 		}
 		if len(carried) > 0 {
