@@ -64,7 +64,7 @@ character) and `Other`. An `Info` has:
 
 - `kind: Kind`
 - `size: Int`, in bytes
-- `mode: Int`, the permission bits, such as `0o755`
+- `mode: Int`, the permission bits: `493`, which is 755 in octal, for `rwxr-xr-x`
 - `modified: time::Time`, when what the file holds was last changed
 
 ```ard

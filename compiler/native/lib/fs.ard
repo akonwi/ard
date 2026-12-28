@@ -50,7 +50,7 @@ struct Info {
   kind: Kind,
   // How many bytes the file holds.
   size: Int,
-  // The permission bits, such as 0o755.
+  // The permission bits: 493, which is 755 in octal, for rwxr-xr-x.
   mode: Int,
   // When what the file holds was last changed.
   modified: time::Time,

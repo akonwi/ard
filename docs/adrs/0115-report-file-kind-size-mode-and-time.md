@@ -57,7 +57,7 @@ struct DirEntry { name: Str, kind: Kind }
 ```
 
 - `info` follows a link and `link_info` does not, as `Stat` and `Lstat`.
-- `mode` is the permission bits only, such as `0o755`; the kind is
+- `mode` is the permission bits only, such as 493 (755 in octal); the kind is
   `kind`. `Device` is a block or a character device.
 - `DirEntry.kind` replaces `is_file`, and is the kind of the entry itself,
   so a link is `Link`.
