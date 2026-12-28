@@ -263,7 +263,7 @@ fn failures() {
   other.close()
   mut failed = false
   mut tries = 0
-  while not failed and tries < 1000 {
+  while tries < 1000 and not failed {
     match conn.write("anyone?".bytes()) {
       ok(nothing) => time::sleep(time::millisecond),
       err(e) => { failed = true },
