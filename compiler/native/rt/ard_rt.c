@@ -2810,6 +2810,28 @@ static void timers_add(timer *t) {
 // before it moves a virtual clock on.
 #define VIRTUAL_GRACE_NS 200000
 
+// How long after the program last sent something over a socket a virtual
+// clock is kept from ending a wait for a socket. What is sent to a socket on
+// the same machine is not there at once: the system carries it on a thread
+// of its own, and until it arrives nothing in the program shows that
+// anything is on its way. A clock moved on in that time would end a wait
+// that was about to be answered, which a busy machine made happen often.
+#define NET_SETTLE_NS 10000000
+
+static _Atomic uint64_t net_sent_at;
+
+static uint64_t real_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+// net_sent notes that something was just sent over a socket: bytes, a
+// connection being opened, or one being closed.
+static void net_sent(void) {
+  if (atomic_load_explicit(&virtual_time, memory_order_relaxed)) atomic_store(&net_sent_at, real_ns());
+}
+
 static int poller_pending(void);
 
 // The program is waiting when nothing in it is running or about to: every
@@ -2871,6 +2893,10 @@ static void *timer_main(void *arg) {
         grace.tv_sec++;
       }
       pthread_cond_timedwait(&timers_changed, &timers_lock, &grace);
+      // Only a wait for a socket is held back: a sleep is no answer to
+      // what was sent, and a program that sends and then sleeps, over and
+      // over, would be slowed by every round.
+      if (timers_len > 0 && timers[0]->slot && real_ns() - atomic_load(&net_sent_at) < NET_SETTLE_NS) continue;
       if (timers_len > 0 && program_is_waiting() && atomic_load(&activity) == seen) {
         uint64_t at = timers[0]->at, reached = now_ns();
         if (at > reached) atomic_fetch_add(&time_skew, at - reached);
@@ -3237,6 +3263,7 @@ static void sock_put(sock *s) {
   if (atomic_fetch_sub(&s->refs, 1) != 1) return;
   // Closing the descriptor also ends the poller's interest in it.
   close(s->fd);
+  net_sent();
   uint32_t generation = (atomic_load(&s->generation) + 1) & 0x7fffffff;
   atomic_store(&s->generation, generation ? generation : 1);
   pthread_mutex_lock(&socks_lock);
@@ -3539,8 +3566,10 @@ static int64_t dial_to(struct addrinfo *ai, uint64_t until) {
   sock *s = sock_open(fd, &handle);
   if (!s) return handle;
   int err = 0;
-  if (connect(fd, ai->ai_addr, ai->ai_addrlen) < 0) {
-    if (errno != EINPROGRESS && errno != EINTR) err = errno;
+  int refused = connect(fd, ai->ai_addr, ai->ai_addrlen) < 0, why = errno;
+  net_sent();
+  if (refused) {
+    if (why != EINPROGRESS && why != EINTR) err = why;
     // The connection is made, or has failed, when the socket can be
     // written. A wait can end early, so each is checked.
     int64_t timed_out = 0;
@@ -3689,6 +3718,7 @@ int64_t ard_net_write(int64_t handle, ard_list data, int64_t timeout) {
     }
     ssize_t n = send(s->fd, p, (size_t)left, SEND_FLAGS);
     if (n >= 0) {
+      net_sent();
       p += n;
       left -= n;
       continue;
