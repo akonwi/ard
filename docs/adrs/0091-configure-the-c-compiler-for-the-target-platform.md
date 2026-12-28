@@ -152,10 +152,17 @@ that does not need cgo builds the same way from every host, and on Linux it
 builds as a static binary with no C compiler installed. Today, turning cgo off
 for that is the main reason to set `CGO_ENABLED=0`.
 
-Ard decides from the program's Go import graph before resolving Go packages,
-so `ard check` and the build agree, and caches the answer with the build graph
-(ADR 0090). `CGO_ENABLED` from the environment still overrides the decision,
-as the environment does for other Go settings, but no build needs it.
+The build decides from the generated program's package graph, as the go
+command lists it with cgo on, and caches the answer with that graph (ADR
+0090), so it asks the go command again only when the program's Go inputs
+change. `ard check` and the language server resolve Go packages with cgo on
+whenever Ard has a C compiler for the platform: a package's types depend on
+cgo only if it has cgo files, and then the build turns cgo on too, so the
+check and the build see the same types without the check asking first.
+`CGO_ENABLED` from the environment still overrides both, as the environment
+does for other Go settings, but no build needs it. When `--race` needs cgo
+and the platform has no race detector at all, Ard reports that, not a missing
+C compiler.
 
 ### Choosing the C compiler
 
@@ -168,8 +175,10 @@ When a build needs cgo, the C compiler is, in order:
    on the machine (whether Zig is installed, and where), so it is given per
    build, not recorded in `ard.toml`. `--cc` cannot be combined with
    `--all-platforms`, because one command cannot build for every platform.
-2. **`CC` from the environment** (or `go env -w`), with `CXX`, used
-   unchanged, as today. CI setups that already set `CC` keep working.
+2. **`CC` from the environment**, with `CXX`, used unchanged, as today. CI
+   setups that already set `CC` keep working. A `CC` set with `go env -w`
+   still applies where Ard leaves the choice to the go command (step 4), but
+   Ard's choice for Apple platforms (step 3) replaces it.
 3. **Apple platforms on a macOS host.** For `darwin`, `ios` and `ios-sim`,
    host or not, Ard sets `CC` to
    `xcrun --sdk <sdk> clang -target <arch>-apple-<os>[-simulator]` followed
@@ -197,7 +206,7 @@ The language server takes no flags, so for it the order starts at `CC`.
 ### Every command uses the same environment
 
 The cgo decision and the C compiler, from `--cc` or Ard's own choice, are part
-of the environment `platform.Platform.Env` builds for the toolchain. The
+of the environment Ard gives the toolchain (`compiler/ctoolchain`). The
 checker's `go list -export`, Ard's own build (ADR 0090), `go build`, `--race`,
 the run cache and `--all-platforms` all use it. Ard's build cache and the run
 cache already include `CC`, `CXX`, `CGO_ENABLED` and the `CGO_*` flags in
