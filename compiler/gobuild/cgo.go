@@ -2,13 +2,18 @@ package gobuild
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"fmt"
 	"go/build/constraint"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/akonwi/ard/compiler/ctoolchain"
 	"github.com/akonwi/ard/compiler/toolchain"
 )
 
@@ -115,6 +120,11 @@ func needsCgo(ctx context.Context, opts Options) (CgoUse, int, error) {
 	if ranGo == 0 && cache.readRecord("cgo", key, &use) {
 		return use, 0, nil
 	}
+	// Packages with constraints naming cgo, by their Go files with cgo on,
+	// to compare with cgo off. An overlay can put files in place that the
+	// scan for constraints does not read, so then every package is compared.
+	candidates := map[string][]string{}
+	overlay := OverlayActive(ctoolchain.GoSetting(opts.Env, "GOFLAGS"), opts.Args)
 	for _, pkg := range record.Packages {
 		switch {
 		case pkg.Standard:
@@ -123,8 +133,17 @@ func needsCgo(ctx context.Context, opts Options) (CgoUse, int, error) {
 			if len(pkg.CXXFiles) > 0 {
 				use.CXX = append(use.CXX, pkg.ImportPath)
 			}
-		case cgoConstrained(pkg):
-			use.Constrained = append(use.Constrained, pkg.ImportPath)
+		case overlay || cgoConstrained(pkg):
+			candidates[pkg.ImportPath] = pkg.GoFiles
+		}
+	}
+	if len(candidates) > 0 {
+		changed, err := changedByCgo(ctx, tc, opts.Dir, opts.Env, opts.Args, candidates)
+		if err != nil {
+			return CgoUse{}, ranGo, err
+		}
+		for path := range changed {
+			use.Constrained = append(use.Constrained, path)
 		}
 	}
 	sort.Strings(use.Packages)
@@ -134,8 +153,129 @@ func needsCgo(ctx context.Context, opts Options) (CgoUse, int, error) {
 	return use, ranGo, nil
 }
 
+// ChangedByCgo returns those of the packages given, by import path with
+// their Go files when cgo is on, whose Go files differ when cgo is off, as
+// the go command lists them in dir with env and the build flags args. A
+// constraint naming cgo changes nothing for a file the platform or tags
+// leave out either way.
+func ChangedByCgo(ctx context.Context, dir string, env []string, args []string, withCgo map[string][]string) (map[string]bool, error) {
+	tc, err := toolchain.Current()
+	if err != nil {
+		return nil, err
+	}
+	return changedByCgo(ctx, tc, dir, env, args, withCgo)
+}
+
+func changedByCgo(ctx context.Context, tc toolchain.Toolchain, dir string, env []string, args []string, withCgo map[string][]string) (map[string]bool, error) {
+	paths := make([]string, 0, len(withCgo))
+	for path := range withCgo {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	off := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "CGO_ENABLED=") {
+			off = append(off, kv)
+		}
+	}
+	off = append(off, "CGO_ENABLED=0")
+	off, args = raceAsTag(off, args)
+	// -e: a package with no files left without cgo is listed, not fatal.
+	listArgs := append(append([]string{"-e", "-json=ImportPath,GoFiles"}, args...), "--")
+	var stderr bytes.Buffer
+	listed, err := goList(ctx, tc, dir, off, &stderr, append(listArgs, paths...)...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	without := map[string][]string{}
+	for _, pkg := range listed {
+		without[pkg.ImportPath] = pkg.GoFiles
+	}
+	changed := map[string]bool{}
+	for _, path := range paths {
+		a, b := slices.Clone(withCgo[path]), slices.Clone(without[path])
+		slices.Sort(a)
+		slices.Sort(b)
+		if !slices.Equal(a, b) {
+			changed[path] = true
+		}
+	}
+	return changed, nil
+}
+
+// OverlayActive reports whether goflags (GOFLAGS) or args give the go
+// command an -overlay.
+func OverlayActive(goflags string, args []string) bool {
+	return lastFlag(goflags, args, "overlay") != ""
+}
+
+// RaceFlag reports whether goflags (GOFLAGS, split with its quoting) and
+// then args ask for the race detector, reading -race as the go command
+// reads a boolean flag: the last one wins.
+func RaceFlag(goflags string, args []string) bool {
+	fields, _ := splitQuoted(goflags)
+	race := false
+	for _, field := range append(fields, args...) {
+		if on, ok := raceField(field); ok {
+			race = on
+		}
+	}
+	return race
+}
+
+// raceField reads field as a -race flag, if it is one.
+func raceField(field string) (on bool, ok bool) {
+	name, value, hasValue := strings.Cut(strings.TrimLeft(field, "-"), "=")
+	if name != "race" {
+		return false, false
+	}
+	if !hasValue {
+		return true, true
+	}
+	on, err := strconv.ParseBool(value)
+	return on, err == nil
+}
+
+// raceAsTag replaces -race, in env's GOFLAGS or in args, with the race build
+// tag it implies. Listing with cgo off must not ask for the race detector,
+// which needs cgo off macOS, but must still select the race build's files.
+func raceAsTag(env []string, args []string) ([]string, []string) {
+	goflags, _ := splitQuoted(ctoolchain.GoSetting(env, "GOFLAGS"))
+	race := false
+	tags := ""
+	var kept []string
+	for _, field := range append(append([]string(nil), goflags...), args...) {
+		if on, ok := raceField(field); ok {
+			race = on
+			continue
+		}
+		if value, ok := strings.CutPrefix("-"+strings.TrimLeft(field, "-"), "-tags="); ok {
+			tags = value
+			continue
+		}
+		kept = append(kept, field)
+	}
+	if !race {
+		return env, args
+	}
+	if tags != "" {
+		tags += ","
+	}
+	// The flags all move to the command line, which follows GOFLAGS; a
+	// non-empty GOFLAGS keeps the go env file's from applying again.
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "GOFLAGS=") {
+			out = append(out, kv)
+		}
+	}
+	out = append(out, "GOFLAGS=-buildvcs=false")
+	return out, append(kept, "-tags="+tags+"race")
+}
+
 // cgoConstrained reports whether a build constraint in any of pkg's Go
-// files, included or not, names the cgo tag.
+// files, included or not, names the cgo tag: a cheap test for whether cgo
+// might change its files, which changedByCgo answers.
 func cgoConstrained(pkg *listPackage) bool {
 	return ConstrainedOnCgo(pkg.Dir, append(append([]string(nil), pkg.GoFiles...), pkg.IgnoredGoFiles...))
 }

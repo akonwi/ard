@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -72,7 +73,7 @@ func graphKey(tc toolchain.Toolchain, opts Options, files *fileHashes) (string, 
 	}
 
 	modfile := filepath.Join(opts.Dir, "go.mod")
-	if alternate := modfileFlag(opts.Args, lookupEnv(opts.Env, "GOFLAGS")); alternate != "" {
+	if alternate := ModfileFlag(ctoolchain.GoSetting(opts.Env, "GOFLAGS"), opts.Args); alternate != "" {
 		modfile = alternate
 		if !filepath.IsAbs(modfile) {
 			modfile = filepath.Join(opts.Dir, modfile)
@@ -86,31 +87,75 @@ func graphKey(tc toolchain.Toolchain, opts Options, files *fileHashes) (string, 
 		field(path, string(data))
 	}
 
+	if err := HashOverlay(h, opts.Dir, ctoolchain.GoSetting(opts.Env, "GOFLAGS"), opts.Args); err != nil {
+		return "", err
+	}
 	if err := hashGoFileHeaders(h, opts.Dir, files); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// modfileFlag is the file a -modfile flag in args or GOFLAGS names, or "".
-// A flag in args wins, as it does for the go command.
-func modfileFlag(args []string, goflags string) string {
-	find := func(args []string) string {
-		for i, arg := range args {
-			arg = "-" + strings.TrimLeft(arg, "-")
-			if value, ok := strings.CutPrefix(arg, "-modfile="); ok {
-				return value
-			}
-			if arg == "-modfile" && i+1 < len(args) {
-				return args[i+1]
-			}
+// ModfileFlag is the file the go command reads as go.mod when given goflags
+// (GOFLAGS, split with its quoting) and then args, one field per flag: the
+// last -modfile flag's value, or "" for none.
+func ModfileFlag(goflags string, args []string) string {
+	return lastFlag(goflags, args, "modfile")
+}
+
+func lastFlag(goflags string, args []string, name string) string {
+	fields, _ := splitQuoted(goflags)
+	value := ""
+	for _, field := range append(fields, args...) {
+		if v, ok := strings.CutPrefix("-"+strings.TrimLeft(field, "-"), "-"+name+"="); ok {
+			value = v
 		}
-		return ""
 	}
-	if file := find(args); file != "" {
-		return file
+	return value
+}
+
+// HashOverlay writes to w what an -overlay flag in goflags or args makes
+// the go command read in dir: the overlay file and each file it puts in
+// place of a source file. These are outside the files the caches watch.
+func HashOverlay(w io.Writer, dir string, goflags string, args []string) error {
+	file := lastFlag(goflags, args, "overlay")
+	if file == "" {
+		return nil
 	}
-	return find(strings.Fields(goflags))
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(dir, file)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		// The go command reports it.
+		fmt.Fprintf(w, "overlay %s unreadable\n", file)
+		return nil
+	}
+	fmt.Fprintf(w, "overlay %s %d\n", file, len(data))
+	w.Write(data)
+	var overlay struct{ Replace map[string]string }
+	if json.Unmarshal(data, &overlay) != nil {
+		return nil
+	}
+	sources := make([]string, 0, len(overlay.Replace))
+	for source := range overlay.Replace {
+		sources = append(sources, source)
+	}
+	sort.Strings(sources)
+	for _, source := range sources {
+		replacement := overlay.Replace[source]
+		content := []byte(nil)
+		if replacement != "" {
+			path := replacement
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(dir, path)
+			}
+			content, _ = os.ReadFile(path)
+		}
+		fmt.Fprintf(w, "overlay file %s %s %d\n", source, replacement, len(content))
+		w.Write(content)
+	}
+	return nil
 }
 
 // hashGoFileHeaders hashes, for every directory holding Go files, the names
