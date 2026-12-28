@@ -1,0 +1,143 @@
+use ard/async
+use ard/env
+use ard/io
+use ard/process
+
+fn show(out: process::Output) {
+  io::print(
+    "status {out.status} out [{Str::from(out.stdout).trim()}] err [{Str::from(out.stderr).trim()}]",
+  )
+}
+
+// Run with arguments, the program is what it runs: it says what it was
+// given, so that what was sent can be compared with what arrived.
+fn child(args: [Str]) {
+  match args.at(0).or("") {
+    "args" => {
+      for arg in args {
+        io::print("<{arg}>")
+      }
+    },
+    "both" => {
+      io::print("out")
+      io::print_error("err")
+      process::exit(7)
+    },
+    "big" => {
+      mut line = "0123456789"
+      while line.size() < 1000 {
+        line = "{line}{line}"
+      }
+      for i in 300 {
+        io::print(line)
+        io::print_error(line)
+      }
+    },
+    "echo" => {
+      mut more = true
+      while more {
+        match io::read_line().expect("read") {
+          line => io::print("[{line}]"),
+          _ => { more = false },
+        }
+      }
+      io::print("end of input")
+    },
+    "env" => io::print(env::get("ARD_SHOWN").or("not set")),
+    "wait" => {
+      let _ = io::read_line()
+    },
+    _ => io::print("?"),
+  }
+}
+
+fn main() {
+  let args = env::args()
+  match args.size() > 0 {
+    true => child(args),
+    false => parent(),
+  }
+}
+
+fn parent() {
+  let me = env::program()
+  show(
+    process::run(
+      me,
+      [
+        "args",
+        "plain",
+        "two words",
+        "",
+        "quo\"te",
+        "back\\slash",
+        "ends in one\\",
+        "ends \"in\" two\\\\",
+        "a\\\"b",
+        "żółw ✓",
+        "tab\there",
+        "%PATH%",
+        "^&|<>",
+      ],
+    ).expect("args"),
+  )
+  show(process::run(me, ["both"]).expect("both"))
+  let big = process::run(me, ["big"]).expect("big")
+  io::print("big {big.status} {big.stdout.size()} {big.stderr.size()}")
+  match process::run("surely-no-such-program", []) {
+    ok(out) => io::print("ran"),
+    err(e) => io::print(e),
+  }
+  match process::run("script.bat", ["x"]) {
+    ok(out) => io::print("ran a script"),
+    err(e) => io::print(e),
+  }
+
+  // A program found the way a shell finds one, without its ending.
+  let found = process::run("cmd", ["/c", "echo", "found"]).expect("cmd")
+  io::print("cmd: {found.status} [{Str::from(found.stdout).trim()}]")
+
+  // A started program, written to and read from.
+  let echo = process::start(me, ["echo"]).expect("start")
+  echo.stdin.write_text("one\ntwo\n").expect("write")
+  echo.stdin.flush().expect("flush")
+  io::print(echo.stdout.read_line().expect("line").or("nothing"))
+  io::print(echo.stdout.read_line().expect("line").or("nothing"))
+  echo.stdin.close().expect("close")
+  io::print(echo.stdout.read_line().expect("line").or("nothing"))
+  io::print("ended with {echo.wait().expect("wait")}")
+  match echo.wait() {
+    ok(status) => io::print("waited twice"),
+    err(e) => io::print("again: {e}"),
+  }
+
+  // One that would wait for good is ended.
+  let stuck = process::start(me, ["wait"]).expect("start")
+  stuck.kill().expect("kill")
+  io::print("killed: {stuck.wait().expect("wait")}")
+  let asked = process::start(me, ["wait"]).expect("start")
+  asked.stop().expect("stop")
+  io::print("stopped: {asked.wait().expect("wait")}")
+  let other = process::start(me, ["wait"]).expect("start")
+  match other.signal(1) {
+    ok(_) => io::print("sent a signal the system does not have"),
+    err(e) => io::print("signal 1: {e}"),
+  }
+  other.kill().expect("kill")
+  io::print("killed: {other.wait().expect("wait")}")
+  other.kill().expect("kill after the end")
+
+  // Several at once, from several fibers.
+  let done = Chan::new<Int>(8)
+  for i in 1..8 {
+    async::start(fn() {
+      let out = process::run(me, ["args", "{i}"]).expect("run")
+      done.send(Str::from(out.stdout).trim().size() + out.status)
+    })
+  }
+  mut total = 0
+  for i in 1..8 {
+    total =+ done.recv().expect("done")
+  }
+  io::print("total {total}")
+}

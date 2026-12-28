@@ -10,13 +10,13 @@ import (
 //
 //go:generate go run ./rt/casegen
 
-//go:embed rt/ard_rt.h rt/ard_rt.c rt/ard_case.h
+//go:embed rt/ard_rt.h rt/ard_rt.c rt/ard_case.h rt/ard_win.h
 var runtimeFS embed.FS
 
 // RuntimeSources returns the runtime's files by name.
 func RuntimeSources() (map[string][]byte, error) {
 	out := map[string][]byte{}
-	for _, name := range []string{"ard_rt.h", "ard_rt.c", "ard_case.h"} {
+	for _, name := range []string{"ard_rt.h", "ard_rt.c", "ard_case.h", "ard_win.h"} {
 		data, err := runtimeFS.ReadFile("rt/" + name)
 		if err != nil {
 			return nil, err

@@ -1,0 +1,152 @@
+use ard/fs
+use ard/io
+use ard/time
+
+fn outcome(what: Str, result: Void!Str) {
+  match result {
+    ok(_) => io::print("{what}: ok"),
+    err(e) => io::print("{what}: {e}"),
+  }
+}
+
+fn kind_name(kind: fs::Kind) Str {
+  match kind {
+    fs::Kind::File => "file",
+    fs::Kind::Dir => "directory",
+    fs::Kind::Link => "link",
+    _ => "other",
+  }
+}
+
+fn numbers(bytes: [Byte]) Str {
+  mut out = ""
+  for b in bytes {
+    out = "{out} {b}"
+  }
+  out.trim()
+}
+
+fn names(path: Str) Str {
+  mut out = ""
+  for entry in fs::list_dir(path).expect("list") {
+    out = "{out} {entry.name}:{kind_name(entry.kind)}"
+  }
+  out.trim()
+}
+
+fn main() {
+  // Where the program is: on a drive, written with the separator every
+  // system takes.
+  let cwd = fs::cwd().expect("cwd")
+  io::print("cwd is on a drive: {cwd.bytes().at(1).or(0) == 58 and cwd.bytes().at(2).or(0) == 47}")
+  io::print("and has none of the other separator: {not cwd.contains("\\")}")
+  io::print("abs: {fs::abs("a/./b/../c").expect("abs") == "{cwd}/a/c"}")
+  io::print("abs of its own separator: {fs::abs("a\\b\\..\\c").expect("abs") == "{cwd}/a/c"}")
+  io::print("abs of a drive: {fs::abs("C:\\Users\\..\\x").expect("abs")}")
+  io::print("abs of nothing: {fs::abs("").expect("abs") == cwd}")
+
+  // Directories, by either separator, and from the drive down.
+  outcome("create dirs", fs::create_dir("work/a/b"))
+  outcome("create dirs with its own separator", fs::create_dir("work\\c\\d"))
+  outcome("create dirs from the drive", fs::create_dir("{cwd}/work/e/f"))
+  outcome("create dirs again", fs::create_dir("work/a/b"))
+  io::print(names("work"))
+
+  // Names outside ASCII go to the system and come back as they were.
+  outcome("write", fs::write("work/héllo wörld ✓.txt", "żółw\n"))
+  outcome("write", fs::write("work/日本語.txt", "text"))
+  io::print(names("work"))
+  io::print(fs::read("work/héllo wörld ✓.txt").expect("read").trim())
+
+  // Bytes are written and read as they are: no line ending is changed.
+  outcome("write bytes", fs::write_bytes("work/raw", [13, 10, 10, 26, 13, 0, 255]))
+  io::print(numbers(fs::read_bytes("work/raw").expect("read")))
+  outcome("append", fs::append("work/log", "one\n"))
+  outcome("append", fs::append("work/log", "two\r\n"))
+  io::print(numbers(fs::read_bytes("work/log").expect("read")))
+
+  // What the system says of a file, and the one permission it keeps.
+  let info = fs::info("work/raw").expect("info")
+  io::print("{kind_name(info.kind)} {info.size} {info.mode} links {info.links}")
+  io::print("directory {fs::info("work").expect("info").mode}")
+  outcome("read only", fs::set_mode("work/raw", 292))
+  io::print("mode {fs::info("work/raw").expect("info").mode}")
+  outcome("delete it all the same", fs::delete("work/raw"))
+  io::print("gone: {not fs::exists("work/raw")}")
+
+  let then = time::Time{unix_nanos: 1700000000123456700, elapsed: Maybe::new()}
+  outcome("set modified", fs::set_modified("work/log", then))
+  io::print("modified {fs::info("work/log").expect("info").modified.unix_nano()}")
+
+  outcome("hard link", fs::hard_link("work/log", "work/log2"))
+  io::print("links {fs::info("work/log").expect("info").links}")
+  outcome("append through one name", fs::append("work/log2", "three\n"))
+  io::print("read through the other: {fs::read("work/log").expect("read").size()}")
+
+  // A file is renamed onto another, and while it is open.
+  outcome("copy", fs::copy("work/log", "work/copy"))
+  outcome("rename onto a file", fs::rename("work/copy", "work/log2"))
+  let open = fs::open("work/log").expect("open")
+  outcome("rename an open file", fs::rename("work/log", "work/moved"))
+  outcome("delete an open file", fs::delete("work/moved"))
+  io::print("still read: {open.read_line().expect("line").or("nothing")}")
+  outcome("close", open.close())
+
+  // A file with a place in it.
+  let file = fs::create("work/seek").expect("create")
+  outcome("write", file.write_text("0123456789"))
+  outcome("seek", file.seek(4))
+  io::print(
+    "{Str::from(file.read(3).expect("read"))} then at {file.position().expect("position")} of {file.size().expect("size")}",
+  )
+  outcome("close", file.close())
+  let more = fs::open_append("work/seek").expect("append")
+  outcome("write", more.write_text("ab"))
+  outcome("close", more.close())
+  io::print(fs::read("work/seek").expect("read"))
+
+  // Temporary files.
+  let temp = fs::temp_dir()
+  io::print("temp is a directory: {fs::is_dir(temp)}, written with /: {not temp.contains("\\")}")
+  let made = fs::create_temp_dir("ard-").expect("temp dir")
+  io::print("made in it: {made.starts_with("{temp}/ard-")} {fs::is_dir(made)}")
+  let made_file = fs::create_temp_file("ard-", dir: made).expect("temp file")
+  io::print("a file in that: {made_file.starts_with("{made}/ard-")} {fs::is_file(made_file)}")
+  match fs::create_temp_file("a\\b", dir: made) {
+    ok(_) => io::print("a prefix with its separator in it: made"),
+    err(e) => io::print("a prefix with its separator in it: {e.replace_all(made, "<made>")}"),
+  }
+  outcome("delete the lot", fs::delete_dir(made))
+  io::print("gone: {not fs::exists(made)}")
+
+  // Failures say what they say everywhere.
+  outcome(
+    "read nothing",
+    fs::read(
+      "work/nope",
+    ).map(fn(s: Str) Void {
+      ()
+    }),
+  )
+  outcome(
+    "read a directory",
+    fs::read(
+      "work/a",
+    ).map(fn(s: Str) Void {
+      ()
+    }),
+  )
+  outcome(
+    "list a file",
+    fs::list_dir(
+      "work/seek",
+    ).map(fn(l: [fs::DirEntry]) Void {
+      ()
+    }),
+  )
+  outcome("delete a full directory", fs::delete("work/a"))
+  outcome("create under a file", fs::create_dir("work/seek/x"))
+  outcome("delete dir", fs::delete_dir("work"))
+  outcome("delete dir again", fs::delete_dir("work"))
+  io::print("gone: {not fs::exists("work")}")
+}

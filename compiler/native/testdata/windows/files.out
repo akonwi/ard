@@ -1,0 +1,59 @@
+cwd is on a drive: true
+and has none of the other separator: true
+abs: true
+abs of its own separator: true
+abs of a drive: C:/x
+abs of nothing: true
+create dirs: ok
+create dirs with its own separator: ok
+create dirs from the drive: ok
+create dirs again: ok
+a:directory c:directory e:directory
+write: ok
+write: ok
+a:directory c:directory e:directory héllo wörld ✓.txt:file 日本語.txt:file
+żółw
+write bytes: ok
+13 10 10 26 13 0 255
+append: ok
+append: ok
+111 110 101 10 116 119 111 13 10
+file 7 438 links 1
+directory 511
+read only: ok
+mode 292
+delete it all the same: ok
+gone: true
+set modified: ok
+modified 1700000000123456700
+hard link: ok
+links 2
+append through one name: ok
+read through the other: 15
+copy: ok
+rename onto a file: ok
+rename an open file: ok
+delete an open file: ok
+still read: one
+close: ok
+write: ok
+seek: ok
+456 then at 7 of 10
+close: ok
+write: ok
+close: ok
+0123456789ab
+temp is a directory: true, written with /: true
+made in it: true true
+a file in that: true true
+a prefix with its separator in it: <made>/a\b: Invalid argument
+delete the lot: ok
+gone: true
+read nothing: work/nope: No such file or directory
+read a directory: work/a: Is a directory
+list a file: work/seek: Not a directory
+delete a full directory: work/a: Directory not empty
+create under a file: work/seek/x: Not a directory
+delete dir: ok
+delete dir again: ok
+gone: true

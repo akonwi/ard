@@ -1,0 +1,28 @@
+status 0 out [<args>
+<plain>
+<two words>
+<>
+<quo"te>
+<back\slash>
+<ends in one\>
+<ends "in" two\\>
+<a\"b>
+<żółw ✓>
+<tab	here>
+<%PATH%>
+<^&|<>>] err []
+status 7 out [out] err [err]
+big 0 385581 385581
+surely-no-such-program: No such file or directory
+script.bat: Exec format error
+cmd: 0 [found]
+[one]
+[two]
+end of input
+ended with 0
+again: the program has been waited for
+killed: 137
+stopped: 143
+signal 1: Function not implemented
+killed: 137
+total 80

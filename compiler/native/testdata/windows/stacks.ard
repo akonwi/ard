@@ -1,0 +1,44 @@
+use ard/async
+use ard/io
+
+fn depth(n: Int) Int {
+  match n == 0 {
+    true => 0,
+    false => 1 + depth(n - 1),
+  }
+}
+
+// Takes room on the stack a page at a time and more.
+fn wide(n: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) Int {
+  match n == 0 {
+    true => a + b + c + d + e + f + g + h,
+    false => wide(n - 1, b, c, d, e, f, g, h, a + 1) + 1,
+  }
+}
+
+fn main() {
+  io::print("on the main stack: {depth(20000)}")
+  let done = Chan::new<Int>()
+  for i in 1..16 {
+    async::start(fn() {
+      done.send(depth(4000 + i) + wide(3000, 1, 2, 3, 4, 5, 6, 7, 8))
+    })
+  }
+  mut total = 0
+  for i in 1..16 {
+    total =+ done.recv().expect("done")
+  }
+  io::print("in fibers: {total}")
+  // Stacks that have grown are used again by the fibers that come after.
+  for round in 1..50 {
+    for i in 1..16 {
+      async::start(fn() {
+        done.send(depth(100 * i))
+      })
+    }
+    for i in 1..16 {
+      total =+ done.recv().expect("done")
+    }
+  }
+  io::print("and again: {total}")
+}

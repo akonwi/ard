@@ -113,10 +113,18 @@ func (o BuildOptions) cross() bool {
 	return !o.Target.IsZero() && (o.Target.OS != runtime.GOOS || o.Target.Arch != runtime.GOARCH)
 }
 
+// system is the system the program is built for.
+func (o BuildOptions) system() string {
+	if o.Target.IsZero() {
+		return runtime.GOOS
+	}
+	return o.Target.OS
+}
+
 // The systems a native program runs on: those the runtime has a way to
 // wait for sockets on, and the processors it can switch fibers on.
 var (
-	targetSystems    = []string{"darwin", "linux", "freebsd", "netbsd", "openbsd", "dragonfly"}
+	targetSystems    = []string{"darwin", "linux", "freebsd", "netbsd", "openbsd", "dragonfly", "windows"}
 	targetProcessors = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
 )
 
@@ -129,7 +137,8 @@ var (
 // its own compiler, and anything else is built with zig, which carries
 // the C library of every system it builds for: for Linux that is musl,
 // linked into the program, so that the program runs on any Linux of its
-// processor.
+// processor, and for Windows it is MinGW's, over the C library that is
+// part of Windows.
 func (o BuildOptions) toolchain() (string, []string, error) {
 	cc := o.compiler()
 	if !o.cross() {
@@ -151,7 +160,7 @@ func (o BuildOptions) toolchain() (string, []string, error) {
 		}
 		return cc, []string{"-arch", processor}, nil
 	}
-	system := map[string]string{"linux": "linux-musl", "darwin": "macos"}[o.Target.OS]
+	system := map[string]string{"linux": "linux-musl", "darwin": "macos", "windows": "windows-gnu"}[o.Target.OS]
 	zig, err := exec.LookPath("zig")
 	if system == "" || err != nil {
 		return "", nil, fmt.Errorf("native: building for %s needs a C compiler that builds for it: set CC to one%s", o.Target, map[bool]string{true: ", or install zig", false: ""}[system != ""])
@@ -280,6 +289,11 @@ func compile(files map[string][]byte, options BuildOptions) error {
 	// own on some systems and has to be named after what uses it.
 	link := append(append(slices.Clone(forTarget), "-pthread", "-o", output), objects...)
 	link = append(link, "-lm")
+	if options.system() == "windows" {
+		// Sockets, and the reading of the command line, are in libraries of
+		// the system's that are not linked unless named.
+		link = append(link, "-lws2_32", "-lshell32")
+	}
 	switch {
 	case options.Debug:
 		link = append(link, "-g")

@@ -1472,6 +1472,29 @@ func TestCollectorCanBeTurnedOff(t *testing.T) {
 	}
 }
 
+// buildWithoutCollector builds a program that frees what it allocates
+// itself, with no collector, as the options say otherwise.
+func buildWithoutCollector(t *testing.T, source string, options BuildOptions) {
+	t.Helper()
+	program, err := singleOwnerFrontendForTest("main.ard", source)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	found, plan := ownership.CheckWithPlan(program, ownership.Options{Include: FollowsOwnership})
+	if len(found) != 0 {
+		t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
+	}
+	drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
+	for fn, facts := range plan.Functions {
+		drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Emptied: facts.Emptied, Boxes: facts.Boxes, Scoped: facts.Scoped}
+	}
+	options.NoCollector = true
+	options.Drops = drops
+	if err := Build(program, options); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+}
+
 // TestProgramsWithoutCollector builds each program under testdata/nogc the
 // way a project with the collector off is built: checked against the
 // ownership rules, then freeing its values as the check's plan says. Each
@@ -1511,22 +1534,8 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				program, err := singleOwnerFrontendForTest("main.ard", string(source))
-				if err != nil {
-					t.Fatalf("frontend: %v", err)
-				}
-				found, plan := ownership.CheckWithPlan(program, ownership.Options{Include: FollowsOwnership})
-				if len(found) != 0 {
-					t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
-				}
-				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
-				for fn, facts := range plan.Functions {
-					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Emptied: facts.Emptied, Boxes: facts.Boxes, Scoped: facts.Scoped}
-				}
 				binary := filepath.Join(t.TempDir(), "program")
-				if err := Build(program, BuildOptions{Output: binary, Debug: debug, NoCollector: true, Drops: drops}); err != nil {
-					t.Fatalf("build: %v", err)
-				}
+				buildWithoutCollector(t, string(source), BuildOptions{Output: binary, Debug: debug})
 				cmd := exec.Command(binary)
 				cmd.Dir = filepath.Dir(binary)
 				cmd.Env = virtualTime("ARD_GC_TRACE=1")
@@ -1579,6 +1588,10 @@ func TestBuildsForAnotherSystem(t *testing.T) {
 		{platform.Platform{OS: "linux", Arch: "arm64"}, []byte("\x7fELF"), 18, []byte{183, 0}},
 		{platform.Platform{OS: "darwin", Arch: "amd64"}, []byte{0xcf, 0xfa, 0xed, 0xfe}, 4, []byte{7, 0, 0, 1}},
 		{platform.Platform{OS: "darwin", Arch: "arm64"}, []byte{0xcf, 0xfa, 0xed, 0xfe}, 4, []byte{12, 0, 0, 1}},
+		// A program for Windows says so 120 bytes in, where its first
+		// header points, as zig's linker lays it out.
+		{platform.Platform{OS: "windows", Arch: "amd64"}, []byte("MZ"), 0x78, []byte{'P', 'E', 0, 0, 0x64, 0x86}},
+		{platform.Platform{OS: "windows", Arch: "arm64"}, []byte("MZ"), 0x78, []byte{'P', 'E', 0, 0, 0x64, 0xaa}},
 	}
 	for _, test := range tests {
 		t.Run(test.target.String(), func(t *testing.T) {
@@ -1599,8 +1612,8 @@ func TestBuildsForAnotherSystem(t *testing.T) {
 		})
 	}
 	for target, want := range map[platform.Platform]string{
-		{OS: "windows", Arch: "amd64"}: "do not run on windows",
-		{OS: "linux", Arch: "386"}:     "amd64 and arm64",
+		{OS: "plan9", Arch: "amd64"}: "do not run on plan9",
+		{OS: "linux", Arch: "386"}:   "amd64 and arm64",
 	} {
 		err := Build(program, BuildOptions{Output: filepath.Join(t.TempDir(), "program"), Target: target})
 		if err == nil || !strings.Contains(err.Error(), want) {

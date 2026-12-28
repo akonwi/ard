@@ -5,6 +5,10 @@
 #include "ard_rt.h"
 #include "ard_case.h"
 
+#ifdef _WIN32
+_Noreturn void ard_panic_cstr(const char *message);
+#include "ard_win.h"
+#else
 #include <alloca.h>
 #include <dirent.h>
 #include <errno.h>
@@ -35,6 +39,9 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
+// Memory from posix_memalign is given back like any other.
+#define aligned_free(memory) free(memory)
+#endif
 
 // ---------------------------------------------------------------------------
 // Process
@@ -632,7 +639,7 @@ void ard_free(void *p) {
     for (size_t u = 0; u < b->span; u++) unit_remove((uintptr_t)b->data + u * BLOCK_SIZE);
     unit_write_end();
     pthread_mutex_unlock(&heap_lock);
-    free(b->data);
+    aligned_free(b->data);
     free(b->mark);
     free(b);
     count_object(w, -1);
@@ -772,7 +779,7 @@ static void sweep(void) {
         continue;
       }
       for (size_t u = 0; u < b->span; u++) unit_remove((uintptr_t)b->data + u * BLOCK_SIZE);
-      free(b->data);
+      aligned_free(b->data);
       free(b->mark);
       free(b);
       freed++;
@@ -799,7 +806,7 @@ static void sweep(void) {
     }
     if (b->live == 0) {
       unit_remove((uintptr_t)b->data);
-      free(b->data);
+      aligned_free(b->data);
       free(b->mark);
       free(b->alloc);
       free(b);
@@ -841,8 +848,13 @@ static pthread_mutex_t gc_lock = PTHREAD_MUTEX_INITIALIZER;
 // spill_registers puts the registers a pointer may live in into a buffer on
 // the caller's frame, where the collector looks. It is _setjmp because
 // setjmp also saves the signal mask on some systems, which costs two calls
-// into the system each time.
+// into the system each time. Windows has no mask to save, and its _setjmp
+// wants to be told where the frame is.
+#ifdef _WIN32
+#define spill_registers(buffer) ((void)setjmp(buffer))
+#else
 #define spill_registers(buffer) ((void)_setjmp(buffer))
+#endif
 
 // leave_safe returns once no collection is running, with the worker marked
 // as running.
@@ -983,6 +995,12 @@ static _Atomic int virtual_time;
 static int virtual_always;
 
 void ard_rt_init(void *base) {
+#ifdef _WIN32
+  win_streams();
+  // Asked for here and not with the first socket, because a name is
+  // looked up before any socket is made.
+  win_sockets_start();
+#endif
   virtual_always = getenv("ARD_VIRTUAL_TIME") != NULL;
   atomic_store(&virtual_time, virtual_always);
   workers_init(base);
@@ -2146,7 +2164,63 @@ void ard_switch(void **save, void *load) __asm__("ard_switch");
 // stack.
 static void *fiber_frame(void *stack_top, void (*entry)(void));
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) && defined(_WIN32)
+// x19-x28, the frame pointer, the link register and d8-d15, as on every
+// other system, and then the bounds of the stack, which Windows keeps for
+// each thread where x18 points: see the switch for x86-64 below.
+#define SWITCH_FRAME 192
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    "ard_switch:\n"
+    "  sub sp, sp, #192\n"
+    "  stp x19, x20, [sp, #0]\n"
+    "  stp x21, x22, [sp, #16]\n"
+    "  stp x23, x24, [sp, #32]\n"
+    "  stp x25, x26, [sp, #48]\n"
+    "  stp x27, x28, [sp, #64]\n"
+    "  stp x29, x30, [sp, #80]\n"
+    "  stp d8, d9, [sp, #96]\n"
+    "  stp d10, d11, [sp, #112]\n"
+    "  stp d12, d13, [sp, #128]\n"
+    "  stp d14, d15, [sp, #144]\n"
+    "  ldr x9, [x18, #0x08]\n"
+    "  ldr x10, [x18, #0x10]\n"
+    "  stp x9, x10, [sp, #160]\n"
+    "  ldr x9, [x18, #0x1478]\n"
+    "  str x9, [sp, #176]\n"
+    "  mov x9, sp\n"
+    "  str x9, [x0]\n"
+    "  mov sp, x1\n"
+    "  ldp x9, x10, [sp, #160]\n"
+    "  str x9, [x18, #0x08]\n"
+    "  str x10, [x18, #0x10]\n"
+    "  ldr x9, [sp, #176]\n"
+    "  str x9, [x18, #0x1478]\n"
+    "  ldp x19, x20, [sp, #0]\n"
+    "  ldp x21, x22, [sp, #16]\n"
+    "  ldp x23, x24, [sp, #32]\n"
+    "  ldp x25, x26, [sp, #48]\n"
+    "  ldp x27, x28, [sp, #64]\n"
+    "  ldp x29, x30, [sp, #80]\n"
+    "  ldp d8, d9, [sp, #96]\n"
+    "  ldp d10, d11, [sp, #112]\n"
+    "  ldp d12, d13, [sp, #128]\n"
+    "  ldp d14, d15, [sp, #144]\n"
+    "  add sp, sp, #192\n"
+    "  ret\n");
+
+static void *fiber_frame(void *stack_top, void (*entry)(void)) {
+  // Below the note the stack keeps at its top.
+  uintptr_t *frame = (uintptr_t *)((uint8_t *)stack_top - WIN_STACK_NOTE - SWITCH_FRAME);
+  memset(frame, 0, SWITCH_FRAME);
+  frame[11] = (uintptr_t)entry; // the link register slot
+  frame[20] = (uintptr_t)stack_top;
+  frame[21] = (uintptr_t)win_stack_limit(stack_top);
+  frame[22] = (uintptr_t)stack_top - FIBER_STACK - FIBER_GUARD;
+  return frame;
+}
+#elif defined(__aarch64__)
 // x19-x28, the frame pointer, the link register and d8-d15.
 #define SWITCH_FRAME 160
 __asm__(
@@ -2216,6 +2290,84 @@ static void *fiber_frame(void *stack_top, void (*entry)(void)) {
   frame[6] = (uintptr_t)entry;
   return frame;
 }
+#elif defined(__x86_64__) && defined(_WIN32)
+// Windows passes the two arguments in rcx and rdx, and has a function keep
+// rdi, rsi and xmm6 to xmm15 as well as what every other system has it
+// keep.
+//
+// It also keeps, for each thread, the bounds of the stack the thread is
+// on: the highest address, how far down the stack is usable, and where the
+// room set aside for it starts. It reads them to make more of the stack
+// usable when the page below what is usable is touched, and to walk back
+// up the stack when a program fails. A fiber has a stack of its own and
+// may be resumed by another thread, so the bounds are saved with the
+// registers and put back with them.
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    "ard_switch:\n"
+    "  pushq %rbp\n"
+    "  pushq %rbx\n"
+    "  pushq %rdi\n"
+    "  pushq %rsi\n"
+    "  pushq %r12\n"
+    "  pushq %r13\n"
+    "  pushq %r14\n"
+    "  pushq %r15\n"
+    "  pushq %gs:0x08\n"
+    "  pushq %gs:0x10\n"
+    "  pushq %gs:0x1478\n"
+    "  subq $160, %rsp\n"
+    "  movups %xmm6, 0(%rsp)\n"
+    "  movups %xmm7, 16(%rsp)\n"
+    "  movups %xmm8, 32(%rsp)\n"
+    "  movups %xmm9, 48(%rsp)\n"
+    "  movups %xmm10, 64(%rsp)\n"
+    "  movups %xmm11, 80(%rsp)\n"
+    "  movups %xmm12, 96(%rsp)\n"
+    "  movups %xmm13, 112(%rsp)\n"
+    "  movups %xmm14, 128(%rsp)\n"
+    "  movups %xmm15, 144(%rsp)\n"
+    "  movq %rsp, (%rcx)\n"
+    "  movq %rdx, %rsp\n"
+    "  movups 0(%rsp), %xmm6\n"
+    "  movups 16(%rsp), %xmm7\n"
+    "  movups 32(%rsp), %xmm8\n"
+    "  movups 48(%rsp), %xmm9\n"
+    "  movups 64(%rsp), %xmm10\n"
+    "  movups 80(%rsp), %xmm11\n"
+    "  movups 96(%rsp), %xmm12\n"
+    "  movups 112(%rsp), %xmm13\n"
+    "  movups 128(%rsp), %xmm14\n"
+    "  movups 144(%rsp), %xmm15\n"
+    "  addq $160, %rsp\n"
+    "  popq %gs:0x1478\n"
+    "  popq %gs:0x10\n"
+    "  popq %gs:0x08\n"
+    "  popq %r15\n"
+    "  popq %r14\n"
+    "  popq %r13\n"
+    "  popq %r12\n"
+    "  popq %rsi\n"
+    "  popq %rdi\n"
+    "  popq %rbx\n"
+    "  popq %rbp\n"
+    "  retq\n");
+
+static void *fiber_frame(void *stack_top, void (*entry)(void)) {
+  // From the lowest address: ten registers of 16 bytes, the three bounds
+  // of the stack, eight registers, the address ard_switch returns to, a
+  // null return address for entry, and the room a function is owed by its
+  // caller for its first four arguments. Above it is the note the stack
+  // keeps at its top.
+  uintptr_t *frame = (uintptr_t *)((uint8_t *)stack_top - WIN_STACK_NOTE) - 37;
+  memset(frame, 0, 37 * sizeof *frame);
+  frame[20] = (uintptr_t)stack_top - FIBER_STACK - FIBER_GUARD;
+  frame[21] = (uintptr_t)win_stack_limit(stack_top);
+  frame[22] = (uintptr_t)stack_top;
+  frame[31] = (uintptr_t)entry;
+  return frame;
+}
 #else
 #error "the Ard native runtime has no fiber switch for this architecture"
 #endif
@@ -2276,11 +2428,19 @@ static void link_fiber(worker *w, fiber *f) {
 // stack_acquire returns the lowest usable address of a fiber stack.
 static uint8_t *stack_acquire(worker *w) {
   if (w->stack_pool_count > 0) return w->stack_pool[--w->stack_pool_count];
+#ifdef _WIN32
+  // The system counts every usable page against what the machine has, used
+  // or not, so only the top of a stack is made usable to begin with. The
+  // rest is made so as the stack reaches it, and the guard is never.
+  uint8_t *region = win_stack_make(FIBER_STACK + FIBER_GUARD);
+  if (!region) ard_panic_cstr("out of memory");
+#else
   uint8_t *region = mmap(NULL, FIBER_STACK + FIBER_GUARD, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
   if (region == MAP_FAILED) ard_panic_cstr("out of memory");
   // The guard sits below the stack, so an overflow faults instead of
   // corrupting whatever is mapped there.
   mprotect(region, FIBER_GUARD, PROT_NONE);
+#endif
   return region + FIBER_GUARD;
 }
 
@@ -2289,7 +2449,11 @@ static void stack_release(worker *w, uint8_t *stack) {
     w->stack_pool[w->stack_pool_count++] = stack;
     return;
   }
+#ifdef _WIN32
+  VirtualFree(stack - FIBER_GUARD, 0, MEM_RELEASE);
+#else
   munmap(stack - FIBER_GUARD, FIBER_STACK + FIBER_GUARD);
+#endif
 }
 
 // finish_switch runs in the context a switch arrives in, on behalf of the
@@ -2791,6 +2955,9 @@ static void fiber_entry(void) {
   // possibly at once, so nothing reads it after it is handed over.
   worker *w = self();
   w->zombie_stack = f->stack;
+#ifdef _WIN32
+  win_stack_retire(f->stack_base);
+#endif
   f->finished = 1;
   worker *home = f->home;
   fiber *dead = atomic_load_explicit(&home->dead, memory_order_relaxed);
@@ -2802,7 +2969,11 @@ static void fiber_entry(void) {
 }
 
 static void workers_init(void *base) {
+#ifdef _WIN32
+  long count = win_processors();
+#else
   long count = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
   const char *wanted = getenv("ARD_THREADS");
   if (wanted && *wanted) count = strtol(wanted, NULL, 10);
   if (count < 1) count = 1;
@@ -3080,6 +3251,19 @@ int64_t ard_clock_wall(void) {
 }
 
 // What the machine's zone is at a time: how far east of UTC, and its name.
+#ifdef _WIN32
+int64_t ard_clock_local_offset(int64_t unix_seconds) {
+  int64_t offset;
+  return win_local_zone(unix_seconds, &offset, NULL, 0) ? offset : 0;
+}
+
+ard_str ard_clock_local_zone(int64_t unix_seconds) {
+  int64_t offset;
+  char name[128];
+  if (!win_local_zone(unix_seconds, &offset, name, sizeof name)) return (ard_str){(const uint8_t *)"", 0};
+  return str_new(name, (int64_t)strlen(name));
+}
+#else
 static int local_zone(int64_t unix_seconds, struct tm *out) {
   time_t at = (time_t)unix_seconds;
   return localtime_r(&at, out) != NULL;
@@ -3095,6 +3279,7 @@ ard_str ard_clock_local_zone(int64_t unix_seconds) {
   if (!local_zone(unix_seconds, &tm) || !tm.tm_zone) return (ard_str){(const uint8_t *)"", 0};
   return str_new(tm.tm_zone, (int64_t)strlen(tm.tm_zone));
 }
+#endif
 
 static void unlock_timers(void *arg) {
   (void)arg;
@@ -3177,8 +3362,12 @@ ard_str ard_io_error_text(int64_t status) {
     int code = (int)(NET_LOOKUP - status);
     return str_cstr(gai_strerror(EAI_NONAME < 0 ? -code : code));
   }
-  char text[128];
+  char text[256];
+#ifdef _WIN32
+  win_error_text((int)-status, text, sizeof text);
+#else
   if (strerror_r((int)-status, text, sizeof text) != 0) snprintf(text, sizeof text, "error %lld", (long long)-status);
+#endif
   return str_cstr(text);
 }
 
@@ -3287,8 +3476,53 @@ static int sock_prepare(int fd) {
   return 0;
 }
 
+#elif defined(_WIN32)
+
+// Windows has no one place to wait for every socket that a program may
+// use without knowing how the system is built. It does report what
+// happens to a socket the way the poller wants it reported: each socket is
+// given an event, which the system sets when the socket has something to
+// read or can be written again after it could not, once for each time that
+// comes to be so. A thread of the system's waits on the events and calls
+// sock_event for a socket whose event was set, which makes the fibers
+// ready as the poller's thread does elsewhere. So there is no poller here
+// to make or to wait on, and a report is what the system says happened.
+typedef struct poll_event {
+  struct sock *s;
+  long happened;
+} poll_event;
+
+static struct sock *event_sock(const poll_event *e) { return e->s; }
+
+static int event_ready(const poll_event *e, int mode) {
+  // A socket that has closed or failed to connect has every waiting fiber
+  // told, to find out what happened from its own call.
+  if (e->happened & FD_CLOSE) return 1;
+  if (mode == IO_READ) return (e->happened & (FD_READ | FD_ACCEPT)) != 0;
+  return (e->happened & (FD_WRITE | FD_CONNECT)) != 0;
+}
+
+#define SEND_FLAGS 0
+
+// The system takes all of what it is given to send while it holds nothing
+// else to send, however much that is, and holds on to it. Given this much
+// at a time it says when it holds enough, and the write waits for the
+// other end, as a write does everywhere else.
+#define SEND_MOST ((int64_t)1 << 16)
+
 #else
 #define ARD_NO_POLLER
+#endif
+
+#ifndef SEND_MOST
+#define SEND_MOST INT64_MAX
+#endif
+
+// Closing a socket is its own call on one system.
+#ifdef _WIN32
+#define sock_close(fd) closesocket((SOCKET)(fd))
+#else
+#define sock_close(fd) close(fd)
 #endif
 
 #ifndef ARD_NO_POLLER
@@ -3325,8 +3559,15 @@ typedef struct sock {
   char *path; // of a listener at a path, which is removed when it closes
   // The file the path named when the listener was made. Something else
   // put at the path since is not the listener's to remove.
-  dev_t path_device;
-  ino_t path_inode;
+  uint64_t path_device, path_inode;
+#ifdef _WIN32
+  // What the system sets when something happens to the socket, and its
+  // wait for that.
+  HANDLE event, wait;
+  // The system's error for a connection that could not be made, which it
+  // says once, when it reports that the attempt is over.
+  _Atomic int refused;
+#endif
   struct sock *next_free;
 } sock;
 
@@ -3345,10 +3586,15 @@ static int poller_fd = -1;
 // poller that it has not read yet: a socket that became ready a moment ago,
 // whose fiber is as good as awake.
 static int poller_pending(void) {
+#ifdef _WIN32
+  // Nothing says whether an event is set that has not been waited on yet.
+  return 0;
+#else
   int fd = poller_fd;
   if (fd < 0) return 0;
   struct pollfd p = {.fd = fd, .events = POLLIN};
   return poll(&p, 1, 0) > 0;
+#endif
 }
 
 
@@ -3365,6 +3611,86 @@ static fiber *io_unblock(sock *s, int mode) {
   }
 }
 
+// poller_report makes ready the fibers that the system's reports are for.
+static void poller_report(const poll_event *events, int n) {
+  fiber *first = NULL, *last = NULL;
+  int64_t count = 0;
+  for (int i = 0; i < n; i++) {
+    // The slot may have been given to another socket since the report
+    // was made. Its fiber then finds nothing to do and waits again.
+    sock *s = event_sock(&events[i]);
+    for (int mode = IO_READ; mode <= IO_WRITE; mode++) {
+      if (!event_ready(&events[i], mode)) continue;
+      fiber *f = io_unblock(s, mode);
+      if (!f) continue;
+      f->next = NULL;
+      if (last) last->next = f;
+      else first = f;
+      last = f;
+      count++;
+    }
+  }
+  if (first) {
+    // Queued before the count goes down; see timer_main.
+    shared_put(first, last, count);
+    atomic_fetch_sub(&sleeping, count);
+    wake_one();
+  }
+}
+
+#ifdef _WIN32
+
+// sock_event is called by a thread of the system's when a socket's event
+// was set. Reading what happened also has the system forget it and unset
+// the event, as one step, so nothing that happens meanwhile is lost.
+static void CALLBACK sock_event(void *arg, BOOLEAN timed_out) {
+  (void)timed_out;
+  sock *s = arg;
+  poll_event report = {s, FD_CLOSE};
+  WSANETWORKEVENTS happened;
+  if (WSAEnumNetworkEvents((SOCKET)s->fd, s->event, &happened) == 0) {
+    report.happened = happened.lNetworkEvents;
+    // Kept for the fiber that is connecting, before it is made ready.
+    if (happened.lNetworkEvents & FD_CONNECT && happened.iErrorCode[FD_CONNECT_BIT])
+      atomic_store(&s->refused, happened.iErrorCode[FD_CONNECT_BIT]);
+  }
+  if (report.happened) poller_report(&report, 1);
+}
+
+static int poller_watch(int poller, int fd, sock *s) {
+  (void)poller;
+  s->event = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (!s->event) return win_failed();
+  // This also makes the socket non-blocking.
+  if (WSAEventSelect((SOCKET)fd, s->event, FD_READ | FD_WRITE | FD_ACCEPT | FD_CONNECT | FD_CLOSE) != 0) return win_sock_failed();
+  // The call is made on the thread that waits, which has nothing else to
+  // do and is not kept long.
+  if (!RegisterWaitForSingleObject(&s->wait, s->event, sock_event, s, INFINITE, WT_EXECUTEINWAITTHREAD)) {
+    s->wait = NULL;
+    return win_failed();
+  }
+  return 0;
+}
+
+// sock_unwatch ends the system's wait for a socket, and returns once no
+// call of sock_event for it is still being made.
+static void sock_unwatch(sock *s) {
+  if (s->wait) UnregisterWaitEx(s->wait, INVALID_HANDLE_VALUE);
+  if (s->event) CloseHandle(s->event);
+  s->wait = s->event = NULL;
+}
+
+// The system's sockets are asked for when the program starts: see
+// ard_rt_init.
+static int poller_start(void) {
+  poller_fd = 0;
+  return 0;
+}
+
+#else
+
+static void sock_unwatch(sock *s) { (void)s; }
+
 static void *poller_main(void *arg) {
   (void)arg;
   poll_event events[64];
@@ -3374,29 +3700,7 @@ static void *poller_main(void *arg) {
       if (errno == EINTR) continue;
       ard_panic_cstr("waiting for sockets failed");
     }
-    fiber *first = NULL, *last = NULL;
-    int64_t count = 0;
-    for (int i = 0; i < n; i++) {
-      // The slot may have been given to another socket since the report
-      // was made. Its fiber then finds nothing to do and waits again.
-      sock *s = event_sock(&events[i]);
-      for (int mode = IO_READ; mode <= IO_WRITE; mode++) {
-        if (!event_ready(&events[i], mode)) continue;
-        fiber *f = io_unblock(s, mode);
-        if (!f) continue;
-        f->next = NULL;
-        if (last) last->next = f;
-        else first = f;
-        last = f;
-        count++;
-      }
-    }
-    if (first) {
-      // Queued before the count goes down; see timer_main.
-      shared_put(first, last, count);
-      atomic_fetch_sub(&sleeping, count);
-      wake_one();
-    }
+    poller_report(events, n);
   }
   return NULL;
 }
@@ -3425,10 +3729,13 @@ static int poller_start(void) {
   return err;
 }
 
+#endif
+
 static void sock_put(sock *s) {
   if (atomic_fetch_sub(&s->refs, 1) != 1) return;
   // Closing the descriptor also ends the poller's interest in it.
-  close(s->fd);
+  sock_unwatch(s);
+  sock_close(s->fd);
   net_sent();
   uint32_t generation = (atomic_load(&s->generation) + 1) & 0x7fffffff;
   atomic_store(&s->generation, generation ? generation : 1);
@@ -3499,7 +3806,7 @@ static int sock_shut(sock *s) {
   if (s->path) {
     // Left there, the path could not be listened at again.
     struct stat there;
-    if (lstat(s->path, &there) == 0 && there.st_dev == s->path_device && there.st_ino == s->path_inode) unlink(s->path);
+    if (lstat(s->path, &there) == 0 && (uint64_t)there.st_dev == s->path_device && (uint64_t)there.st_ino == s->path_inode) unlink(s->path);
     free(s->path);
     s->path = NULL;
   }
@@ -3513,16 +3820,25 @@ static int sock_shut(sock *s) {
 // and *handle is the error.
 static sock *sock_open(int fd, int64_t *handle) {
   int err = poller_start();
+#ifdef _WIN32
+  // Being watched is what makes a socket non-blocking here.
+  if (!err) win_sock_prepare(fd);
+#else
   int flags = err ? -1 : fcntl(fd, F_GETFL);
   if (!err && (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0))
     err = errno;
   if (!err && sock_prepare(fd) < 0) err = errno;
+#endif
   sock *s = err ? NULL : sock_slot();
   if (!s) {
-    close(fd);
+    sock_close(fd);
     *handle = err ? io_error(err) : NET_TOO_MANY;
     return NULL;
   }
+#ifdef _WIN32
+  s->event = s->wait = NULL;
+  atomic_store(&s->refused, 0);
+#endif
   s->fd = fd;
   s->family = 0;
   s->path = NULL;
@@ -3682,7 +3998,9 @@ static int64_t resolve(ard_str address, int to_listen, int kind, struct addrinfo
     l.hints.ai_flags &= ~AI_NUMERICHOST;
     blocking(lookup_run, &l);
   }
+#ifdef EAI_SYSTEM
   if (l.code == EAI_SYSTEM) return io_error(errno);
+#endif
   // The failure a program is most likely to show someone is said the same
   // way on every system.
   if (l.code == EAI_NONAME || l.code == EAI_SERVICE) return NET_UNKNOWN_NAME;
@@ -3707,12 +4025,17 @@ static int64_t listen_on(struct addrinfo *ai, int both_families) {
   int stream = ai->ai_socktype == SOCK_STREAM;
   // A port that was listened on a moment ago can be listened on again.
   // Datagrams are left alone: there the same would let two programs share
-  // a port, and each get some of what is sent to it.
+  // a port, and each get some of what is sent to it. Windows lets a port
+  // be listened on again without being asked, and what it calls by this
+  // name would let two programs listen on it at once.
+#ifndef _WIN32
   if (stream && ai->ai_family != AF_UNIX) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+#endif
+  (void)on;
   if (both_families) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
   if (bind(fd, ai->ai_addr, ai->ai_addrlen) < 0) {
     int err = errno;
-    close(fd);
+    sock_close(fd);
     return io_error(err);
   }
   // Binding to a path made a file there, which goes when the socket does.
@@ -3721,7 +4044,7 @@ static int64_t listen_on(struct addrinfo *ai, int both_families) {
   sock *s = NULL;
   if (stream && listen(fd, SOMAXCONN) < 0) {
     handle = io_error(errno);
-    close(fd);
+    sock_close(fd);
   } else {
     s = sock_open(fd, &handle);
   }
@@ -3733,8 +4056,8 @@ static int64_t listen_on(struct addrinfo *ai, int both_families) {
   s->family = ai->ai_family;
   struct stat made;
   if (path && lstat(path, &made) == 0) {
-    s->path_device = made.st_dev;
-    s->path_inode = made.st_ino;
+    s->path_device = (uint64_t)made.st_dev;
+    s->path_inode = (uint64_t)made.st_ino;
     s->path = path;
   } else {
     free(path);
@@ -3824,6 +4147,15 @@ static int64_t dial_to(struct addrinfo *ai, uint64_t until) {
         break;
       }
       socklen_t size = sizeof err;
+#ifdef _WIN32
+      // Told to the socket's event, and not always kept by the socket
+      // for being asked after.
+      int refusal = atomic_load(&s->refused);
+      if (refusal) {
+        err = win_errno((DWORD)refusal);
+        break;
+      }
+#endif
       if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size) < 0) err = errno;
       if (err) break;
       struct sockaddr_storage peer;
@@ -3969,7 +4301,7 @@ int64_t ard_net_write(int64_t handle, ard_list data, int64_t timeout) {
       status = NET_CLOSED;
       break;
     }
-    ssize_t n = send(s->fd, p, (size_t)left, SEND_FLAGS);
+    ssize_t n = send(s->fd, p, (size_t)(left < SEND_MOST ? left : SEND_MOST), SEND_FLAGS);
     if (n >= 0) {
       net_sent();
       p += n;
@@ -4425,6 +4757,14 @@ static int c_path(ard_str path, char *out) {
   return 0;
 }
 
+// What comes between the names in a path. Windows takes its own as well as
+// everyone's.
+#ifdef _WIN32
+#define is_separator(c) ((c) == '/' || (c) == '\\')
+#else
+#define is_separator(c) ((c) == '/')
+#endif
+
 static int open_retrying(const char *path, int flags, mode_t mode) {
   for (;;) {
     int fd = open(path, flags | O_CLOEXEC, mode);
@@ -4788,6 +5128,12 @@ static int remove_run(const char *path, const char *unused) {
 
 int64_t ard_fs_remove(ard_str path) { return with_paths(remove_run, path, NULL); }
 
+#ifdef _WIN32
+static int remove_all_run(const char *path, const char *unused) {
+  (void)unused;
+  return win_remove_tree(path);
+}
+#else
 static int remove_visit(const char *path, const struct stat *st, int kind, struct FTW *at) {
   (void)st;
   (void)kind;
@@ -4802,6 +5148,7 @@ static int remove_all_run(const char *path, const char *unused) {
   if (nftw(path, remove_visit, 64, FTW_DEPTH | FTW_PHYS) == 0 || errno == ENOENT) return 0;
   return errno;
 }
+#endif
 
 int64_t ard_fs_remove_all(ard_str path) { return with_paths(remove_all_run, path, NULL); }
 
@@ -4866,10 +5213,16 @@ static int make_dirs(const char *path, const char *unused) {
   size_t len = strlen(path);
   memcpy(prefix, path, len + 1);
   for (size_t i = 1; i <= len; i++) {
-    if (prefix[i] != '/' && prefix[i] != 0) continue;
+    if (!is_separator(prefix[i]) && prefix[i] != 0) continue;
     char kept = prefix[i];
     prefix[i] = 0;
-    if (mkdir(prefix, 0755) != 0 && errno != EEXIST) return errno;
+    if (mkdir(prefix, 0755) != 0) {
+      // A drive is there and cannot be made, and is not said to exist. A
+      // file where a directory is wanted is said to exist, and is the
+      // reason nothing can be made below it.
+      int why = errno;
+      if (!is_directory(prefix)) return why == EEXIST ? ENOTDIR : why;
+    }
     prefix[i] = kept;
   }
   return is_directory(path) ? 0 : ENOTDIR;
@@ -4903,10 +5256,13 @@ static void dir_list_run(void *arg) {
     const char *name = e->d_name;
     if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) continue;
     int kind = dirent_kind(e->d_type);
+#ifndef _WIN32
+    // Some filesystems do not say, and the file has to be asked.
     if (kind == FS_NOTHING) {
       struct stat st;
       kind = fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) == 0 ? mode_kind(st.st_mode) : FS_OTHER;
     }
+#endif
     size_t size = strlen(name) + 2;
     if (l->len + size > l->cap) {
       size_t cap = l->cap ? l->cap * 2 : 4096;
@@ -4968,6 +5324,12 @@ static void mode_run(void *arg) {
   c->err = chmod(c->path, (mode_t)(c->value & 07777)) == 0 ? 0 : errno;
 }
 
+#ifdef _WIN32
+static void modified_run(void *arg) {
+  attr_call *c = arg;
+  c->err = win_set_modified(c->path, c->value);
+}
+#else
 static void modified_run(void *arg) {
   attr_call *c = arg;
   // The time the file was last read is left as it is.
@@ -4982,6 +5344,7 @@ static void modified_run(void *arg) {
   times[1].tv_nsec = (long)nanos;
   c->err = utimensat(AT_FDCWD, c->path, times, 0) == 0 ? 0 : errno;
 }
+#endif
 
 static int64_t with_attr(void (*run)(void *), ard_str path, int64_t value) {
   char name[PATH_MAX];
@@ -5003,9 +5366,21 @@ int64_t ard_fs_link(ard_str target, ard_str path, int64_t hard) {
   return with_paths(hard ? hard_link_run : symlink_run, target, &path);
 }
 
-ard_str ard_fs_temp_dir(void) {
+// temp_base writes where temporary files go into room for PATH_MAX bytes.
+static void temp_base(char *out) {
+#ifdef _WIN32
+  win_temp_dir(out);
+#else
   const char *dir = getenv("TMPDIR");
-  return str_cstr(dir && *dir ? dir : "/tmp");
+  if (!dir || !*dir || strlen(dir) >= PATH_MAX) dir = "/tmp";
+  strcpy(out, dir);
+#endif
+}
+
+ard_str ard_fs_temp_dir(void) {
+  char dir[PATH_MAX];
+  temp_base(dir);
+  return str_cstr(dir);
 }
 
 typedef struct temp_call {
@@ -5015,6 +5390,9 @@ typedef struct temp_call {
 
 static void temp_run(void *arg) {
   temp_call *c = arg;
+#ifdef _WIN32
+  c->err = win_make_temp(c->path, c->directory);
+#else
   if (c->directory) {
     c->err = mkdtemp(c->path) ? 0 : errno;
     return;
@@ -5022,6 +5400,7 @@ static void temp_run(void *arg) {
   int fd = mkstemp(c->path);
   c->err = fd < 0 ? errno : 0;
   if (fd >= 0) close(fd);
+#endif
 }
 
 // ard_fs_make_temp makes a file or a directory that was not there, in
@@ -5029,18 +5408,19 @@ static void temp_run(void *arg) {
 // and ends as the system chooses. Only the user who made it can read it.
 ard_str ard_fs_make_temp(ard_str dir, ard_str prefix, int64_t directory) {
   temp_call c = {.directory = directory != 0};
-  const char *base = getenv("TMPDIR");
-  if (!base || !*base) base = "/tmp";
+  char base[PATH_MAX];
+  temp_base(base);
   size_t at = dir.len > 0 ? (size_t)dir.len : strlen(base);
   static const char ending[] = "XXXXXX";
-  if ((prefix.len > 0 && (memchr(prefix.ptr, '/', (size_t)prefix.len) || memchr(prefix.ptr, 0, (size_t)prefix.len))) ||
-      (dir.len > 0 && memchr(dir.ptr, 0, (size_t)dir.len))) {
+  int named = 1;
+  for (int64_t i = 0; i < prefix.len && named; i++) named = !is_separator(prefix.ptr[i]) && prefix.ptr[i] != 0;
+  if (!named || (dir.len > 0 && memchr(dir.ptr, 0, (size_t)dir.len))) {
     c.err = EINVAL;
   } else if (at + 1 + (size_t)prefix.len + sizeof ending > sizeof c.path) {
     c.err = ENAMETOOLONG;
   } else {
     memcpy(c.path, dir.len > 0 ? (const char *)dir.ptr : base, at);
-    if (at > 0 && c.path[at - 1] != '/') c.path[at++] = '/';
+    if (at > 0 && !is_separator(c.path[at - 1])) c.path[at++] = '/';
     if (prefix.len > 0) memcpy(c.path + at, prefix.ptr, (size_t)prefix.len);
     memcpy(c.path + at + prefix.len, ending, sizeof ending);
     offload(temp_run, &c);
@@ -5070,6 +5450,15 @@ ard_str ard_fs_abs(ard_str path) {
     f->io_status = io_error(ENAMETOOLONG);
     return none;
   }
+#ifdef _WIN32
+  // A path here may start at a drive, or at the directory a drive is in,
+  // and the system knows every way one is written.
+  int err = c_path(path.len > 0 ? path : (ard_str){(const uint8_t *)".", 1}, from);
+  if (!err) err = win_full_path(from, out, sizeof out);
+  f->io_status = io_error(err);
+  (void)n;
+  return err ? none : str_cstr(out);
+#else
   if (path.len == 0 || path.ptr[0] != '/') {
     if (!getcwd(from, PATH_MAX)) {
       f->io_status = io_error(errno);
@@ -5102,6 +5491,7 @@ ard_str ard_fs_abs(ard_str path) {
   if (len == 0) out[len++] = '/';
   f->io_status = 0;
   return str_new(out, (int64_t)len);
+#endif
 }
 
 // What ard_io_status says after a call that found nothing to return: the
@@ -5377,6 +5767,10 @@ static void file_wait(file_state *s, void (*call)(void *), void *arg) {
 // signal is held off on this thread for the write and taken away after, so
 // that the write fails instead. It returns 0 or the error.
 static int write_quiet(int fd, const uint8_t *data, size_t len) {
+#ifdef _WIN32
+  // Windows has no such signal, and the write fails without being asked.
+  return write_all(fd, data, len);
+#else
   sigset_t pipe_signal, before, pending;
   sigemptyset(&pipe_signal);
   sigaddset(&pipe_signal, SIGPIPE);
@@ -5391,6 +5785,7 @@ static int write_quiet(int fd, const uint8_t *data, size_t len) {
   }
   pthread_sigmask(SIG_SETMASK, &before, NULL);
   return err;
+#endif
 }
 
 static int file_write_out(file_state *s, const uint8_t *data, size_t len) {
@@ -5776,6 +6171,16 @@ static char **program_argv;
 void ard_rt_set_args(int argc, char **argv) {
   program_argc = argc;
   program_argv = argv;
+#ifdef _WIN32
+  // What the system hands main has been through the machine's code page.
+  // The arguments are read again as they were given.
+  int count = 0;
+  char **given = win_args(&count);
+  if (given) {
+    program_argc = count;
+    program_argv = given;
+  }
+#endif
 }
 
 ard_str ard_env_program(void) { return str_cstr(program_argc > 0 ? program_argv[0] : ""); }
@@ -5789,7 +6194,17 @@ ard_list ard_env_args(void) {
 }
 
 // The name of a user or of a group by its number. With none of that
-// number the name is empty and ard_io_status is 1.
+// number the name is empty and ard_io_status is 1. Windows does not number
+// its users and groups, so there none has a name.
+#ifdef _WIN32
+ard_str ard_env_user_name(int64_t id) {
+  (void)id;
+  self()->current->io_status = IO_NOTHING;
+  return (ard_str){(const uint8_t *)"", 0};
+}
+
+ard_str ard_env_group_name(int64_t id) { return ard_env_user_name(id); }
+#else
 ard_str ard_env_user_name(int64_t id) {
   char text[1024];
   struct passwd entry, *found = NULL;
@@ -5805,6 +6220,7 @@ ard_str ard_env_group_name(int64_t id) {
   self()->current->io_status = found ? 0 : IO_NOTHING;
   return found ? str_new(found->gr_name, (int64_t)strlen(found->gr_name)) : (ard_str){(const uint8_t *)"", 0};
 }
+#endif
 
 ard_str ard_env_get(ard_str name) {
   ard_str none = {(const uint8_t *)"", 0};
@@ -5814,10 +6230,19 @@ ard_str ard_env_get(ard_str name) {
   char key[4096];
   memcpy(key, name.ptr, (size_t)name.len);
   key[name.len] = 0;
+#ifdef _WIN32
+  char *value = win_getenv(key);
+  if (!value) return none;
+  f->io_status = 0;
+  ard_str text = str_cstr(value);
+  free(value);
+  return text;
+#else
   const char *value = getenv(key);
   if (!value) return none;
   f->io_status = 0;
   return str_cstr(value);
+#endif
 }
 
 _Noreturn void ard_process_exit(int64_t code) { ard_exit((int)code); }
@@ -6047,6 +6472,36 @@ static void signal_arrived(int number) {
   errno = saved;
 }
 
+#ifdef _WIN32
+// Windows sends a program no signals. What it does tell a program that has
+// a console is told here as the signal that means the same: that someone
+// pressed Ctrl+C or Ctrl+Break as an interrupt, and that the console is
+// closing or the machine shutting down as being asked to end.
+static _Atomic int signal_watched[2];
+
+static BOOL WINAPI console_event(DWORD event) {
+  int ending = event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT;
+  if (!atomic_load(&signal_watched[ending])) return FALSE;
+  signal_arrived(ending ? SIGTERM : SIGINT);
+  // The system ends the program when this returns from being told that it
+  // has to end, and the program is left to end itself.
+  if (ending) Sleep(INFINITE);
+  return TRUE;
+}
+
+int64_t ard_process_watch(int64_t number) {
+  if (number != SIGINT && number != SIGTERM) return io_error(number > 0 && number <= 255 ? ENOSYS : EINVAL);
+  int err = 0;
+  pthread_mutex_lock(&signal_lock);
+  if (signal_pipe[0] < 0) {
+    if (pipe(signal_pipe) != 0) err = errno;
+    else if (!SetConsoleCtrlHandler(console_event, TRUE)) err = win_last();
+  }
+  if (!err) atomic_store(&signal_watched[number == SIGTERM], 1);
+  pthread_mutex_unlock(&signal_lock);
+  return io_error(err);
+}
+#else
 int64_t ard_process_watch(int64_t number) {
   if (number <= 0 || number > 255 || number == SIGKILL || number == SIGSTOP) return io_error(EINVAL);
   int err = 0;
@@ -6070,6 +6525,7 @@ int64_t ard_process_watch(int64_t number) {
   pthread_mutex_unlock(&signal_lock);
   return io_error(err);
 }
+#endif
 
 typedef struct signal_wait {
   int number, err;
@@ -6103,10 +6559,18 @@ typedef struct child_run {
   char **argv;
   uint8_t *output[2]; // what it wrote to its output and its error output
   size_t len[2], cap[2];
-  int status, err;
+  int64_t status; // what it ended with, which on Windows may be any 32 bits
+  int err;
 } child_run;
 
+// What names a started program: its number, or on Windows the program
+// itself, held until it has been waited for.
+#ifdef _WIN32
+typedef HANDLE child_id;
+#else
+typedef pid_t child_id;
 extern char **environ;
+#endif
 
 // Starting a program is done by one thread at a time, so that the pipes
 // made for one are never inherited by another started meanwhile.
@@ -6116,7 +6580,13 @@ static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
 // error output, and leaves this program's ends of them in `ends`. Without
 // `with_input` the program has no input to wait for and ends[0] is -1. It
 // returns 0 or the error.
-static int spawn_piped(char **argv, pid_t *pid, int ends[3], int with_input) {
+static int spawn_piped(char **argv, child_id *pid, int ends[3], int with_input) {
+#ifdef _WIN32
+  pthread_mutex_lock(&spawn_lock);
+  int err = win_spawn(argv, pid, ends, with_input);
+  pthread_mutex_unlock(&spawn_lock);
+  return err;
+#else
   // Which end of each pipe is the started program's.
   static const int theirs[3] = {0, 1, 1};
   int pipes[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
@@ -6152,39 +6622,110 @@ static int spawn_piped(char **argv, pid_t *pid, int ends[3], int with_input) {
   }
   pthread_mutex_unlock(&spawn_lock);
   return err;
+#endif
 }
 
-static void child_run_all(void *arg) {
-  child_run *r = arg;
-  int ends[3];
-  pid_t pid = 0;
-  r->err = spawn_piped(r->argv, &pid, ends, 0);
-  if (r->err) return;
-  int out[2] = {ends[1], -1}, err[2] = {ends[2], -1};
+// child_await waits for a started program to end and leaves it for its
+// status to be taken, so that what names it stays its own until then. It
+// returns 0 or the error.
+static int child_await(child_id pid) {
+#ifdef _WIN32
+  return win_await(pid);
+#else
+  siginfo_t info;
+  while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0) {
+    if (errno != EINTR) return errno;
+  }
+  return 0;
+#endif
+}
 
+// child_reap waits for a started program to end, says what it ended with,
+// and lets go of it. It returns 0 or the error.
+static int child_reap(child_id pid, int64_t *ended) {
+#ifdef _WIN32
+  return win_reap(pid, ended);
+#else
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return errno;
+  }
+  // A program ended by a signal has the status a shell gives it.
+  *ended = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  return 0;
+#endif
+}
+
+// child_signal sends a started program a signal. It returns 0 or the
+// error.
+static int child_signal(child_id pid, int number) {
+#ifdef _WIN32
+  return win_signal(pid, number);
+#else
+  return kill(pid, number) == 0 ? 0 : errno;
+#endif
+}
+
+// output_room makes room for more of what a program wrote. It returns 0
+// or the error.
+static int output_room(child_run *r, int which) {
+  if (r->len[which] + 4096 <= r->cap[which]) return 0;
+  size_t cap = r->cap[which] ? r->cap[which] * 2 : 8192;
+  uint8_t *grown = realloc(r->output[which], cap);
+  if (!grown) return ENOMEM;
+  r->output[which] = grown;
+  r->cap[which] = cap;
+  return 0;
+}
+
+#ifdef _WIN32
+
+// A pipe cannot be waited on with another here, so each of the two is read
+// to its end by a thread of its own.
+typedef struct output_read {
+  child_run *r;
+  int which, fd, err;
+} output_read;
+
+static void *output_read_run(void *arg) {
+  output_read *o = arg;
+  for (;;) {
+    o->err = output_room(o->r, o->which);
+    if (o->err) break;
+    ssize_t n = read(o->fd, o->r->output[o->which] + o->r->len[o->which], o->r->cap[o->which] - o->r->len[o->which]);
+    if (n <= 0) break;
+    o->r->len[o->which] += (size_t)n;
+  }
+  return NULL;
+}
+
+static int read_outputs(child_run *r, int out, int err) {
+  output_read first = {r, 0, out, 0}, second = {r, 1, err, 0};
+  pthread_t other;
+  int threaded = pthread_create(&other, NULL, output_read_run, &second) == 0;
+  output_read_run(&first);
+  if (threaded) pthread_join(other, NULL);
+  else output_read_run(&second);
+  return first.err ? first.err : second.err;
+}
+
+#else
+
+// read_outputs reads what a program writes to its output and its error
+// output until it has closed both. It returns 0 or the error.
+static int read_outputs(child_run *r, int out, int err) {
   // Both are read as they come: a program that fills one pipe while this
   // waits on the other would never finish.
-  struct pollfd from[2] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}};
+  struct pollfd from[2] = {{out, POLLIN, 0}, {err, POLLIN, 0}};
   int open = 2;
   while (open > 0) {
     if (poll(from, 2, -1) < 0) {
       if (errno == EINTR) continue;
-      r->err = errno;
-      break;
+      return errno;
     }
     for (int i = 0; i < 2; i++) {
       if (from[i].fd < 0 || !(from[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-      if (r->len[i] + 4096 > r->cap[i]) {
-        size_t cap = r->cap[i] ? r->cap[i] * 2 : 8192;
-        uint8_t *grown = realloc(r->output[i], cap);
-        if (!grown) {
-          r->err = ENOMEM;
-          open = 0;
-          break;
-        }
-        r->output[i] = grown;
-        r->cap[i] = cap;
-      }
+      if (output_room(r, i) != 0) return ENOMEM;
       ssize_t n = read(from[i].fd, r->output[i] + r->len[i], r->cap[i] - r->len[i]);
       if (n > 0) {
         r->len[i] += (size_t)n;
@@ -6194,17 +6735,27 @@ static void child_run_all(void *arg) {
       }
     }
   }
-  close(out[0]);
-  close(err[0]);
+  return 0;
+}
 
-  int status = 0;
-  while (waitpid(pid, &status, 0) < 0) {
-    if (errno == EINTR) continue;
-    if (!r->err) r->err = errno;
+#endif
+
+static void child_run_all(void *arg) {
+  child_run *r = arg;
+  int ends[3];
+  child_id pid = 0;
+  r->err = spawn_piped(r->argv, &pid, ends, 0);
+  if (r->err) return;
+  r->err = read_outputs(r, ends[1], ends[2]);
+  close(ends[1]);
+  close(ends[2]);
+  int64_t ended = 0;
+  int err = child_reap(pid, &ended);
+  if (err) {
+    if (!r->err) r->err = err;
     return;
   }
-  // A program ended by a signal has the status a shell gives it.
-  r->status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  r->status = ended;
 }
 
 static void argv_free(char **argv) {
@@ -6283,7 +6834,7 @@ void ard_process_run_done(void) {
 // file is. The system keeps a program's number for it until it is waited
 // for, so a signal sent through a handle reaches that program or nothing.
 typedef struct child {
-  pid_t pid;
+  child_id pid;
   uint32_t generation;
   uint8_t started; // given out and not waited for to the end
   uint8_t waited;  // a fiber is waiting for it
@@ -6294,7 +6845,7 @@ static spinlock children_lock;
 static child *children;
 static int32_t children_len, children_cap, children_free = -1;
 
-static int64_t child_add(pid_t pid) {
+static int64_t child_add(child_id pid) {
   spin_lock(&children_lock);
   int32_t index = children_free;
   if (index >= 0) {
@@ -6334,7 +6885,7 @@ static child *child_find(int64_t handle) {
 
 typedef struct child_start {
   char **argv;
-  pid_t pid;
+  child_id pid;
   int ends[3];
   int err;
 } child_start;
@@ -6345,10 +6896,10 @@ static void child_start_run(void *arg) {
 }
 
 // child_end ends a program nothing can be done with and waits for it.
-static void child_end(pid_t pid) {
-  kill(pid, SIGKILL);
-  while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
-  }
+static void child_end(child_id pid) {
+  int64_t ended;
+  child_signal(pid, SIGKILL);
+  child_reap(pid, &ended);
 }
 
 // ard_process_start starts a program and returns its handle. The handles
@@ -6389,7 +6940,7 @@ int64_t ard_process_started(int64_t which) {
 }
 
 typedef struct child_wait {
-  pid_t pid;
+  child_id pid;
   int err;
 } child_wait;
 
@@ -6398,12 +6949,7 @@ typedef struct child_wait {
 // has gone.
 static void child_wait_run(void *arg) {
   child_wait *w = arg;
-  siginfo_t info;
-  while (waitid(P_PID, (id_t)w->pid, &info, WEXITED | WNOWAIT) < 0) {
-    if (errno == EINTR) continue;
-    w->err = errno;
-    return;
-  }
+  w->err = child_await(w->pid);
 }
 
 // ard_process_wait waits for a program to end and returns what it ended
@@ -6421,23 +6967,16 @@ int64_t ard_process_wait(int64_t handle) {
   offload_long(child_wait_run, &w);
 
   // The program has ended, so taking its status does not wait.
-  int status = 0;
+  int64_t ended = 0;
   spin_lock(&children_lock);
-  if (!w.err) {
-    while (waitpid(w.pid, &status, 0) < 0) {
-      if (errno == EINTR) continue;
-      w.err = errno;
-      break;
-    }
-  }
+  if (!w.err) w.err = child_reap(w.pid, &ended);
   int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
   children[index].started = 0;
   children[index].next = children_free;
   children_free = index;
   spin_unlock(&children_lock);
   if (w.err) return io_error(w.err);
-  // A program ended by a signal has the status a shell gives it.
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  return ended;
 }
 
 // ard_process_signal sends a signal to a program. One that has been waited
@@ -6447,7 +6986,7 @@ int64_t ard_process_signal(int64_t handle, int64_t number) {
   int err = 0;
   spin_lock(&children_lock);
   child *c = child_find(handle);
-  if (c && kill(c->pid, (int)number) != 0) err = errno;
+  if (c) err = child_signal(c->pid, (int)number);
   spin_unlock(&children_lock);
   return io_error(err);
 }

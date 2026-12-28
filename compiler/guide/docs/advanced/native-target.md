@@ -6,8 +6,8 @@ description: Build an Ard program to a native executable without the Go toolchai
 The native target compiles an Ard program to a native executable by way of C.
 It needs a C compiler on the machine that builds, and nothing from Go.
 
-The native target is experimental. It runs on macOS and Linux, on arm64 and
-x86-64.
+The native target is experimental. It runs on macOS, Linux and Windows, on
+arm64 and x86-64.
 
 ## Choosing the target
 
@@ -43,6 +43,7 @@ ard build --release --platform linux/amd64 --out server main.ard
 | --- | --- |
 | `linux/amd64`, `linux/arm64` | [zig](https://ziglang.org/) on the `PATH`. The program has its C library inside it, and runs on any Linux of that processor |
 | `darwin/amd64`, `darwin/arm64` | Nothing more on a Mac. Elsewhere, zig |
+| `windows/amd64`, `windows/arm64` | zig. The program needs no library beside it. See [On Windows](#on-windows) |
 | `freebsd`, `netbsd`, `openbsd`, `dragonfly` on `amd64` or `arm64` | A C compiler for that system, named by `CC` |
 
 `CC`, when it is set, is the compiler that is run, and is taken to build
@@ -52,6 +53,38 @@ linux/arm64 ...`.
 [`#platform`](/guide/platforms/) picks declarations by the platform being
 built for. A program that [imports C](/advanced/c/) has its headers read on
 the machine doing the build, so they have to be the same for both systems.
+
+## On Windows
+
+A program for Windows is built on another system, with `--platform`. It
+behaves as it does everywhere else, apart from what Windows does not have.
+
+- **Paths.** A path is written with `/` or `\`, and may start at a drive:
+  `C:/Users/me/notes.txt`. The paths a program is given back, by `fs::cwd`,
+  `fs::abs` and `fs::temp_dir`, are written with `/`. A path is at most 260
+  bytes.
+- **Text.** Paths, arguments and the environment are UTF-8, as on every
+  system, whatever code page the machine is set to. No line ending is
+  changed in what a program reads or writes.
+- **Permissions.** Windows keeps one: whether a file may be written. A
+  file's `mode` is `0666`, or `0444` when it may not be, and `fs::set_mode`
+  sets that and nothing else. A file's `owner` and `group` are 0.
+- **Links.** `fs::link` needs Developer Mode to be on, or the program to be
+  run by an administrator.
+- **Programs.** `process::run` and `process::start` find a program as
+  Windows does, with `.exe` added to a name that has no ending. A `.bat` or
+  `.cmd` file is refused: run `cmd` with `/c` and the file instead, and
+  mind that `cmd` reads its arguments by rules of its own.
+- **Signals.** Windows sends none. `Child::kill` and `Child::stop` both end
+  the program at once, and any other signal is refused.
+  `process::wait_for_signal` is given `interrupt` for Ctrl+C and Ctrl+Break,
+  and `terminate` when the console closes or the machine shuts down.
+- **Sleeping.** A sleep shorter than the tick of the system's clock, about
+  16 milliseconds, may take that long.
+
+The tests of the native target are run for Windows under
+[Wine](https://www.winehq.org/). Links, sockets at a path, and what a
+console does could not be run there.
 
 ## What is different
 
