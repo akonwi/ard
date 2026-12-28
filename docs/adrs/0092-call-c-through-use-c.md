@@ -131,15 +131,11 @@ A dependency's `[c]` table configures that dependency's own imports, unlike
 its `[platforms]` table (ADR 0091): an Ard library that wraps sqlite3
 declares the library once, and projects that use the wrapper don't repeat it.
 
-> **Open question 1.** Is `use c:sqlite3` the right spelling for a library?
-> The alternative names the header in the import (`use c:"sqlite3.h"` or
-> `use c:<sqlite3.h>`) and keeps only the link flags in `ard.toml`. A
-> declared name is shorter, covers libraries with several headers, and puts
-> everything about the library in one place.
-
-> **Open question 2.** Flags for project C in `ard.toml`, as above, or in a
-> small file in the C directory? `ard.toml` matches how libraries are
-> declared; a file in the directory sits beside the code it configures.
+A library is named in `ard.toml` rather than by its header in the `use` line
+(`use c:<sqlite3.h>`): the name is shorter, covers libraries with several
+headers, and keeps everything about the library in one place. Project C's
+flags live in the same table, rather than in a file in its directory, so
+every C import is configured the same way.
 
 ### Names and types
 
@@ -159,19 +155,31 @@ C types map to Ard types:
 | `size_t`, `uintptr_t` | `Uint`, `Uintptr` |
 | enums | their integer type, with constants as values |
 | structs, by value | an Ard struct with the same fields, copied across |
-| `T *` | `&mut T`, or an opaque `c::Pointer` for `void *` and incomplete types |
+| `T *` | `&mut T`, or `c::Pointer` for `void *`, `char *` and incomplete types |
 | `const char *` parameter | `Str`, copied to a temporary C string freed after the call |
+| `uintptr_t`, or `void *` used as context | `c::Handle<T>` where the program says so (see below) |
 | function pointer | opaque; Ard functions reach C only through exports (below) |
 | macros that are integer or float constants | constants |
 
 `long` and `size_t` follow the target platform, as `Int` does today.
 
-> **Open question 3.** Strings. Taking `Str` for `const char *` parameters
-> covers most calls. A returned `char *` has no ownership in its type: nanotech's
-> `nt_clipboard` returns a string the caller frees, and `nt_resource_dir` does too.
-> Options: return a `c::Pointer` and give Ard `c::string(p)` and `c::free(p)`;
-> or let the header mark ownership with an attribute Ard reads. The first is
-> explicit and needs nothing new from C.
+`c::Pointer`, `c::Handle` and the functions below come from a module the
+compiler provides, `ard/c` (`use ard/c`).
+
+C's types do not say who owns a returned `char *`: nanotech's `nt_clipboard`
+and `nt_resource_dir` return strings the caller must free, and other
+functions return strings the callee keeps. So a returned `char *` is a
+`c::Pointer`, and the program says what to do with it:
+
+```ard
+let p = host::nt_clipboard()
+let text = c::string(p)   // copies the NUL-terminated string; Maybe, None for NULL
+c::free(p)
+```
+
+`c::string(p, length)` copies a given number of bytes instead.
+`c::free` calls C's `free`. Nothing is freed implicitly, and Ard reads no
+ownership annotations from headers.
 
 ### Calling Ard from C
 
@@ -189,10 +197,38 @@ Its parameters and result must have C types from the table above. Ard
 declares it to C in a generated header the import's sources include. This
 replaces the 23 `//export` functions in nanotech's Go.
 
-> **Open question 4.** The exported functions are global; nanotech dispatches
-> to a handler set by `Run`. Keep that pattern in Ard (a module-level mutable
-> handler), or add a way for C to hold an Ard closure (a handle plus a
-> callback), as cgo's `runtime/cgo.Handle` does?
+Global exports suit callbacks C makes to the program as a whole, as
+nanotech's host does. For callbacks tied to a value, such as a closure that
+C code calls back later, C holds the closure through a handle and passes it
+to an export, which calls it:
+
+```ard
+use ard/c
+use c:ffi/events
+
+let handler = fn(code: Int32) { ... }
+let handle = c::handle(handler)  // c::Handle<fn(Int32)>
+events::listen(handle)           // C keeps it, and calls on_event with it
+
+#export("on_event")
+fn on_event(code: Int32, context: c::Handle<fn(Int32)>) {
+  context.value()(code)
+}
+
+// When C will not call back again:
+handle.delete()
+```
+
+A `c::Handle<T>` keeps an Ard value of type `T` alive and stands for it in
+C as an integer, which C may store and pass back any time. It lowers to Go's
+`runtime/cgo.Handle`. A handle is passed where C takes `uintptr_t`, or
+`void *` used as an opaque context; for `void *`, the generated C casts the
+integer to a pointer and back, because Go must not turn an integer into a
+pointer and C may keep the value after the call returns. `value()` returns
+the Ard value, and `delete()` releases it; a handle that is never deleted
+keeps its value alive for the life of the program. An export declares a
+`c::Handle<T>` parameter for a C parameter of either type; the type `T` is
+the program's word, which C cannot check.
 
 ### Platforms
 
