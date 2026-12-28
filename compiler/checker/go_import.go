@@ -541,6 +541,9 @@ func typeFromGoWithMethods(t types.Type, includeMethods bool) (Type, string) {
 		}
 		return MakeMap(key, value), ""
 	}
+	if isGoUnsafePointer(t) {
+		return GoUnsafePointer, ""
+	}
 	return primitiveTypeFromGo(t)
 }
 
@@ -582,6 +585,10 @@ func exportedNamedTypeFromGo(typeName *types.TypeName) (Type, string) {
 
 func unsupportedForeignNamedUnderlying(underlying types.Type, pointer bool) string {
 	if _, reason := primitiveTypeFromGo(underlying); reason == "" {
+		return ""
+	}
+	if isGoUnsafePointer(underlying) {
+		// Opaque to Ard, as c::Pointer is (ADR 0092).
 		return ""
 	}
 	if _, ok := underlying.(*types.Struct); ok {
@@ -1180,4 +1187,24 @@ func isGoBool(t types.Type) bool {
 func isGoError(t types.Type) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	return ok && named.Obj().Pkg() == nil && named.Obj().Name() == "error"
+}
+
+// GoUnsafePointer is Go's unsafe.Pointer, which Ard holds and passes but does
+// not look through, as unsafe::Pointer. It converts to and from c::Pointer
+// where one is passed for the other (ADR 0092).
+var GoUnsafePointer = &ForeignType{Target: "go", Namespace: "unsafe", Qualifier: "unsafe", Name: "Pointer", GoType: types.Typ[types.UnsafePointer]}
+
+func isGoUnsafePointer(t types.Type) bool {
+	basic, ok := t.(*types.Basic)
+	return ok && basic.Kind() == types.UnsafePointer
+}
+
+// isUnsafePointerLike reports whether t is unsafe::Pointer or a named Go
+// type whose underlying type it is, such as c::Pointer.
+func isUnsafePointerLike(t Type) bool {
+	foreign, ok := t.(*ForeignType)
+	if !ok || foreign.Pointer || foreign.GoType == nil {
+		return false
+	}
+	return isGoUnsafePointer(foreign.GoType.Underlying())
 }

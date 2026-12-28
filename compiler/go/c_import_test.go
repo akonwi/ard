@@ -111,12 +111,12 @@ fn main() {
   mut n: Int32 = 0
   let filled = point::fill(&mut n)
   fmt::Println(n, filled == 1, filled < point::LIMIT)
-  fmt::Println(c::string(c::Pointer{}).or("NULL"))
+  fmt::Println(c::string(c::null()).or("NULL"), c::is_null(c::null()), c::is_null(greeting))
 }
 `,
 	})
 	got := runCProject(t, mainPath)
-	want := "2 4\n4\nhi ard 6\n4 6\n42 true true\nNULL\n"
+	want := "2 4\n4\nhi ard 6\n4 6\n42 true true\nNULL true false\n"
 	if got != want {
 		t.Fatalf("output =\n%s\nwant\n%s", got, want)
 	}
@@ -248,5 +248,35 @@ func TestExportsAcrossModulesShareOneCNamespace(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("diagnostics do not mention %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestCPointersPassAsGoUnsafePointers(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"go.mod":            "module capp\n\ngo 1.27\n",
+		"ffi/layer/layer.h": "void *layer(void);\nint is_layer(void *p);\n",
+		"ffi/layer/layer.c": "#include \"layer.h\"\nstatic int the_layer;\nvoid *layer(void) { return &the_layer; }\nint is_layer(void *p) { return p == &the_layer; }\n",
+		"ffi/gpu/gpu.go": `package gpu
+
+import "unsafe"
+
+type Descriptor struct{ Layer unsafe.Pointer }
+
+func Surface(d Descriptor) unsafe.Pointer { return d.Layer }
+`,
+		"main.ard": `use ard/c
+use c:ffi/layer
+use go:capp/ffi/gpu
+use go:fmt
+
+fn main() {
+  let surface = gpu::Surface(gpu::Descriptor{Layer: layer::layer()})
+  fmt::Println(layer::is_layer(surface), layer::is_layer(c::null()))
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "1 0\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
 	}
 }

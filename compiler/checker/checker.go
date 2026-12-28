@@ -3572,6 +3572,9 @@ func (c *Checker) destinationConversion(expected Type, actual Expression) (Expre
 	if converted, ok := handleAsUintptr(expected, actual); ok {
 		return converted, true
 	}
+	if converted, ok := unsafePointerConversion(expected, actual); ok {
+		return converted, true
+	}
 	return referenceTraitProjection(expected, actual)
 }
 
@@ -6687,7 +6690,9 @@ func (c *Checker) validateForeignStructInstance(foreign *ForeignType, typeArgs [
 		if value == nil {
 			continue
 		}
-		if !c.areCompatible(fieldType, value.Type()) {
+		if converted, ok := unsafePointerConversion(fieldType, value); ok {
+			value = converted
+		} else if !c.areCompatible(fieldType, value.Type()) {
 			c.addTypeMismatch(fieldType, value.Type(), property.Value.GetLocation())
 			continue
 		}
@@ -11753,6 +11758,9 @@ func foreignScalarWidens(expected Type, actual Type) bool {
 // The AIR lowering asserts this so future widening of the checker-side gates
 // cannot silently emit an unchecked Go conversion.
 func ValidForeignScalarConversion(from, to Type) bool {
+	if isUnsafePointerLike(from) && isUnsafePointerLike(to) {
+		return true
+	}
 	if prim := foreignScalarPrimitive(from); prim != nil && prim.equal(to) {
 		return true
 	}

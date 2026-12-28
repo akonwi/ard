@@ -387,3 +387,16 @@ func handleAsUintptr(expected Type, actual Expression) (Expression, bool) {
 func (p *Program) HasExports() bool {
 	return p != nil && len(p.exports) > 0
 }
+
+// unsafePointerConversion converts between c::Pointer and Go's
+// unsafe.Pointer, or another named type of it, where one is passed for the
+// other, as Go needs written out.
+func unsafePointerConversion(expected Type, actual Expression) (Expression, bool) {
+	if actual == nil || !isUnsafePointerLike(expected) || !isUnsafePointerLike(actual.Type()) {
+		return nil, false
+	}
+	if expected.equal(actual.Type()) {
+		return nil, false
+	}
+	return &ForeignScalarConvert{Value: actual, Target: expected}, true
+}

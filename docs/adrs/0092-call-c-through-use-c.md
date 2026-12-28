@@ -172,6 +172,17 @@ untyped Go constants too, such as `math::MaxInt8`.
 `c::Pointer`, `c::Handle` and the functions below come from a module the
 compiler provides, `ard/c` (`use ard/c`).
 
+A `c::Pointer` is opaque to Ard: it can be stored, compared with
+`c::is_null(p)`, and passed back to C. `c::null()` is NULL. In Go it is a
+named `unsafe.Pointer`, and Ard reads Go's `unsafe.Pointer` as
+`unsafe::Pointer`, so a pointer from C passes to a Go API that takes one,
+and back, converted where one is passed for the other. nanotech hands the
+Metal layer from `nt_metal_layer()` to wgpu this way:
+
+```ard
+gpu::SurfaceDescriptorFromMetalLayer{Layer: host::nt_metal_layer()}
+```
+
 C's types do not say who owns a returned `char *`: nanotech's `nt_clipboard`
 and `nt_resource_dir` return strings the caller must free, and other
 functions return strings the callee keeps. So a returned `char *` is a

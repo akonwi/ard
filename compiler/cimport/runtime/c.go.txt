@@ -14,14 +14,21 @@ import (
 )
 
 // C_Pointer is a C pointer: void *, char *, or a pointer to a type C does
-// not complete. Its zero value is NULL.
-type C_Pointer struct{ p unsafe.Pointer }
+// not complete. It converts to and from Go's unsafe.Pointer, which Ard does
+// where one is passed for the other.
+type C_Pointer unsafe.Pointer
+
+// C_null is NULL.
+func C_null() C_Pointer { return nil }
+
+// C_is_null reports whether p is NULL.
+func C_is_null(p C_Pointer) bool { return p == nil }
 
 // Wrap makes a C_Pointer of a pointer C returned.
-func Wrap(p unsafe.Pointer) C_Pointer { return C_Pointer{p} }
+func Wrap(p unsafe.Pointer) C_Pointer { return C_Pointer(p) }
 
 // Unwrap is the pointer a C_Pointer holds.
-func Unwrap(p C_Pointer) unsafe.Pointer { return p.p }
+func Unwrap(p C_Pointer) unsafe.Pointer { return unsafe.Pointer(p) }
 
 // Chars is what a char * parameter takes: an Ard string, copied for the
 // call, or a pointer.
@@ -31,7 +38,7 @@ type Chars interface{ ~string | C_Pointer }
 // copied.
 func CChars[T Chars](v T) (unsafe.Pointer, func()) {
 	if p, ok := any(v).(C_Pointer); ok {
-		return p.p, func() {}
+		return unsafe.Pointer(p), func() {}
 	}
 	s := C.CString(*(*string)(unsafe.Pointer(&v)))
 	return unsafe.Pointer(s), func() { C.free(unsafe.Pointer(s)) }
@@ -40,17 +47,17 @@ func CChars[T Chars](v T) (unsafe.Pointer, func()) {
 // C_string copies the NUL-terminated string at p, or length bytes from it,
 // and is None for NULL.
 func C_string(p C_Pointer, length ...int) (string, bool) {
-	if p.p == nil {
+	if p == nil {
 		return "", false
 	}
 	if len(length) > 0 {
-		return C.GoStringN((*C.char)(p.p), C.int(length[0])), true
+		return C.GoStringN((*C.char)(p), C.int(length[0])), true
 	}
-	return C.GoString((*C.char)(p.p)), true
+	return C.GoString((*C.char)(p)), true
 }
 
 // C_free calls C's free.
-func C_free(p C_Pointer) { C.free(p.p) }
+func C_free(p C_Pointer) { C.free(unsafe.Pointer(p)) }
 
 // C_Handle keeps an Ard value alive and stands for it in C as an integer.
 type C_Handle[T any] struct{ h cgo.Handle }

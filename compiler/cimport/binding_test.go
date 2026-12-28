@@ -75,7 +75,7 @@ func main() {
 	fmt.Println(name)
 	fmt.Println(api.C_is_green(api.C_GREEN), api.C_is_green(api.C_RED), api.C_LIMIT)
 	fmt.Println(api.C_sum_pair(api.C_struct_pair{C_a: 1, C_p: api.C_pt{C_x: 2, C_y: 3}, C_tag: [4]int8{4}}))
-	_, ok := ardc.C_string(ardc.C_Pointer{})
+	_, ok := ardc.C_string(ardc.C_null())
 	fmt.Println(ok)
 }
 `
