@@ -2208,14 +2208,28 @@ __asm__(
     "  ldp d12, d13, [sp, #128]\n"
     "  ldp d14, d15, [sp, #144]\n"
     "  add sp, sp, #192\n"
-    "  ret\n");
+    "  ret\n"
+    // Where a fiber starts: its entry is called from nowhere. Returned to
+    // straight from the switch, the entry would find itself to be its own
+    // caller, and the system, walking back up the stack of a fiber that
+    // has failed to find who is to be told, would never reach the top: a
+    // program whose fiber ran out of stack went on for good.
+    ".p2align 2\n"
+    "ard_fiber_enter:\n"
+    "  mov x30, #0\n"
+    "  br x19\n");
+
+void ard_fiber_enter(void) __asm__("ard_fiber_enter");
 
 static void *fiber_frame(void *stack_top, void (*entry)(void)) {
   // Below the note the stack keeps at its top.
   uintptr_t *frame = (uintptr_t *)((uint8_t *)stack_top - WIN_STACK_NOTE - SWITCH_FRAME);
   memset(frame, 0, SWITCH_FRAME);
-  frame[11] = (uintptr_t)entry; // the link register slot
-  frame[20] = (uintptr_t)stack_top;
+  frame[0] = (uintptr_t)entry;            // x19
+  frame[11] = (uintptr_t)ard_fiber_enter; // the link register
+  // The stack is said to start where the entry finds it, below the note.
+  // Wine takes the top to have been reached there, and nowhere else.
+  frame[20] = (uintptr_t)stack_top - WIN_STACK_NOTE;
   frame[21] = (uintptr_t)win_stack_limit(stack_top);
   frame[22] = (uintptr_t)stack_top - FIBER_STACK - FIBER_GUARD;
   return frame;

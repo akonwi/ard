@@ -144,6 +144,18 @@ from the runtime, and has not happened in nine thousand runs since.
   milliseconds unless something asks for finer, so a short `time::sleep`
   may take that long.
 - A path is at most 260 bytes, the system's old limit.
+- A fiber that runs out of stack ends the program with the system's
+  status for that, and says nothing. On arm64 that was seen under Wine,
+  which first had to be able to find the top of a fiber's stack; on
+  x86-64 it was not run.
+- The switch between fibers has no record of how to walk back past it. A
+  running fiber's stack ends at its entry, so the system never has to,
+  but a debugger shown a fiber that is waiting sees no further than the
+  switch.
+- The switch does not carry how floating-point numbers are rounded, which
+  Windows has a function keep, as it does not on any other system. Ard
+  has no way to change it; code in C that did would change it for
+  whichever fiber next ran on the thread.
 - A write to a socket is given to the system 64 KiB at a time. Windows
   takes all of what it is handed while it holds nothing else, so a large
   write would otherwise never wait for the other end, nor time out.

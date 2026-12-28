@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akonwi/ard/compiler/platform"
 )
@@ -244,6 +245,53 @@ func TestWindowsProgramsThatStop(t *testing.T) {
 				t.Fatalf("stderr = %q, want %q in it", stderr, test.stderr)
 			}
 		})
+	}
+}
+
+// A fiber that calls itself until it has no stack left ends the program.
+// The system walks back up the fiber's stack to find who is to be told,
+// and has to find where the stack ends.
+func TestWindowsFiberOutOfStack(t *testing.T) {
+	t.Parallel()
+	runner := windowsRunner(t)
+	skipOnWindows(t, "stacks")
+	const source = `use ard/async
+use ard/io
+
+fn down(n: Int) Int {
+  match n == 0 {
+    true => 0,
+    false => 1 + down(n - 1) * 2 / 2,
+  }
+}
+
+fn main() {
+  io::print("started")
+  let done = Chan::new<Int>(1)
+  async::start(fn() {
+    let _ = done.send(down(100000000))
+  })
+  io::print("not reached: {done.recv().expect("done")}")
+}
+`
+	cmd := onWindows(t, runner, buildForWindows(t, source))
+	ended := make(chan struct{})
+	var stdout string
+	var err error
+	go func() {
+		stdout, _, err = runOnWindows(cmd)
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(time.Minute):
+		_ = cmd.Process.Kill()
+		<-ended
+		t.Fatal("the program did not end")
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || stdout != "started\n" {
+		t.Fatalf("run: %v, want a failure after %q, got %q", err, "started\n", stdout)
 	}
 }
 
