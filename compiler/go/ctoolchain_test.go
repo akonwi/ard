@@ -333,3 +333,159 @@ func TestResolveToolEnvAsksForACxxCompilerToGoWithCC(t *testing.T) {
 		t.Fatalf("resolveToolEnv with --cxx: %v", err)
 	}
 }
+
+// writeTree writes files into dir.
+func writeTree(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// clearCgoEnv leaves CC, CXX and CGO_ENABLED unset for a test.
+func clearCgoEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"CC", "CXX", "CGO_ENABLED"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+}
+
+const cgoTwice = "package fixture\n\n// static int twice(int x) { return 2 * x; }\nimport \"C\"\n\nfunc Twice(x int) int { return int(C.twice(C.int(x))) }\n"
+
+// writeCgoConstrainedFixture writes a package with no C whose API depends
+// on cgo: Twice exists only when cgo is on.
+func writeCgoConstrainedFixture(t *testing.T, dir string) {
+	t.Helper()
+	writeTree(t, dir, map[string]string{
+		"ffi/fixture/twice.go":    "//go:build cgo\n\npackage fixture\n\nfunc Twice(x int) int { return 2 * x }\n",
+		"ffi/fixture/fallback.go": "//go:build !cgo\n\npackage fixture\n\nfunc Fallback(x int) int { return x }\n",
+	})
+}
+
+func TestResolveToolEnvLetsCCFlagOverrideTheEnvironment(t *testing.T) {
+	clearCgoEnv(t)
+	hostCC, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("no C compiler on PATH")
+	}
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"go.mod":               "module app\n\ngo 1.27\n",
+		"main.go":              "package main\n\nimport \"app/ffi/fixture\"\n\nfunc main() { println(fixture.Twice(1)) }\n",
+		"ffi/fixture/twice.go": cgoTwice,
+	})
+	// The go command refuses a relative CC; --cc replaces it.
+	t.Setenv("CC", "./not-a-compiler")
+	opts, err := resolveToolEnv(dir, goBuildOptions{cc: hostCC})
+	if err != nil {
+		t.Fatalf("resolveToolEnv: %v", err)
+	}
+	env := strings.Join(opts.env, "\n")
+	if !strings.Contains(env, "CGO_ENABLED=1") || !strings.Contains(env, "CC="+hostCC) || strings.Contains(env, "not-a-compiler") {
+		t.Fatalf("env = %s", env)
+	}
+}
+
+func TestResolveToolEnvReportsAProgramItCannotList(t *testing.T) {
+	clearCgoEnv(t)
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"go.mod":  "module app\n\ngo 1.27\n",
+		"main.go": "package main\n\nimport \"app/missing\"\n\nfunc main() { missing.Run() }\n",
+	})
+	opts, err := resolveToolEnv(dir, goBuildOptions{})
+	if err == nil {
+		t.Fatalf("resolveToolEnv succeeded with env %v; want the go command's error, not a guess that cgo is off", opts.env)
+	}
+	if !strings.Contains(err.Error(), "app/missing") {
+		t.Fatalf("error = %q, want the go command's", err)
+	}
+}
+
+func TestResolveToolEnvListsLikeTheBuild(t *testing.T) {
+	clearCgoEnv(t)
+	local, dir := t.TempDir(), t.TempDir()
+	writeTree(t, local, map[string]string{
+		"go.mod":   "module example.com/local\n\ngo 1.27\n",
+		"twice.go": strings.Replace(cgoTwice, "package fixture", "package local", 1),
+	})
+	// Like Ard's, this go.mod lacks the requirement -mod=mod adds.
+	writeTree(t, dir, map[string]string{
+		"go.mod":  "module app\n\ngo 1.27\n\nreplace example.com/local => " + local + "\n",
+		"main.go": "package main\n\nimport \"example.com/local\"\n\nfunc main() { println(local.Twice(1)) }\n",
+	})
+	opts, err := resolveToolEnv(dir, goBuildOptions{platform: platform.Platform{OS: "windows", Arch: "amd64"}})
+	var unavailable *CgoUnavailableError
+	if !errors.As(err, &unavailable) || !slicesContain(unavailable.Packages, "example.com/local") {
+		t.Fatalf("resolveToolEnv = %v, %v; want example.com/local to need cgo", opts.env, err)
+	}
+}
+
+func TestResolveToolEnvCountsPackagesConstrainedOnCgo(t *testing.T) {
+	clearCgoEnv(t)
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"go.mod":  "module app\n\ngo 1.27\n",
+		"main.go": "package main\n\nimport \"app/ffi/fixture\"\n\nfunc main() { println(fixture.Twice(1)) }\n",
+	})
+	writeCgoConstrainedFixture(t, dir)
+	_, err := resolveToolEnv(dir, goBuildOptions{platform: platform.Platform{OS: "windows", Arch: "amd64"}})
+	var unavailable *CgoUnavailableError
+	if !errors.As(err, &unavailable) || !slicesContain(unavailable.Packages, "app/ffi/fixture") {
+		t.Fatalf("resolveToolEnv error = %v; want app/ffi/fixture to need cgo", err)
+	}
+}
+
+// The checker resolves Go packages with cgo on when it has a compiler, so a
+// package whose API depends on cgo must build with it on too.
+func TestBuildAgreesWithCheckOnAPackageConstrainedOnCgo(t *testing.T) {
+	clearCgoEnv(t)
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler on PATH")
+	}
+	mainPath := writeFixtureProject(t, false, "")
+	writeCgoConstrainedFixture(t, filepath.Dir(mainPath))
+	binary, err := buildFixture(t, mainPath, platform.Platform{})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if got := cgoSetting(t, binary); got != "1" {
+		t.Fatalf("CGO_ENABLED = %q, want 1", got)
+	}
+}
+
+// Without a C compiler, the checker reports what the build would: a
+// package that needs cgo, though its fallback would resolve without it.
+func TestCheckReportsAMissingCompilerForAPackageConstrainedOnCgo(t *testing.T) {
+	clearCgoEnv(t)
+	mainPath := writeFixtureProject(t, false, "")
+	writeCgoConstrainedFixture(t, filepath.Dir(mainPath))
+	writeTree(t, filepath.Dir(mainPath), map[string]string{
+		"main.ard": "use go:fmt\nuse go:fixture/ffi/fixture\n\nfn main() {\n  fmt::Println(fixture::Fallback(21))\n}\n",
+	})
+	var diagnostics strings.Builder
+	windows := platform.Platform{OS: "windows", Arch: "amd64"}
+	_, err := frontend.LoadModuleWithOptions(mainPath, frontend.LoadOptions{Build: checker.BuildOptions{Platform: windows}, DiagnosticWriter: &diagnostics})
+	if err == nil {
+		t.Fatal("check for windows/amd64 succeeded; the build needs a C compiler it does not have")
+	}
+	if text := diagnostics.String(); !strings.Contains(text, "fixture/ffi/fixture uses cgo, and Ard has no C compiler for windows/amd64") {
+		t.Fatalf("diagnostics:\n%s", text)
+	}
+}
+
+func slicesContain(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}

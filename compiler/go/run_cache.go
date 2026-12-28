@@ -17,13 +17,14 @@ import (
 	"time"
 
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/ctoolchain"
 	"github.com/akonwi/ard/compiler/toolchain"
 	"github.com/akonwi/ard/compiler/version"
 	"golang.org/x/mod/modfile"
 )
 
 const (
-	runCacheFormatVersion         = "ard-run-cache-v1"
+	runCacheFormatVersion         = "ard-run-cache-v2"
 	defaultRunCacheMaxBytes int64 = 512 * 1024 * 1024
 	defaultRunCacheMaxAge         = 30 * 24 * time.Hour
 	runCacheTempStaleAge          = time.Hour
@@ -206,6 +207,10 @@ func computeRunCacheKey(workspaceDir string, opts goBuildOptions, env goBuildEnv
 	writeKV("env.GOWASM", env.GoWASM)
 	writeKV("env.CC", env.CC)
 	writeKV("env.CXX", env.CXX)
+	// The programs those commands run, which change without the commands
+	// changing when PATH, a link or the selected Xcode does.
+	writeKV("tool.CC", ctoolchain.CommandIdentity(env.CC))
+	writeKV("tool.CXX", ctoolchain.CommandIdentity(env.CXX))
 	writeKV("env.CGO_CFLAGS", env.CgoCFLAGS)
 	writeKV("env.CGO_CPPFLAGS", env.CgoCPPFLAGS)
 	writeKV("env.CGO_CXXFLAGS", env.CgoCXXFLAGS)
@@ -219,7 +224,7 @@ func computeRunCacheKey(workspaceDir string, opts goBuildOptions, env goBuildEnv
 
 	// Hash any local directories referenced by go.mod replace directives (and
 	// go.work if active) so edits to local Go dependencies invalidate the cache.
-	localDirs, err := collectLocalGoInputDirs(workspaceDir, env.GoWork, h)
+	localDirs, err := collectLocalGoInputDirs(workspaceDir, env.GoWork, env.GoFlags, h)
 	if err != nil {
 		return "", err
 	}
@@ -232,7 +237,10 @@ func computeRunCacheKey(workspaceDir string, opts goBuildOptions, env goBuildEnv
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func collectLocalGoInputDirs(workspaceDir string, goWork string, h hash.Hash) ([]string, error) {
+// collectLocalGoInputDirs returns the local directories the build reads
+// through replace directives in its go.mod (or the -modfile GOFLAGS names)
+// and in go.work, hashing the go.work and an alternate modfile into h.
+func collectLocalGoInputDirs(workspaceDir string, goWork string, goFlags string, h hash.Hash) ([]string, error) {
 	seen := map[string]bool{}
 	var dirs []string
 	addDir := func(baseDir, rawPath string) {
@@ -256,6 +264,21 @@ func collectLocalGoInputDirs(workspaceDir string, goWork string, h hash.Hash) ([
 	}
 
 	goModPath := filepath.Join(workspaceDir, "go.mod")
+	if alternate := goflagsModfile(goFlags); alternate != "" {
+		goModPath = alternate
+		if !filepath.IsAbs(goModPath) {
+			goModPath = filepath.Join(workspaceDir, goModPath)
+		}
+		// Outside the workspace, so not hashed with it.
+		for _, path := range []string{goModPath, strings.TrimSuffix(goModPath, ".mod") + ".sum"} {
+			data, err := os.ReadFile(path)
+			if err != nil && !os.IsNotExist(err) {
+				return nil, err
+			}
+			fmt.Fprintf(h, "modfile %d %s %d\n", len(path), path, len(data))
+			_, _ = h.Write(data)
+		}
+	}
 	if data, err := os.ReadFile(goModPath); err == nil {
 		parsed, parseErr := modfile.Parse(goModPath, data, nil)
 		if parseErr != nil {
@@ -295,6 +318,21 @@ func collectLocalGoInputDirs(workspaceDir string, goWork string, h hash.Hash) ([
 
 	sort.Strings(dirs)
 	return dirs, nil
+}
+
+// goflagsModfile is the file a -modfile flag in GOFLAGS names, or "".
+func goflagsModfile(goFlags string) string {
+	fields := strings.Fields(goFlags)
+	for i, field := range fields {
+		field = "-" + strings.TrimLeft(field, "-")
+		if value, ok := strings.CutPrefix(field, "-modfile="); ok {
+			return value
+		}
+		if field == "-modfile" && i+1 < len(fields) {
+			return fields[i+1]
+		}
+	}
+	return ""
 }
 
 func hashDirectoryTree(h hash.Hash, label string, root string, skipBin bool) error {

@@ -636,3 +636,88 @@ func TestCleanRunCache(t *testing.T) {
 		t.Fatalf("expected git cache to remain intact, stat err = %v", err)
 	}
 }
+
+func TestRunCacheKeyFollowsTheCompilerBehindTheCommand(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	writeCC := func(body string) {
+		t.Helper()
+		path := filepath.Join(bin, "mycc")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Make the modification time differ even on a coarse clock.
+		later := time.Now().Add(time.Duration(len(body)) * time.Second)
+		if err := os.Chtimes(path, later, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := goBuildEnv{GoVersion: "go1.27.4", GOOS: "linux", GOARCH: "amd64", CgoEnabled: "1", CC: "mycc"}
+	writeCC("exec clang \"$@\"")
+	before, err := computeRunCacheKey(workspace, goBuildOptions{}, env, "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCC("exec gcc-14 \"$@\" # another")
+	after, err := computeRunCacheKey(workspace, goBuildOptions{}, env, "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("the key did not change when the program CC names did")
+	}
+}
+
+func TestRunCacheKeyFollowsAnAlternateModfile(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	v1, v2 := filepath.Join(root, "v1"), filepath.Join(root, "v2")
+	for dir, files := range map[string]map[string]string{
+		workspace: {"main.go": "package main\nfunc main() {}\n"},
+		v1:        {"go.mod": "module example.com/dep\n", "dep.go": "package dep\nconst V = 1\n"},
+		v2:        {"go.mod": "module example.com/dep\n", "dep.go": "package dep\nconst V = 2\n"},
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	alt := filepath.Join(root, "alt.mod")
+	writeAlt := func(dep string) {
+		t.Helper()
+		content := "module example.com/app\n\ngo 1.27.0\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => " + dep + "\n"
+		if err := os.WriteFile(alt, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := goBuildEnv{GoVersion: "go1.27.4", GOOS: "linux", GOARCH: "amd64", GoFlags: "-mod=mod -modfile=" + alt}
+	key := func() string {
+		t.Helper()
+		k, err := computeRunCacheKey(workspace, goBuildOptions{}, env, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	writeAlt(v1)
+	base := key()
+	if err := os.WriteFile(filepath.Join(v1, "dep.go"), []byte("package dep\nconst V = 10\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if key() == base {
+		t.Fatal("the key did not change when a directory the alternate modfile replaces with did")
+	}
+	edited := key()
+	writeAlt(v2)
+	if key() == edited {
+		t.Fatal("the key did not change when the alternate modfile did")
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	"github.com/akonwi/ard/compiler/ctoolchain"
+	"github.com/akonwi/ard/compiler/gobuild"
 	"github.com/akonwi/ard/compiler/platform"
 	"github.com/akonwi/ard/compiler/toolchain"
 	"golang.org/x/mod/modfile"
@@ -200,7 +201,7 @@ func (r *GoPackagesResolver) Prime(paths []string) error {
 	close(jobs)
 	conversions.Wait()
 	if r.missingCompiler != nil {
-		r.explainCgoFailures(cfg, pending, results)
+		r.reportMissingCompiler(cfg, pending, results)
 	}
 	for index, path := range pending {
 		r.cache[path] = results[index]
@@ -208,26 +209,19 @@ func (r *GoPackagesResolver) Prime(paths []string) error {
 	return nil
 }
 
-// explainCgoFailures replaces the errors of packages that failed to resolve
-// because they need cgo, which is off for lack of a C compiler, with one
-// saying so. It asks the go command, with cgo on, which packages outside the
-// standard library each failed package uses that have cgo files.
-func (r *GoPackagesResolver) explainCgoFailures(cfg *packages.Config, pending []string, results []goPackageResolveResult) {
-	var failed []string
-	for index, path := range pending {
-		if results[index].err != nil {
-			failed = append(failed, path)
-		}
-	}
-	if len(failed) == 0 {
-		return
-	}
-	usesCgo, err := goPackagesUsingCgo(cfg, failed)
+// reportMissingCompiler, for a platform Ard has no C compiler for, gives
+// every package that uses a package needing cgo the error the build would
+// report. Without cgo such a package may fail to resolve, or resolve to a
+// fallback the build would not use. It asks the go command, with cgo on,
+// which packages outside the standard library each one uses that have cgo
+// files or files built only with or without cgo.
+func (r *GoPackagesResolver) reportMissingCompiler(cfg *packages.Config, pending []string, results []goPackageResolveResult) {
+	usesCgo, err := goPackagesUsingCgo(cfg, pending)
 	if err != nil {
 		return
 	}
 	for index, path := range pending {
-		if results[index].err == nil || len(usesCgo[path]) == 0 {
+		if len(usesCgo[path]) == 0 {
 			continue
 		}
 		results[index] = goPackageResolveResult{err: fmt.Errorf("%s, and %s; %s", ctoolchain.DescribeCgoUse(usesCgo[path]), r.missingCompiler.Error(), r.missingCompiler.Hint())}
@@ -235,14 +229,14 @@ func (r *GoPackagesResolver) explainCgoFailures(cfg *packages.Config, pending []
 }
 
 // goPackagesUsingCgo maps each of roots to the packages outside the standard
-// library, itself included, that it uses and that have cgo files when cgo is
-// on.
+// library, itself included, that it uses and that need cgo: they have cgo
+// files when cgo is on, or files built only with or without it.
 func goPackagesUsingCgo(cfg *packages.Config, roots []string) (map[string][]string, error) {
 	tc, err := toolchain.Current()
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Standard,CgoFiles,Deps", "-find=false", "-buildvcs=false"}, cfg.BuildFlags...)
+	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,IgnoredGoFiles,CgoFiles,Deps", "-find=false", "-buildvcs=false"}, cfg.BuildFlags...)
 	args = append(append(args, "--"), roots...)
 	env := make([]string, 0, len(cfg.Env)+1)
 	for _, kv := range cfg.Env {
@@ -258,10 +252,13 @@ func goPackagesUsingCgo(cfg *packages.Config, roots []string) (map[string][]stri
 		return nil, err
 	}
 	type listed struct {
-		ImportPath string
-		Standard   bool
-		CgoFiles   []string
-		Deps       []string
+		ImportPath     string
+		Dir            string
+		Standard       bool
+		GoFiles        []string
+		IgnoredGoFiles []string
+		CgoFiles       []string
+		Deps           []string
 	}
 	byPath := map[string]listed{}
 	decoder := json.NewDecoder(bytes.NewReader(out))
@@ -274,9 +271,16 @@ func goPackagesUsingCgo(cfg *packages.Config, roots []string) (map[string][]stri
 		}
 		byPath[pkg.ImportPath] = pkg
 	}
+	needed := map[string]bool{}
 	usesCgo := func(path string) bool {
+		if result, ok := needed[path]; ok {
+			return result
+		}
 		pkg, ok := byPath[path]
-		return ok && !pkg.Standard && len(pkg.CgoFiles) > 0
+		result := ok && !pkg.Standard && (len(pkg.CgoFiles) > 0 ||
+			gobuild.ConstrainedOnCgo(pkg.Dir, append(append([]string(nil), pkg.GoFiles...), pkg.IgnoredGoFiles...)))
+		needed[path] = result
+		return result
 	}
 	result := map[string][]string{}
 	for _, root := range roots {
