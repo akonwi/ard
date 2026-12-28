@@ -240,6 +240,30 @@ func (c *fnCtx) countTo(n Temp, body func(i Temp) error) error {
 	})
 }
 
+// countOwned runs body for each index below n, when a value of any of the
+// given types owns storage. A loop over values that own none would only
+// count: the C compiler cannot drop it, since each pass ends at a
+// safepoint, so a list of bytes would be walked a byte at a time to free
+// or copy nothing.
+func (c *fnCtx) countOwned(n Temp, body func(i Temp) error, types ...air.TypeID) error {
+	owned, err := c.anyOwns(types...)
+	if err != nil || !owned {
+		return err
+	}
+	return c.countTo(n, body)
+}
+
+// anyOwns reports whether a value of any of the types owns storage.
+func (c *fnCtx) anyOwns(types ...air.TypeID) (bool, error) {
+	for _, id := range types {
+		owns, err := c.l.ownsStorage(id)
+		if err != nil || owns {
+			return owns, err
+		}
+	}
+	return false, nil
+}
+
 const hashMultiplier = -7046029254386353131 // 0x9E3779B97F4A7C15 as int64
 
 func (c *fnCtx) mix(h Temp) Temp {

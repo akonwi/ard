@@ -144,17 +144,24 @@ func (l *lowerer) copyFn(id air.TypeID) (string, error) {
 		}
 		list := c.rt("ard_list_copy", c.load(value, t), c.sizeOf(elemT), c.leafOf(elemT))
 		c.store(value, list)
-		err = c.countTo(c.getField(list, listLen), func(i Temp) error {
+		err = c.countOwned(c.getField(list, listLen), func(i Temp) error {
 			return c.copyAt(info.Elem, c.elemAddr(c.getField(list, listPtr), elemT, i))
-		})
+		}, info.Elem)
 		if err != nil {
 			return "", err
 		}
 	case air.TypeMap:
 		m := c.rt("ard_map_copy", c.load(value, t))
 		c.store(value, m)
+		owned, err := c.anyOwns(info.Key, info.Value)
+		if err != nil {
+			return "", err
+		}
+		if !owned {
+			break
+		}
 		// A key's copy is equal to the key, so it keeps its place in the map.
-		err := c.eachEntry(m, func(key, entry Temp) error {
+		err = c.eachEntry(m, func(key, entry Temp) error {
 			if err := c.copyAt(info.Key, key); err != nil {
 				return err
 			}
@@ -164,9 +171,9 @@ func (l *lowerer) copyFn(id air.TypeID) (string, error) {
 			return "", err
 		}
 	case air.TypeFixedArray:
-		err := c.countTo(c.constInt(l.i64, int64(info.Length)), func(i Temp) error {
+		err := c.countOwned(c.constInt(l.i64, int64(info.Length)), func(i Temp) error {
 			return c.copyAt(info.Elem, c.elemAddr(value, t.Elem, i))
-		})
+		}, info.Elem)
 		if err != nil {
 			return "", err
 		}
@@ -246,7 +253,7 @@ func (c *fnCtx) ownElements(listType air.TypeID, list Temp) error {
 	if err != nil {
 		return err
 	}
-	return c.countTo(c.getField(list, listLen), func(i Temp) error {
+	return c.countOwned(c.getField(list, listLen), func(i Temp) error {
 		return c.copyAt(info.Elem, c.elemAddr(c.getField(list, listPtr), elemT, i))
-	})
+	}, info.Elem)
 }

@@ -526,29 +526,35 @@ func (l *lowerer) dropFn(id air.TypeID) (string, error) {
 			return "", err
 		}
 		list := c.load(value, t)
-		err = c.countTo(c.getField(list, listLen), func(i Temp) error {
+		err = c.countOwned(c.getField(list, listLen), func(i Temp) error {
 			return c.dropAt(info.Elem, c.elemAddr(c.getField(list, listPtr), elemT, i))
-		})
+		}, info.Elem)
 		if err != nil {
 			return "", err
 		}
 		c.rt("ard_free", c.getField(list, listPtr))
 	case air.TypeMap:
 		m := c.load(value, t)
-		err := c.eachEntry(m, func(key, entry Temp) error {
-			if err := c.dropAt(info.Key, key); err != nil {
-				return err
-			}
-			return c.dropAt(info.Value, entry)
-		})
+		owned, err := c.anyOwns(info.Key, info.Value)
 		if err != nil {
 			return "", err
 		}
+		if owned {
+			err := c.eachEntry(m, func(key, entry Temp) error {
+				if err := c.dropAt(info.Key, key); err != nil {
+					return err
+				}
+				return c.dropAt(info.Value, entry)
+			})
+			if err != nil {
+				return "", err
+			}
+		}
 		c.rt("ard_map_free", m)
 	case air.TypeFixedArray:
-		err := c.countTo(c.constInt(l.i64, int64(info.Length)), func(i Temp) error {
+		err := c.countOwned(c.constInt(l.i64, int64(info.Length)), func(i Temp) error {
 			return c.dropAt(info.Elem, c.elemAddr(value, t.Elem, i))
-		})
+		}, info.Elem)
 		if err != nil {
 			return "", err
 		}

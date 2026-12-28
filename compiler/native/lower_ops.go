@@ -598,10 +598,10 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		size := c.load(lenAddr, c.l.i64)
 		if c.drops != nil {
 			// The other list keeps its items, so the ones added are copies.
-			err := c.countTo(c.bin(BinSub, size, before), func(i Temp) error {
+			err := c.countOwned(c.bin(BinSub, size, before), func(i Temp) error {
 				storage := c.load(c.fieldAddr(addr, c.l.listT, listPtr), c.l.ptr)
 				return c.copyAt(info.Elem, c.elemAddr(storage, elemT, c.bin(BinAdd, before, i)))
-			})
+			}, info.Elem)
 			if err != nil {
 				return NoTemp, err
 			}
@@ -654,10 +654,10 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 				return NoTemp, err
 			}
 			err := c.ifThen(c.cmp(CmpLt, from, n), func() error {
-				return c.countTo(c.bin(BinSub, n, from), func(i Temp) error {
+				return c.countOwned(c.bin(BinSub, n, from), func(i Temp) error {
 					storage := c.load(c.fieldAddr(addr, c.l.listT, listPtr), c.l.ptr)
 					return c.dropAt(info.Elem, c.elemAddr(storage, elemT, c.bin(BinAdd, from, i)))
-				})
+				}, info.Elem)
 			})
 			if err != nil {
 				return NoTemp, err

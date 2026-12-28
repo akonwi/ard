@@ -1571,3 +1571,93 @@ func TestBuildsForAnotherSystem(t *testing.T) {
 		}
 	}
 }
+
+// A list whose items own nothing is freed, copied and added to as a whole.
+// A loop over its items would do nothing and still run: each pass ends at a
+// safepoint, which the C compiler cannot take out.
+func TestItemsThatOwnNothingAreNotWalked(t *testing.T) {
+	const source = `
+struct Span {
+  from: Int,
+  to: Int,
+}
+
+fn bytes(text: [Byte], more: [Byte]) [Byte] {
+  let all: &mut [Byte] = &mut []
+  all.append(text)
+  all.append(more.copy())
+  all.truncate()
+  all.*
+}
+
+fn spans(found: [Span]) [Span] {
+  found.copy()
+}
+
+fn counts(found: [Int: Bool]) [Int: Bool] {
+  found.copy()
+}
+
+fn names(found: [Str], more: [Str]) [Str] {
+  let all: &mut [Str] = &mut []
+  all.append(found)
+  all.append(more.copy())
+  all.*
+}
+
+fn main() {
+  bytes("a".bytes(), "b".bytes())
+  spans([Span{from: 0, to: 1}])
+  counts([1: true])
+  names(["a"], ["b"])
+}
+`
+	program, err := singleOwnerFrontendForTest("main.ard", source)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	found, plan := ownership.CheckWithPlan(program, ownership.Options{Include: FollowsOwnership})
+	if len(found) != 0 {
+		t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
+	}
+	drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
+	for fn, facts := range plan.Functions {
+		drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Emptied: facts.Emptied, Boxes: facts.Boxes, Scoped: facts.Scoped}
+	}
+	lowered, err := LowerWithDrops(program, drops)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	var loops func(body []Instr) int
+	loops = func(body []Instr) int {
+		n := 0
+		for _, in := range body {
+			if in.Op == OpLoop {
+				n++
+			}
+			n += loops(in.Then) + loops(in.Else)
+		}
+		return n
+	}
+	walked := map[string]int{}
+	for _, f := range lowered.Funcs {
+		walked[f.Name] = loops(f.Body)
+	}
+	seen := 0
+	for name, n := range walked {
+		owns := strings.Contains(name, "Str") || strings.HasSuffix(name, "_names")
+		plain := strings.HasSuffix(name, "_bytes") || strings.HasSuffix(name, "_spans") || strings.HasSuffix(name, "_counts") ||
+			((strings.HasPrefix(name, "ard_drop") || strings.HasPrefix(name, "ard_copy")) && !owns)
+		switch {
+		case plain && n != 0:
+			t.Errorf("%s walks items that own nothing: %d loops", name, n)
+		case plain:
+			seen++
+		case owns && strings.HasPrefix(name, "ard_drop__Str_") && n == 0:
+			t.Errorf("%s does not free its strings", name)
+		}
+	}
+	if seen < 5 {
+		t.Fatalf("looked at %d functions, want the three written and what frees and copies their lists: %v", seen, walked)
+	}
+}
