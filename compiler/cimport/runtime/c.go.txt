@@ -1,0 +1,71 @@
+// Package c is `ard/c` (ADR 0092): the types and functions Ard programs
+// use with C, and the helpers the Go packages Ard generates for C imports
+// share. Ard sees only the names that start with C_, without it.
+package c
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+import (
+	"runtime/cgo"
+	"unsafe"
+)
+
+// C_Pointer is a C pointer: void *, char *, or a pointer to a type C does
+// not complete. Its zero value is NULL.
+type C_Pointer struct{ p unsafe.Pointer }
+
+// Wrap makes a C_Pointer of a pointer C returned.
+func Wrap(p unsafe.Pointer) C_Pointer { return C_Pointer{p} }
+
+// Unwrap is the pointer a C_Pointer holds.
+func Unwrap(p C_Pointer) unsafe.Pointer { return p.p }
+
+// Chars is what a char * parameter takes: an Ard string, copied for the
+// call, or a pointer.
+type Chars interface{ ~string | C_Pointer }
+
+// CChars is v as a char *, and the function that frees what the call
+// copied.
+func CChars[T Chars](v T) (unsafe.Pointer, func()) {
+	if p, ok := any(v).(C_Pointer); ok {
+		return p.p, func() {}
+	}
+	s := C.CString(*(*string)(unsafe.Pointer(&v)))
+	return unsafe.Pointer(s), func() { C.free(unsafe.Pointer(s)) }
+}
+
+// C_string copies the NUL-terminated string at p, or length bytes from it,
+// and is None for NULL.
+func C_string(p C_Pointer, length ...int) (string, bool) {
+	if p.p == nil {
+		return "", false
+	}
+	if len(length) > 0 {
+		return C.GoStringN((*C.char)(p.p), C.int(length[0])), true
+	}
+	return C.GoString((*C.char)(p.p)), true
+}
+
+// C_free calls C's free.
+func C_free(p C_Pointer) { C.free(p.p) }
+
+// C_Handle keeps an Ard value alive and stands for it in C as an integer.
+type C_Handle[T any] struct{ h cgo.Handle }
+
+// C_handle makes a handle for v.
+func C_handle[T any](v T) C_Handle[T] { return C_Handle[T]{cgo.NewHandle(v)} }
+
+// C_value is the value h stands for.
+func (h C_Handle[T]) C_value() T { return h.h.Value().(T) }
+
+// C_delete releases the value.
+func (h C_Handle[T]) C_delete() { h.h.Delete() }
+
+// HandleOf is the handle C passed back as an integer.
+func HandleOf[T any](h uintptr) C_Handle[T] { return C_Handle[T]{cgo.Handle(h)} }
+
+// Uintptr is the integer C holds for h.
+func Uintptr[T any](h C_Handle[T]) uintptr { return uintptr(h.h) }

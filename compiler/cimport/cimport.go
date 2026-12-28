@@ -157,6 +157,9 @@ type Type struct {
 	// Name is the C spelling, such as "unsigned char", "size_t", "struct
 	// sqlite3" or "nt_point", or "" for an unnamed type.
 	Name string
+	// Cgo is the type's name in Go after "C.", such as "uchar", "size_t",
+	// "struct_sqlite3" or "nt_point", or "" for an unnamed type.
+	Cgo string
 	// Bits and Signed describe Int and Float.
 	Bits   int
 	Signed bool
@@ -172,6 +175,8 @@ type Type struct {
 // Field is a struct field, by its C name.
 type Field struct {
 	Name string
+	// Cgo is the field's name in Go, which cgo changes for Go keywords.
+	Cgo  string
 	Type *Type
 }
 
@@ -438,10 +443,12 @@ func (c *converter) convert(t types.Type) *Type {
 			// A typedef of an unnamed struct names the struct itself,
 			// which cgo spells by its own name wherever it is used.
 			inner.Name = cSpelling(name)
+			inner.Cgo = name
 			return inner
 		}
 		named := *inner
 		named.Name = cSpelling(name)
+		named.Cgo = name
 		return &named
 	case *types.Named:
 		name, ok := strings.CutPrefix(t.Obj().Name(), "_Ctype_")
@@ -449,6 +456,9 @@ func (c *converter) convert(t types.Type) *Type {
 			return &Type{Kind: Opaque, Name: t.Obj().Name()}
 		}
 		result := &Type{Name: cSpelling(name)}
+		if result.Name != "" {
+			result.Cgo = name
+		}
 		c.seen[t] = result
 		switch name {
 		case "char", "schar", "uchar":
@@ -473,7 +483,7 @@ func (c *converter) convert(t types.Type) *Type {
 			result.Kind = Struct
 			for i := 0; i < u.NumFields(); i++ {
 				field := u.Field(i)
-				result.Fields = append(result.Fields, Field{Name: cFieldName(field.Name()), Type: c.convert(field.Type())})
+				result.Fields = append(result.Fields, Field{Name: cFieldName(field.Name()), Cgo: field.Name(), Type: c.convert(field.Type())})
 			}
 		case *types.Pointer:
 			result.Kind = FuncPointer
