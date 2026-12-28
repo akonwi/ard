@@ -161,7 +161,7 @@ func wraps(kind air.ExprKind) bool {
 func stores(kind air.ExprKind) bool {
 	switch kind {
 	case air.ExprMakeStruct, air.ExprForeignStructInstance, air.ExprMakeList, air.ExprMakeFixedArray,
-		air.ExprMakeMap, air.ExprMakeTuple, air.ExprListPush, air.ExprListPrepend, air.ExprListSet,
+		air.ExprMakeMap, air.ExprMakeTuple, air.ExprListPush, air.ExprListPrepend, air.ExprListSet, air.ExprListStore,
 		air.ExprMapSet, air.ExprMaybeSet, air.ExprChannelSend:
 		return true
 	}
@@ -172,7 +172,7 @@ func stores(kind air.ExprKind) bool {
 // names, where that value is held.
 func changesInPlace(kind air.ExprKind) bool {
 	switch kind {
-	case air.ExprListPush, air.ExprListPrepend, air.ExprListSet, air.ExprListSort, air.ExprListSwap, air.ExprListTruncate,
+	case air.ExprListPush, air.ExprListPrepend, air.ExprListSet, air.ExprListStore, air.ExprListSort, air.ExprListSwap, air.ExprListTruncate,
 		air.ExprListPop, air.ExprListAppend, air.ExprListReserve, air.ExprListWrite,
 		air.ExprMapSet, air.ExprMapDelete, air.ExprMaybeSet, air.ExprMaybeClear:
 		return true

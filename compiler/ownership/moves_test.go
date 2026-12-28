@@ -277,6 +277,25 @@ fn main() {
 			want: []string{"4: `row` cannot be moved out of the collection being iterated"},
 		},
 		{
+			name: "an element read by its index is an element in place",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  let first = rows[0]
+  take(move first)
+}`,
+			want: []string{"4: `first` cannot be moved out of the collection it was read from"},
+		},
+		{
+			name: "an element written by its index is stored",
+			body: `fn main() {
+  let rows: &mut [[Int]] = &mut [[1]]
+  let row = [2]
+  rows[0] = row
+  take(move row)
+}`,
+			want: []string{"5: `row` is used after it was moved [4: moved here: stored in rows]"},
+		},
+		{
 			name: "a list is moved while a loop walks it",
 			body: `fn main() {
   let a = [1, 2]

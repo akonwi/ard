@@ -10,6 +10,31 @@ let numbers: [Int] = [1, 2, 3]
 let names: [Str] = ["Ada", "Grace"]
 ```
 
+## Elements by index
+
+`xs[i]` is the element at index `i`, counting from 0. The program stops when
+there is no element there, with a message such as `index out of range [5]
+with length 3`. Use [`at`](#fn-atindex-int-t) when an index may be out of
+range and the program should go on.
+
+```ard
+let values = [10, 20, 30]
+let first = values[0]                  // 10
+let last = values[values.size() - 1]   // 30
+```
+
+`xs[i] = value` writes an element where `set` may: through a `&mut` pointer
+to the list, or, in a project with the collector off, through a `mut`
+binding. `xs[i] =+ 1` and `xs[i] =- 1` change one in place.
+
+```ard
+fn double(values: &mut [Int]) {
+  for i in 0..(values.size() - 1) {
+    values[i] = values[i] * 2
+  }
+}
+```
+
 ## Methods
 
 ### `fn size() Int`
@@ -22,7 +47,7 @@ let count = [1, 2, 3].size() // 3
 
 ### `fn at(index: Int) T?`
 
-Return the element at `index`, or `Maybe::new<T>()` if the index is out of bounds.
+Return the element at `index`, or `Maybe::new<T>()` if the index is out of bounds. To stop the program instead, write `values[index]`.
 
 ```ard
 let values = [10, 20]

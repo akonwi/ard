@@ -144,6 +144,7 @@ const (
 	DiagnosticCodeInvalidRange                  DiagnosticCode = "invalid_range"
 	DiagnosticCodeUnsupportedIteration          DiagnosticCode = "unsupported_iteration"
 	DiagnosticCodeInvalidUnaryOperator          DiagnosticCode = "invalid_unary_operator"
+	DiagnosticCodeNotIndexable                  DiagnosticCode = "not_indexable"
 	DiagnosticCodeInvalidArithmeticOperation    DiagnosticCode = "invalid_arithmetic_operation"
 	DiagnosticCodeInvalidBitwiseOperation       DiagnosticCode = "invalid_bitwise_operation"
 	DiagnosticCodeInvalidRelationalOperation    DiagnosticCode = "invalid_relational_operation"
@@ -731,6 +732,33 @@ func (d valueInteriorMutationDiagnostic) build() Diagnostic {
 		DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("`%s` is not writable", d.Place)},
 		d.DeclarationSpan,
 		"declared without `mut` here",
+	)
+}
+
+// elementWriteDiagnostic reports `xs[i] = v` where the list, slice or array
+// cannot be changed there.
+type elementWriteDiagnostic struct {
+	Place           string
+	Collection      string
+	Array           bool
+	SingleOwner     bool
+	Span            SourceSpan
+	DeclarationSpan *SourceSpan
+}
+
+func (d elementWriteDiagnostic) build() Diagnostic {
+	text := "An element of a list or a slice is written through a `&mut` pointer to it."
+	if d.Array || d.SingleOwner {
+		text = "An element is written through a `mut` binding or a `&mut` pointer."
+	}
+	return mutationDiagnostic(
+		DiagnosticCodeValueInteriorMutation,
+		fmt.Sprintf("Cannot write to '%s': '%s' is not writable", d.Place, d.Collection),
+		"Write requires a writable place",
+		text,
+		DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("`%s` is not writable", d.Collection)},
+		d.DeclarationSpan,
+		"declared here",
 	)
 }
 
@@ -2064,6 +2092,34 @@ func (d takenFromReadOnlyPlaceDiagnostic) build() Diagnostic {
 		nil,
 		"",
 	)
+}
+
+// notIndexableDiagnostic reports `x[i]` on a type that has no elements to
+// index: only lists, slices and arrays do.
+type notIndexableDiagnostic struct {
+	Type  Type
+	Span  SourceSpan
+	Write bool
+}
+
+func (d notIndexableDiagnostic) build() Diagnostic {
+	legacy := fmt.Sprintf("Type %s cannot be indexed", d.Type)
+	label := fmt.Sprintf("`%s` cannot be indexed", d.Type)
+	text := "Only lists, slices and arrays are indexed."
+	switch t := d.Type.(type) {
+	case *Map:
+		text = "Read a map's value with `get` and write one with `set`."
+	case *ForeignType:
+		if t.MapKey != nil && t.MapValue != nil {
+			text = "Read a map's value with `get` and write one with `set`."
+		}
+	}
+	if d.Type == Str {
+		text = "`at` gives the character at a place in a string."
+	}
+	diagnostic := newLabeledDiagnostic(Error, legacy, "Not indexable", text, DiagnosticLabel{Span: d.Span, Message: label})
+	diagnostic.Code = DiagnosticCodeNotIndexable
+	return diagnostic
 }
 
 type invalidUnaryOperatorDiagnostic struct {

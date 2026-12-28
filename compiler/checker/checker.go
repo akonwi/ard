@@ -4603,6 +4603,10 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 				return c.checkPointeeAssignment(s, deref)
 			}
 
+			if access, ok := s.Target.(*parse.IndexAccess); ok {
+				return c.checkIndexWrite(s, access)
+			}
+
 			if ip, ok := s.Target.(*parse.InstanceProperty); ok {
 				subject := c.checkExpr(ip)
 				if subject == nil {
@@ -5702,7 +5706,7 @@ func (c *Checker) canCheckStatementAsExpectedExpression(stmt parse.Statement, ex
 	if expectedFinal == Void {
 		switch stmt.(type) {
 		case *parse.StrLiteral, *parse.RuneLiteral, *parse.BoolLiteral, *parse.VoidLiteral, *parse.NumLiteral, *parse.InterpolatedStr,
-			*parse.Identifier, *parse.FunctionCall, *parse.FunctionValueCall, *parse.InstanceProperty, *parse.InstanceMethod,
+			*parse.Identifier, *parse.FunctionCall, *parse.FunctionValueCall, *parse.InstanceProperty, *parse.InstanceMethod, *parse.IndexAccess,
 			*parse.UnaryExpression, *parse.BinaryExpression, *parse.ChainedComparison, *parse.StaticFunction,
 			*parse.IfStatement, *parse.AnonymousFunction, *parse.ListLiteral, *parse.MapLiteral, *parse.TupleLiteral,
 			*parse.MatchExpression, *parse.ConditionalMatchExpression, *parse.SelectExpression, *parse.StaticProperty,
@@ -5797,6 +5801,8 @@ func parseExpressionContainsBreak(expr parse.Expression) bool {
 		}
 	case *parse.InstanceProperty:
 		return parseExpressionContainsBreak(e.Target) || parseExpressionContainsBreak(e.Property)
+	case *parse.IndexAccess:
+		return parseExpressionContainsBreak(e.Target) || parseExpressionContainsBreak(e.Index)
 	case *parse.InstanceMethod:
 		if parseExpressionContainsBreak(e.Target) {
 			return true
@@ -10171,6 +10177,8 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 
 			return prop
 		}
+	case *parse.IndexAccess:
+		return c.checkIndexRead(s)
 	case *parse.InstanceMethod:
 		{
 			previousDeferredCompleteness := c.deferReceiverTypeCompleteness

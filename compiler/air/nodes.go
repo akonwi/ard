@@ -137,10 +137,12 @@ const (
 	ExprMakeList
 	ExprMakeListSized
 	ExprMakeFixedArray
+	// ExprListAt is the element at Args[0] of the Target list, slice or
+	// array: `xs[i]`, and the reads for-loop lowering makes. The program
+	// stops when there is no element there.
 	ExprListAt
 	// ExprListAtChecked is the user-facing list.at: a bounds-checked access
-	// producing Maybe(elem). ExprListAt is raw indexing used by internal
-	// desugaring such as for-loop lowering.
+	// producing Maybe(elem).
 	ExprListAtChecked
 	ExprListSlice
 	ExprListIsEmpty
@@ -148,6 +150,10 @@ const (
 	ExprListPrepend
 	ExprListPush
 	ExprListSet
+	// ExprListStore writes Args[1] as the element at Args[0] of the Target
+	// list, slice or array: `xs[i] = v`. The program stops when there is no
+	// element there. An array Target is a place, written where it is.
+	ExprListStore
 	ExprListSize
 	ExprListSort
 	ExprListSwap

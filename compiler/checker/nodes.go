@@ -717,6 +717,11 @@ const (
 	ListAppend
 	ListReserve
 	ListWrite
+	// ListIndex reads the element at Args[0], `xs[i]`; the program stops
+	// when there is none. ListStore writes Args[1] there, `xs[i] = v`.
+	// Neither is a method a program can call by name.
+	ListIndex
+	ListStore
 )
 
 type ListMethod struct {

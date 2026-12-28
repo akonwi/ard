@@ -132,7 +132,7 @@ const (
 	OpTupleElem  // top = top.(*TupleVal).Elems[A]
 
 	// Lists
-	OpMakeList      // pop A elems, push ListVal
+	OpMakeList      // pop A elems, push ListVal; B != 0 makes a fixed-size array
 	OpMakeListSized // count = pop().Num; push ListVal of length count with zero of type A
 	OpListAt        // idx = pop(); list = pop(); push list.Elems[idx]
 	OpListAtChecked // idx = pop(); list = pop(); push Some(elem) or None
@@ -142,6 +142,7 @@ const (
 	OpListPush      // val = pop(); listRef = pop(); append
 	OpListPrepend   // val = pop(); listRef = pop(); prepend
 	OpListSet       // val = pop(); idx = pop(); listRef = pop(); set
+	OpListStore     // val = pop(); idx = pop(); listRef = pop(); store, stopping when idx is out of range
 	OpListSwap      // j = pop(); i = pop(); listRef = pop(); swap
 	OpListTruncate  // to = pop(); listRef = pop(); clamp, zero tail, shrink len keeping cap
 	OpListPop       // listRef = pop(); push Some(last) or None, and take it off the list

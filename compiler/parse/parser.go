@@ -4212,6 +4212,30 @@ func (p *parser) memberAccess() (Expression, error) {
 			}
 			continue
 		}
+		// An index touches what it indexes: `xs[i]`. A list after a space,
+		// or at the start of the next line, is not an index.
+		if p.check(left_bracket) && adjacent(expr.GetLocation(), p.peek()) {
+			p.advance()
+			p.skipNewlines()
+			index, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			p.skipNewlines()
+			if !p.match(right_bracket) {
+				p.addError(p.peek(), "Expected ']' after index")
+				return expr, nil
+			}
+			expr = &IndexAccess{
+				Location: Location{
+					Start: expr.GetLocation().Start,
+					End:   Point{Row: p.previous().line, Col: p.previous().column},
+				},
+				Target: expr,
+				Index:  index,
+			}
+			continue
+		}
 
 		// Allow dot-chaining across newlines: skip newlines and check for a
 		// leading dot, but restore position if the next non-newline token

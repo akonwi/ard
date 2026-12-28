@@ -126,6 +126,10 @@ type TupleVal struct {
 // ListVal stores a mutable slice of Ard values.
 type ListVal struct {
 	Elems []Value
+	// Array marks a fixed-size array, which holds its elements as a struct
+	// holds its fields: a copy of it is a copy of them. A list's copy shares
+	// them.
+	Array bool
 }
 
 // MapKey is a comparable key for scalar/enum Ard map keys with zero allocations.
@@ -200,6 +204,13 @@ func CloneValue(v Value) Value {
 			return v
 		}
 		src := v.Obj.(*ListVal)
+		if src.Array {
+			cp := make([]Value, len(src.Elems))
+			for i, e := range src.Elems {
+				cp[i] = CloneValue(e)
+			}
+			return Value{Kind: ValList, Obj: &ListVal{Elems: cp, Array: true}}
+		}
 		return Value{Kind: ValList, Obj: &ListVal{Elems: src.Elems}}
 	default:
 		return v

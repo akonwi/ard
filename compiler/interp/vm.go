@@ -954,7 +954,7 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 				elems[i] = vm.control.cloneValue(stack[start+i])
 			}
 			sp = start
-			stack[sp] = NewListVal(elems)
+			stack[sp] = Value{Kind: ValList, Obj: &ListVal{Elems: elems, Array: inst.B != 0}}
 			sp++
 		case OpMakeListSized:
 			var size, capVal Value
@@ -1007,6 +1007,9 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			sp--
 			l := stack[sp-1].Deref().Obj.(*ListVal)
 			idx := int(stack[sp].Num)
+			if idx < 0 || idx >= len(l.Elems) {
+				control.panicArd(indexOutOfRange(idx, len(l.Elems)))
+			}
 			stack[sp-1] = l.Elems[idx]
 		case OpListAtChecked:
 			sp--
@@ -1062,6 +1065,15 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			sp -= 2
 			l := stack[sp-1].Deref().Obj.(*ListVal)
 			idx := int(stack[sp].Num)
+			l.Elems[idx] = vm.control.cloneValue(stack[sp+1])
+			stack[sp-1] = VoidVal()
+		case OpListStore:
+			sp -= 2
+			l := stack[sp-1].Deref().Obj.(*ListVal)
+			idx := int(stack[sp].Num)
+			if idx < 0 || idx >= len(l.Elems) {
+				control.panicArd(indexOutOfRange(idx, len(l.Elems)))
+			}
 			l.Elems[idx] = vm.control.cloneValue(stack[sp+1])
 			stack[sp-1] = VoidVal()
 		case OpListSwap:
@@ -1365,4 +1377,10 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			}
 		}
 	}
+}
+
+// indexOutOfRange is the message a program stops with when it reads or
+// writes an element that is not there, as the other targets word it.
+func indexOutOfRange(index, length int) string {
+	return fmt.Sprintf("index out of range [%d] with length %d", index, length)
 }

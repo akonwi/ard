@@ -406,6 +406,33 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 			return NoTemp, err
 		}
 		return c.statusValue(e.Type, NoTemp, ok)
+	case air.ExprListStore:
+		// An array is written where it is held: elements gives the address
+		// of the place for one.
+		ptr, length, elemT, err := c.elements(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		args, err := c.exprs(e.Args, nil)
+		if err != nil {
+			return NoTemp, err
+		}
+		if err := c.ifThen(c.not(c.inBounds(args[0], length)), func() error {
+			c.rt("ard_index_panic", args[0], length)
+			return nil
+		}); err != nil {
+			return NoTemp, err
+		}
+		elem, err := c.heldType(e.Target, func(info *air.TypeInfo) air.TypeID { return info.Elem })
+		if err != nil {
+			return NoTemp, err
+		}
+		slot := c.elemAddr(ptr, elemT, args[0])
+		if err := c.dropReplaced(elem, slot); err != nil {
+			return NoTemp, err
+		}
+		c.store(slot, args[1])
+		return c.zeroOf(e.Type)
 	case air.ExprListPush, air.ExprListPrepend:
 		addr, info, err := c.pointerTo(e.Target)
 		if err != nil {

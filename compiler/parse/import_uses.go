@@ -249,6 +249,9 @@ func collectImportUsesInExpression(expr Expression, used importUses) {
 		for _, arg := range e.Args {
 			collectImportUsesInExpression(arg.Value, used)
 		}
+	case *IndexAccess:
+		collectImportUsesInExpression(e.Target, used)
+		collectImportUsesInExpression(e.Index, used)
 	case *InstanceProperty:
 		collectImportUsesInExpression(e.Target, used)
 		collectImportUsesInExpression(e.Property, used)

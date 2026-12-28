@@ -111,7 +111,8 @@ func (c *executionControl) deepCopy(v Value) Value {
 	switch v.Kind {
 	case ValList:
 		c.allocate(memoryObject)
-		return NewListVal(copyAll(v.Obj.(*ListVal).Elems))
+		list := v.Obj.(*ListVal)
+		return Value{Kind: ValList, Obj: &ListVal{Elems: copyAll(list.Elems), Array: list.Array}}
 	case ValMap:
 		entries := v.Obj.(*MapVal).Entries
 		c.allocate(memoryObject)
@@ -146,8 +147,12 @@ func (c *executionControl) chargeClone(v Value) {
 	var members []Value
 	switch v.Kind {
 	case ValList:
-		c.allocate(memoryObject)
-		return
+		list := v.Obj.(*ListVal)
+		if !list.Array {
+			c.allocate(memoryObject)
+			return
+		}
+		members = list.Elems
 	case ValStruct:
 		members = v.Obj.(*StructVal).Fields
 	case ValTuple:

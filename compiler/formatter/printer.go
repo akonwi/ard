@@ -1179,6 +1179,7 @@ func renderableExpressionStatement(statement parse.Statement) (parse.Expression,
 		*parse.VariableDeclaration, parse.VariableDeclaration,
 		*parse.InstanceProperty, parse.InstanceProperty,
 		*parse.InstanceMethod, parse.InstanceMethod,
+		*parse.IndexAccess,
 		*parse.StaticProperty, parse.StaticProperty,
 		*parse.StaticFunction, parse.StaticFunction,
 		*parse.MatchExpression,
@@ -1320,6 +1321,8 @@ func (p printer) renderExpressionDoc(expression parse.Expression, parentPreceden
 		return p.renderExpressionDoc(&copy, parentPrecedence)
 	case *parse.InstanceMethod:
 		return dConcat(p.renderExpressionDoc(node.Target, precedenceCall), dText("."), p.renderFunctionCallDoc(&node.Method))
+	case *parse.IndexAccess:
+		return dConcat(p.renderExpressionDoc(node.Target, precedenceCall), dText("["), p.renderExpressionDoc(node.Index, precedenceLowest), dText("]"))
 	case parse.InstanceMethod:
 		copy := node
 		return p.renderExpressionDoc(&copy, parentPrecedence)

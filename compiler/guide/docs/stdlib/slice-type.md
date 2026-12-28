@@ -32,9 +32,11 @@ let values = &mut [10, 20, 30]
 mut view = values.slice(start: 1).expect("valid bounds")
 let writable = &mut view
 
-writable.set(0, 99)
+writable[0] = 99
 // values is [10, 99, 30]
 ```
+
+As with a list, `view[i]` reads a visible element and stops the program when there is none, and `view[i] = value` writes one through a `&mut Slice<T>` pointer.
 
 A slice cannot grow, shrink, append, prepend, or sort. If the source list grows and moves to new backing storage, existing slices remain valid but stay attached to the old storage.
 

@@ -1262,7 +1262,11 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 		if err := c.compileOperandSnapshots(e.Args); err != nil {
 			return err
 		}
-		c.emit(OpMakeList, int32(len(e.Args)), 0, 0)
+		array := int32(0)
+		if e.Kind == air.ExprMakeFixedArray {
+			array = 1
+		}
+		c.emit(OpMakeList, int32(len(e.Args)), array, 0)
 	case air.ExprMakeListSized:
 		if err := c.compileOrderedArgs(e.Args, e.ArgOrder()); err != nil {
 			return err
@@ -1331,6 +1335,16 @@ func (c *funcCompiler) compileExpr(e *air.Expr) error {
 			}
 		}
 		c.emit(OpListSet, 0, 0, 0)
+	case air.ExprListStore:
+		if err := c.compileExpr(e.Target); err != nil {
+			return err
+		}
+		for i := range e.Args {
+			if err := c.compileExpr(&e.Args[i]); err != nil {
+				return err
+			}
+		}
+		c.emit(OpListStore, 0, 0, 0)
 	case air.ExprListSwap:
 		if err := c.compileExpr(e.Target); err != nil {
 			return err

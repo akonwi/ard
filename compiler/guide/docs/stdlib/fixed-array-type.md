@@ -12,6 +12,17 @@ let empty: [Int; 0] = []
 
 The length is part of the type, so `[Byte; 3]` and `[Byte; 4]` are different types.
 
+## Elements by index
+
+`rgb[i]` is the element at index `i`, and the program stops when there is none. An array holds its elements in place, so `rgb[i] = value` writes one wherever the array can be written: in a `mut` binding, in a field of one, or through a `&mut` pointer. A copy of the array is not changed.
+
+```ard
+mut rgb: [Byte; 3] = [255, 128, 0]
+let before = rgb
+rgb[2] = 64
+// rgb is [255, 128, 64], before is still [255, 128, 0]
+```
+
 ## Methods
 
 ### `fn size() Int`

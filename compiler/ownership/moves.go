@@ -684,8 +684,14 @@ func (m *mover) bind(local air.LocalID, value *air.Expr) {
 	}
 	switch value.Kind {
 	case air.ExprListAt, air.ExprMapKeyAt, air.ExprMapValueAt:
-		// A `for` loop binds its variable to an element in place.
-		m.share(local, alias{from: "the collection being iterated"})
+		// A `for` loop binds its variable to an element in place, read
+		// through a local of the loop's own; `let x = xs[i]` binds one of
+		// the program's.
+		from := "the collection being iterated"
+		if target, ok := localOf(value.Target); value.Kind == air.ExprListAt && (!ok || isSourceBinding(m.fn, target)) {
+			from = "the collection it was read from"
+		}
+		m.share(local, alias{from: from})
 		return
 	}
 	if isSourceBinding(m.fn, local) {

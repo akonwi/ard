@@ -800,6 +800,18 @@ func (ip InstanceProperty) String() string {
 	return fmt.Sprintf("%s.%s", ip.Target, ip.Property)
 }
 
+// IndexAccess is an element of a list, a slice or an array read or written
+// by its place: `xs[i]`.
+type IndexAccess struct {
+	Location
+	Target Expression
+	Index  Expression
+}
+
+func (ia IndexAccess) String() string {
+	return fmt.Sprintf("%s[%s]", ia.Target, ia.Index)
+}
+
 type InstanceMethod struct {
 	Location
 	Target Expression

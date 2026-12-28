@@ -3512,6 +3512,8 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return l.lowerListPrepend(fn, expr)
 	case air.ExprListSet:
 		return l.lowerListSet(fn, expr)
+	case air.ExprListStore:
+		return l.lowerListStore(fn, expr)
 	case air.ExprListSwap:
 		return l.lowerListSwap(fn, expr)
 	case air.ExprListTruncate:
@@ -8121,6 +8123,55 @@ func (l *lowerer) lowerListSet(fn air.Function, expr air.Expr) (loweredExpr, err
 		}},
 	})
 	return loweredExpr{stmts: stmts, expr: l.ident(resultTemp)}, nil
+}
+
+// lowerListStore writes `xs[i] = v` as Go's own element assignment, which
+// stops the program when i is out of range. The target is a place, so an
+// array is written where it is held.
+func (l *lowerer) lowerListStore(fn air.Function, expr air.Expr) (loweredExpr, error) {
+	if expr.Target == nil || len(expr.Args) != 2 {
+		return loweredExpr{}, fmt.Errorf("list store expects target, index and value")
+	}
+	target, err := l.lowerExpr(fn, *expr.Target)
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	index, err := l.lowerExpr(fn, expr.Args[0])
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	elemType := air.NoType
+	if info, ok := l.typeInfoThroughReference(expr.Target.Type); ok {
+		elemType = info.Elem
+	}
+	var value loweredExpr
+	if elemType != air.NoType {
+		value, err = l.lowerExprWithExpectedType(fn, expr.Args[1], elemType)
+	} else {
+		value, err = l.lowerExpr(fn, expr.Args[1])
+	}
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	if l.isVoidType(elemType) || isVoidExpr(value.expr) {
+		value = l.materializeVoidValue(value)
+	}
+	target.expr = l.valueThroughReference(expr.Target.Type, target.expr)
+	ops := [3]operand{
+		placeOperand(target, expr.Target),
+		sourcedOperand(index, expr.Args[0].Type, &expr.Args[0]),
+		sourcedOperand(value, elemType, &expr.Args[1]),
+	}
+	stmts, err := l.sequenceOperandsInOrder(ops[:], operandOrderAfter(1, expr.ArgOrder()))
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	stmts = append(stmts, &ast.AssignStmt{
+		Lhs: []ast.Expr{&ast.IndexExpr{X: ops[0].expr, Index: ops[1].expr}},
+		Tok: token.ASSIGN,
+		Rhs: []ast.Expr{ops[2].expr},
+	})
+	return loweredExpr{stmts: stmts, expr: l.ident("nil")}, nil
 }
 
 func (l *lowerer) lowerListSwap(fn air.Function, expr air.Expr) (loweredExpr, error) {

@@ -5334,7 +5334,7 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 
 	var kind ExprKind
 	var expected []TypeID
-	if (listType.Kind == TypeFixedArray || isNamedFixedArray) && method.Kind != checker.ListAt && method.Kind != checker.ListSize {
+	if (listType.Kind == TypeFixedArray || isNamedFixedArray) && method.Kind != checker.ListAt && method.Kind != checker.ListSize && method.Kind != checker.ListIndex && method.Kind != checker.ListStore {
 		return nil, fmt.Errorf("unsupported fixed-array method %d", method.Kind)
 	}
 	switch method.Kind {
@@ -5356,6 +5356,15 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 		expected = []TypeID{listType.Elem}
 	case checker.ListSet:
 		kind = ExprListSet
+		expected = []TypeID{intType, listType.Elem}
+	case checker.ListIndex:
+		index, err := fl.lowerExprWithExpected(method.Args[0], intType)
+		if err != nil {
+			return nil, err
+		}
+		return &Expr{Kind: ExprListAt, Type: typeID, Target: target, Args: []Expr{*index}}, nil
+	case checker.ListStore:
+		kind = ExprListStore
 		expected = []TypeID{intType, listType.Elem}
 	case checker.ListSize:
 		kind = ExprListSize
@@ -5408,7 +5417,7 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 	}
 
 	switch kind {
-	case ExprListPush, ExprListPrepend, ExprListSet, ExprListSort, ExprListSwap, ExprListPop, ExprListAppend, ExprListReserve, ExprListWrite:
+	case ExprListPush, ExprListPrepend, ExprListSet, ExprListStore, ExprListSort, ExprListSwap, ExprListPop, ExprListAppend, ExprListReserve, ExprListWrite:
 		fl.markFieldWriteRootSlot(target)
 	}
 	args, err := fl.lowerArgsWithTypeIDs(method.Args, expected)

@@ -208,6 +208,32 @@ fn main() {
 	}
 }
 
+func TestIndexOutOfRangeStops(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "a read past the end", body: "let xs = [1, 2, 3]\n  let i = xs.size()\n  fmt::Println(xs[i])", want: "panic: index out of range [3] with length 3\n"},
+		{name: "a read before the start", body: "let xs = [1, 2, 3]\n  let i = 0 - 1\n  fmt::Println(xs[i])", want: "panic: index out of range [-1] with length 3\n"},
+		{name: "a write past the end", body: "let xs = &mut [1, 2, 3]\n  let i = 5\n  xs[i] = 0", want: "panic: index out of range [5] with length 3\n"},
+		{name: "an array write past the end", body: "mut a: [Int; 2] = [1, 2]\n  let i = 2\n  a[i] = 0", want: "panic: index out of range [2] with length 2\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, err := runNativeProcess(t, "use go:fmt\n\nfn main() {\n  "+tt.body+"\n  fmt::Println(\"unreachable\")\n}\n")
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 2 {
+				t.Fatalf("want exit status 2, got %v (stdout %q)", err, stdout)
+			}
+			if stderr != tt.want {
+				t.Fatalf("stderr = %q, want %q", stderr, tt.want)
+			}
+		})
+	}
+}
+
 func TestDeadlockIsReported(t *testing.T) {
 	t.Parallel()
 	_, stderr, err := runNativeProcess(t, `
@@ -1243,7 +1269,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// exits: a channel, a string that was being printed, a table the module
 	// keeps for as long as it runs, and the like.
 	const liveAtExit = 32
-	programs := 35
+	programs := 36
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)
