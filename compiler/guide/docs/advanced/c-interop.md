@@ -236,6 +236,8 @@ int32_t ardMeasure(double *width);
 
 C has one namespace for the whole program, so two exports with the same C name are an error, even from different modules. A module with exports is built into the program even if no Ard code calls into it.
 
+`ard_export.h` declares the exports of the modules a program includes, so C code can call only those. Define the exports a C directory calls in the module that imports it, or in modules that module imports, so the module checks and builds on its own. A module that imports it, such as one that handles the events C reports, is not part of a program that starts below it.
+
 An export's parameters and result must have these types, written directly rather than through a type alias, because the header is written before the program is checked:
 
 | Ard | C |

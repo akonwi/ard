@@ -238,6 +238,32 @@ fn main() {
 	}
 }
 
+// C sources that call an export from a module outside the program, such as
+// one that imports the C import's own module, are told which module exports
+// it rather than shown the C compiler's undeclared-function errors.
+func TestCCallingAnExportOutsideTheProgramNamesItsModule(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/host/host.h": "#include <stdint.h>\nvoid fire(int32_t code);\n",
+		"ffi/host/host.c": "#include \"host.h\"\n#include \"ard_export.h\"\nvoid fire(int32_t code) { on_code(code); on_close(); }\n",
+		"host.ard":        "use c:ffi/host\n\nfn fire() {\n  host::fire(1)\n}\n",
+		"handlers.ard":    "use capp/host\n\n#export\nfn on_code(code: Int32) {}\n\n#export\nfn on_close() {}\n",
+		"main.ard":        "use capp/host\n\nfn main() {\n  host::fire()\n}\n",
+	})
+	got := checkCProject(t, mainPath)
+	for _, want := range []string{
+		"C code in ffi/host calls on_close and on_code, which handlers.ard exports",
+		"handlers.ard is not part of this program",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("diagnostics do not mention %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "undeclared function") || strings.Contains(got, "implicit declaration") {
+		t.Errorf("diagnostics show the C compiler's errors:\n%s", got)
+	}
+}
+
 func TestExportsAcrossModulesShareOneCNamespace(t *testing.T) {
 	mainPath := writeCProject(t, "", map[string]string{
 		"events.ard": "#export\nfn on_event() {}\n\nfn ready() {}\n",

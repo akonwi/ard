@@ -332,7 +332,21 @@ func (c *Checker) resolveCImport(imp parse.Import) *GoPackage {
 	}
 	pkg, err := c.options.GoResolver.ResolveGoPackage(path)
 	if err != nil {
-		return fail(err)
+		if c.moduleResolver == nil || c.moduleResolver.project == nil {
+			return fail(err)
+		}
+		root := c.moduleResolver.packageInfo(packageID).RootPath
+		explained, unexported := exportsOutsideProgram(err.Error(), root, imp.Path, c.sourceSpan(imp.PathLocation))
+		if len(explained) == 0 {
+			return fail(err)
+		}
+		for _, diagnostic := range explained {
+			c.addDiagnostic(diagnostic)
+		}
+		if len(unexported) > 0 {
+			return fail(err)
+		}
+		return nil
 	}
 	for name, why := range unsupported {
 		if pkg.Functions[name] != nil || pkg.Types[name] != nil || pkg.Constants[name] != nil {
