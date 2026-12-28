@@ -108,3 +108,52 @@ keeps.
 The language server checks declarations for other platforms too. Diagnostics
 inside them are labeled with the platform they were found on, and hover and
 go-to-definition work inside them.
+
+## C code and Apple platforms
+
+Go packages that use C through cgo, in a project's `ffi/` directory or in a
+dependency, need a C compiler for the platform being built. Ard turns cgo on
+only when the program needs it: when a package outside Go's standard library
+uses cgo, or the platform requires it. Programs that do not need cgo build
+without a C compiler, on any host, and on Linux they are static binaries.
+
+On a Mac, Ard uses Xcode's clang for macOS and iOS, set up for the platform.
+macOS builds need Xcode or its Command Line Tools; iOS builds need Xcode.
+The iOS Simulator has its own platform names:
+
+```sh
+ard build main.ard --platform ios-sim/arm64
+```
+
+`ios/arm64` builds for devices. `#platform(ios)` matches both, as Go cannot
+tell them apart.
+
+Set the oldest OS version a program supports in `ard.toml`. The defaults are
+macOS 13.0 and iOS 15.0:
+
+```toml
+[platforms.darwin]
+min_version = "14.0"
+
+[platforms.ios]
+min_version = "16.4"
+```
+
+`[platforms.ios]` applies to devices and the Simulator. Prefer it to
+`-mmacosx-version-min` in a package's `#cgo CFLAGS`, which reaches only the C
+compiler, not the linker.
+
+For other platforms, Ard has a C compiler only for the host. To build a
+program that uses cgo for another platform, name one with `--cc`, and with
+`--cxx` when a package has C++ files. [Zig](https://ziglang.org) builds for
+many platforms:
+
+```sh
+ard build main.ard --platform linux/amd64 \
+  --cc "zig cc -target x86_64-linux-gnu" \
+  --cxx "zig c++ -target x86_64-linux-gnu"
+```
+
+`ard check`, `ard run`, and `ard test` take the same flags. Without them, Ard
+reports which packages use cgo. `CC` and `CXX` from the environment also work,
+and `CGO_ENABLED` still overrides Ard's choice.
