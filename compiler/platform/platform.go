@@ -30,11 +30,18 @@ type Platform struct {
 // names, as in `ios-sim/arm64`. It follows Rust's `aarch64-apple-ios-sim`.
 const simulatorOS = "ios-sim"
 
+// Of is the platform Go calls GOOS/GOARCH. Go's ios/amd64 is the iOS
+// Simulator on Intel Macs, so it is marked as the Simulator.
+func Of(goos, goarch string) Platform {
+	return Platform{OS: goos, Arch: goarch, Simulator: goos == "ios" && goarch == "amd64"}
+}
+
+// String is p's name, which Parse reads back.
 func (p Platform) String() string {
 	if p.IsZero() {
 		return ""
 	}
-	if p.Simulator {
+	if p.Simulator || (p.OS == "ios" && p.Arch == "amd64") {
 		return simulatorOS + "/" + p.Arch
 	}
 	return p.OS + "/" + p.Arch
@@ -162,7 +169,10 @@ func indexes() {
 // Known returns every platform the compiler knows, sorted by OS then
 // architecture.
 func Known() []Platform {
-	out := append([]Platform(nil), known...)
+	out := make([]Platform, len(known))
+	for i, p := range known {
+		out[i] = Of(p.OS, p.Arch)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
 	return out
 }
@@ -317,11 +327,11 @@ func Detect(dir string) Platform {
 	if cached, ok := detectCache[key]; ok {
 		return cached
 	}
-	detected := Platform{OS: runtime.GOOS, Arch: runtime.GOARCH}
+	detected := Of(runtime.GOOS, runtime.GOARCH)
 	if cmd, err := toolchain.GoCommand(dir, nil, "env", "GOOS", "GOARCH"); err == nil {
 		if out, err := cmd.Output(); err == nil {
 			if fields := strings.Fields(string(out)); len(fields) == 2 {
-				detected = Platform{OS: fields[0], Arch: fields[1]}
+				detected = Of(fields[0], fields[1])
 			}
 		}
 	}

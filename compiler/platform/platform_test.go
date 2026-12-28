@@ -188,11 +188,27 @@ func TestKnownMatchesTheGoToolchain(t *testing.T) {
 	for _, line := range strings.Fields(string(out)) {
 		want = append(want, line)
 	}
+	// Compared as GOOS/GOARCH: Ard names Go's ios/amd64 ios-sim/amd64.
 	var got []string
 	for _, p := range Known() {
-		got = append(got, p.String())
+		got = append(got, p.OS+"/"+p.Arch)
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("Known() = %v\ngo tool dist list = %v", got, want)
+	}
+}
+
+func TestEveryKnownPlatformNameParsesBack(t *testing.T) {
+	for _, p := range Known() {
+		parsed, err := Parse(p.String())
+		if err != nil || parsed != p {
+			t.Errorf("Parse(%q) = %+v, %v; want %+v", p.String(), parsed, err, p)
+		}
+	}
+	if got := (Platform{OS: "ios", Arch: "amd64"}).String(); got != "ios-sim/amd64" {
+		t.Errorf("ios/amd64 without the Simulator mark is named %q", got)
+	}
+	if got := Of("ios", "amd64"); !got.Simulator {
+		t.Errorf("Of(ios, amd64) = %+v, want the Simulator", got)
 	}
 }
