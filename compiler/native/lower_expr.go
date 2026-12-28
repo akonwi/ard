@@ -1015,6 +1015,16 @@ func (c *fnCtx) reference(e *air.Expr) (Temp, error) {
 		if ok {
 			return addr, nil
 		}
+		// A module's binding to a number written out is read as the number
+		// (see air's constantGlobals), and has no place. It cannot change,
+		// so a pointer to a copy of it reads the same. Anything else that
+		// is said to be a place and is not would be written to, or go on
+		// being changed, where the pointer does not lead.
+		switch e.Target.Kind {
+		case air.ExprConstInt, air.ExprConstFloat, air.ExprConstBool:
+		default:
+			return NoTemp, fmt.Errorf("native: a pointer is taken to a place that has none (expression kind %d)", e.Target.Kind)
+		}
 	case air.FreshValue:
 	default:
 		return NoTemp, fmt.Errorf("native: invalid reference mode %d", p.Mode)

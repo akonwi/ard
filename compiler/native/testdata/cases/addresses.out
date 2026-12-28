@@ -1,0 +1,11 @@
+local: 2 102
+plain: 47 102
+fields: 41 2 1002 3 4 4
+elements: 42 4 42 Grace Ada
+captured: 23
+captured fields: 3 1
+matched: 104
+looped: 306 107
+module: 105 101 0.75 false
+later: 5
+kinds: true ab set

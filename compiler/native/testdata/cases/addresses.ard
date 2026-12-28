@@ -1,0 +1,171 @@
+// A pointer to each kind of place a program can name leads to the place:
+// what is written through it is read back from the place, and what the
+// place comes to hold is read through it.
+use ard/io
+
+struct Profile {
+  age: Int,
+  tags: [Str],
+}
+struct User {
+  name: Str,
+  profile: Profile,
+  scores: [Int],
+}
+struct Team {
+  users: [User],
+  lead: User,
+}
+
+enum Colour {
+  red,
+  green,
+}
+
+// Read as the number it is, so a pointer to it is to a copy.
+let top = 5
+let ratio = 1.5
+let on = true
+let top_user = Profile{age: 1, tags: ["a"]}
+
+fn bump(n: &mut Int) {
+  n.* = n.* + 1
+}
+
+fn read(n: &Int) Int {
+  n.* + 100
+}
+
+fn half(n: &Float64) Float64 {
+  n.* / 2.0
+}
+
+fn flip(n: &Bool) Bool {
+  not n.*
+}
+
+fn grow(p: &mut Profile) {
+  p.age = p.age + 1
+  p.tags.push("grown")
+}
+
+fn first(xs: &mut [Int]) {
+  let p = &mut xs[0]
+  p.* = p.* + 1000
+  bump(&mut xs[1])
+}
+
+fn through(u: &mut User) {
+  bump(&mut u.profile.age)
+  bump(&mut u.scores[0])
+  let p = &mut u.profile
+  grow(p)
+}
+
+fn by_value(n: Int) Int {
+  read(&n)
+}
+
+impl User {
+  fn mut older() {
+    bump(&mut self.profile.age)
+    let s = &mut self.scores
+    s.push(99)
+  }
+}
+
+fn main() {
+  // a local, and its fields
+  mut n = 1
+  bump(&mut n)
+  io::print("local: {n} {read(&n)}")
+
+  mut plain = User{
+    name: "Ada",
+    profile: Profile{age: 36, tags: []},
+    scores: [1, 2, 3],
+  }
+  bump(&mut plain.profile.age)
+  let inner = &mut plain.profile
+  inner.age =+ 10
+  io::print("plain: {plain.profile.age} {read(&plain.scores[1])}")
+
+  let user = &mut User{
+    name: "Ada",
+    profile: Profile{age: 36, tags: []},
+    scores: [1, 2, 3],
+  }
+  bump(&mut user.profile.age)
+  grow(&mut user.profile)
+  bump(&mut user.scores[2])
+  first(&mut user.scores)
+  through(user)
+  user.older()
+  io::print(
+    "fields: {user.profile.age} {user.profile.tags.size()} {user.scores.at(0).or(0)} {user.scores.at(1).or(0)} {user.scores.at(2).or(0)} {user.scores.size()}",
+  )
+
+  // elements, and what is in them
+  let team = &mut Team{users: [user.*, user.*], lead: user.*}
+  bump(&mut team.users[1].profile.age)
+  bump(&mut team.users[0].scores[1])
+  grow(&mut team.lead.profile)
+  let second = &mut team.users[1]
+  second.name = "Grace"
+  io::print(
+    "elements: {team.users.at(1).expect("one").profile.age} {team.users.at(0).expect("zero").scores.at(1).or(0)} {team.lead.profile.age} {team.users.at(1).expect("one").name} {team.users.at(0).expect("zero").name}",
+  )
+
+  // a local a function made later reads and writes
+  mut count = 0
+  let add = fn() {
+    bump(&mut count)
+    let p = &mut count
+    p.* = p.* + 10
+  }
+  add()
+  add()
+  bump(&mut count)
+  io::print("captured: {count}")
+
+  mut held = Profile{age: 1, tags: []}
+  let age = fn() {
+    bump(&mut held.age)
+    grow(&mut held)
+  }
+  age()
+  io::print("captured fields: {held.age} {held.tags.size()}")
+
+  // what a match and a loop name
+  let maybe: Int? = Maybe::new(4)
+  match maybe {
+    v => io::print("matched: {read(&v)}"),
+    _ => io::print("nothing"),
+  }
+  mut total = 0
+  for x in [1, 2, 3] {
+    total =+ read(&x)
+  }
+  io::print("looped: {total} {by_value(7)}")
+
+  // what a module holds
+  io::print("module: {read(&top)} {read(&top_user.age)} {half(&ratio)} {flip(&on)}")
+
+  // a pointer taken before the place is changed
+  mut later = 1
+  let seen = &later
+  later = 5
+  io::print("later: {seen.*}")
+
+  // other kinds of value
+  mut colour = Colour::red
+  let c = &mut colour
+  c.* = Colour::green
+  mut text = "a"
+  let t = &mut text
+  t.* = "{t.*}b"
+  mut some: Str? = Maybe::new()
+  let s = &mut some
+  s.* = Maybe::new("set")
+  io::print("kinds: {colour == Colour::green} {text} {some.or("unset")}")
+}
