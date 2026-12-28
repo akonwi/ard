@@ -1290,7 +1290,10 @@ type FunctionDef struct {
 	Mutates                 bool
 	IsTest                  bool
 	// Export is set for a top-level function exported to C (ADR 0092).
-	Export          *CExport
+	Export *CExport
+	// Init marks a top-level #init function, which runs before main and
+	// cannot be called (ADR 0093).
+	Init            bool
 	Body            *Block
 	Private         bool
 	GenericBindings map[string]Type

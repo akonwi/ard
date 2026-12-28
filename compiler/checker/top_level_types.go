@@ -110,6 +110,7 @@ func (c *Checker) hoistTopLevelFunctionSignatures() {
 			Private:       def.Private,
 			IsTest:        def.IsTest,
 		}
+		fn.Init = isInit(def, fn)
 		// Source functions introduce every generic visible in their signature.
 		// Recording ownership here lets calls distinguish those variables from
 		// generics merely captured by nested closures or receiver methods.

@@ -31,6 +31,8 @@ type Program struct {
 	ForeignInterfaceImpls map[MethodOwner][]*ForeignType
 	// exports are the functions the module exports to C (ADR 0092).
 	exports []exportDecl
+	// hasInits reports that the module has #init functions (ADR 0093).
+	hasInits bool
 }
 
 type Module interface {
@@ -1243,6 +1245,11 @@ func (c *Checker) Check() {
 	c.primeGoResolver()
 	seenImportAliases := map[string]parse.Location{}
 	for _, imp := range c.input.Imports {
+		if imp.Name == "_" {
+			// Imported for its #init functions alone (ADR 0093). Nothing
+			// refers to it by name, so several may share the name.
+			imp.Name = "_" + imp.Path
+		}
 		if original, dup := seenImportAliases[imp.Name]; dup {
 			c.addDiagnostic(duplicateImportDiagnostic{
 				Name:           imp.Name,
@@ -1453,6 +1460,7 @@ func (c *Checker) Check() {
 	c.checkGenericInstantiationCycles()
 	c.validatePublicAPI()
 	c.checkExportAttributes()
+	c.checkInitAttributes()
 	if !c.imported {
 		c.checkDuplicateExports()
 	}
@@ -9421,6 +9429,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 		}
 	case *parse.Identifier:
 		if sym, ok := c.scope.get(s.Name); ok {
+			if fn, isFn := sym.Type.(*FunctionDef); isFn && fn.Init {
+				c.addInitReference(s.Name, s.GetLocation())
+				return nil
+			}
 			if IsInvalid(sym.Type) {
 				// The binding's initializer already failed and was reported;
 				// uses of it fail silently (ADR 0074).
@@ -9495,6 +9507,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 			}
 			if fnSym.typeDeclaration {
 				c.addNonCallable(s.Name, s.GetLocation(), sourceSpanIfPresent(fnSym.declaredAt), nonCallablePrefix)
+				return nil
+			}
+			if fn, ok := fnSym.Type.(*FunctionDef); ok && fn.Init {
+				c.addInitReference(s.Name, s.GetLocation())
 				return nil
 			}
 			if IsInvalid(fnSym.Type) {
@@ -12762,6 +12778,7 @@ func (c *Checker) checkFunctionWithSignature(def *parse.FunctionDeclaration, ini
 	fn.Location = def.GetLocation()
 	if init == nil && signature == nil && !localNamed {
 		c.checkExport(def, fn)
+		c.checkInit(def, fn)
 	}
 
 	if paramABI, foreignABI := c.foreignABIParameters[def]; foreignABI {

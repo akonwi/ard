@@ -674,6 +674,7 @@ func (l *lowerer) declareFunction(module ModuleID, def *checker.FunctionDef) (Fu
 		IsTest:  def.IsTest,
 		Private: def.Private,
 		Export:  airExport(def.Export),
+		Init:    def.Init,
 	})
 	l.program.Modules[module].Functions = appendUniqueFunction(l.program.Modules[module].Functions, id)
 	if def.Name == "main" {
@@ -6743,8 +6744,9 @@ func airExport(export *checker.CExport) *Export {
 }
 
 // lowerExportingModules lowers every imported module that exports functions
-// to C (ADR 0092). Modules are otherwise lowered when Ard code refers to
-// them, but C may be the only caller of an export.
+// to C (ADR 0092) or has #init functions (ADR 0093). Modules are otherwise
+// lowered when Ard code refers to them, but C may be the only caller of an
+// export, and nothing calls an #init function.
 func (l *lowerer) lowerExportingModules(roots []checker.Module) error {
 	seen := map[string]bool{}
 	var walk func(module checker.Module) error
@@ -6757,7 +6759,7 @@ func (l *lowerer) lowerExportingModules(roots []checker.Module) error {
 		if program == nil {
 			return nil
 		}
-		if program.HasExports() && !l.loweredModules[module.Path()] {
+		if (program.HasExports() || program.HasInits()) && !l.loweredModules[module.Path()] {
 			if err := l.lowerModule(module); err != nil {
 				return err
 			}

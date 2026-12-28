@@ -17,7 +17,9 @@ func removeUnusedImports(program *parse.Program) []parse.Import {
 		if name == "" {
 			name = defaultImportName(imp.Path)
 		}
-		if _, ok := used[name]; ok {
+		// An import named _ is for the module's #init functions alone
+		// (ADR 0093).
+		if _, ok := used[name]; ok || name == "_" {
 			imports = append(imports, imp)
 		} else {
 			removed = append(removed, imp)

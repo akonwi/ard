@@ -208,13 +208,14 @@ func exportPackageSource(exports []air.Export) ([]byte, error) {
 }
 
 // exportingModuleImports imports, for their init functions alone, the
-// packages of the modules other than except that export functions to C, so
-// their hooks are set even when no Ard code calls into them.
+// packages of the modules other than except that export functions to C or
+// have #init functions (ADR 0093), so their hooks are set and their #init
+// functions run even when no Ard code calls into them.
 func (l *lowerer) exportingModuleImports(except air.ModuleID) ast.Decl {
 	seen := map[air.ModuleID]bool{except: true}
 	var paths []string
 	for _, fn := range l.program.Functions {
-		if fn.Export == nil || seen[fn.Module] {
+		if fn.Export == nil && !fn.Init || seen[fn.Module] {
 			continue
 		}
 		seen[fn.Module] = true

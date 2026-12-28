@@ -348,6 +348,15 @@ func (l *lowerer) lowerModule(module air.Module, goFile string) (loweredFile, er
 			decls = append(decls, init)
 			l.exports = append(l.exports, *fn.Export)
 		}
+		if fn.Init {
+			// Go runs a package's init functions in the order they are
+			// declared, so #init functions run in source order (ADR 0093).
+			decls = append(decls, &ast.FuncDecl{
+				Name: ast.NewIdent("init"),
+				Type: &ast.FuncType{Params: &ast.FieldList{}},
+				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{Fun: l.functionExpr(fn)}}}},
+			})
+		}
 	}
 	mutableDecls, err := l.markedMutableTraitRefDecls()
 	if err != nil {

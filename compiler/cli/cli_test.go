@@ -2424,3 +2424,49 @@ func TestParseCompilerFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestTestCommandRunsInitFunctionsOfImportedModules(t *testing.T) {
+	projectDir := filepath.Join(t.TempDir(), "project")
+	files := map[string]string{
+		"ard.toml": "name = \"demo\"\nard = \">= 0.1.0\"\n",
+		"state.ard": `mut ready = false
+
+fn mark() {
+  ready = true
+}
+
+fn is_ready() Bool { ready }
+`,
+		"starter.ard": `use demo/state
+
+#init
+fn start() {
+  state::mark()
+}
+`,
+		"state_test.ard": `use ard/testing
+use demo/starter
+use demo/state
+
+test fn init_ran() Void!Str {
+  testing::assert(state::is_ready(), "#init should run before tests")
+}
+`,
+	}
+	for name, content := range files {
+		path := filepath.Join(projectDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ok bool
+	output := captureStdout(t, func() {
+		ok = runTests(projectDir, "init_ran", false)
+	})
+	if !ok || !strings.Contains(output, "1 passed; 0 failed; 0 panicked") {
+		t.Fatalf("unexpected output:\n%s", output)
+	}
+}

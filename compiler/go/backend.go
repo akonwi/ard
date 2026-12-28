@@ -550,6 +550,28 @@ func renderTestRunner(program *air.Program, tests []TestCase, options TestOption
 		}
 		writeImportSpec(&b, imports.modules[id], modulePackageName(program, id), moduleImportPathForProject(program, id, generatedModulePath(projectInfo), projectName))
 	}
+	// Modules that export to C or have #init functions run their Go init
+	// functions though no test calls into them (ADRs 0092, 0093).
+	blank := map[air.ModuleID]bool{}
+	for _, fn := range program.Functions {
+		if (fn.Export != nil || fn.Init) && !blank[fn.Module] {
+			if _, imported := imports.modules[fn.Module]; !imported {
+				blank[fn.Module] = true
+			}
+		}
+	}
+	blankIDs := make([]int, 0, len(blank))
+	for id := range blank {
+		blankIDs = append(blankIDs, int(id))
+	}
+	sort.Ints(blankIDs)
+	for _, moduleID := range blankIDs {
+		projectName := ""
+		if projectInfo != nil {
+			projectName = projectInfo.ProjectName
+		}
+		fmt.Fprintf(&b, "\t_ %q\n", moduleImportPathForProject(program, air.ModuleID(moduleID), generatedModulePath(projectInfo), projectName))
+	}
 	b.WriteString(")\n\n")
 	b.WriteString("type ardTestOutcome struct {\n")
 	b.WriteString("\tName string `json:\"name\"`\n")

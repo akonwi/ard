@@ -132,6 +132,8 @@ type Function struct {
 	Private   bool
 	// Export is set for a function C calls (ADR 0092).
 	Export *Export
+	// Init marks a function that runs once before main (ADR 0093).
+	Init bool
 
 	// TypeParams names the generic parameters for a generic function definition
 	// (ADR 0031). When set, the function is emitted as `func Name[T any](...)`

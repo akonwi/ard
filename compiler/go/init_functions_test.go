@@ -1,0 +1,88 @@
+package gotarget
+
+import (
+	"runtime"
+	"testing"
+)
+
+func TestInitFunctionsRunBeforeMainInOrder(t *testing.T) {
+	mainPath := writeCProject(t, "", map[string]string{
+		"setup.ard": `use go:fmt
+
+#init
+fn register() {
+  fmt::Println("setup")
+}
+
+fn ready() Bool { true }
+`,
+		"unused.ard": `use go:fmt
+
+#init
+fn announce() {
+  fmt::Println("unused")
+}
+`,
+		"register.ard": `use go:fmt
+
+#init
+fn register() {
+  fmt::Println("register")
+}
+`,
+		"main.ard": `use go:fmt
+use capp/register as _
+use capp/setup
+use capp/unused as _
+
+let greeting = "main global"
+
+#init
+fn first() {
+  fmt::Println("first", greeting)
+}
+
+#init
+fn second() {
+  fmt::Println("second")
+}
+
+fn main() {
+  fmt::Println("main", setup::ready())
+}
+`,
+	})
+	got := runCProject(t, mainPath)
+	want := "register\nsetup\nunused\nfirst main global\nsecond\nmain true\n"
+	if got != want {
+		t.Fatalf("output =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestInitFunctionKeepsMainOnTheMainThread(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("pthread_main_np is Apple's")
+	}
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "\n[c.pthread]\nheaders = [\"pthread.h\"]\n", map[string]string{
+		"main.ard": `use c:pthread
+use go:fmt
+use go:runtime
+
+#init
+fn lock_main_thread() {
+  runtime::LockOSThread()
+}
+
+fn main() {
+  for i in 0..1000 {
+    runtime::Gosched()
+  }
+  fmt::Println(pthread::pthread_main_np())
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "1\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}

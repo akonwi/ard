@@ -155,8 +155,8 @@ func (a *PlatformAnalysis) addIssue(issue platformIssue) {
 
 func (a *PlatformAnalysis) readAttributes(member *platformMember, attributes []parse.Attribute) {
 	for _, attribute := range attributes {
-		if attribute.Namespace == nil && attribute.Name.Name == exportAttributeName {
-			// Checked with the declaration (ADR 0092).
+		if attribute.Namespace == nil && (attribute.Name.Name == exportAttributeName || attribute.Name.Name == initAttributeName) {
+			// Checked with the declaration (ADRs 0092, 0093).
 			continue
 		}
 		if attribute.Namespace != nil || attribute.Name.Name != platformAttributeName {
