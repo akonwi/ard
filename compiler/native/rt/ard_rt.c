@@ -12,7 +12,9 @@
 #include <ftw.h>
 #include <limits.h>
 #include <math.h>
+#include <grp.h>
 #include <netdb.h>
+#include <pwd.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -4665,9 +4667,10 @@ static int dirent_kind(unsigned char type) {
 
 // stat_info is what `ard/fs` makes an `Info` from: the kind, the size, the
 // permission bits and when the file was last changed, in nanoseconds since
-// 1970.
+// 1970, then how many names the file has, the user and group that own it,
+// the bytes it takes on the disk, and its number and its device's.
 static ard_list stat_info(const struct stat *st) {
-  ard_list out = ard_list_make(4, 4, sizeof(int64_t), 1);
+  ard_list out = ard_list_make(10, 10, sizeof(int64_t), 1);
   int64_t *at = out.ptr;
 #ifdef __APPLE__
   struct timespec modified = st->st_mtimespec;
@@ -4678,6 +4681,13 @@ static ard_list stat_info(const struct stat *st) {
   at[1] = (int64_t)st->st_size;
   at[2] = (int64_t)(st->st_mode & 07777);
   at[3] = (int64_t)modified.tv_sec * 1000000000 + (int64_t)modified.tv_nsec;
+  at[4] = (int64_t)st->st_nlink;
+  at[5] = (int64_t)st->st_uid;
+  at[6] = (int64_t)st->st_gid;
+  // Counted in units of 512 bytes on every system, whatever the disk's.
+  at[7] = (int64_t)st->st_blocks * 512;
+  at[8] = (int64_t)st->st_ino;
+  at[9] = (int64_t)st->st_dev;
   return out;
 }
 
@@ -5752,6 +5762,24 @@ ard_list ard_env_args(void) {
   ard_str *args = out.ptr;
   for (int64_t i = 0; i < count; i++) args[i] = str_cstr(program_argv[i + 1]);
   return out;
+}
+
+// The name of a user or of a group by its number. With none of that
+// number the name is empty and ard_io_status is 1.
+ard_str ard_env_user_name(int64_t id) {
+  char text[1024];
+  struct passwd entry, *found = NULL;
+  getpwuid_r((uid_t)id, &entry, text, sizeof text, &found);
+  self()->current->io_status = found ? 0 : IO_NOTHING;
+  return found ? str_new(found->pw_name, (int64_t)strlen(found->pw_name)) : (ard_str){(const uint8_t *)"", 0};
+}
+
+ard_str ard_env_group_name(int64_t id) {
+  char text[4096];
+  struct group entry, *found = NULL;
+  getgrgid_r((gid_t)id, &entry, text, sizeof text, &found);
+  self()->current->io_status = found ? 0 : IO_NOTHING;
+  return found ? str_new(found->gr_name, (int64_t)strlen(found->gr_name)) : (ard_str){(const uint8_t *)"", 0};
 }
 
 ard_str ard_env_get(ard_str name) {

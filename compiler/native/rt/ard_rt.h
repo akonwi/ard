@@ -366,6 +366,10 @@ ard_str ard_env_program(void);
 ard_list ard_env_args(void); // without the program's own name
 // ard_io_status is 1 after an ard_env_get of a variable that is not set.
 ard_str ard_env_get(ard_str name);
+// The name of a user and of a group, by number. ard_io_status is 1 after
+// one that found none.
+ard_str ard_env_user_name(int64_t id);
+ard_str ard_env_group_name(int64_t id);
 _Noreturn void ard_process_exit(int64_t code);
 // ard_process_watch has a signal reported to the program instead of doing
 // what it would have done, and ard_process_next_signal waits for one that

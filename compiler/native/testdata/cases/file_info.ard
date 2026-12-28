@@ -1,3 +1,4 @@
+use ard/env
 use ard/fs
 use ard/process
 use ard/time
@@ -73,5 +74,23 @@ fn main() {
     ok(info) => fmt::Println("closed file has info"),
     err(e) => fmt::Println(e),
   }
+
+  // Names, owners and room on the disk.
+  fs::write("meta/one.txt", "one file").expect("write")
+  fs::hard_link("meta/one.txt", "meta/two.txt").expect("hard link")
+  let one = fs::info("meta/one.txt").expect("info")
+  let two = fs::info("meta/two.txt").expect("info")
+  let other = fs::info("meta/data.txt").expect("info")
+  fmt::Println("names", one.links, other.links)
+  fmt::Println("one file by two names", one.inode == two.inode and one.device == two.device)
+  fmt::Println("another file", one.inode == other.inode)
+  // How much depends on the disk: some keep a small file with its name.
+  fmt::Println("room in whole blocks", one.disk_size >= 0, one.disk_size % 512)
+  let mine = fs::info("meta").expect("info")
+  fmt::Println("owned by whoever made it", one.owner == mine.owner, one.group == two.group)
+  fmt::Println("who has a name", env::user_name(one.owner).or("").size() > 0)
+  fmt::Println("a group has a name", env::group_name(one.group).or("").size() > 0)
+  fmt::Println("nobody", env::user_name(987654321).or("no user by that number"))
+  fmt::Println("no group", env::group_name(987654321).or("no group by that number"))
   fs::delete_dir("meta").expect("clean")
 }

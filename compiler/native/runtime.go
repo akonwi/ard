@@ -191,6 +191,8 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_env_program":            {"", 's', false},
 	"ard_env_args":               {"", 'L', false},
 	"ard_env_get":                {"s", 's', false},
+	"ard_env_user_name":          {"i", 's', false},
+	"ard_env_group_name":         {"i", 's', false},
 	"ard_process_exit":           {"i", 'v', true},
 	"ard_process_watch":          {"i", 'i', false},
 	"ard_process_next_signal":    {"", 'i', false},

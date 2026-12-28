@@ -55,6 +55,20 @@ struct Info {
   mode: Int,
   // When what the file holds was last changed.
   modified: time::Time,
+  // How many names the file has: 1, and one more for each hard link.
+  links: Int,
+  // The numbers of the user and of the group that own the file, whose
+  // names `env::user_name` and `env::group_name` give.
+  owner: Int,
+  group: Int,
+  // How many bytes the file takes on the disk. It is less than `size` for
+  // a file with holes in it, and more for most others, since a disk
+  // gives out room a block at a time.
+  disk_size: Int,
+  // What tells the file from every other on its device, and the device.
+  // Two paths with the same pair name one file.
+  inode: Int,
+  device: Int,
 }
 
 // What went wrong with a path, as the error a call returns.
@@ -62,13 +76,19 @@ private fn failure(path: Str, status: Int) Str {
   "{path}: {rt::io_error_text(status)}"
 }
 
-// The runtime gives the kind, size, mode and time changed, in that order.
+// The runtime gives the fields in the order they are declared.
 private fn info_from(fields: [Int]) Info {
   Info{
     kind: kind_of(fields[0]),
     size: fields[1],
     mode: fields[2],
     modified: time::Time{unix_nanos: fields[3], elapsed: Maybe::new()},
+    links: fields[4],
+    owner: fields[5],
+    group: fields[6],
+    disk_size: fields[7],
+    inode: fields[8],
+    device: fields[9],
   }
 }
 

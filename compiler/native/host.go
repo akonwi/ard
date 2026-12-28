@@ -169,6 +169,8 @@ var runtimeModuleFuncs = map[string]string{
 	"env_program":         "ard_env_program",
 	"env_args":            "ard_env_args",
 	"env_get":             "ard_env_get",
+	"env_user_name":       "ard_env_user_name",
+	"env_group_name":      "ard_env_group_name",
 	"process_exit":        "ard_process_exit",
 	"process_watch":       "ard_process_watch",
 	"process_next_signal": "ard_process_next_signal",

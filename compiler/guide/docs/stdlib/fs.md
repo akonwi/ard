@@ -66,6 +66,16 @@ character) and `Other`. An `Info` has:
 - `size: Int`, in bytes
 - `mode: Int`, the permission bits: `493`, which is 755 in octal, for `rwxr-xr-x`
 - `modified: time::Time`, when what the file holds was last changed
+- `links: Int`, how many names the file has: 1, and one more for each hard
+  link
+- `owner: Int` and `group: Int`, the numbers of the user and the group that
+  own the file, whose names [`env::user_name` and `env::group_name`](/stdlib/env/)
+  give
+- `disk_size: Int`, how many bytes the file takes on the disk. It is less
+  than `size` for a file with holes in it and more for most others, since
+  a disk gives out room a block at a time
+- `inode: Int` and `device: Int`, which together tell the file from every
+  other. Two paths with the same pair name one file
 
 ```ard
 use ard/fs

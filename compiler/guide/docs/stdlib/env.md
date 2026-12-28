@@ -30,3 +30,13 @@ The name the program was started by.
 
 The value of an environment variable, if it is set. A variable set to
 nothing is set.
+
+### `user_name(id: Int) Str?`
+
+The name of the user with a number, as the `owner` of a
+[file's `Info`](/stdlib/fs/) is one. There is none when the system knows no
+user by that number.
+
+### `group_name(id: Int) Str?`
+
+The name of the group with a number.

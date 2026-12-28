@@ -16,3 +16,12 @@ sub dir
 true true true true true
 open file 9
 the file is closed
+names 2 1
+one file by two names true
+another file false
+room in whole blocks true 0
+owned by whoever made it true true
+who has a name true
+a group has a name true
+nobody no user by that number
+no group no group by that number
