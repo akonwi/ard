@@ -1,6 +1,8 @@
 package checker_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -468,6 +470,57 @@ func TestWritableAddressOfElementSaysWhyItIsRefused(t *testing.T) {
 			}
 			if !strings.Contains(diagnostic.Text, test.wantInHelp) {
 				t.Fatalf("text = %q, want %q in it", diagnostic.Text, test.wantInHelp)
+			}
+		})
+	}
+}
+
+// What another module holds is a place, and so is a field of it or an
+// element of it: a read-only pointer may be taken to any of them. None can
+// be written from outside its module.
+func TestAddressOfWhatAnotherModuleHolds(t *testing.T) {
+	const lib = `struct Point { x: Int, y: Int }
+struct Shape { corner: Point, sides: [Int] }
+let limit = 10
+let origin = Point{x: 1, y: 2}
+let shape = Shape{corner: Point{x: 3, y: 4}, sides: [5, 6]}
+`
+	tests := []struct {
+		name, source string
+		wantError    bool
+	}{
+		{name: "a binding", source: "let p: &lib::Point = &lib::origin"},
+		{name: "a number", source: "let p: &Int = &lib::limit"},
+		{name: "a field", source: "let p: &Int = &lib::origin.x"},
+		{name: "a field of a field", source: "let p: &Int = &lib::shape.corner.y"},
+		{name: "an element of a field", source: "let p: &Int = &lib::shape.sides[1]"},
+		{name: "a writable pointer to a binding", source: "let p = &mut lib::origin", wantError: true},
+		{name: "a writable pointer to a field", source: "let p = &mut lib::origin.x", wantError: true},
+		{name: "a writable pointer to an element of a field", source: "let p = &mut lib::shape.sides[0]", wantError: true},
+		{name: "a function", source: "let p = &lib::make", wantError: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "ard.toml"), []byte("name = \"demo\"\nard = \">= 0.1.0\"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "lib.ard"), []byte(lib+"fn make() Point { origin }\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "main.ard")
+			result := parse.Parse([]byte("use demo/lib\n\nfn main() {\n  "+test.source+"\n}\n"), path)
+			if len(result.Errors) > 0 {
+				t.Fatalf("parse errors: %v", result.Errors)
+			}
+			resolver, err := checker.NewModuleResolver(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := checker.New(path, result.Program, resolver)
+			c.Check()
+			if got := c.HasErrors(); got != test.wantError {
+				t.Fatalf("errors = %v, want %v: %#v", got, test.wantError, c.Diagnostics())
 			}
 		})
 	}

@@ -540,13 +540,19 @@ func (c *Checker) inUnwritableElement(expr Expression) bool {
 }
 
 // isAddressablePlace reports whether an explicit borrow may target the
-// expression's storage. Local and module-level bindings, assignable imported
-// globals, and fields reached through an addressable or reference-valued base
-// qualify; selectors on non-addressable temporaries do not (ADR 0057).
+// expression's storage. Local and module-level bindings, another module's
+// bindings, assignable imported globals, and fields reached through an
+// addressable or reference-valued base qualify; selectors on non-addressable
+// temporaries do not (ADR 0057).
 // Function declarations and function-valued storage stay non-addressable in
 // the initial implementation: there is no lowerable stable address for them.
 func (c *Checker) isAddressablePlace(expr Expression) bool {
 	switch e := expr.(type) {
+	case *ModuleSymbol:
+		// As where a pointer is taken to the binding itself: see
+		// checkAddressOf.
+		_, isFunction := e.Symbol.Type.(*FunctionDef)
+		return !isFunction
 	case *Variable:
 		if _, isFunction := e.sym.Type.(*FunctionDef); isFunction {
 			return false
