@@ -606,7 +606,9 @@ func (m *mover) stmt(st *air.Stmt) {
 			return
 		}
 		how := ""
-		if isSourceBinding(m.fn, st.Local) {
+		// `let x = xs[i]` names the element where it is, and bind records
+		// that; it is refused only if the name is then moved.
+		if isSourceBinding(m.fn, st.Local) && (st.Value == nil || st.Value.Kind != air.ExprListAt) {
 			how = fmt.Sprintf("bound to `%s`", m.localName(st.Local))
 			if st.Kind == air.StmtAssign {
 				how = fmt.Sprintf("assigned to `%s`", m.localName(st.Local))
@@ -875,10 +877,11 @@ func (m *mover) expr(e *air.Expr, how string) {
 				return
 			}
 		}
-	case air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeys, air.ExprListToList:
+	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeys, air.ExprListToList:
 		// Each of these hands out elements that still belong to the
-		// collection they were read from. A `for` loop's own element reads
-		// are bound in place; see bind.
+		// collection they were read from: `xs[i]`, `at`, `get`. A `for`
+		// loop's own element reads, and `let x = xs[i]`, are bound in
+		// place; see bind.
 		handed := e.Type
 		if e.Kind == air.ExprMapKeys || e.Kind == air.ExprListToList {
 			// The list is new; what it holds are the collection's elements.

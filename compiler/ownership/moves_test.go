@@ -453,6 +453,32 @@ fn fill(sink: Sink) Int {
 }`,
 		},
 		{
+			name: "an element read by index cannot be kept",
+			body: `fn first(rows: [[Int]]) [Int] {
+  rows[0]
+}
+
+fn main() {
+  let rows = [[1], [2]]
+  take(rows[1]) + first(rows).size()
+}`,
+			want: []string{
+				"2: an element cannot be moved out of the collection it is read from",
+				"7: an element cannot be moved out of the collection it is read from",
+			},
+		},
+		{
+			name: "an element read by index can be kept as a copy or used in place",
+			body: `fn first(rows: [[Int]]) [Int] {
+  rows[0].copy()
+}
+
+fn main() {
+  let rows = [[1], [2]]
+  take(rows[1].copy()) + first(rows).size() + sum(rows[0]) + rows[1].size()
+}`,
+		},
+		{
 			name: "a matched element cannot be moved",
 			body: `fn main() {
   let rows = [[1], [2]]
