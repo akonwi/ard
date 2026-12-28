@@ -158,7 +158,7 @@ C types map to Ard types:
 | `T *` | `&mut T`, or `c::Pointer` for `void *`, `char *` and incomplete types |
 | `const char *` parameter | `Str`, copied to a temporary C string freed after the call |
 | `uintptr_t`, or `void *` used as context | `c::Handle<T>` where the program says so (see below) |
-| function pointer | opaque; Ard functions reach C only through exports (below) |
+| function pointer | an `#export`ed Ard function (below) |
 | macros that are integer or float constants | constants |
 
 `long` and `size_t` follow the target platform, as `Int` does today.
@@ -196,6 +196,23 @@ fn on_frame(time: Float64) {
 Its parameters and result must have C types from the table above. Ard
 declares it to C in a generated header the import's sources include. This
 replaces the 23 `//export` functions in nanotech's Go.
+
+An exported function can also be passed where C takes a function pointer,
+as C libraries take callbacks (`qsort`'s comparator, `sqlite3_exec`'s row
+callback):
+
+```ard
+#export("ard_compare")
+fn compare(a: c::Pointer, b: c::Pointer) Int32 { ... }
+
+stdlib::qsort(items, count, size, compare)
+```
+
+Only exported functions convert; a closure goes through a handle and an
+exported function that takes it, as below. cgo does not keep the types of
+function pointers, so the compiler cannot check that the export's signature
+matches the one C expects; as with a handle's type, that is the program's
+word.
 
 Global exports suit callbacks C makes to the program as a whole, as
 nanotech's host does. For callbacks tied to a value, such as a closure that
@@ -266,6 +283,8 @@ check and the build agree.
   C parser or clang. Completions can come later.
 - **Unions, bit fields, variadic C functions** (`printf`) and C arrays in
   structs beyond fixed-size ones, which cgo itself handles poorly.
+- **Checking function-pointer signatures.** Reading them needs a C parser or
+  clang, as listing declarations does.
 
 ## Consequences
 
