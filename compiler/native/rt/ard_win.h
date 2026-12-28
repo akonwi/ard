@@ -377,17 +377,27 @@ static int win_stat_path(const char *path, struct win_stat *st, int follow) {
                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
   if (h == INVALID_HANDLE_VALUE) {
     DWORD why = GetLastError();
-    // A file the system keeps to itself still says this much.
-    WIN32_FILE_ATTRIBUTE_DATA data;
-    if ((why == ERROR_ACCESS_DENIED || why == ERROR_SHARING_VIOLATION) &&
-        GetFileAttributesExW(wide, GetFileExInfoStandard, &data)) {
-      memset(st, 0, sizeof *st);
-      st->st_mode = win_mode(data.dwFileAttributes & ~(DWORD)FILE_ATTRIBUTE_REPARSE_POINT, 0);
-      st->st_size = (int64_t)data.nFileSizeHigh << 32 | data.nFileSizeLow;
-      st->st_blocks = (st->st_size + 4095) / 4096 * 8;
-      st->st_nlink = 1;
-      st->st_mtim = win_time(data.ftLastWriteTime);
-      return 0;
+    // A file the system keeps to itself still says this much to a search
+    // of the directory it is in, which names it and nothing else when it
+    // is asked for a path with no pattern in it.
+    WIN32_FIND_DATAW data;
+    HANDLE search = INVALID_HANDLE_VALUE;
+    if ((why == ERROR_ACCESS_DENIED || why == ERROR_SHARING_VIOLATION) && !wcspbrk(wide, L"*?"))
+      search = FindFirstFileW(wide, &data);
+    if (search != INVALID_HANDLE_VALUE) {
+      FindClose(search);
+      uint32_t mode = win_mode(data.dwFileAttributes, data.dwReserved0);
+      // That is of the link itself, and says nothing of what a link leads
+      // to, which could not be opened.
+      if (!(follow && S_ISLNK(mode))) {
+        memset(st, 0, sizeof *st);
+        st->st_mode = mode;
+        st->st_size = (int64_t)data.nFileSizeHigh << 32 | data.nFileSizeLow;
+        st->st_blocks = (st->st_size + 4095) / 4096 * 8;
+        st->st_nlink = 1;
+        st->st_mtim = win_time(data.ftLastWriteTime);
+        return 0;
+      }
     }
     errno = win_errno(why);
     return -1;
@@ -447,7 +457,9 @@ static int win_open(const char *path, int flags, int mode) {
   }
   // A file opened to be added to is written at its end by the system, so
   // that two programs adding to it do not write over each other.
-  if (flags & O_APPEND) access = (access & ~(DWORD)GENERIC_WRITE) | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
+  // One that is also emptied has to be writable anywhere for that.
+  if (flags & O_APPEND && !(flags & O_TRUNC))
+    access = (access & ~(DWORD)GENERIC_WRITE) | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
   if (flags & O_CREAT) creation = flags & O_EXCL ? CREATE_NEW : flags & O_TRUNC ? CREATE_ALWAYS : OPEN_ALWAYS;
   else if (flags & O_TRUNC) creation = TRUNCATE_EXISTING;
   DWORD attributes = flags & O_CREAT && !(mode & 0200) ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL;
@@ -552,7 +564,13 @@ static int win_remove_tree_wide(wchar_t *path, size_t len, size_t cap) {
     return err == ENOENT ? 0 : err;
   }
   if (attributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path, attributes & ~(DWORD)FILE_ATTRIBUTE_READONLY);
-  if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(path) ? 0 : win_last();
+  if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    if (DeleteFileW(path)) return 0;
+    int err = win_last();
+    // What could not be removed is left as it was.
+    if (attributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path, attributes);
+    return err == ENOENT ? 0 : err;
+  }
   if (!(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
     if (len + 3 > cap) return ENAMETOOLONG;
     memcpy(path + len, L"\\*", 3 * sizeof *path);
@@ -579,7 +597,9 @@ static int win_remove_tree_wide(wchar_t *path, size_t len, size_t cap) {
   }
   if (RemoveDirectoryW(path)) return 0;
   int err = win_last();
-  return err == ENOENT ? 0 : err;
+  if (err == ENOENT) return 0;
+  if (attributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path, attributes);
+  return err;
 }
 
 static int win_remove_tree(const char *path) {
@@ -677,6 +697,10 @@ static ssize_t readlink(const char *path, char *out, size_t size) {
   CloseHandle(h);
   const WCHAR *text;
   USHORT at, len;
+  if (got < offsetof(win_reparse, of)) {
+    errno = EINVAL;
+    return -1;
+  }
   if (data.link.tag == IO_REPARSE_TAG_SYMLINK) {
     text = data.link.of.symlink.text;
     at = data.link.of.symlink.print_len ? data.link.of.symlink.print_at : data.link.of.symlink.substitute_at;
@@ -689,18 +713,32 @@ static ssize_t readlink(const char *path, char *out, size_t size) {
     errno = EINVAL;
     return -1;
   }
+  // The path has to lie in what the system gave back.
+  if ((const uint8_t *)text + at + len > data.room + got || at % sizeof(WCHAR) || len % sizeof(WCHAR)) {
+    errno = EINVAL;
+    return -1;
+  }
   text += at / sizeof(WCHAR);
   int units = len / (int)sizeof(WCHAR);
-  // A path the system wrote for itself starts with how it names any path.
+  // A path the system wrote for itself starts with how it names any path,
+  // and names one on another machine in a way of its own.
+  int shared = 0;
   if (units >= 4 && text[0] == L'\\' && text[1] == L'?' && text[2] == L'?' && text[3] == L'\\') {
     text += 4;
     units -= 4;
+    if (units >= 4 && text[0] == L'U' && text[1] == L'N' && text[2] == L'C' && text[3] == L'\\') {
+      text += 3;
+      units -= 3;
+      shared = 1;
+    }
   }
-  int n = units > 0 ? WideCharToMultiByte(CP_UTF8, 0, text, units, out, (int)size, NULL, NULL) : 0;
+  if (shared && size > 0) *out = '/';
+  int n = units > 0 ? WideCharToMultiByte(CP_UTF8, 0, text, units, out + shared, (int)size - shared, NULL, NULL) : 0;
   if (units > 0 && n <= 0) {
     errno = ENAMETOOLONG;
     return -1;
   }
+  n += shared;
   for (int i = 0; i < n; i++) {
     if (out[i] == '\\') out[i] = '/';
   }
@@ -1278,6 +1316,7 @@ static int win_spawn(char **argv, HANDLE *process, int ends[3], int with_input) 
   HANDLE theirs[3] = {NULL, NULL, NULL}, ours[3] = {NULL, NULL, NULL};
   int err = 0;
   ends[0] = ends[1] = ends[2] = -1;
+  *process = NULL;
   if (win_is_script(argv[0])) return ENOEXEC;
   wchar_t *line = win_command_line(argv, &err);
   if (!line) return err;

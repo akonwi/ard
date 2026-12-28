@@ -5211,21 +5211,25 @@ static int make_dirs(const char *path, const char *unused) {
   if (err != ENOENT) return err;
   char prefix[PATH_MAX];
   size_t len = strlen(path);
+  int failed = 0; // why the first directory that could not be made could not
   memcpy(prefix, path, len + 1);
   for (size_t i = 1; i <= len; i++) {
     if (!is_separator(prefix[i]) && prefix[i] != 0) continue;
     char kept = prefix[i];
     prefix[i] = 0;
     if (mkdir(prefix, 0755) != 0) {
-      // A drive is there and cannot be made, and is not said to exist. A
-      // file where a directory is wanted is said to exist, and is the
-      // reason nothing can be made below it.
+      // A file where a directory is wanted is said to exist, and is the
+      // reason nothing can be made below it. Anything else is no reason
+      // yet: a drive, or the machine a shared directory is on, is no
+      // directory and cannot be made, and what is below it can.
       int why = errno;
-      if (!is_directory(prefix)) return why == EEXIST ? ENOTDIR : why;
+      if (why == EEXIST && !is_directory(prefix)) return ENOTDIR;
+      if (why != EEXIST && !failed) failed = why;
     }
     prefix[i] = kept;
   }
-  return is_directory(path) ? 0 : ENOTDIR;
+  if (is_directory(path)) return 0;
+  return failed ? failed : ENOTDIR;
 }
 
 int64_t ard_fs_make_dirs(ard_str path) { return with_paths(make_dirs, path, NULL); }
@@ -5366,21 +5370,22 @@ int64_t ard_fs_link(ard_str target, ard_str path, int64_t hard) {
   return with_paths(hard ? hard_link_run : symlink_run, target, &path);
 }
 
-// temp_base writes where temporary files go into room for PATH_MAX bytes.
-static void temp_base(char *out) {
+// temp_base is where temporary files go. Windows has to be asked, and the
+// answer is written into `room`, of PATH_MAX bytes.
+static const char *temp_base(char *room) {
 #ifdef _WIN32
-  win_temp_dir(out);
+  win_temp_dir(room);
+  return room;
 #else
+  (void)room;
   const char *dir = getenv("TMPDIR");
-  if (!dir || !*dir || strlen(dir) >= PATH_MAX) dir = "/tmp";
-  strcpy(out, dir);
+  return dir && *dir ? dir : "/tmp";
 #endif
 }
 
 ard_str ard_fs_temp_dir(void) {
-  char dir[PATH_MAX];
-  temp_base(dir);
-  return str_cstr(dir);
+  char room[PATH_MAX];
+  return str_cstr(temp_base(room));
 }
 
 typedef struct temp_call {
@@ -5408,8 +5413,8 @@ static void temp_run(void *arg) {
 // and ends as the system chooses. Only the user who made it can read it.
 ard_str ard_fs_make_temp(ard_str dir, ard_str prefix, int64_t directory) {
   temp_call c = {.directory = directory != 0};
-  char base[PATH_MAX];
-  temp_base(base);
+  char room[PATH_MAX];
+  const char *base = temp_base(room);
   size_t at = dir.len > 0 ? (size_t)dir.len : strlen(base);
   static const char ending[] = "XXXXXX";
   int named = 1;
@@ -6493,9 +6498,11 @@ int64_t ard_process_watch(int64_t number) {
   if (number != SIGINT && number != SIGTERM) return io_error(number > 0 && number <= 255 ? ENOSYS : EINVAL);
   int err = 0;
   pthread_mutex_lock(&signal_lock);
-  if (signal_pipe[0] < 0) {
-    if (pipe(signal_pipe) != 0) err = errno;
-    else if (!SetConsoleCtrlHandler(console_event, TRUE)) err = win_last();
+  static int told; // the system has been asked to call console_event
+  if (signal_pipe[0] < 0 && pipe(signal_pipe) != 0) err = errno;
+  if (!err && !told) {
+    if (SetConsoleCtrlHandler(console_event, TRUE)) told = 1;
+    else err = win_last();
   }
   if (!err) atomic_store(&signal_watched[number == SIGTERM], 1);
   pthread_mutex_unlock(&signal_lock);
@@ -6690,8 +6697,15 @@ typedef struct output_read {
 static void *output_read_run(void *arg) {
   output_read *o = arg;
   for (;;) {
-    o->err = output_room(o->r, o->which);
-    if (o->err) break;
+    if (!o->err) o->err = output_room(o->r, o->which);
+    if (o->err) {
+      // With no room to keep it, what the program writes is still read,
+      // and dropped: a program left with a full pipe would never end, nor
+      // close the other one.
+      uint8_t dropped[4096];
+      if (read(o->fd, dropped, sizeof dropped) <= 0) break;
+      continue;
+    }
     ssize_t n = read(o->fd, o->r->output[o->which] + o->r->len[o->which], o->r->cap[o->which] - o->r->len[o->which]);
     if (n <= 0) break;
     o->r->len[o->which] += (size_t)n;
@@ -6702,10 +6716,14 @@ static void *output_read_run(void *arg) {
 static int read_outputs(child_run *r, int out, int err) {
   output_read first = {r, 0, out, 0}, second = {r, 1, err, 0};
   pthread_t other;
-  int threaded = pthread_create(&other, NULL, output_read_run, &second) == 0;
+  // Read one after the other, a program that filled the second pipe while
+  // the first was being read would never end. Without a thread for it
+  // neither is read: the caller closes both, and the program finds nobody
+  // reading what it writes.
+  int unthreaded = pthread_create(&other, NULL, output_read_run, &second);
+  if (unthreaded) return unthreaded;
   output_read_run(&first);
-  if (threaded) pthread_join(other, NULL);
-  else output_read_run(&second);
+  pthread_join(other, NULL);
   return first.err ? first.err : second.err;
 }
 
@@ -6970,6 +6988,10 @@ int64_t ard_process_wait(int64_t handle) {
   int64_t ended = 0;
   spin_lock(&children_lock);
   if (!w.err) w.err = child_reap(w.pid, &ended);
+#ifdef _WIN32
+  // The program is held until it is let go of, however waiting for it went.
+  else CloseHandle(w.pid);
+#endif
   int32_t index = (int32_t)(handle & 0xFFFFFFFF) - 1;
   children[index].started = 0;
   children[index].next = children_free;
