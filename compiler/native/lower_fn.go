@@ -135,13 +135,36 @@ func (c *fnCtx) conv(v Temp, to *Type) Temp {
 	return dst
 }
 
+// getField reads a field of an aggregate. The value of a boxed Maybe is
+// read from where it is kept, and is the zero value when nothing is kept.
 func (c *fnCtx) getField(v Temp, index int) Temp {
+	t := c.typeOf(v)
+	if t.Box == nil || index != maybeValue {
+		return c.rawGetField(v, index)
+	}
+	out := c.zero(t.Box)
+	box := c.rawGetField(v, index)
+	_ = c.ifThen(c.cmp(CmpNe, box, c.null()), func() error {
+		return c.assign(out, c.load(box, t.Box))
+	})
+	return out
+}
+
+func (c *fnCtx) rawGetField(v Temp, index int) Temp {
 	dst := c.temp(c.typeOf(v).Fields[index].Type)
 	c.emit(Instr{Op: OpGetField, Dst: dst, A: v, Index: index})
 	return dst
 }
 
+// setField writes a field of an aggregate. The value of a boxed Maybe goes
+// to storage made for it, which is not written again. A collected program
+// shares that storage between copies of the Maybe; a program that frees its
+// values gives each copy its own, and the Maybe owns it. A Maybe that only
+// refers to a value kept elsewhere is made with lent instead.
 func (c *fnCtx) setField(dst Temp, index int, v Temp) {
+	if t := c.typeOf(dst); t.Box != nil && index == maybeValue {
+		v = c.box(v)
+	}
 	c.emit(Instr{Op: OpSetField, Dst: dst, A: v, Index: index})
 }
 
@@ -155,7 +178,17 @@ func (c *fnCtx) store(p, v Temp) {
 	c.emit(Instr{Op: OpStore, A: p, B: v})
 }
 
+// fieldAddr is the address of a field of the aggregate at p. For the value
+// of a boxed Maybe that is where the value is kept, which is nowhere when
+// the Maybe has never held one.
 func (c *fnCtx) fieldAddr(p Temp, t *Type, index int) Temp {
+	if t.Box == nil || index != maybeValue {
+		return c.rawFieldAddr(p, t, index)
+	}
+	return c.load(c.rawFieldAddr(p, t, index), c.l.ptr)
+}
+
+func (c *fnCtx) rawFieldAddr(p Temp, t *Type, index int) Temp {
 	dst := c.temp(c.l.ptr)
 	c.emit(Instr{Op: OpFieldAddr, Dst: dst, A: p, Type: t, Index: index})
 	return dst

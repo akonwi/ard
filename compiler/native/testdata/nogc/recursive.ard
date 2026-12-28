@@ -1,0 +1,286 @@
+use ard/async
+use ard/io
+
+// A list linked through a value that may not be there. Each node owns the
+// one after it.
+struct Node {
+  label: Str,
+  next: Node?,
+}
+
+fn cons(label: Str, own rest: Node?) Node {
+  Node{label: label, next: rest}
+}
+
+fn make(n: Int) Node? {
+  mut list: Node? = Maybe::new()
+  for mut i = 0; i < n; i =+ 1 {
+    list = Maybe::new(cons("n{i}", move list))
+  }
+  list
+}
+
+fn length(node: &Node) Int {
+  match node.next {
+    next => 1 + length(&next),
+    _ => 1,
+  }
+}
+
+fn count(node: Node?) Int {
+  match node {
+    found => length(&found),
+    _ => 0,
+  }
+}
+
+fn labels(node: &Node) Str {
+  match node.next {
+    next => "{node.label},{labels(&next)}",
+    _ => node.label,
+  }
+}
+
+struct Add {
+  left: Expr?,
+  right: Expr?,
+  note: Str,
+}
+
+type Expr = Int | Add
+
+fn eval(e: &Expr) Int {
+  match e.* {
+    Int(n) => n,
+    Add(a) => {
+      mut sum = 0
+      match a.left {
+        left => { sum =+ eval(&left) },
+        _ => (),
+      }
+      match a.right {
+        right => { sum =+ eval(&right) },
+        _ => (),
+      }
+      sum
+    },
+  }
+}
+
+fn build(depth: Int) Expr {
+  match depth == 0 {
+    true => 1,
+    false => {
+      Add{
+        left: Maybe::new(build(depth - 1)),
+        right: Maybe::new(build(depth - 1)),
+        note: "level {depth}",
+      }
+    },
+  }
+}
+
+// A type that holds itself inside a tuple, and one inside a fixed array.
+struct Chain {
+  n: Int,
+  rest: (Int, Chain)?,
+}
+
+struct Fork {
+  n: Int,
+  kids: [Fork?; 2],
+}
+
+fn links(chain: &Chain) Int {
+  match chain.rest {
+    rest => {
+      match rest {
+        (weight, inner) => weight + links(&inner),
+      }
+    },
+    _ => chain.n,
+  }
+}
+
+// Takes the node after the first out of a list, and gives up the rest.
+fn second(own node: Node) Str {
+  match node.next {
+    next => next.label.copy(),
+    _ => "none",
+  }
+}
+
+fn first(own list: Node?) Node!Str {
+  let head = try list -> _ { Result::err("empty") }
+  Result::ok(head)
+}
+
+fn give_up(own list: Node?) Int {
+  1
+}
+
+fn wrap(own list: Node?) (Node?)!Str {
+  Result::ok(list)
+}
+
+fn regrow(node: &mut Node, n: Int) {
+  node.next = make(n)
+}
+
+fn either(n: Int) Int {
+  let a = make(4)
+  if n % 2 == 0 {
+    1
+  } else {
+    let b = make(2)
+    count(a) + count(b)
+  }
+}
+
+fn main() {
+  mut total = 0
+  for mut round = 0; round < 200; round =+ 1 {
+    // Matched where it is held, copied, and given away.
+    let list = make(20)
+    match list {
+      head => {
+        total =+ length(&head)
+        let other = head.copy()
+        total =+ labels(&other).size()
+        total =+ second(move other).size()
+      },
+      _ => (),
+    }
+
+    // Taken out of the Maybe that held it.
+    let taken = make(5).expect("five")
+    total =+ length(&taken)
+    let fallback = make(0).or(cons("z", Maybe::new()))
+    total =+ length(&fallback)
+    let kept = make(3).or(cons("z", Maybe::new()))
+    total =+ length(&kept)
+    total =+ count(make(5).expect("five").next)
+    if taken.next.is_some() and make(1).is_some() {
+      total =+ 1
+    }
+    match first(make(4)) {
+      ok(node) => { total =+ length(&node) },
+      err(e) => { total =+ e.size() },
+    }
+    match first(make(0)) {
+      ok(node) => { total =+ length(&node) },
+      err(e) => { total =+ e.size() },
+    }
+    total =+ give_up(make(6))
+    total =+ either(round)
+
+    // Wrapped where it stays, and wrapped to be kept.
+    total =+ count(Maybe::new(taken))
+    total =+ count(Maybe::new(cons("b", make(1))))
+    total =+ count(Maybe::new())
+    let both = cons("c", Maybe::new(taken.copy()))
+    total =+ length(&both)
+
+    // A field written over, directly and through a pointer.
+    mut written = cons("d", make(3))
+    written.next = make(2)
+    total =+ length(&written)
+    written.next = Maybe::new()
+    total =+ length(&written)
+    regrow(&mut written, 4)
+    regrow(&mut written, 1)
+    total =+ length(&written)
+
+    // Held in collections, and read where they are held.
+    mut many: [Node] = []
+    for mut i = 0; i < 4; i =+ 1 {
+      many.push(cons("m", make(i)))
+    }
+    for node in many {
+      total =+ length(&node)
+    }
+    match many.at(0) {
+      node => { total =+ length(&node) },
+      _ => (),
+    }
+    total =+ count(many.at(1)) + count(many.at(9)) + length(&many[2])
+    match many.pop() {
+      node => { total =+ length(&node) },
+      _ => (),
+    }
+    let last = many.pop().expect("one more")
+    total =+ length(&last)
+    mut maybes: [Node?] = []
+    maybes.push(make(2))
+    maybes.push(Maybe::new())
+    for held in maybes {
+      total =+ count(held) + 1
+    }
+    mut by_name: [Str: Node] = [:]
+    by_name.set("k", cons("k", make(3)))
+    by_name.set("k", cons("k2", make(1)))
+    match by_name.get("k") {
+      node => { total =+ length(&node) },
+      _ => (),
+    }
+    total =+ count(by_name.get("none"))
+
+    // Inside a tuple and a result, and matched out of them.
+    match (make(2), 3) {
+      (inner, n) => { total =+ count(inner) + n },
+    }
+    match wrap(make(3)) {
+      ok(found) => { total =+ count(found) },
+      err(e) => { total =+ e.size() },
+    }
+
+    // Sent between fibers, and left in a channel nothing reads.
+    let nodes = Chan::new<Node>(1)
+    nodes.send(cons("c", make(2)))
+    match nodes.recv() {
+      node => { total =+ length(&node) },
+      _ => (),
+    }
+    nodes.close()
+    match nodes.recv() {
+      node => { total =+ length(&node) },
+      _ => { total =+ 1 },
+    }
+    let unread = Chan::new<Node?>(2)
+    unread.send(make(2))
+    let done = Chan::new<Int>(1)
+    let sent = make(3)
+    async::start(fn() {
+      done.send(count(sent))
+    })
+    total =+ done.recv().or(0)
+    let reads = fn() Int {
+      length(&both)
+    }
+    total =+ reads()
+
+    // A union that holds itself.
+    let tree = build(5)
+    total =+ eval(&tree)
+    let again = tree.copy()
+    total =+ eval(&again)
+    match build(2) {
+      Int(n) => { total =+ n },
+      Add(sum) => {
+        total =+ sum.note.size()
+        match sum.left {
+          left => { total =+ eval(&left) },
+          _ => (),
+        }
+      },
+    }
+
+    // Held through a tuple and through a fixed array.
+    let chain = Chain{n: 1, rest: Maybe::new((2, Chain{n: 3, rest: Maybe::new()}))}
+    total =+ links(&chain)
+    let leaf = Fork{n: 1, kids: [Maybe::new(), Maybe::new()]}
+    let fork = Fork{n: 2, kids: [Maybe::new(leaf), Maybe::new()]}
+    total =+ fork.kids[0].expect("kid").n
+  }
+  io::print("{total}")
+}

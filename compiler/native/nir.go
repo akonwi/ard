@@ -44,6 +44,11 @@ type Type struct {
 	// Runtime marks a struct declared by the runtime header rather than the
 	// generated program.
 	Runtime bool
+	// Box is set on a Maybe that holds its value behind a pointer: its
+	// value field is an address, and Box is the type of what is there. A
+	// type that contains itself does so through such a Maybe, which gives
+	// it a size.
+	Box *Type
 }
 
 type Field struct {

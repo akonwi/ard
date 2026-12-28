@@ -34,6 +34,9 @@ func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
 	if err := l.drain(); err != nil {
 		return nil, err
 	}
+	if err := l.orderTypes(); err != nil {
+		return nil, err
+	}
 	return l.out, nil
 }
 
@@ -68,6 +71,9 @@ func LowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan) (
 	if err := l.drain(); err != nil {
 		return nil, err
 	}
+	if err := l.orderTypes(); err != nil {
+		return nil, err
+	}
 	return l.out, nil
 }
 
@@ -84,12 +90,18 @@ type lowerer struct {
 	anyT              *Type
 	selectArmT        *Type
 
-	named      map[air.TypeID]*Type
-	inProgress map[air.TypeID]bool
-	maybeTs    map[*Type]*Type
-	resultTs   map[[2]*Type]*Type
-	tupleTs    map[string]*Type
-	arrayTs    map[arrayKey]*Type
+	named map[air.TypeID]*Type
+	// shells are the named types being laid out, each with its name and no
+	// fields yet. What a boxed Maybe keeps refers to one before it is
+	// complete.
+	shells       map[air.TypeID]*Type
+	maybeTs      map[*Type]*Type
+	boxedMaybeTs map[air.TypeID]*Type
+	// boxed remembers, by its element, whether a Maybe is boxed.
+	boxed    map[air.TypeID]bool
+	resultTs map[[2]*Type]*Type
+	tupleTs  map[string]*Type
+	arrayTs  map[arrayKey]*Type
 
 	instances map[string]*instance
 	queue     []*instance
@@ -153,8 +165,10 @@ func newLowerer(program *air.Program) *lowerer {
 		f64:           &Type{Kind: KindF64},
 		ptr:           &Type{Kind: KindPtr},
 		named:         map[air.TypeID]*Type{},
-		inProgress:    map[air.TypeID]bool{},
+		shells:        map[air.TypeID]*Type{},
 		maybeTs:       map[*Type]*Type{},
+		boxedMaybeTs:  map[air.TypeID]*Type{},
+		boxed:         map[air.TypeID]bool{},
 		resultTs:      map[[2]*Type]*Type{},
 		tupleTs:       map[string]*Type{},
 		arrayTs:       map[arrayKey]*Type{},
@@ -256,6 +270,9 @@ func (l *lowerer) nt(id air.TypeID) (*Type, error) {
 	case air.TypeAny:
 		return l.anyT, nil
 	case air.TypeMaybe:
+		if l.boxedMaybe(info.Elem) {
+			return l.boxedMaybeType(info.Elem)
+		}
 		elem, err := l.nt(info.Elem)
 		if err != nil {
 			return nil, err
@@ -339,6 +356,105 @@ func (l *lowerer) maybeType(elem *Type) *Type {
 	return t
 }
 
+// boxedMaybe reports whether the Maybe of an element holds its value behind
+// a pointer. It does when the element contains that Maybe by value, as
+// `struct Node { next: Node? }` does: held in place, the type would have no
+// size. The checker lets a type contain itself only through a Maybe or
+// through what is a pointer already (a list, a map, a reference, a trait
+// value or a function), so boxing these Maybes gives every type a size.
+func (l *lowerer) boxedMaybe(elem air.TypeID) bool {
+	if boxed, ok := l.boxed[elem]; ok {
+		return boxed
+	}
+	boxed := air.MaybeHoldsItself(func(id air.TypeID) *air.TypeInfo {
+		info, err := l.tt.info(id)
+		if err != nil {
+			return nil
+		}
+		return info
+	}, elem)
+	l.boxed[elem] = boxed
+	return boxed
+}
+
+// boxedMaybeType is the Maybe of an element that contains it: whether there
+// is a value, and the address of the value.
+func (l *lowerer) boxedMaybeType(elem air.TypeID) (*Type, error) {
+	if t, ok := l.boxedMaybeTs[elem]; ok {
+		return t, nil
+	}
+	info, err := l.tt.info(elem)
+	if err != nil {
+		return nil, err
+	}
+	// The Maybe is known before its element is laid out, because laying
+	// the element out comes back to it.
+	t := &Type{
+		Kind:   KindStruct,
+		Name:   l.symbol("ard_maybe_box", info.Name),
+		Fields: []Field{{"some", l.u8}, {"value", l.ptr}},
+	}
+	l.boxedMaybeTs[elem] = t
+	if t.Box, err = l.nt(elem); err != nil {
+		return nil, err
+	}
+	return l.declare(t), nil
+}
+
+// orderTypes puts each of the program's types after the types it holds in
+// place, the order C needs them declared in. A type being laid out is
+// referred to before it is complete by whatever is kept behind one of its
+// boxed Maybes, so the order the types were made in is not that order. A
+// type that holds itself in place has no size; the checker refuses one, and
+// this reports any that reaches here.
+func (l *lowerer) orderTypes() error {
+	const (
+		visiting = 1
+		done     = 2
+	)
+	state := make(map[*Type]int, len(l.out.Types))
+	ordered := make([]*Type, 0, len(l.out.Types))
+	var visit func(t *Type) error
+	visit = func(t *Type) error {
+		if t == nil || !t.IsAggregate() || state[t] == done {
+			return nil
+		}
+		if state[t] == visiting {
+			return fmt.Errorf("native: %s contains itself by value; a type may contain itself only through a nullable, a list, a map, a reference, a trait or a function", t.Name)
+		}
+		state[t] = visiting
+		if err := visit(t.Elem); err != nil {
+			return err
+		}
+		for _, field := range t.Fields {
+			if err := visit(field.Type); err != nil {
+				return err
+			}
+		}
+		state[t] = done
+		ordered = append(ordered, t)
+		return nil
+	}
+	declared := make(map[*Type]bool, len(l.out.Types))
+	for _, t := range l.out.Types {
+		declared[t] = true
+	}
+	for _, t := range l.out.Types {
+		if err := visit(t); err != nil {
+			return err
+		}
+	}
+	// Only what the program declared is declared: a type of the runtime's
+	// that one of them holds is in the runtime's header.
+	l.out.Types = l.out.Types[:0]
+	for _, t := range ordered {
+		if declared[t] {
+			l.out.Types = append(l.out.Types, t)
+		}
+	}
+	return nil
+}
+
 const (
 	maybeSome  = 0
 	maybeValue = 1
@@ -393,11 +509,12 @@ func (l *lowerer) structType(id air.TypeID, info *air.TypeInfo) (*Type, error) {
 	if t, ok := l.named[id]; ok {
 		return t, nil
 	}
-	if l.inProgress[id] {
-		return nil, fmt.Errorf("native: struct %s contains itself by value; recursive structs are not supported yet", info.Name)
+	if shell, ok := l.shells[id]; ok {
+		return shell, nil
 	}
-	l.inProgress[id] = true
-	defer delete(l.inProgress, id)
+	t := &Type{Kind: KindStruct, Name: l.symbol("ard_s", info.Name)}
+	l.shells[id] = t
+	defer delete(l.shells, id)
 	fields := make([]Field, len(info.Fields))
 	for i, field := range info.Fields {
 		ft, err := l.nt(field.Type)
@@ -409,7 +526,8 @@ func (l *lowerer) structType(id air.TypeID, info *air.TypeInfo) (*Type, error) {
 	if len(fields) == 0 {
 		fields = []Field{{Name: "empty", Type: l.u8}}
 	}
-	t := l.declare(&Type{Kind: KindStruct, Name: l.symbol("ard_s", info.Name), Fields: fields})
+	t.Fields = fields
+	l.declare(t)
 	l.named[id] = t
 	return t, nil
 }
@@ -418,11 +536,12 @@ func (l *lowerer) unionType(id air.TypeID, info *air.TypeInfo) (*Type, error) {
 	if t, ok := l.named[id]; ok {
 		return t, nil
 	}
-	if l.inProgress[id] {
-		return nil, fmt.Errorf("native: union %s contains itself by value; recursive unions are not supported yet", info.Name)
+	if shell, ok := l.shells[id]; ok {
+		return shell, nil
 	}
-	l.inProgress[id] = true
-	defer delete(l.inProgress, id)
+	t := &Type{Kind: KindStruct, Name: l.symbol("ard_u", info.Name)}
+	l.shells[id] = t
+	defer delete(l.shells, id)
 	members := make([]Field, len(info.Members))
 	for i, member := range info.Members {
 		mt, err := l.nt(member.Type)
@@ -432,7 +551,8 @@ func (l *lowerer) unionType(id air.TypeID, info *air.TypeInfo) (*Type, error) {
 		members[i] = Field{Name: fmt.Sprintf("m%d", i), Type: mt}
 	}
 	payload := l.declare(&Type{Kind: KindUnion, Name: l.symbol("ard_up", info.Name), Fields: members})
-	t := l.declare(&Type{Kind: KindStruct, Name: l.symbol("ard_u", info.Name), Fields: []Field{{"tag", l.u32}, {"payload", payload}}})
+	t.Fields = []Field{{"tag", l.u32}, {"payload", payload}}
+	l.declare(t)
 	l.named[id] = t
 	return t, nil
 }

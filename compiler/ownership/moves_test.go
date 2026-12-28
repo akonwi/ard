@@ -839,6 +839,38 @@ fn twice(n: Int) Int? {
   Maybe::new(first + (try found).size())
 }`,
 		},
+		{
+			name: "a value of a type that contains itself moves",
+			body: `struct Node {
+  value: Int,
+  next: Node?,
+}
+
+fn main() {
+  let a = Node{value: 1, next: Maybe::new()}
+  let b = a
+  a.value + b.value
+}`,
+			want: []string{"9: `a` is used after it was moved [8: moved here: bound to `b`]"},
+		},
+		{
+			name: "so does one of two types that contain each other",
+			body: `struct Folder {
+  first: Entry?,
+}
+
+struct Entry {
+  size: Int,
+  inside: Folder?,
+}
+
+fn main() {
+  let a = Entry{size: 1, inside: Maybe::new()}
+  let b = a
+  a.size + b.size
+}`,
+			want: []string{"13: `a` is used after it was moved [12: moved here: bound to `b`]"},
+		},
 	}
 	offset := strings.Count(bagDecl, "\n")
 	for _, tt := range tests {

@@ -400,6 +400,132 @@ fn ticker(n: Int) Chan<Int> {
 	}
 }
 
+// A Maybe of a type that contains it keeps its value in storage of its own.
+// The plan says which expressions make a Maybe that owns that storage, and
+// which take a Maybe apart and leave the storage with nothing to hold it.
+func TestPlanMaybesThatKeepTheirValueElsewhere(t *testing.T) {
+	const prelude = `struct Node {
+  value: Int,
+  next: Node?,
+}
+
+fn cons(value: Int) Node {
+  Node{value: value, next: Maybe::new()}
+}
+
+fn find(n: Int) Node? {
+  Maybe::new(cons(n))
+}
+
+fn length(node: Node?) Int {
+  match node {
+    found => 1 + length(found.next),
+    _ => 0,
+  }
+}
+`
+	tests := []struct {
+		name      string
+		body      string
+		owning    map[air.ExprKind]int
+		unwrapped map[air.ExprKind]int
+	}{
+		{
+			name:   "a new value wrapped",
+			body:   "let held = Maybe::new(cons(n))\n  Maybe::new(length(held))",
+			owning: map[air.ExprKind]int{air.ExprMakeMaybeSome: 1},
+		},
+		{
+			name: "a binding wrapped to be read",
+			body: "let node = cons(n)\n  Maybe::new(length(Maybe::new(node)) + node.value)",
+		},
+		{
+			name:   "a binding wrapped and stored",
+			body:   "let node = cons(n)\n  let pair = Node{value: n, next: Maybe::new(node)}\n  Maybe::new(pair.value)",
+			owning: map[air.ExprKind]int{air.ExprMakeMaybeSome: 1},
+		},
+		{
+			name:      "a value taken out of a new Maybe",
+			body:      "let node = find(n).expect(\"there\")\n  Maybe::new(node.value)",
+			unwrapped: map[air.ExprKind]int{air.ExprMaybeExpect: 1},
+		},
+		{
+			name: "a value read out of a new Maybe",
+			body: "Maybe::new(find(n).expect(\"there\").value)",
+		},
+		{
+			name:      "a value taken out of a binding",
+			body:      "let found = find(n)\n  let node = found.or(cons(n))\n  Maybe::new(node.value)",
+			unwrapped: map[air.ExprKind]int{air.ExprMaybeOr: 1},
+		},
+		{
+			name: "a value read out of a binding",
+			body: "let found = find(n)\n  Maybe::new(found.expect(\"there\").value + length(found))",
+		},
+		{
+			name:      "the value of try that is bound",
+			body:      "let node = try find(n)\n  Maybe::new(node.value)",
+			unwrapped: map[air.ExprKind]int{air.ExprTryMaybe: 1},
+		},
+		{
+			name:      "the value of try on a new Maybe that is read",
+			body:      "Maybe::new((try find(n)).value)",
+			unwrapped: map[air.ExprKind]int{air.ExprTryMaybe: 1},
+		},
+		{
+			name: "the value of try on a binding that is read",
+			body: "let found = find(n)\n  Maybe::new((try found).value + length(found))",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, prelude+"\nfn work(n: Int) Int? {\n  "+tt.body+"\n}\n")
+			diagnostics, plan := CheckWithPlan(program, Options{})
+			if len(diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+			}
+			var work *air.Function
+			for i := range program.Functions {
+				if program.Functions[i].Name == "work" {
+					work = &program.Functions[i]
+				}
+			}
+			if work == nil || plan.Functions[work] == nil {
+				t.Fatal("no plan for work")
+			}
+			facts := plan.Functions[work]
+			owning, unwrapped := map[air.ExprKind]int{}, map[air.ExprKind]int{}
+			eachExpr(&work.Body, func(e *air.Expr) {
+				if facts.Owning[e] {
+					owning[e.Kind]++
+				}
+				if facts.Unwrapped[e] {
+					unwrapped[e.Kind]++
+				}
+			})
+			// The Maybe the function returns wraps a number.
+			owning[air.ExprMakeMaybeSome]--
+			if owning[air.ExprMakeMaybeSome] == 0 {
+				delete(owning, air.ExprMakeMaybeSome)
+			}
+			compare := func(what string, got, want map[air.ExprKind]int) {
+				for kind, n := range want {
+					if got[kind] != n {
+						t.Errorf("%s of kind %d = %d, want %d", what, kind, got[kind], n)
+					}
+				}
+				for kind, n := range got {
+					if _, ok := want[kind]; !ok {
+						t.Errorf("unexpected %d %s of kind %d", n, what, kind)
+					}
+				}
+			}
+			compare("owning values", owning, tt.owning)
+			compare("unwrapped values", unwrapped, tt.unwrapped)
+		})
+	}
+}
+
 // A binding declared in a block is done with when the block ends, unless the
 // block's value may refer to it or deferred work reads it.
 func TestPlanScopedBindings(t *testing.T) {

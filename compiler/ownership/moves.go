@@ -86,8 +86,15 @@ type FunctionPlan struct {
 	// what they hold: a closure that outlives the call it is made in, which
 	// frees what it captured; an adapted function; and a trait value or a
 	// dynamically typed value made from a value that is new or taken. Any
-	// other such value only borrows what it holds.
+	// other such value only borrows what it holds. `Maybe::new(x)` is here
+	// too when `x` is new or taken: a Maybe that keeps its value in storage
+	// of its own owns that storage then, and otherwise refers to `x`.
 	Owning map[*air.Expr]bool
+	// Unwrapped holds the `expect`, `or` and `try` that take a value out of
+	// a Maybe and leave nothing holding the Maybe: the value is taken, or
+	// the Maybe was new. A Maybe that kept the value in storage of its own
+	// has that storage freed there.
+	Unwrapped map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, whose value copies implicitly. The closure
 	// keeps a copy, because the binding it read is freed without it.
@@ -283,6 +290,9 @@ type mover struct {
 	matched map[*air.Expr]bool
 	// owning holds the closures that outlive the call they are made in.
 	owning map[*air.Expr]bool
+	// unwrapped holds the unwrappings that take the Maybe with the value;
+	// see FunctionPlan.Unwrapped.
+	unwrapped map[*air.Expr]bool
 	// kept holds the bindings the compiler made for the collection a `for
 	// own` loop took. Each owns what is left of it.
 	kept map[air.LocalID]bool
@@ -305,7 +315,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{},
 	}
 	for i, param := range fn.Signature.Params {
@@ -333,7 +343,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Scoped: map[*air.Block][]air.LocalID{}}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Scoped: map[*air.Block][]air.LocalID{}}
 	for blk := range m.scopes {
 		if ending := m.scoped(blk); len(ending) > 0 {
 			plan.Scoped[blk] = ending
@@ -939,6 +949,9 @@ func (m *mover) expr(e *air.Expr, how string) {
 		m.call(e)
 		return
 	case air.ExprTryResult, air.ExprTryMaybe:
+		if e.Kind == air.ExprTryMaybe && e.Target != nil && (how != "" || m.fresh(e.Target)) {
+			m.unwrapped[e] = true
+		}
 		m.expr(e.Target, m.tried(e, how))
 		for i := range e.Args {
 			read(&e.Args[i])
@@ -1017,6 +1030,14 @@ func (m *mover) expr(e *air.Expr, how string) {
 		// from has no owner.
 		eachChild(e, read, readBlock)
 	case wraps(e.Kind) || unwraps(e.Kind):
+		switch {
+		case e.Kind == air.ExprMakeMaybeSome:
+			if how != "" || m.fresh(e) {
+				m.owning[e] = true
+			}
+		case unwraps(e.Kind):
+			m.unwrapped[e] = true
+		}
 		eachChild(e, func(child *air.Expr) { m.expr(child, how) }, readBlock)
 	case stores(e.Kind):
 		m.expr(e.Target, "")

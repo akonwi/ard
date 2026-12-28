@@ -16,6 +16,31 @@ func (c *fnCtx) some(t *Type, value Temp) Temp {
 	return result
 }
 
+// lent wraps a value that something else keeps in a present Maybe of type
+// t: an element read where the collection holds it, or the operand of a
+// `Maybe::new` that only reads it. A Maybe that keeps its value in storage
+// of its own, in a function that frees its values, refers to a copy made in
+// this call instead. Nothing owns such a Maybe, so nothing would free
+// storage made for it, and it is not used after the call it is made in.
+func (c *fnCtx) lent(t *Type, value Temp) Temp {
+	if t.Box == nil || c.drops == nil {
+		return c.some(t, value)
+	}
+	result := c.zero(t)
+	c.setField(result, maybeSome, c.constInt(c.l.u8, 1))
+	c.emit(Instr{Op: OpSetField, Dst: result, A: c.addrOf(c.copyOf(value)), Index: maybeValue})
+	return result
+}
+
+// unbox frees the storage a Maybe kept its value in, once the value has been
+// read out of it and nothing holds the Maybe. A Maybe that holds its value
+// in place has none.
+func (c *fnCtx) unbox(maybe Temp) {
+	if c.typeOf(maybe).Box != nil {
+		c.rt("ard_free", c.rawGetField(maybe, maybeValue))
+	}
+}
+
 // statusValue shapes the outcome of a mutating builtin as the type the
 // checker gave the call: a count for Int, a success flag for Bool, or unit.
 func (c *fnCtx) statusValue(id air.TypeID, count, flag Temp) (Temp, error) {
@@ -374,7 +399,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		}
 		result := c.zero(t)
 		err = c.ifThen(c.inBounds(index, length), func() error {
-			return c.assign(result, c.some(t, c.load(c.elemAddr(ptr, elemT, index), elemT)))
+			return c.assign(result, c.lent(t, c.load(c.elemAddr(ptr, elemT, index), elemT)))
 		})
 		return result, err
 	case air.ExprListSet:
@@ -771,7 +796,7 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		}
 		result := c.zero(t)
 		err = c.ifThen(found, func() error {
-			return c.assign(result, c.some(t, c.load(slot, valueT)))
+			return c.assign(result, c.lent(t, c.load(slot, valueT)))
 		})
 		return result, err
 	case air.ExprMapSet:
@@ -1145,6 +1170,9 @@ func (c *fnCtx) optional(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
+		if c.drops != nil && !c.drops.Owning[e] {
+			return c.lent(t, value), nil
+		}
 		return c.some(t, value), nil
 	case air.ExprMakeMaybeNone, air.ExprMakeMaybeNew:
 		return c.zeroOf(e.Type)
@@ -1178,6 +1206,9 @@ func (c *fnCtx) optional(e *air.Expr) (Temp, error) {
 			}
 			return c.assign(result, fallback)
 		})
+		if c.drops != nil && c.drops.Unwrapped[e] {
+			c.unbox(subject)
+		}
 		return result, err
 	case air.ExprMaybeMap, air.ExprMaybeAndThen, air.ExprResultMap, air.ExprResultAndThen, air.ExprResultMapErr:
 		return c.adapt(e)

@@ -43,6 +43,20 @@ b.size()
 Numbers, `Bool`, `Str` and enums are copied wherever they go. So is a struct
 that holds only those.
 
+A struct that contains itself is not one of those. Each node of a linked
+list owns the node after it, so the struct moves as a list does, and
+`.copy()` copies every node:
+
+```ard
+struct Node {
+  value: Int,
+  next: Node?,
+}
+
+let a = Node{value: 1, next: Maybe::new()}
+let b = a          // the node is b's now
+```
+
 ## Copies
 
 `.copy()` makes a deep copy. Every type has it whose parts can all be copied:

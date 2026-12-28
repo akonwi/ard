@@ -139,8 +139,8 @@ func (t *typeFacts) isFunction(id air.TypeID) bool {
 }
 
 // ownsStorage reports whether copying a value of the type would have to
-// duplicate heap storage: lists, maps, Any, trait values, and anything that
-// contains one by value. Str is immutable, so its copies can share storage
+// duplicate heap storage: lists, maps, Any, trait values, a Maybe of a type
+// that contains it, and anything that contains one of these by value. Str is immutable, so its copies can share storage
 // and are not counted. Pointers and channels refer to storage they do not
 // own.
 func (t *typeFacts) ownsStorage(id air.TypeID) bool {
@@ -165,7 +165,11 @@ func (t *typeFacts) computeOwnsStorage(id air.TypeID) bool {
 	switch info.Kind {
 	case air.TypeList, air.TypeMap, air.TypeAny, air.TypeTraitObject:
 		return true
-	case air.TypeMaybe, air.TypeFixedArray:
+	case air.TypeMaybe:
+		// A Maybe of a type that contains it, as the `next: Node?` of a
+		// `Node` does, keeps its value in storage of its own.
+		return air.MaybeHoldsItself(t.info, info.Elem) || t.ownsStorage(info.Elem)
+	case air.TypeFixedArray:
 		return t.ownsStorage(info.Elem)
 	case air.TypeResult:
 		return t.ownsStorage(info.Value) || t.ownsStorage(info.Error)

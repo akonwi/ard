@@ -1,0 +1,241 @@
+use go:fmt
+
+// A list linked through a value that may not be there.
+struct Node {
+  value: Int,
+  next: Node?,
+}
+
+fn cons(value: Int, rest: Node?) Node {
+  Node{value: value, next: rest}
+}
+
+fn total(node: Node) Int {
+  match node.next {
+    next => node.value + total(next),
+    _ => node.value,
+  }
+}
+
+fn length(node: Node?) Int {
+  match node {
+    n => 1 + length(n.next),
+    _ => 0,
+  }
+}
+
+// An expression that holds expressions.
+struct Add {
+  left: Expr?,
+  right: Expr?,
+}
+
+struct Neg {
+  of: Expr?,
+}
+
+type Expr = Int | Add | Neg
+
+fn eval(e: Expr?) Int {
+  match e {
+    found => {
+      match found {
+        Int(n) => n,
+        Add(a) => eval(a.left) + eval(a.right),
+        Neg(n) => 0 - eval(n.of),
+      }
+    },
+    _ => 0,
+  }
+}
+
+// Two types that hold each other.
+struct Folder {
+  name: Str,
+  first: Entry?,
+}
+
+struct Entry {
+  label: Str,
+  inside: Folder?,
+  after: Entry?,
+}
+
+fn names(folder: Folder, depth: Int) Str {
+  mut out = "{folder.name}("
+  mut at = folder.first
+  mut going = true
+  while going {
+    match at {
+      entry => {
+        out = "{out}{entry.label}"
+        match entry.inside {
+          inner => { out = "{out}:{names(inner, depth + 1)}" },
+          _ => (),
+        }
+        out = "{out};"
+        at = entry.after
+      },
+      _ => { going = false },
+    }
+  }
+  "{out})"
+}
+
+// A generic one.
+struct Link<$T> {
+  item: $T,
+  rest: Link<$T>?,
+}
+
+fn count(link: Link<$T>) Int {
+  match link.rest {
+    rest => 1 + count(rest),
+    _ => 1,
+  }
+}
+
+// Held inside a tuple, a result and a fixed array, and beside a list.
+struct Chain {
+  n: Int,
+  rest: (Int, Chain)?,
+}
+
+struct Attempt {
+  n: Int,
+  before: (Attempt!Str)?,
+}
+
+struct Fork {
+  n: Int,
+  kids: [Fork?; 2],
+  items: [Int],
+}
+
+fn links(chain: Chain) Int {
+  match chain.rest {
+    rest => {
+      let weight, inner = rest
+      weight + links(inner)
+    },
+    _ => chain.n,
+  }
+}
+
+fn weigh(fork: Fork?) Int {
+  match fork {
+    found => found.n + found.items.size() + weigh(found.kids[0]) + weigh(found.kids[1]),
+    _ => 0,
+  }
+}
+
+fn set_next(node: &mut Node, next: Node?) {
+  node.next = next
+}
+
+fn main() {
+  let list = cons(1, Maybe::new(cons(2, Maybe::new(cons(3, Maybe::new())))))
+  fmt::Println(total(list), length(Maybe::new(list)), length(Maybe::new()))
+
+  // A copy is its own value: writing one leaves the other.
+  mut other = list
+  other.next = Maybe::new(cons(40, Maybe::new()))
+  fmt::Println(total(list), total(other))
+  other.value = 100
+  fmt::Println(list.value, other.value)
+
+  // Written through a pointer.
+  let held = &mut cons(7, Maybe::new())
+  set_next(held, Maybe::new(cons(8, Maybe::new())))
+  fmt::Println(total(held.*))
+  set_next(held, Maybe::new())
+  fmt::Println(total(held.*))
+
+  // Held in collections.
+  let same = cons(1, Maybe::new(cons(2, Maybe::new(cons(3, Maybe::new())))))
+  fmt::Println(list.next.is_some(), cons(9, Maybe::new()).next.is_none())
+  let many = [list, other, same]
+  mut sum = 0
+  for node in many {
+    sum =+ total(node)
+  }
+  fmt::Println(sum)
+  let by_name = ["a": list, "b": other]
+  fmt::Println(total(by_name.get("b").expect("b")))
+
+  // Grown in a loop, to a length that would overflow nothing.
+  mut long: Node? = Maybe::new()
+  for mut i = 0; i < 1000; i =+ 1 {
+    long = Maybe::new(cons(i, long))
+  }
+  fmt::Println(length(long), total(long.expect("long")))
+
+  let sum_of: Expr = Add{
+    left: Maybe::new(1),
+    right: Maybe::new(Neg{of: Maybe::new(Add{left: Maybe::new(2), right: Maybe::new(3)})}),
+  }
+  fmt::Println(eval(Maybe::new(sum_of)))
+
+  let tree = Folder{
+    name: "root",
+    first: Maybe::new(
+      Entry{
+        label: "a",
+        inside: Maybe::new(
+          Folder{
+            name: "sub",
+            first: Maybe::new(
+              Entry{
+                label: "x",
+                inside: Maybe::new(),
+                after: Maybe::new(),
+              },
+            ),
+          },
+        ),
+        after: Maybe::new(
+          Entry{
+            label: "b",
+            inside: Maybe::new(),
+            after: Maybe::new(),
+          },
+        ),
+      },
+    ),
+  }
+  fmt::Println(names(tree, 0))
+
+  let chain = Chain{n: 1, rest: Maybe::new((2, Chain{n: 3, rest: Maybe::new()}))}
+  fmt::Println(links(chain))
+  let attempt = Attempt{
+    n: 1,
+    before: Maybe::new(Result::ok(Attempt{n: 2, before: Maybe::new(Result::err("first"))})),
+  }
+  match attempt.before {
+    earlier => {
+      match earlier {
+        ok(found) => fmt::Println(found.n, found.before.is_some()),
+        err(message) => fmt::Println(message),
+      }
+    },
+    _ => fmt::Println("none"),
+  }
+  let leaf = Fork{
+    n: 1,
+    kids: [Maybe::new(), Maybe::new()],
+    items: [1, 2],
+  }
+  mut fork = Fork{
+    n: 2,
+    kids: [Maybe::new(leaf), Maybe::new()],
+    items: [3],
+  }
+  let grown = fork
+  fork.n = 20
+  fmt::Println(weigh(Maybe::new(fork)), weigh(Maybe::new(grown)), fork.kids[0].expect("kid").n)
+
+  let nothing: Link<Str>? = Maybe::new()
+  let last: Link<Str> = Link{item: "two", rest: nothing}
+  let links: Link<Str> = Link{item: "one", rest: Maybe::new(last)}
+  fmt::Println(count(links), links.rest.expect("rest").item)
+}

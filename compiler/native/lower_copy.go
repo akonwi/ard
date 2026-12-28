@@ -56,7 +56,15 @@ func (l *lowerer) ownsStorageIn(id air.TypeID, visiting map[air.TypeID]bool) (bo
 		// A channel is shared between the values that refer to it. Such a
 		// program counts them, and frees the channel with the last one.
 		return l.drops != nil, nil
-	case air.TypeFixedArray, air.TypeMaybe:
+	case air.TypeMaybe:
+		// A Maybe that keeps its value elsewhere owns that storage in a
+		// program that frees its values. A collected program shares it
+		// between copies, since it is never written again.
+		if l.drops != nil && l.boxedMaybe(info.Elem) {
+			return true, nil
+		}
+		return any(info.Elem)
+	case air.TypeFixedArray:
 		return any(info.Elem)
 	case air.TypeResult:
 		return any(info.Value, info.Error)
@@ -175,6 +183,22 @@ func (l *lowerer) copyFn(id air.TypeID) (string, error) {
 			}
 		}
 	case air.TypeMaybe:
+		if t.Box != nil {
+			// The copy keeps its value in storage of its own.
+			slot := c.rawFieldAddr(value, t, maybeValue)
+			err := c.ifElse(c.load(c.fieldAddr(value, t, maybeSome), l.u8), func() error {
+				kept := c.box(c.load(c.load(slot, l.ptr), t.Box))
+				c.store(slot, kept)
+				return c.copyAt(info.Elem, kept)
+			}, func() error {
+				c.store(slot, c.null())
+				return nil
+			})
+			if err != nil {
+				return "", err
+			}
+			break
+		}
 		err := c.ifThen(c.load(c.fieldAddr(value, t, maybeSome), l.u8), func() error {
 			return c.copyAt(info.Elem, c.fieldAddr(value, t, maybeValue))
 		})

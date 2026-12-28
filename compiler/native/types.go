@@ -235,6 +235,18 @@ func (t *typeTable) substUncached(id air.TypeID, env *typeEnv) (air.TypeID, erro
 		if err != nil {
 			return air.NoType, err
 		}
+		// The instantiation is given its ID before its fields are worked
+		// out, so that a field which names it, as the `rest: Link<$T>?` of
+		// a `Link<$T>` does, finds it rather than starting over.
+		next.TypeParams = nil
+		next.Fields = nil
+		key, _ := t.structuralKey(&next)
+		if existing, ok := t.byKey[key]; ok {
+			return existing, nil
+		}
+		next.ID = air.TypeID(len(t.infos) + 1)
+		t.infos = append(t.infos, next)
+		t.byKey[key] = next.ID
 		fieldEnv := &typeEnv{owner: genericOwner(def), args: next.GenericArgs}
 		fields := make([]air.FieldInfo, len(def.Fields))
 		for i, field := range def.Fields {
@@ -243,7 +255,8 @@ func (t *typeTable) substUncached(id air.TypeID, env *typeEnv) (air.TypeID, erro
 				return air.NoType, err
 			}
 		}
-		next.Fields = fields
+		t.infos[next.ID-1].Fields = fields
+		return next.ID, nil
 	default:
 		return id, nil
 	}

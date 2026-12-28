@@ -303,12 +303,18 @@ func (c *fnCtx) matchMaybe(e *air.Expr) (Temp, error) {
 	if err != nil {
 		return NoTemp, err
 	}
+	owned := c.drops != nil && c.drops.Matched[e.Target]
 	err = c.ifElse(c.getField(subject, maybeSome), func() error {
 		if p.SomeLocal >= 0 {
 			if err := c.bindLocal(p.SomeLocal, c.getField(subject, maybeValue)); err != nil {
 				return err
 			}
-		} else if c.drops != nil && c.drops.Matched[e.Target] {
+			if owned {
+				// The name has the value. Where it was kept goes with the
+				// Maybe the match owned.
+				c.unbox(subject)
+			}
+		} else if owned {
 			// A value the match owns and does not name is freed here.
 			id, err := c.cty(e.Target.Type)
 			if err != nil {
@@ -320,6 +326,10 @@ func (c *fnCtx) matchMaybe(e *air.Expr) (Temp, error) {
 		}
 		return c.blockInto(&p.Some, result)
 	}, func() error {
+		if owned {
+			// A Maybe with no value may still have somewhere to keep one.
+			c.unbox(subject)
+		}
 		return c.blockInto(&p.None, result)
 	})
 	return result, err

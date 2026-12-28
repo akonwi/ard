@@ -72,9 +72,13 @@ type FunctionDrops struct {
 	Boxes map[air.LocalID]bool
 	// Owning holds the expressions that make a value around another and own
 	// what they hold: a closure that outlives the call it is made in, an
-	// adapted function, and a trait value or dynamically typed value made
-	// from a value that is new or taken.
+	// adapted function, and a trait value, dynamically typed value or Maybe
+	// made from a value that is new or taken.
 	Owning map[*air.Expr]bool
+	// Unwrapped holds the `expect`, `or` and `try` that take a Maybe along
+	// with the value they take out of it. Storage the Maybe kept the value
+	// in is freed there.
+	Unwrapped map[*air.Expr]bool
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, that it takes a copy of.
 	CaptureCopies map[*air.Expr]map[int]bool
@@ -521,6 +525,18 @@ func (l *lowerer) dropFn(id air.TypeID) (string, error) {
 			}
 		}
 	case air.TypeMaybe:
+		if t.Box != nil {
+			// The value is freed, and then the storage it was kept in.
+			kept := c.load(c.rawFieldAddr(value, t, maybeValue), l.ptr)
+			err := c.ifThen(c.load(c.fieldAddr(value, t, maybeSome), l.u8), func() error {
+				return c.dropAt(info.Elem, kept)
+			})
+			if err != nil {
+				return "", err
+			}
+			c.rt("ard_free", kept)
+			break
+		}
 		err := c.ifThen(c.load(c.fieldAddr(value, t, maybeSome), l.u8), func() error {
 			return c.dropAt(info.Elem, c.fieldAddr(value, t, maybeValue))
 		})

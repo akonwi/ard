@@ -1012,9 +1012,13 @@ func (c *fnCtx) try(e *air.Expr) (Temp, error) {
 	if isResult {
 		okField, valueField = resultOk, resultValue
 	}
+	taken := c.drops != nil && c.drops.Unwrapped[e]
 	err = c.ifThen(c.not(c.getField(subject, okField)), func() error {
 		if c.inDefer {
 			return fmt.Errorf("native: try inside deferred work is not supported yet")
+		}
+		if taken {
+			c.unbox(subject)
 		}
 		if p != nil {
 			if isResult && p.CatchLocal >= 0 {
@@ -1045,5 +1049,9 @@ func (c *fnCtx) try(e *air.Expr) (Temp, error) {
 	if err != nil {
 		return NoTemp, err
 	}
-	return c.getField(subject, valueField), nil
+	value := c.getField(subject, valueField)
+	if taken {
+		c.unbox(subject)
+	}
+	return value, nil
 }
