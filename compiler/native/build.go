@@ -8,11 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/platform"
 )
 
 // BuildOptions configures a native build.
@@ -32,6 +34,9 @@ type BuildOptions struct {
 	// Drops makes the program free its values as the plan says. It is only
 	// meaningful together with NoCollector.
 	Drops *DropPlan
+	// Target is the system the program is to run on. The zero value is the
+	// system doing the build.
+	Target platform.Platform
 }
 
 // GenerateSources lowers a program and returns the files of its native
@@ -102,6 +107,58 @@ func (o BuildOptions) compiler() string {
 	return "cc"
 }
 
+// cross reports whether the program is built for another system than the
+// one doing the build.
+func (o BuildOptions) cross() bool {
+	return !o.Target.IsZero() && (o.Target.OS != runtime.GOOS || o.Target.Arch != runtime.GOARCH)
+}
+
+// The systems a native program runs on: those the runtime has a way to
+// wait for sockets on, and the processors it can switch fibers on.
+var (
+	targetSystems    = []string{"darwin", "linux", "freebsd", "netbsd", "openbsd", "dragonfly"}
+	targetProcessors = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
+)
+
+// toolchain returns the C compiler to run and the arguments that come
+// before every other, which make it build for the target.
+//
+// A build for the system it runs on uses the system's compiler. A build
+// for another needs a compiler for that one. A compiler named by CC is
+// taken to be it. Otherwise a Mac builds for the other kind of Mac with
+// its own compiler, and anything else is built with zig, which carries
+// the C library of every system it builds for: for Linux that is musl,
+// linked into the program, so that the program runs on any Linux of its
+// processor.
+func (o BuildOptions) toolchain() (string, []string, error) {
+	cc := o.compiler()
+	if !o.cross() {
+		return cc, nil, nil
+	}
+	processor, ok := targetProcessors[o.Target.Arch]
+	if !ok {
+		return "", nil, fmt.Errorf("native: programs are built for amd64 and arm64, not %s", o.Target.Arch)
+	}
+	if !slices.Contains(targetSystems, o.Target.OS) {
+		return "", nil, fmt.Errorf("native: programs do not run on %s yet", o.Target.OS)
+	}
+	if o.CC != "" || os.Getenv("CC") != "" {
+		return cc, nil, nil
+	}
+	if runtime.GOOS == "darwin" && o.Target.OS == "darwin" {
+		if o.Target.Arch == "arm64" {
+			processor = "arm64"
+		}
+		return cc, []string{"-arch", processor}, nil
+	}
+	system := map[string]string{"linux": "linux-musl", "darwin": "macos"}[o.Target.OS]
+	zig, err := exec.LookPath("zig")
+	if system == "" || err != nil {
+		return "", nil, fmt.Errorf("native: building for %s needs a C compiler that builds for it: set CC to one%s", o.Target, map[bool]string{true: ", or install zig", false: ""}[system != ""])
+	}
+	return zig, []string{"cc", "-target", processor + "-" + system}, nil
+}
+
 // parts reports whether the program is built as one unit per module, whose
 // units compile at the same time and are not compiled again until they
 // change. A debug build always is. A release build is when the units can
@@ -116,7 +173,7 @@ func (o BuildOptions) parts() bool {
 // it. It is used where it is known to work with nothing more installed:
 // clang on macOS.
 func (o BuildOptions) linkTimeOptimization() bool {
-	return !o.Debug && runtime.GOOS == "darwin" && strings.Contains(compilerIdentity(o.compiler()), "clang")
+	return !o.Debug && !o.cross() && runtime.GOOS == "darwin" && strings.Contains(compilerIdentity(o.compiler()), "clang")
 }
 
 // compile builds an executable from the files of a build. Each C file is
@@ -148,11 +205,14 @@ func compile(files map[string][]byte, options BuildOptions) error {
 			headers.Write(files[name])
 		}
 	}
-	cc := options.compiler()
+	cc, forTarget, err := options.toolchain()
+	if err != nil {
+		return err
+	}
 	// -fwrapv and -fno-strict-aliasing pin down the two places where the
 	// generated code's semantics differ from ISO C: integer arithmetic wraps,
 	// and memory is read at whatever type the program stored.
-	args := []string{"-std=c11", "-fwrapv", "-fno-strict-aliasing", "-w"}
+	args := append(slices.Clone(forTarget), "-std=c11", "-fwrapv", "-fno-strict-aliasing", "-w")
 	if options.Debug {
 		args = append(args, "-O0", "-g")
 	} else {
@@ -214,7 +274,7 @@ func compile(files map[string][]byte, options BuildOptions) error {
 	}
 	// The runtime runs fibers on several threads. The math library is its
 	// own on some systems and has to be named after what uses it.
-	link := append([]string{"-pthread", "-o", output}, objects...)
+	link := append(append(slices.Clone(forTarget), "-pthread", "-o", output), objects...)
 	link = append(link, "-lm")
 	switch {
 	case options.Debug:

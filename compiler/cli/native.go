@@ -149,14 +149,11 @@ func enforceOwnership(out io.Writer, program *air.Program, root string) (*owners
 }
 
 func buildNativeBinary(inputPath, outputPath string, buildOptions checker.BuildOptions) error {
-	if !buildOptions.Platform.IsZero() {
-		return fmt.Errorf("--platform is not supported by the native target yet")
-	}
 	loaded, err := loadNativeProgram(os.Stderr, inputPath, buildOptions)
 	if err != nil {
 		return err
 	}
-	return native.Build(loaded.program, loaded.buildOptions(native.BuildOptions{Output: outputPath, Debug: !buildOptions.Release}))
+	return native.Build(loaded.program, loaded.buildOptions(native.BuildOptions{Output: outputPath, Debug: !buildOptions.Release, Target: buildOptions.Platform}))
 }
 
 // runNativeProgram builds a program into a temporary directory and runs it,

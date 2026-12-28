@@ -18,6 +18,7 @@ import (
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/ownership"
+	"github.com/akonwi/ard/compiler/platform"
 	"github.com/akonwi/ard/compiler/std_lib"
 )
 
@@ -1509,6 +1510,64 @@ func TestProgramsWithoutCollector(t *testing.T) {
 					t.Fatalf("%d collections and %d objects live at exit, want 0 and at most %d", collections, live, liveAtExit)
 				}
 			})
+		}
+	}
+}
+
+// A program is built for another system than the one doing the build: for
+// the other kind of Mac with the Mac's own compiler, and for Linux with
+// zig, which is skipped where zig is not installed.
+func TestBuildsForAnotherSystem(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	program, err := frontendForTest("main.ard", "use ard/io\n\nfn main() {\n  io::print(\"hello\")\n}\n")
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	if os.Getenv("CC") != "" {
+		t.Skip("CC names the compiler, which is then taken to build for whatever is asked")
+	}
+	_, noZig := exec.LookPath("zig")
+	// Where a program's file says which processor it is for, and what it
+	// says for each.
+	tests := []struct {
+		target platform.Platform
+		magic  []byte
+		at     int
+		want   []byte
+	}{
+		{platform.Platform{OS: "linux", Arch: "amd64"}, []byte("\x7fELF"), 18, []byte{62, 0}},
+		{platform.Platform{OS: "linux", Arch: "arm64"}, []byte("\x7fELF"), 18, []byte{183, 0}},
+		{platform.Platform{OS: "darwin", Arch: "amd64"}, []byte{0xcf, 0xfa, 0xed, 0xfe}, 4, []byte{7, 0, 0, 1}},
+		{platform.Platform{OS: "darwin", Arch: "arm64"}, []byte{0xcf, 0xfa, 0xed, 0xfe}, 4, []byte{12, 0, 0, 1}},
+	}
+	for _, test := range tests {
+		t.Run(test.target.String(), func(t *testing.T) {
+			if noZig != nil && !(runtime.GOOS == "darwin" && test.target.OS == "darwin") {
+				t.Skip("zig is not installed")
+			}
+			output := filepath.Join(t.TempDir(), "program")
+			if err := Build(program, BuildOptions{Output: output, Target: test.target}); err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			built, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.HasPrefix(built, test.magic) || !bytes.Equal(built[test.at:test.at+len(test.want)], test.want) {
+				t.Fatalf("the file starts % x, which is not a program for %s", built[:24], test.target)
+			}
+		})
+	}
+	for target, want := range map[platform.Platform]string{
+		{OS: "windows", Arch: "amd64"}: "do not run on windows",
+		{OS: "linux", Arch: "386"}:     "amd64 and arm64",
+	} {
+		err := Build(program, BuildOptions{Output: filepath.Join(t.TempDir(), "program"), Target: target})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("building for %s: %v, want an error saying %q", target, err, want)
 		}
 	}
 }

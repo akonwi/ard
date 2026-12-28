@@ -30,6 +30,29 @@ ard run --target native main.ard
 ard build --target native --release --out server main.ard
 ```
 
+## Building for another system
+
+`--platform` builds a program for a system other than the one doing the
+build, named as `<os>/<arch>`:
+
+```sh
+ard build --release --platform linux/amd64 --out server main.ard
+```
+
+| Built for | Needs |
+| --- | --- |
+| `linux/amd64`, `linux/arm64` | [zig](https://ziglang.org/) on the `PATH`. The program has its C library inside it, and runs on any Linux of that processor |
+| `darwin/amd64`, `darwin/arm64` | Nothing more on a Mac. Elsewhere, zig |
+| `freebsd`, `netbsd`, `openbsd`, `dragonfly` on `amd64` or `arm64` | A C compiler for that system, named by `CC` |
+
+`CC`, when it is set, is the compiler that is run, and is taken to build
+for the platform asked for: `CC=aarch64-linux-gnu-gcc ard build --platform
+linux/arm64 ...`.
+
+[`#platform`](/guide/platforms/) picks declarations by the platform being
+built for. A program that [imports C](/advanced/c/) has its headers read on
+the machine doing the build, so they have to be the same for both systems.
+
 ## What is different
 
 The language is the same. What a program can import is not.
@@ -158,6 +181,5 @@ asks.
 ## What is missing
 
 - Windows.
-- Building for another system than the one doing the build (`--platform`).
 - `unsafe::is_nil`, which asks about a state only Go's values have.
 - TLS, and so `https://`.

@@ -58,6 +58,9 @@ func compilerIdentity(cc string) string {
 	}
 	if version, err := exec.Command(cc, "--version").Output(); err == nil {
 		identity += "\x00" + string(version)
+	} else if version, err := exec.Command(cc, "version").Output(); err == nil {
+		// zig, which is a C compiler under `zig cc`.
+		identity += "\x00" + string(version)
 	}
 	compilerIdentities.Store(cc, identity)
 	return identity
