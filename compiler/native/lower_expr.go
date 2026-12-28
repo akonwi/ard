@@ -25,6 +25,17 @@ func (c *fnCtx) expr(e *air.Expr) (Temp, error) {
 		taken := c.copyOf(v)
 		return taken, c.emptyBoxes(e)
 	}
+	if c.drops.Emptied[e] {
+		// The part is read out of the value that keeps it before its
+		// place there is cleared, so that value frees only the rest.
+		taken := c.copyOf(v)
+		at, ok, err := c.place(e)
+		if err != nil || !ok {
+			return taken, err
+		}
+		c.store(at, c.zero(c.typeOf(taken)))
+		return taken, nil
+	}
 	if !c.drops.Copies[e] {
 		return v, nil
 	}

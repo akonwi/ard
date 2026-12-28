@@ -622,3 +622,61 @@ fn note(n: Int) {}
 		})
 	}
 }
+
+// The elements a destructuring names are taken out of the tuple the compiler
+// keeps, which goes on owning the rest: what is copied out of it, and what
+// nothing names.
+func TestPlanEmptiesTheTakenPartsOfATuple(t *testing.T) {
+	const prelude = `
+fn pair(n: Int) ([Int], Str) {
+  ([n], "s")
+}
+
+fn lists(n: Int) ([Int], [Int]) {
+  ([n], [n])
+}
+`
+	tests := []struct {
+		name    string
+		body    string
+		emptied int
+	}{
+		{name: "one element moves and one is copied", body: "let xs, s = pair(n)\n  xs.size() + s.size()", emptied: 1},
+		{name: "the element that moves is not named", body: "let _, s = pair(n)\n  s.size()"},
+		{name: "the element that is copied is not named", body: "let xs, _ = pair(n)\n  xs.size()", emptied: 1},
+		{name: "both elements move", body: "let xs, ys = lists(n)\n  xs.size() + ys.size()", emptied: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, prelude+"\nfn work(n: Int) Int {\n  "+tt.body+"\n}\n")
+			diagnostics, plan := CheckWithPlan(program, Options{})
+			if len(diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+			}
+			var work *air.Function
+			for i := range program.Functions {
+				if program.Functions[i].Name == "work" {
+					work = &program.Functions[i]
+				}
+			}
+			if work == nil || plan.Functions[work] == nil {
+				t.Fatal("no plan for work")
+			}
+			facts := plan.Functions[work]
+			emptied := 0
+			eachExpr(&work.Body, func(e *air.Expr) {
+				if facts.Emptied[e] {
+					emptied++
+				}
+			})
+			if emptied != tt.emptied {
+				t.Errorf("parts taken out of the tuple = %d, want %d", emptied, tt.emptied)
+			}
+			for i, local := range work.Locals {
+				if strings.HasSuffix(local.Name, "$tuple") && !facts.Owners[air.LocalID(i)] {
+					t.Errorf("the tuple `%s` does not own what is left of it", local.Name)
+				}
+			}
+		})
+	}
+}

@@ -100,6 +100,11 @@ type FunctionPlan struct {
 	// result is kept: they take the Result they are called on, so that side
 	// moves into the result, and the value the function read is freed.
 	Unwrapped map[*air.Expr]bool
+	// Emptied holds the reads of a field or an element that take it out of
+	// a value the compiler keeps, as the elements `let xs, _ = pair()`
+	// names are taken out of the pair. Each leaves the part empty, so that
+	// what keeps the value frees only what is left of it.
+	Emptied map[*air.Expr]bool
 	// Lent holds the `&value` and `&mut value` made of a new value where it
 	// is read: an argument to a parameter that is not `own`, a receiver, or
 	// an operand. No binding owns a cell for the value, so it is kept like
@@ -307,6 +312,9 @@ type mover struct {
 	// lent holds the pointers made to a value nothing keeps; see
 	// FunctionPlan.Lent.
 	lent map[*air.Expr]bool
+	// emptied holds the reads that take part of a temporary; see
+	// FunctionPlan.Emptied.
+	emptied map[*air.Expr]bool
 	// kept holds the bindings the compiler made for the collection a `for
 	// own` loop took. Each owns what is left of it.
 	kept map[air.LocalID]bool
@@ -329,7 +337,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{},
 	}
 	for i, param := range fn.Signature.Params {
@@ -357,7 +365,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Scoped: map[*air.Block][]air.LocalID{}}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Emptied: m.emptied, Scoped: map[*air.Block][]air.LocalID{}}
 	for blk := range m.scopes {
 		if ending := m.scoped(blk); len(ending) > 0 {
 			plan.Scoped[blk] = ending
@@ -453,6 +461,13 @@ func (m *mover) fresh(e *air.Expr) bool {
 // next().expect("there")`, belongs to the match: each name a pattern binds
 // owns the part it names, and the arm that runs frees the rest.
 func (m *mover) subject(e *air.Expr) {
+	if made := newBehindPointer(e); made != nil {
+		// `match &next() { ... }` looks at a new value through a pointer.
+		// Nothing keeps the value, so it is lent to the match as it would
+		// be to a call, and freed when the statement is done.
+		m.operand(made)
+		return
+	}
 	if !m.movable(e.Type) && !m.implicit(e.Type) {
 		m.expr(e, "")
 		return
@@ -468,6 +483,21 @@ func (m *mover) subject(e *air.Expr) {
 	default:
 		m.expr(e, "")
 	}
+}
+
+// newBehindPointer returns the `&value` or `&mut value` that makes a new
+// value and a pointer to it, when e is that or reads through it.
+func newBehindPointer(e *air.Expr) *air.Expr {
+	if e != nil && e.Kind == air.ExprDeref {
+		e = e.Target
+	}
+	if e == nil || e.Kind != air.ExprMutRef {
+		return nil
+	}
+	if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && payload.Mode == air.FreshValue {
+		return e
+	}
+	return nil
 }
 
 // adapts reports whether the expression is `map`, `and_then` or `map_err`:
@@ -1322,6 +1352,9 @@ func (m *mover) bindPattern(local air.LocalID, subject *air.Expr) {
 	delete(m.aliases, local)
 	if a, ok := m.aliasOf(subject); ok {
 		m.share(local, a)
+	} else if made := newBehindPointer(subject); made != nil && m.lent[made] {
+		// The match only looks at the value, which is freed after it.
+		m.share(local, alias{from: "the value the match looks at"})
 	}
 }
 
@@ -1443,9 +1476,16 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 			return true
 		}
 		if !m.named(local) {
-			// Part of a temporary can be moved out of it. What is left of
-			// the temporary is then not a whole value it could free.
-			m.shared[local] = true
+			// Part of a temporary can be moved out of it, as `let xs, _ =
+			// pair()` moves the first element out of the pair it keeps.
+			// The part is left empty, so the temporary still frees the
+			// rest. A part behind a pointer cannot be emptied where it
+			// is, and then the temporary frees nothing.
+			if m.at == e && m.partOf(e) {
+				m.emptied[e] = true
+			} else {
+				m.shared[local] = true
+			}
 			return false
 		}
 	default:
@@ -1456,6 +1496,19 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 	m.report(fmt.Sprintf("`%s` cannot be moved out of `%s`", place, m.describe(root)),
 		fmt.Sprintf("write `%s.copy()`, or borrow it with `&%s`", place, place), air.SourcePos{}, "")
 	return true
+}
+
+// partOf reports whether e names a part that lies in the value of a local
+// itself: a field or an element, of a field or an element, with no pointer
+// on the way.
+func (m *mover) partOf(e *air.Expr) bool {
+	for e.Kind == air.ExprGetField || e.Kind == air.ExprTupleElem {
+		if e.Target == nil || m.a.types.isPointer(e.Target.Type) {
+			return false
+		}
+		e = e.Target
+	}
+	return e.Kind == air.ExprLoadLocal
 }
 
 // builder reports whether e reads a local the function bound once to a

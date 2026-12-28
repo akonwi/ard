@@ -893,7 +893,7 @@ fn main() {
 				}
 				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
 				for fn, facts := range plan.Functions {
-					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Boxes: facts.Boxes, Scoped: facts.Scoped}
+					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Emptied: facts.Emptied, Boxes: facts.Boxes, Scoped: facts.Scoped}
 				}
 				options.NoCollector = true
 				options.Drops = drops
@@ -1448,7 +1448,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// exits: a channel, a string that was being printed, a table the module
 	// keeps for as long as it runs, and the like.
 	const liveAtExit = 32
-	programs := 44
+	programs := 45
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)
@@ -1484,7 +1484,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 				}
 				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
 				for fn, facts := range plan.Functions {
-					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Boxes: facts.Boxes, Scoped: facts.Scoped}
+					drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Emptied: facts.Emptied, Boxes: facts.Boxes, Scoped: facts.Scoped}
 				}
 				binary := filepath.Join(t.TempDir(), "program")
 				if err := Build(program, BuildOptions{Output: binary, Debug: debug, NoCollector: true, Drops: drops}); err != nil {

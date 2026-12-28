@@ -101,8 +101,13 @@ func (c *fnCtx) concurrency(e *air.Expr) (Temp, error) {
 		received := c.rt("ard_chan_recv", channel, c.addrOf(out))
 		result := c.zero(t)
 		c.setField(result, maybeSome, received)
-		c.setField(result, maybeValue, out)
-		return result, nil
+		// A value that is kept in a box gets one only when there is a
+		// value: a closed channel gives nothing to keep.
+		err = c.ifThen(received, func() error {
+			c.setField(result, maybeValue, out)
+			return nil
+		})
+		return result, err
 	}
 	return NoTemp, fmt.Errorf("native: unsupported concurrency expression %d", e.Kind)
 }

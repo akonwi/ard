@@ -80,6 +80,9 @@ type FunctionDrops struct {
 	// in is freed there. It also holds the `map`, `and_then` and `map_err`
 	// that take what they are called on.
 	Unwrapped map[*air.Expr]bool
+	// Emptied holds the reads of a field or an element that take it out of
+	// a value the function keeps. Each leaves zeroes where the part was.
+	Emptied map[*air.Expr]bool
 	// Lent holds the pointers made to a new value only to be read where
 	// they are made. Each points at the value where the statement keeps
 	// it, not at a cell of its own.

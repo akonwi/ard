@@ -1,0 +1,92 @@
+use ard/io
+
+struct Node {
+  value: Int,
+  next: Node?,
+}
+
+struct Named {
+  name: Str,
+  tags: [Str],
+}
+
+fn pair(n: Int) ([Int], Str) {
+  ([n, n + 1], "s{n}")
+}
+
+fn triple(n: Int) (Str, [Str], Named) {
+  ("a{n}", ["b{n}"], Named{name: "c{n}", tags: ["d{n}", "e{n}"]})
+}
+
+fn chain(n: Int) Node? {
+  Maybe::new(Node{value: n, next: Maybe::new(Node{value: n + 1, next: Maybe::new()})})
+}
+
+// Takes some of what a call returned and leaves the rest.
+fn apart(n: Int) Int {
+  let _, text = pair(n)
+  let numbers, _ = pair(n)
+  let more, also = pair(n)
+  let _, _, named = triple(n)
+  let first, tags, _ = triple(n)
+  mut second, _, _ = triple(n)
+  second = "{second}!"
+  text.size() + numbers.size() + more.size() + also.size() + named.tags.size() + first.size() + tags.size() + second.size()
+}
+
+// Takes one element on only one of two paths.
+fn sometimes(n: Int) Int {
+  mut kept: [Int] = []
+  let numbers, text = pair(n)
+  if n % 2 == 0 {
+    kept = numbers
+  }
+  kept.size() + text.size()
+}
+
+// Looks at a new value through a pointer.
+fn looked(n: Int) Int {
+  match &chain(n) {
+    node => node.value,
+    _ => 0,
+  }
+}
+
+// Leaves the function from the value given for one that is missing.
+fn fallback(ch: Chan<Node>) Node? {
+  let empty: Node? = Maybe::new()
+  let picked = ch.recv().or(try empty)
+  Maybe::new(picked)
+}
+
+fn missing(n: Int) Node!Str {
+  Result::err("none at {n}")
+}
+
+fn other(own found: Node?, n: Int) Int!Str {
+  let node = found.or(try missing(n))
+  Result::ok(node.value)
+}
+
+fn main() {
+  let closed = Chan::new<Node>()
+  closed.close()
+  mut total = 0
+  for round in 2000 {
+    total =+ apart(round) + sometimes(round) + looked(round)
+    match fallback(closed) {
+      node => { total =+ node.value },
+      _ => { total =+ 1 },
+    }
+    match other(chain(round), round) {
+      ok(value) => { total =+ value },
+      err(e) => { total =+ e.size() },
+    }
+    let none: Node? = Maybe::new()
+    match other(move none, round) {
+      ok(value) => { total =+ value },
+      err(e) => { total =+ e.size() },
+    }
+  }
+  io::print("{total}")
+}

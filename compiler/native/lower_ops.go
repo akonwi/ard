@@ -1195,7 +1195,14 @@ func (c *fnCtx) optional(e *air.Expr) (Temp, error) {
 		expect := e.Kind == air.ExprMaybeExpect || e.Kind == air.ExprResultExpect
 		// The fallback or message is evaluated only when the value is
 		// absent (ADR 0079).
-		err = c.ifThen(c.not(c.getField(subject, 0)), func() error {
+		// What the value was kept in goes once the value is out of it. With
+		// no value that is before the fallback is worked out, which may
+		// leave the function: `next().or(try other)`.
+		unwrapped := c.drops != nil && c.drops.Unwrapped[e]
+		err = c.ifElse(c.not(c.getField(subject, 0)), func() error {
+			if unwrapped {
+				c.unbox(subject)
+			}
 			fallback, err := c.expr(&e.Args[0])
 			if err != nil {
 				return err
@@ -1205,10 +1212,12 @@ func (c *fnCtx) optional(e *air.Expr) (Temp, error) {
 				return nil
 			}
 			return c.assign(result, fallback)
+		}, func() error {
+			if unwrapped {
+				c.unbox(subject)
+			}
+			return nil
 		})
-		if c.drops != nil && c.drops.Unwrapped[e] {
-			c.unbox(subject)
-		}
 		return result, err
 	case air.ExprMaybeMap, air.ExprMaybeAndThen, air.ExprResultMap, air.ExprResultAndThen, air.ExprResultMapErr:
 		return c.adapt(e)
