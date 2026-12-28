@@ -1,0 +1,110 @@
+use ard/async
+use ard/io
+use ard/net
+use ard/time
+
+// Sends back each datagram to where it came from, until the socket closes.
+fn echo(socket: net::UdpSocket, done: Chan<Int>) {
+  mut count = 0
+  mut open = true
+  while open {
+    match socket.receive(2048) {
+      ok(got) => {
+        count =+ 1
+        socket.send("[{Str::from(got.data)}]".bytes(), to: got.from).expect("answer")
+      },
+      err(e) => { open = false },
+    }
+  }
+  done.send(count)
+}
+
+fn main() {
+  let server = net::bind_udp("127.0.0.1:0").expect("bind")
+  let done = Chan::new<Int>()
+  async::start(fn() {
+    echo(server, done)
+  })
+  let client = net::bind_udp("127.0.0.1:0").expect("bind client")
+  io::print("at a port of its own: {not client.address() == server.address()}")
+  for i in 1..3 {
+    client.send("ping {i}".bytes(), to: server.address()).expect("send")
+    let got = client.receive(max: 2048, timeout: time::second).expect("receive")
+    io::print("{Str::from(got.data)}, from the server: {got.from == server.address()}")
+  }
+
+  // A datagram longer than was asked for is cut, and the next one is whole.
+  client.send("0123456789".bytes(), to: server.address()).expect("send")
+  let short = client.receive(max: 4, timeout: time::second).expect("receive")
+  io::print("cut to {Str::from(short.data)}")
+  client.send("next".bytes(), to: server.address()).expect("send")
+  let next = client.receive(max: 100, timeout: time::second).expect("receive")
+  io::print("then {Str::from(next.data)}")
+
+  // An empty datagram is a datagram.
+  client.send([], to: client.address()).expect("send empty")
+  let empty = client.receive(max: 4, timeout: time::second).expect("receive")
+  io::print("{empty.data.size()} bytes, from itself: {empty.from == client.address()}")
+
+  match client.receive(max: 4, timeout: 10 * time::millisecond) {
+    ok(_) => io::print("received what nothing sent"),
+    err(e) => io::print("nothing to receive: {e}"),
+  }
+  let big: &mut [Byte] = &mut []
+  for i in 70000 {
+    big.push(65)
+  }
+  match client.send(big.*, to: server.address()) {
+    ok(_) => io::print("sent more than a datagram holds"),
+    err(e) => io::print("70000 bytes: {e}"),
+  }
+  match client.send("x".bytes(), to: "nowhere") {
+    ok(_) => io::print("sent to nowhere"),
+    err(e) => io::print("to nowhere: {e}"),
+  }
+  match client.send("x".bytes(), to: "[::1]:9") {
+    ok(_) => io::print("sent to another family"),
+    err(e) => io::print("an IPv6 address from an IPv4 socket fails"),
+  }
+  match client.receive(0) {
+    ok(_) => io::print("received no bytes"),
+    err(e) => io::print("room for none: {e}"),
+  }
+
+  // Closing the socket ends the fiber waiting on it.
+  server.close()
+  io::print("the server answered {done.recv().or(-1)}")
+  client.close()
+  match client.receive(4) {
+    ok(_) => io::print("received on a closed socket"),
+    err(e) => io::print("after close: {e}"),
+  }
+  match client.send("x".bytes(), to: "127.0.0.1:9") {
+    ok(_) => io::print("sent on a closed socket"),
+    err(e) => io::print("after close: {e}"),
+  }
+  io::print("no address: {client.address().is_empty()}")
+
+  // Without a host the socket takes both families, and an IPv4 address
+  // reads as one.
+  let both = net::bind_udp(":0").expect("bind both")
+  let four = net::bind_udp("127.0.0.1:0").expect("bind four")
+  let port = both.address().replace("[::]:", "")
+  io::print("at every address: {both.address().starts_with("[::]:")}")
+  four.send("to both".bytes(), to: "127.0.0.1:{port}").expect("send to both")
+  let got = both.receive(max: 100, timeout: time::second).expect("receive at both")
+  io::print("{Str::from(got.data)}, from the IPv4 socket: {got.from == four.address()}")
+  both.send("and back".bytes(), to: got.from).expect("send back")
+  let back = four.receive(max: 100, timeout: time::second).expect("receive back")
+  io::print("{Str::from(back.data)}, from 127.0.0.1: {back.from == "127.0.0.1:{port}"}")
+  both.close()
+  four.close()
+
+  // Two sockets cannot have one port.
+  let first = net::bind_udp("127.0.0.1:0").expect("bind first")
+  match net::bind_udp(first.address()) {
+    ok(_) => io::print("bound twice"),
+    err(e) => io::print("taken: {e}"),
+  }
+  first.close()
+}

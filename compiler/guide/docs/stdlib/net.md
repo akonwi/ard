@@ -1,9 +1,10 @@
 ---
 title: ard/net
-description: Connections over TCP, on the native target.
+description: Connections over TCP and between programs on one machine, and datagrams over UDP, on the native target.
 ---
 
-`ard/net` listens for and makes TCP connections. It is part of the
+`ard/net` listens for and makes connections, over TCP or at a path on the
+machine, and sends and receives datagrams over UDP. It is part of the
 [native target](/advanced/native-target/).
 
 An address is a host and a port: `"example.com:80"` or `"127.0.0.1:8080"`. A
@@ -94,4 +95,81 @@ Connects to whatever is listening at `address`.
 - `local_address() Str` and `remote_address() Str` are the addresses of this
   end and the other.
 
-A program that loses a `Listener` or `Conn` without closing it leaks it.
+An address of this machine that reached the program through a listener on
+both IPv4 and IPv6 reads as the IPv4 address it is: `127.0.0.1:52100`, not
+`[::ffff:127.0.0.1]:52100`.
+
+## Sockets at a path
+
+Two programs on one machine can talk through a socket that is a file,
+which is quicker than TCP and is kept from others by the file's
+permissions. The connection is a `Conn` and the listener a `Listener`, as
+over TCP.
+
+### `listen_unix(path: Str) Listener!Str`
+
+Starts listening at `path`, and makes the file. Nothing may be there
+already. The file is removed when the listener is closed, so a program that
+ends without closing it leaves the file behind, to be deleted before the
+path is listened at again.
+
+### `dial_unix(path: Str, timeout: Int?) Conn!Str`
+
+Connects to whatever is listening at `path`.
+
+`address` and `remote_address` give the path. The end that dialled has no
+address of its own, and `local_address` is empty there. A path is at most
+about a hundred bytes long; how many depends on the system.
+
+## Datagrams
+
+A datagram is a message of its own, sent to an address without a connection
+being made first. It arrives whole or not at all, and nothing says which.
+Datagrams may arrive in another order than they were sent in.
+
+```ard
+use ard/io
+use ard/net
+use ard/time
+
+fn main() {
+  let socket = net::bind_udp(":0").expect("bind")
+  socket.send("ping".bytes(), to: "127.0.0.1:9000").expect("send")
+  match socket.receive(max: 1500, timeout: time::second) {
+    ok(got) => io::print("{Str::from(got.data)} from {got.from}"),
+    err(e) => io::print_error("no answer: {e}"),
+  }
+  socket.close()
+}
+```
+
+### `bind_udp(address: Str) UdpSocket!Str`
+
+Opens a socket for datagrams at `address`. Without a host, `":9000"`, it
+takes what is sent to any address of the machine. With port 0 the system
+picks a free port, which is what a program that only sends asks for.
+
+### `UdpSocket`
+
+- `send(data: [Byte], to: Str, timeout: Int?) Void!Str` sends `data` as one
+  datagram to the address `to`. It fails with `Message too long` when
+  `data` is more than a datagram holds, which is a little under 65,536
+  bytes. Much less than that, about 1,200 bytes, is what crosses the
+  internet without being split up.
+- `receive(max: Int, timeout: Int?) Datagram!Str` waits for the next
+  datagram. One longer than `max` bytes is cut to that, and the rest of it
+  is lost. A datagram may be empty.
+- `address() Str` is the address the socket is at.
+- `close()` closes the socket. A fiber waiting in `receive` on it fails, as
+  does any call made on it afterwards.
+
+### `Datagram`
+
+- `data: [Byte]` is what was sent.
+- `from: Str` is the address it came from, which is where an answer goes.
+
+A host in `to` that is a name is looked up on each `send`. A socket bound
+to an IPv4 address sends only to IPv4 addresses.
+
+A program that loses a `Listener`, `Conn` or `UdpSocket` without closing it
+leaks it.

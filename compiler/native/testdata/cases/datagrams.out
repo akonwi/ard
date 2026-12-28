@@ -1,0 +1,20 @@
+at a port of its own: true
+[ping 1], from the server: true
+[ping 2], from the server: true
+[ping 3], from the server: true
+cut to [012
+then [next]
+0 bytes, from itself: true
+nothing to receive: timed out
+70000 bytes: Message too long
+to nowhere: the address is not of the form host:port
+an IPv6 address from an IPv4 socket fails
+room for none: Invalid argument
+the server answered 5
+after close: the socket is closed
+after close: the socket is closed
+no address: true
+at every address: true
+to both, from the IPv4 socket: true
+and back, from 127.0.0.1: true
+taken: Address already in use

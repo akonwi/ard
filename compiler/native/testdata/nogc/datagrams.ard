@@ -1,0 +1,107 @@
+use ard/async
+use ard/net
+use ard/time
+
+use go:fmt
+
+// Sends back each datagram to where it came from, until the socket closes.
+fn echo(socket: net::UdpSocket, done: Chan<Int>) {
+  mut count = 0
+  mut open = true
+  while open {
+    match socket.receive(2048) {
+      ok(got) => {
+        count =+ 1
+        let _ = socket.send("[{Str::from(got.data)}]".bytes(), to: got.from)
+      },
+      err(e) => { open = false },
+    }
+  }
+  done.send(count)
+}
+
+fn answer(listener: net::Listener) {
+  mut open = true
+  while open {
+    match listener.accept() {
+      ok(conn) => {
+        match conn.read(100) {
+          ok(data) => {
+            let _ = conn.write("<{Str::from(data)}>".bytes())
+          },
+          err(e) => (),
+        }
+        conn.close()
+      },
+      err(e) => { open = false },
+    }
+  }
+}
+
+fn ask(socket: net::UdpSocket, to: Str, text: Str) Int!Str {
+  try socket.send(text.bytes(), to: to)
+  let got = try socket.receive(max: 2048, timeout: 5 * time::second)
+  Result::ok(got.data.size() + got.from.size() - to.size())
+}
+
+fn main() {
+  mut total = 0
+  for round in 200 {
+    let server = net::bind_udp("127.0.0.1:0").expect("bind")
+    let done = Chan::new<Int>()
+    async::start(fn() {
+      echo(server, done)
+    })
+    let client = net::bind_udp("127.0.0.1:0").expect("bind client")
+    let to = server.address()
+    for i in 1..3 {
+      match ask(client, to, "round {round} message {i}") {
+        ok(n) => { total =+ n },
+        err(e) => { total =- 1000000 },
+      }
+    }
+    match client.receive(max: 10, timeout: time::millisecond) {
+      ok(got) => { total =+ got.data.size() },
+      err(e) => { total =+ e.size() },
+    }
+    match client.send("x".bytes(), to: "nowhere") {
+      ok(_) => (),
+      err(e) => { total =+ e.size() },
+    }
+    server.close()
+    client.close()
+    match done.recv() {
+      n => { total =+ n },
+      _ => (),
+    }
+
+    let path = "round.sock"
+    let listener = net::listen_unix(path).expect("listen")
+    async::start(fn() {
+      answer(listener)
+    })
+    match net::dial_unix(path, timeout: 5 * time::second) {
+      ok(conn) => {
+        // Asked before the other end has closed, when a system may no
+        // longer tell.
+        total =+ conn.remote_address().size()
+        let _ = conn.write("round {round}".bytes())
+        match conn.read(max: 100, timeout: 5 * time::second) {
+          ok(data) => { total =+ data.size() },
+          err(e) => { total =- 1000000 },
+        }
+        conn.close()
+      },
+      err(e) => { total =- 1000000 },
+    }
+    total =+ listener.address().size()
+    listener.close()
+    match net::dial_unix(path) {
+      ok(conn) => conn.close(),
+      err(e) => { total =+ e.size() },
+    }
+  }
+  // The fibers above may still be returning; let them.
+  time::sleep(20 * time::millisecond)
+  fmt::Println(total)
+}

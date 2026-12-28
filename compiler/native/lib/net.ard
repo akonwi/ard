@@ -1,6 +1,7 @@
 use ard/rt
 
-// Connections over TCP.
+// Connections over TCP and between programs on one machine, and datagrams
+// over UDP.
 //
 // An address is a host and a port, "example.com:80" or "127.0.0.1:8080". A
 // host that is an IPv6 address is written in brackets, "[::1]:8080".
@@ -57,6 +58,83 @@ fn dial(address: Str, timeout: Int?) Conn!Str {
   }
 }
 
+// Starts listening at a path: a socket that is a file, which programs on
+// the same machine connect to with `dial_unix`. Nothing may be at the path
+// already, and the file is removed when the listener is closed.
+fn listen_unix(path: Str) Listener!Str {
+  let handle = rt::net_listen_unix(path)
+  match handle < 0 {
+    true => Result::err(rt::io_error_text(handle)),
+    false => Result::ok(Listener{handle: handle}),
+  }
+}
+
+// Connects to whatever is listening at `path`.
+fn dial_unix(path: Str, timeout: Int?) Conn!Str {
+  let handle = rt::net_dial_unix(path, limit(timeout))
+  match handle < 0 {
+    true => Result::err(rt::io_error_text(handle)),
+    false => Result::ok(Conn{handle: handle}),
+  }
+}
+
+// Sends and receives datagrams over UDP.
+struct UdpSocket {
+  handle: Int,
+}
+
+// What arrived at a `UdpSocket`, and the address it came from, which is
+// where an answer goes.
+struct Datagram {
+  data: [Byte],
+  from: Str,
+}
+
+// Opens a socket for datagrams at `address`. Without a host, ":9000", it
+// takes what is sent to any address of the machine. With port 0 the system
+// picks a free port, which is what a program that only sends asks for.
+fn bind_udp(address: Str) UdpSocket!Str {
+  let handle = rt::net_bind_udp(address)
+  match handle < 0 {
+    true => Result::err(rt::io_error_text(handle)),
+    false => Result::ok(UdpSocket{handle: handle}),
+  }
+}
+
+impl UdpSocket {
+  // Sends `data` as one datagram to the address `to`. Nothing says whether
+  // it arrived. It fails when `data` is more than one datagram holds.
+  fn send(data: [Byte], to: Str, timeout: Int?) Void!Str {
+    let status = rt::net_send_to(self.handle, data, to, limit(timeout))
+    match status < 0 {
+      true => Result::err(rt::io_error_text(status)),
+      false => Result::ok(()),
+    }
+  }
+
+  // Waits for the next datagram. One longer than `max` bytes is cut to
+  // that, and the rest of it is lost. A datagram may be empty.
+  fn receive(max: Int, timeout: Int?) Datagram!Str {
+    let data = rt::net_receive(self.handle, max, limit(timeout))
+    let status = rt::io_status()
+    match status < 0 {
+      true => Result::err(rt::io_error_text(status)),
+      false => Result::ok(Datagram{data: data, from: rt::net_sender()}),
+    }
+  }
+
+  // The address the socket is at.
+  fn address() Str {
+    rt::net_address(self.handle)
+  }
+
+  // Closes the socket. A fiber waiting in `receive` on it fails, as does
+  // any call made on it afterwards.
+  fn close() {
+    rt::net_close(self.handle)
+  }
+}
+
 impl Listener {
   // Waits for the next connection. It fails once the listener is closed,
   // which is how a fiber that is waiting here is told to stop.
@@ -68,7 +146,7 @@ impl Listener {
     }
   }
 
-  // The address being listened at.
+  // The address being listened at, or the path.
   fn address() Str {
     rt::net_address(self.handle)
   }

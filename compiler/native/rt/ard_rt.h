@@ -249,8 +249,20 @@ int64_t ard_net_write(int64_t handle, ard_list data, int64_t timeout);
 // ard_net_close ends the socket. Calls waiting on it fail, as do calls made
 // with the handle afterwards.
 int64_t ard_net_close(int64_t handle);
+// A listener and a connection at a path: a socket that is a file, for
+// programs on one machine. The file is removed when the listener closes.
+int64_t ard_net_listen_unix(ard_str path);
+int64_t ard_net_dial_unix(ard_str path, int64_t timeout);
+// A socket for datagrams over UDP. ard_net_receive returns one datagram,
+// cut to max bytes, and like ard_net_read leaves how it went for
+// ard_io_status. ard_net_sender is the address the calling fiber's last
+// datagram came from.
+int64_t ard_net_bind_udp(ard_str address);
+int64_t ard_net_send_to(int64_t handle, ard_list data, ard_str address, int64_t timeout);
+ard_list ard_net_receive(int64_t handle, int64_t max, int64_t timeout);
+ard_str ard_net_sender(void);
 // The address a socket is bound to, and the one it is connected to. Empty
-// when there is none.
+// when there is none. A socket at a path gives the path.
 ard_str ard_net_address(int64_t handle);
 ard_str ard_net_peer(int64_t handle);
 ard_str ard_io_error_text(int64_t status);

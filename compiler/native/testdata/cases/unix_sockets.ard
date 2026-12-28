@@ -1,0 +1,125 @@
+use ard/async
+use ard/fs
+use ard/io
+use ard/net
+use ard/time
+
+fn serve(listener: net::Listener, served: Chan<Int>) {
+  mut count = 0
+  mut open = true
+  while open {
+    match listener.accept() {
+      ok(conn) => {
+        count =+ 1
+        async::start(fn() {
+          mut more = true
+          while more {
+            match conn.read(100) {
+              ok(data) => {
+                if data.size() == 0 {
+                  more = false
+                } else {
+                  conn.write("<{Str::from(data)}>".bytes()).expect("write")
+                }
+              },
+              err(e) => { more = false },
+            }
+          }
+          conn.close()
+        })
+      },
+      err(e) => { open = false },
+    }
+  }
+  served.send(count)
+}
+
+fn main() {
+  let path = "test.sock"
+  let listener = net::listen_unix(path).expect("listen")
+  io::print("listening at {listener.address()}")
+  let found = fs::info(path).expect("info")
+  let kind = match found.kind {
+    fs::Kind::Socket => "a socket",
+    _ => "something else",
+  }
+  io::print("at the path there is {kind}")
+  match net::listen_unix(path) {
+    ok(_) => io::print("listened twice"),
+    err(e) => io::print("twice: {e}"),
+  }
+  io::print("still there: {fs::exists(path)}")
+
+  let served = Chan::new<Int>()
+  async::start(fn() {
+    serve(listener, served)
+  })
+  let answers = Chan::new<Str>(8)
+  for i in 1..4 {
+    async::start(fn() {
+      let conn = net::dial_unix(path, timeout: time::second).expect("dial")
+      let remote = conn.remote_address()
+      conn.write("hello {i}".bytes()).expect("write")
+      let answer = Str::from(conn.read(max: 100, timeout: time::second).expect("read"))
+      conn.close()
+      answers.send("{answer} from {remote}")
+    })
+  }
+  mut total = 0
+  for i in 1..4 {
+    match answers.recv() {
+      answer => {
+        if answer.ends_with("> from test.sock") and answer.starts_with("<hello ") {
+          total =+ 1
+        }
+      },
+      _ => (),
+    }
+  }
+  io::print("{total} answers")
+
+  // A read waits no longer than it is told to.
+  let quiet = net::dial_unix(path).expect("dial")
+  match quiet.read(max: 10, timeout: 10 * time::millisecond) {
+    ok(_) => io::print("read what nothing wrote"),
+    err(e) => io::print("nothing to read: {e}"),
+  }
+  quiet.close()
+
+  listener.close()
+  io::print("served {served.recv().or(-1)}")
+  io::print("gone with the listener: {not fs::exists(path)}")
+  match net::dial_unix(path) {
+    ok(_) => io::print("connected to nothing"),
+    err(e) => io::print("nothing listening: {e}"),
+  }
+
+  // The path can be listened at again.
+  let again = net::listen_unix(path).expect("listen again")
+  again.close()
+
+  // A file that is not a socket.
+  fs::write("plain.txt", "text").expect("write")
+  match net::dial_unix("plain.txt") {
+    ok(_) => io::print("connected to a file"),
+    err(e) => io::print("a plain file cannot be connected to"),
+  }
+  match net::listen_unix("plain.txt") {
+    ok(_) => io::print("listened at a file"),
+    err(e) => io::print("at a plain file: {e}"),
+  }
+  io::print("left alone: {fs::read("plain.txt").or("")}")
+  match net::listen_unix("") {
+    ok(_) => io::print("listened nowhere"),
+    err(e) => io::print("no path: {e}"),
+  }
+  mut long = "s"
+  for i in 200 {
+    long = "{long}s"
+  }
+  match net::listen_unix(long) {
+    ok(_) => io::print("listened at a long path"),
+    err(e) => io::print("a long path: {e}"),
+  }
+  fs::delete("plain.txt").expect("delete")
+}

@@ -86,7 +86,7 @@ func expectOutput(t *testing.T, source, want string) {
 // socketPrograms are the test programs that open sockets. The runtime has
 // a poller for the systems socketsSupported names, and on the others every
 // socket call reports that it is not supported.
-var socketPrograms = map[string]bool{"sockets": true, "socket_churn": true, "socket_timeouts": true, "net": true, "http": true}
+var socketPrograms = map[string]bool{"sockets": true, "socket_churn": true, "socket_timeouts": true, "net": true, "http": true, "datagrams": true, "unix_sockets": true}
 
 // virtualTime is the environment a test program is run in: the test's own,
 // with the runtime's clock made virtual. A program that sleeps or gives a
@@ -1269,7 +1269,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// exits: a channel, a string that was being printed, a table the module
 	// keeps for as long as it runs, and the like.
 	const liveAtExit = 32
-	programs := 41
+	programs := 42
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

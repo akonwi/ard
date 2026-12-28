@@ -28,6 +28,7 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -136,6 +137,7 @@ typedef struct fiber {
   uint8_t finished;                  // the fiber has returned; its stack is gone
   uint8_t running;                   // set by the collector while it scans
   int64_t io_status;                 // how the fiber's last call that returns a value ended
+  uint8_t io_from[28], io_from_size; // where the datagram the fiber last received came from
   struct child_run *last_run;        // the program the fiber last ran, until it has taken its output
   int64_t started[3];                // the pipes of the program the fiber last started
 } fiber;
@@ -324,6 +326,11 @@ static void *xmalloc(size_t n) {
   void *p = malloc(n);
   if (!p) ard_panic_cstr("out of memory");
   return p;
+}
+
+static char *xstrdup(const char *text) {
+  size_t size = strlen(text) + 1;
+  return memcpy(xmalloc(size), text, size);
 }
 
 static void *xcalloc(size_t n, size_t size) {
@@ -3161,6 +3168,9 @@ typedef struct sock {
   // the socket ready, IO_TIMED_OUT, or the fiber waiting for that report.
   _Atomic uintptr_t waiting[2];
   io_turn turn[2];
+  // Set by the call that opened the socket, before it gives out the handle.
+  int family; // of a socket for datagrams, which is sent addresses to send to
+  char *path; // of a listener at a path, which is removed when it closes
   struct sock *next_free;
 } sock;
 
@@ -3330,6 +3340,12 @@ static int sock_shut(sock *s) {
     ready(f);
     atomic_fetch_sub(&sleeping, 1);
   }
+  if (s->path) {
+    // Left there, the path could not be listened at again.
+    unlink(s->path);
+    free(s->path);
+    s->path = NULL;
+  }
   sock_put(s); // it is no longer open
   return 1;
 }
@@ -3351,6 +3367,8 @@ static sock *sock_open(int fd, int64_t *handle) {
     return NULL;
   }
   s->fd = fd;
+  s->family = 0;
+  s->path = NULL;
   atomic_store(&s->closing, 0);
   atomic_store(&s->waiting[IO_READ], 0);
   atomic_store(&s->waiting[IO_WRITE], 0);
@@ -3475,7 +3493,7 @@ static void lookup_run(void *arg) {
 
 // resolve turns "host:port" into addresses to bind or connect to. *any is
 // set when no host was given. It returns 0 or an error.
-static int64_t resolve(ard_str address, int to_listen, struct addrinfo **found, int *any) {
+static int64_t resolve(ard_str address, int to_listen, int kind, struct addrinfo **found, int *any) {
   char host[256], port[16];
   int64_t colon = address.len;
   while (colon > 0 && address.ptr[colon - 1] != ':') colon--;
@@ -3499,7 +3517,7 @@ static int64_t resolve(ard_str address, int to_listen, struct addrinfo **found, 
 
   lookup l = {.host = host_len ? host : NULL, .port = port};
   l.hints.ai_family = AF_UNSPEC;
-  l.hints.ai_socktype = SOCK_STREAM;
+  l.hints.ai_socktype = kind;
   l.hints.ai_flags = AI_NUMERICSERV | AI_NUMERICHOST | (to_listen ? AI_PASSIVE : 0);
   // A host given as numbers needs no lookup, and nothing waits for it.
   lookup_run(&l);
@@ -3523,31 +3541,53 @@ static void no_delay(int fd) {
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
 }
 
+// listen_on binds a socket to an address: one that takes connections, or
+// with SOCK_DGRAM one that takes datagrams.
 static int64_t listen_on(struct addrinfo *ai, int both_families) {
   int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
   if (fd < 0) return io_error(errno);
   int on = 1, off = 0;
-  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+  int stream = ai->ai_socktype == SOCK_STREAM;
+  // A port that was listened on a moment ago can be listened on again.
+  // Datagrams are left alone: there the same would let two programs share
+  // a port, and each get some of what is sent to it.
+  if (stream && ai->ai_family != AF_UNIX) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
   if (both_families) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
-  if (bind(fd, ai->ai_addr, ai->ai_addrlen) < 0 || listen(fd, SOMAXCONN) < 0) {
+  if (bind(fd, ai->ai_addr, ai->ai_addrlen) < 0) {
     int err = errno;
     close(fd);
     return io_error(err);
   }
-  int64_t handle;
-  sock *s = sock_open(fd, &handle);
-  if (s) sock_put(s);
+  // Binding to a path made a file there, which goes when the socket does.
+  char *path = ai->ai_family == AF_UNIX ? xstrdup(((struct sockaddr_un *)ai->ai_addr)->sun_path) : NULL;
+  int64_t handle = 0;
+  sock *s = NULL;
+  if (stream && listen(fd, SOMAXCONN) < 0) {
+    handle = io_error(errno);
+    close(fd);
+  } else {
+    s = sock_open(fd, &handle);
+  }
+  if (!s) {
+    if (path) unlink(path);
+    free(path);
+    return handle;
+  }
+  s->family = ai->ai_family;
+  s->path = path;
+  sock_put(s);
   return handle;
 }
 
-int64_t ard_net_listen(ard_str address) {
+// bind_to binds a socket of one kind to "host:port".
+static int64_t bind_to(ard_str address, int kind) {
   struct addrinfo *found;
   int any;
-  int64_t result = resolve(address, 1, &found, &any);
+  int64_t result = resolve(address, 1, kind, &found, &any);
   if (result) return result;
   result = io_error(EADDRNOTAVAIL);
-  // With no host given, an IPv6 socket that also takes IPv4 connections is
-  // tried first, so the port is listened on for both.
+  // With no host given, an IPv6 socket that also takes IPv4 is tried
+  // first, so the port is listened on for both.
   for (int pass = 0; pass < 2 && result < 0; pass++) {
     for (struct addrinfo *ai = found; ai && result < 0; ai = ai->ai_next) {
       int v6 = ai->ai_family == AF_INET6;
@@ -3559,6 +3599,33 @@ int64_t ard_net_listen(ard_str address) {
   return result;
 }
 
+int64_t ard_net_listen(ard_str address) { return bind_to(address, SOCK_STREAM); }
+int64_t ard_net_bind_udp(ard_str address) { return bind_to(address, SOCK_DGRAM); }
+
+// at_path fills in the address of a socket that is a file, and an
+// addrinfo that leads to it. It returns 0 or an error.
+static int64_t at_path(ard_str path, struct sockaddr_un *addr, struct addrinfo *ai) {
+  memset(addr, 0, sizeof *addr);
+  memset(ai, 0, sizeof *ai);
+  if (path.len == 0) return io_error(ENOENT);
+  if (path.len >= (int64_t)sizeof addr->sun_path) return io_error(ENAMETOOLONG);
+  if (memchr(path.ptr, 0, (size_t)path.len)) return io_error(EINVAL);
+  addr->sun_family = AF_UNIX;
+  memcpy(addr->sun_path, path.ptr, (size_t)path.len);
+  ai->ai_family = AF_UNIX;
+  ai->ai_socktype = SOCK_STREAM;
+  ai->ai_addr = (struct sockaddr *)addr;
+  ai->ai_addrlen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)path.len + 1);
+  return 0;
+}
+
+int64_t ard_net_listen_unix(ard_str path) {
+  struct sockaddr_un addr;
+  struct addrinfo ai;
+  int64_t result = at_path(path, &addr, &ai);
+  return result ? result : listen_on(&ai, 0);
+}
+
 static int64_t dial_to(struct addrinfo *ai, uint64_t until) {
   int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
   if (fd < 0) return io_error(errno);
@@ -3566,7 +3633,21 @@ static int64_t dial_to(struct addrinfo *ai, uint64_t until) {
   sock *s = sock_open(fd, &handle);
   if (!s) return handle;
   int err = 0;
-  int refused = connect(fd, ai->ai_addr, ai->ai_addrlen) < 0, why = errno;
+  int refused, why;
+  for (;;) {
+    refused = connect(fd, ai->ai_addr, ai->ai_addrlen) < 0;
+    why = errno;
+    if (!refused || why != EAGAIN) break;
+    // Said only of a socket that is a file, when too many are already
+    // waiting to be accepted. Nothing reports when there is room again,
+    // so it is tried again in a while.
+    if (until && now_ns() >= until) {
+      sock_shut(s);
+      sock_put(s);
+      return NET_TIMED_OUT;
+    }
+    ard_sleep(1000000);
+  }
   net_sent();
   if (refused) {
     if (why != EINPROGRESS && why != EINTR) err = why;
@@ -3606,7 +3687,7 @@ int64_t ard_net_dial(ard_str address, int64_t timeout) {
   uint64_t until = io_deadline(timeout);
   struct addrinfo *found;
   int any;
-  int64_t result = resolve(address, 0, &found, &any);
+  int64_t result = resolve(address, 0, SOCK_STREAM, &found, &any);
   if (result) return result;
   result = io_error(EADDRNOTAVAIL);
   // The time is for all the addresses together.
@@ -3614,6 +3695,14 @@ int64_t ard_net_dial(ard_str address, int64_t timeout) {
     result = dial_to(ai, until);
   freeaddrinfo(found);
   return result;
+}
+
+int64_t ard_net_dial_unix(ard_str path, int64_t timeout) {
+  uint64_t until = io_deadline(timeout);
+  struct sockaddr_un addr;
+  struct addrinfo ai;
+  int64_t result = at_path(path, &addr, &ai);
+  return result ? result : dial_to(&ai, until);
 }
 
 int64_t ard_net_accept(int64_t handle, int64_t timeout) {
@@ -3745,20 +3834,172 @@ int64_t ard_net_close(int64_t handle) {
   return status;
 }
 
+// as_v6 writes an IPv4 address the way a socket that takes both families
+// is given one: as the IPv6 address that stands for it.
+static void as_v6(const struct sockaddr_in *from, struct sockaddr_in6 *to) {
+  memset(to, 0, sizeof *to);
+  to->sin6_family = AF_INET6;
+  to->sin6_port = from->sin_port;
+  to->sin6_addr.s6_addr[10] = to->sin6_addr.s6_addr[11] = 0xff;
+  memcpy(&to->sin6_addr.s6_addr[12], &from->sin_addr, 4);
+}
+
+int64_t ard_net_send_to(int64_t handle, ard_list data, ard_str address, int64_t timeout) {
+  uint64_t until = io_deadline(timeout);
+  struct addrinfo *found;
+  int any;
+  int64_t status = resolve(address, 0, SOCK_DGRAM, &found, &any);
+  if (status) return status;
+  sock *s = sock_get(handle);
+  if (!s) {
+    freeaddrinfo(found);
+    return NET_CLOSED;
+  }
+  // The first address the socket can send to.
+  struct sockaddr_in6 mapped;
+  const struct sockaddr *to = NULL;
+  socklen_t to_size = 0;
+  for (struct addrinfo *ai = found; ai && !to; ai = ai->ai_next) {
+    if (ai->ai_family == s->family) {
+      to = ai->ai_addr;
+      to_size = ai->ai_addrlen;
+    } else if (ai->ai_family == AF_INET && s->family == AF_INET6) {
+      as_v6((const struct sockaddr_in *)ai->ai_addr, &mapped);
+      to = (const struct sockaddr *)&mapped;
+      to_size = sizeof mapped;
+    }
+  }
+  status = to ? 0 : io_error(EAFNOSUPPORT);
+  if (to) io_take(s, IO_WRITE);
+  while (to) {
+    if (atomic_load(&s->closing)) {
+      status = NET_CLOSED;
+      break;
+    }
+    // A datagram goes whole or not at all.
+    ssize_t n = sendto(s->fd, data.ptr, (size_t)data.len, SEND_FLAGS, to, to_size);
+    if (n >= 0) {
+      net_sent();
+      break;
+    }
+    if (errno == EINTR) continue;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+      if (!io_wait(s, IO_WRITE, until)) continue;
+      status = NET_TIMED_OUT;
+      break;
+    }
+    status = io_error(errno);
+    break;
+  }
+  if (to) io_give(s, IO_WRITE);
+  sock_put(s);
+  freeaddrinfo(found);
+  return status;
+}
+
+ard_list ard_net_receive(int64_t handle, int64_t max, int64_t timeout) {
+  ard_list bytes = {NULL, 0, 0};
+  int64_t status = 0;
+  uint64_t until = io_deadline(timeout);
+  fiber *f = self()->current;
+  f->io_from_size = 0;
+  sock *s = max > 0 ? sock_get(handle) : NULL;
+  if (!s) {
+    f->io_status = max > 0 ? NET_CLOSED : io_error(EINVAL);
+    return bytes;
+  }
+  if (max > READ_MAX) max = READ_MAX;
+  io_take(s, IO_READ);
+  for (;;) {
+    if (atomic_load(&s->closing)) {
+      status = NET_CLOSED;
+      break;
+    }
+    worker *w = self();
+    if (w->io_buffer_size < (size_t)max) {
+      free(w->io_buffer);
+      w->io_buffer = malloc((size_t)max);
+      if (!w->io_buffer) ard_panic_cstr("out of memory");
+      w->io_buffer_size = (size_t)max;
+    }
+    struct sockaddr_storage from;
+    socklen_t from_size = sizeof from;
+    ssize_t n = recvfrom(s->fd, w->io_buffer, (size_t)max, 0, (struct sockaddr *)&from, &from_size);
+    if (n >= 0) {
+      if (from_size <= sizeof f->io_from) {
+        memcpy(f->io_from, &from, from_size);
+        f->io_from_size = (uint8_t)from_size;
+      }
+      if (n > 0) {
+        bytes = ard_list_make((int64_t)n, (int64_t)n, 1, 1);
+        memcpy(bytes.ptr, w->io_buffer, (size_t)n);
+      }
+      break;
+    }
+    if (errno == EINTR) continue;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      if (!io_wait(s, IO_READ, until)) continue;
+      status = NET_TIMED_OUT;
+      break;
+    }
+    status = io_error(errno);
+    break;
+  }
+  io_give(s, IO_READ);
+  sock_put(s);
+  self()->current->io_status = status;
+  return bytes;
+}
+
+// address_text writes an address as "host:port", with an IPv6 host in
+// brackets, or as the path of a socket that is a file.
+static ard_str address_text(const struct sockaddr *sa, socklen_t size) {
+  ard_str none = {(const uint8_t *)"", 0};
+  if (sa->sa_family == AF_UNIX) {
+    const struct sockaddr_un *un = (const struct sockaddr_un *)sa;
+    size_t most = size > offsetof(struct sockaddr_un, sun_path) ? size - offsetof(struct sockaddr_un, sun_path) : 0;
+    return str_new(un->sun_path, (int64_t)strnlen(un->sun_path, most));
+  }
+  struct sockaddr_in plain;
+  if (sa->sa_family == AF_INET6) {
+    // An IPv4 address that came through a socket for both families reads
+    // as the IPv4 address it is.
+    const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)sa;
+    if (IN6_IS_ADDR_V4MAPPED(&v6->sin6_addr)) {
+      memset(&plain, 0, sizeof plain);
+      plain.sin_family = AF_INET;
+      plain.sin_port = v6->sin6_port;
+      memcpy(&plain.sin_addr, &v6->sin6_addr.s6_addr[12], 4);
+      sa = (const struct sockaddr *)&plain;
+      size = sizeof plain;
+    }
+  }
+  char host[NI_MAXHOST], port[NI_MAXSERV], text[NI_MAXHOST + NI_MAXSERV + 4];
+  if (getnameinfo(sa, size, host, sizeof host, port, sizeof port, NI_NUMERICHOST | NI_NUMERICSERV) != 0) return none;
+  snprintf(text, sizeof text, sa->sa_family == AF_INET6 ? "[%s]:%s" : "%s:%s", host, port);
+  return str_cstr(text);
+}
+
+ard_str ard_net_sender(void) {
+  fiber *f = self()->current;
+  if (!f->io_from_size) return (ard_str){(const uint8_t *)"", 0};
+  struct sockaddr_storage from;
+  memset(&from, 0, sizeof from);
+  memcpy(&from, f->io_from, f->io_from_size);
+  return address_text((const struct sockaddr *)&from, f->io_from_size);
+}
+
 static ard_str sock_address(int64_t handle, int peer) {
   ard_str none = {(const uint8_t *)"", 0};
   sock *s = sock_get(handle);
   if (!s) return none;
   struct sockaddr_storage addr;
+  memset(&addr, 0, sizeof addr);
   socklen_t size = sizeof addr;
   struct sockaddr *sa = (struct sockaddr *)&addr;
   int failed = peer ? getpeername(s->fd, sa, &size) : getsockname(s->fd, sa, &size);
   sock_put(s);
-  char host[NI_MAXHOST], port[NI_MAXSERV], text[NI_MAXHOST + NI_MAXSERV + 4];
-  if (failed || getnameinfo(sa, size, host, sizeof host, port, sizeof port, NI_NUMERICHOST | NI_NUMERICSERV) != 0)
-    return none;
-  snprintf(text, sizeof text, addr.ss_family == AF_INET6 ? "[%s]:%s" : "%s:%s", host, port);
-  return str_cstr(text);
+  return failed ? none : address_text(sa, size);
 }
 
 ard_str ard_net_address(int64_t handle) { return sock_address(handle, 0); }
@@ -3784,6 +4025,40 @@ int64_t ard_net_accept(int64_t handle, int64_t timeout) {
   (void)timeout;
   return NET_UNSUPPORTED;
 }
+
+int64_t ard_net_listen_unix(ard_str path) {
+  (void)path;
+  return NET_UNSUPPORTED;
+}
+
+int64_t ard_net_dial_unix(ard_str path, int64_t timeout) {
+  (void)path;
+  (void)timeout;
+  return NET_UNSUPPORTED;
+}
+
+int64_t ard_net_bind_udp(ard_str address) {
+  (void)address;
+  return NET_UNSUPPORTED;
+}
+
+int64_t ard_net_send_to(int64_t handle, ard_list data, ard_str address, int64_t timeout) {
+  (void)handle;
+  (void)data;
+  (void)address;
+  (void)timeout;
+  return NET_UNSUPPORTED;
+}
+
+ard_list ard_net_receive(int64_t handle, int64_t max, int64_t timeout) {
+  (void)handle;
+  (void)max;
+  (void)timeout;
+  self()->current->io_status = NET_UNSUPPORTED;
+  return (ard_list){NULL, 0, 0};
+}
+
+ard_str ard_net_sender(void) { return (ard_str){(const uint8_t *)"", 0}; }
 
 ard_list ard_net_read(int64_t handle, int64_t max, int64_t timeout) {
   (void)handle;
