@@ -71,6 +71,7 @@ func LoadModuleWithOptions(inputPath string, options LoadOptions) (*LoadResult, 
 	goResolver := checker.NewGoPackagesResolver(projectInfo.RootPath, projectInfo.Go.BuildTags)
 	goResolver.DependencyModuleRoots = checker.DependencyGoModuleRoots(projectInfo)
 	goResolver.Platform = projectInfo.Platform
+	goResolver.UseProjectCToolchain(projectInfo)
 	c := checker.New(relPath, program, moduleResolver, checker.CheckOptions{GoResolver: goResolver})
 	c.Check()
 	if len(c.Diagnostics()) > 0 {

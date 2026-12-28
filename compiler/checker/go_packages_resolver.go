@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/token"
 	gotypes "go/types"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/akonwi/ard/compiler/ctoolchain"
 	"github.com/akonwi/ard/compiler/platform"
 	"github.com/akonwi/ard/compiler/toolchain"
 	"golang.org/x/mod/modfile"
@@ -36,9 +38,16 @@ type GoPackagesResolver struct {
 	// Injected into Go module resolution so dependency FFI is checked against
 	// the same source used by Ard (#353, #437).
 	DependencyModuleRoots map[string]string
-	modulePath            string
-	modulePathErr         error
-	cache                 map[string]goPackageResolveResult
+	// CC, CXX and MinVersions are the project's C compiler settings
+	// (UseProjectCToolchain, ADR 0091).
+	CC, CXX     string
+	MinVersions map[string]string
+	// missingCompiler, set by loadConfig, is why Ard has no C compiler for
+	// the platform, when it has none and so resolves with cgo off.
+	missingCompiler *ctoolchain.MissingError
+	modulePath      string
+	modulePathErr   error
+	cache           map[string]goPackageResolveResult
 	// primed marks that the whole-program import pre-scan has loaded every
 	// Go package into one shared go/types universe (ADR 0044). After
 	// priming, a cache miss means the pre-scan failed to collect a path,
@@ -190,10 +199,97 @@ func (r *GoPackagesResolver) Prime(paths []string) error {
 	}
 	close(jobs)
 	conversions.Wait()
+	if r.missingCompiler != nil {
+		r.explainCgoFailures(cfg, pending, results)
+	}
 	for index, path := range pending {
 		r.cache[path] = results[index]
 	}
 	return nil
+}
+
+// explainCgoFailures replaces the errors of packages that failed to resolve
+// because they need cgo, which is off for lack of a C compiler, with one
+// saying so. It asks the go command, with cgo on, which packages outside the
+// standard library each failed package uses that have cgo files.
+func (r *GoPackagesResolver) explainCgoFailures(cfg *packages.Config, pending []string, results []goPackageResolveResult) {
+	var failed []string
+	for index, path := range pending {
+		if results[index].err != nil {
+			failed = append(failed, path)
+		}
+	}
+	if len(failed) == 0 {
+		return
+	}
+	usesCgo, err := goPackagesUsingCgo(cfg, failed)
+	if err != nil {
+		return
+	}
+	for index, path := range pending {
+		if results[index].err == nil || len(usesCgo[path]) == 0 {
+			continue
+		}
+		results[index] = goPackageResolveResult{err: fmt.Errorf("%s, and %s; %s", ctoolchain.DescribeCgoUse(usesCgo[path]), r.missingCompiler.Error(), r.missingCompiler.Hint())}
+	}
+}
+
+// goPackagesUsingCgo maps each of roots to the packages outside the standard
+// library, itself included, that it uses and that have cgo files when cgo is
+// on.
+func goPackagesUsingCgo(cfg *packages.Config, roots []string) (map[string][]string, error) {
+	tc, err := toolchain.Current()
+	if err != nil {
+		return nil, err
+	}
+	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Standard,CgoFiles,Deps", "-find=false", "-buildvcs=false"}, cfg.BuildFlags...)
+	args = append(append(args, "--"), roots...)
+	env := make([]string, 0, len(cfg.Env)+1)
+	for _, kv := range cfg.Env {
+		if !strings.HasPrefix(kv, "CGO_ENABLED=") {
+			env = append(env, kv)
+		}
+	}
+	cmd := exec.Command(tc.Go(), args...)
+	cmd.Dir = cfg.Dir
+	cmd.Env = tc.EnvIn(cfg.Dir, append(env, "CGO_ENABLED=1"))
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	type listed struct {
+		ImportPath string
+		Standard   bool
+		CgoFiles   []string
+		Deps       []string
+	}
+	byPath := map[string]listed{}
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg listed
+		if err := decoder.Decode(&pkg); err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		byPath[pkg.ImportPath] = pkg
+	}
+	usesCgo := func(path string) bool {
+		pkg, ok := byPath[path]
+		return ok && !pkg.Standard && len(pkg.CgoFiles) > 0
+	}
+	result := map[string][]string{}
+	for _, root := range roots {
+		var found []string
+		for _, path := range append([]string{root}, byPath[root].Deps...) {
+			if usesCgo(path) {
+				found = append(found, path)
+			}
+		}
+		sort.Strings(found)
+		result[root] = found
+	}
+	return result, nil
 }
 
 // recordFailure caches a session-level load failure for every pending path
@@ -478,12 +574,58 @@ func (r *GoPackagesResolver) loadConfig() (*packages.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	env := os.Environ()
-	if !r.Platform.IsZero() {
-		env = r.Platform.Env(env)
-	}
-	cfg.Env = tc.Env(env)
+	cfg.Env = tc.Env(r.cToolchainEnv(os.Environ()))
 	return cfg, nil
+}
+
+// UseProjectCToolchain applies a project's C compiler settings: --cc and
+// --cxx, and the minimum OS versions from ard.toml (ADR 0091).
+func (r *GoPackagesResolver) UseProjectCToolchain(info *ProjectInfo) {
+	if info == nil {
+		return
+	}
+	r.CC, r.CXX = info.CC, info.CXX
+	r.MinVersions = nil
+	if len(info.Platforms) > 0 {
+		r.MinVersions = map[string]string{}
+		for osName, config := range info.Platforms {
+			r.MinVersions[osName] = config.MinVersion
+		}
+	}
+}
+
+// cToolchainEnv returns base set up for the target platform and its C
+// compiler (ADR 0091). Packages are resolved with cgo on whenever Ard has a
+// C compiler for the platform: a package's types depend on cgo only if it has
+// cgo files, and then the build needs cgo too. Without a compiler cgo is off,
+// and a package that needs it fails to resolve; Prime then explains why.
+func (r *GoPackagesResolver) cToolchainEnv(base []string) []string {
+	target := r.Platform
+	if target.IsZero() {
+		target = platform.Detect(r.ProjectRoot)
+	}
+	r.missingCompiler = nil
+	cgo, userSet := ctoolchain.UserCgo(base)
+	var compiler ctoolchain.Compiler
+	if !userSet || cgo {
+		chosen, err := ctoolchain.Choose(ctoolchain.Request{
+			Target:      target,
+			Host:        platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
+			CC:          r.CC,
+			CXX:         r.CXX,
+			MinVersions: r.MinVersions,
+			Environ:     base,
+		})
+		var missing *ctoolchain.MissingError
+		switch {
+		case err == nil:
+			compiler = chosen
+			cgo = cgo || !userSet
+		case errors.As(err, &missing) && !userSet:
+			r.missingCompiler = missing
+		}
+	}
+	return ctoolchain.Env(base, target, cgo, compiler)
 }
 
 func (r *GoPackagesResolver) loadConfigWithDependencies() (*packages.Config, func(), error) {

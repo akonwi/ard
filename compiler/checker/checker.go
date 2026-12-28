@@ -6254,6 +6254,7 @@ func (c *Checker) primeGoResolver() {
 		if resolver.Platform.IsZero() && projectInfo != nil {
 			resolver.Platform = projectInfo.Platform
 		}
+		resolver.UseProjectCToolchain(projectInfo)
 		c.options.GoResolver = resolver
 		if c.moduleResolver != nil {
 			// Checked modules may retain foreign types from an earlier default
