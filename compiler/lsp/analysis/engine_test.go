@@ -982,3 +982,66 @@ let dynamic = resources::bytes(dynamic_path)
 		t.Fatalf("pattern sets = %#v", spec.PatternSets)
 	}
 }
+
+// TestGoSessionReloadsWhenPlatformSettingsChange pins that the C compiler
+// settings in ard.toml, which reach cgo through the compiler's flags, start
+// a new Go session rather than reusing packages loaded with the old ones.
+func TestGoSessionReloadsWhenPlatformSettingsChange(t *testing.T) {
+	manifest := "name = \"settings\"\nard = \">= 0.1.0\"\n"
+	root := writeProject(t, map[string]string{
+		"ard.toml": manifest,
+		"go.mod":   "module settings\n\ngo 1.27\n",
+		"main.ard": "use go:fmt\n\nfn main() {\n  fmt::Println(\"hi\")\n}\n",
+	})
+	engine := NewEngine(root)
+	ws := NewWorkspace(engine)
+	path := filepath.Join(root, "main.ard")
+	if _, err := ws.Snapshot().Analyze(path); err != nil {
+		t.Fatal(err)
+	}
+	first := engine.goSessions[engine.PrimaryPlatform()].resolver
+
+	manifest += "\n[platforms.darwin]\nmin_version = \"14.0\"\n\n[platforms.ios]\nmin_version = \"17.0\"\n"
+	if err := os.WriteFile(filepath.Join(root, "ard.toml"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws.SetOverlay(path, "use go:fmt\n\nfn main() {\n  fmt::Println(\"edited\")\n}\n")
+	if _, err := ws.Snapshot().Analyze(path); err != nil {
+		t.Fatal(err)
+	}
+	if engine.goSessions[engine.PrimaryPlatform()].resolver == first {
+		t.Fatal("the Go session survived a change to [platforms] in ard.toml")
+	}
+}
+
+// TestAnalysisFollowsTheGoEnvFile pins that a cgo setting changed outside
+// the project, with no file in it edited, is not answered from the cache.
+func TestAnalysisFollowsTheGoEnvFile(t *testing.T) {
+	root := writeProject(t, map[string]string{
+		"ard.toml": "name = \"envfile\"\nard = \">= 0.1.0\"\n",
+		"go.mod":   "module envfile\n\ngo 1.27\n",
+		"main.ard": "use go:fmt\n\nfn main() {\n  fmt::Println(\"hi\")\n}\n",
+	})
+	goenv := filepath.Join(t.TempDir(), "env")
+	if err := os.WriteFile(goenv, []byte("CGO_ENABLED=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", goenv)
+	engine := NewEngine(root)
+	ws := NewWorkspace(engine)
+	path := filepath.Join(root, "main.ard")
+	first, err := ws.Snapshot().Analyze(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(goenv, []byte("CGO_ENABLED=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second, err := ws.Snapshot().Analyze(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("analysis came from the cache after CGO_ENABLED changed in the go env file")
+	}
+}

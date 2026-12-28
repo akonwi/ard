@@ -12,22 +12,22 @@ func TestNameMatches(t *testing.T) {
 		platform Platform
 		want     bool
 	}{
-		{"linux", Platform{"linux", "amd64"}, true},
-		{"linux", Platform{"windows", "amd64"}, false},
-		{"linux", Platform{"android", "arm64"}, true},
-		{"darwin", Platform{"ios", "arm64"}, true},
-		{"solaris", Platform{"illumos", "amd64"}, true},
-		{"android", Platform{"linux", "arm64"}, false},
-		{"unix", Platform{"darwin", "arm64"}, true},
-		{"unix", Platform{"illumos", "amd64"}, true},
-		{"unix", Platform{"windows", "amd64"}, false},
-		{"unix", Platform{"js", "wasm"}, false},
-		{"unix", Platform{"wasip1", "wasm"}, false},
-		{"unix", Platform{"plan9", "amd64"}, false},
-		{"linux_amd64", Platform{"linux", "amd64"}, true},
-		{"linux_amd64", Platform{"linux", "arm64"}, false},
-		{"linux_arm64", Platform{"android", "arm64"}, true},
-		{"windows_arm64", Platform{"windows", "arm64"}, true},
+		{"linux", Platform{OS: "linux", Arch: "amd64"}, true},
+		{"linux", Platform{OS: "windows", Arch: "amd64"}, false},
+		{"linux", Platform{OS: "android", Arch: "arm64"}, true},
+		{"darwin", Platform{OS: "ios", Arch: "arm64"}, true},
+		{"solaris", Platform{OS: "illumos", Arch: "amd64"}, true},
+		{"android", Platform{OS: "linux", Arch: "arm64"}, false},
+		{"unix", Platform{OS: "darwin", Arch: "arm64"}, true},
+		{"unix", Platform{OS: "illumos", Arch: "amd64"}, true},
+		{"unix", Platform{OS: "windows", Arch: "amd64"}, false},
+		{"unix", Platform{OS: "js", Arch: "wasm"}, false},
+		{"unix", Platform{OS: "wasip1", Arch: "wasm"}, false},
+		{"unix", Platform{OS: "plan9", Arch: "amd64"}, false},
+		{"linux_amd64", Platform{OS: "linux", Arch: "amd64"}, true},
+		{"linux_amd64", Platform{OS: "linux", Arch: "arm64"}, false},
+		{"linux_arm64", Platform{OS: "android", Arch: "arm64"}, true},
+		{"windows_arm64", Platform{OS: "windows", Arch: "arm64"}, true},
 	}
 	for _, tt := range tests {
 		if got := Matches(tt.name, tt.platform); got != tt.want {
@@ -54,10 +54,56 @@ func TestParse(t *testing.T) {
 	if err != nil || got != (Platform{OS: "windows", Arch: "amd64"}) {
 		t.Fatalf("Parse(windows/amd64) = %v, %v", got, err)
 	}
-	for _, input := range []string{"", "windows", "windows/", "/amd64", "windows/amd64/x", "linux/wasm", "linx/amd64"} {
+	for _, input := range []string{"", "windows", "windows/", "/amd64", "windows/amd64/x", "linux/wasm", "linx/amd64", "ios-sim/riscv64", "linux-sim/amd64", "darwin-sim/arm64"} {
 		if _, err := Parse(input); err == nil {
 			t.Errorf("Parse(%q) = nil error", input)
 		}
+	}
+}
+
+func TestParseIOSSimulator(t *testing.T) {
+	for _, arch := range []string{"arm64", "amd64"} {
+		text := "ios-sim/" + arch
+		got, err := Parse(text)
+		want := Platform{OS: "ios", Arch: arch, Simulator: true}
+		if err != nil || got != want {
+			t.Fatalf("Parse(%s) = %#v, %v; want %#v", text, got, err, want)
+		}
+		if got.String() != text {
+			t.Errorf("String() = %q, want %q", got.String(), text)
+		}
+	}
+	device, err := Parse("ios/arm64")
+	if err != nil || device != (Platform{OS: "ios", Arch: "arm64"}) {
+		t.Fatalf("Parse(ios/arm64) = %#v, %v; want the device", device, err)
+	}
+}
+
+func TestParseRejectsIOSAMD64(t *testing.T) {
+	// There is no amd64 iPhone: Go uses ios/amd64 only for the Simulator on
+	// Intel Macs, so --platform asks for the Simulator's name.
+	_, err := Parse("ios/amd64")
+	if err == nil || !strings.Contains(err.Error(), "ios-sim/amd64") {
+		t.Fatalf("Parse(ios/amd64) error = %v, want a hint naming ios-sim/amd64", err)
+	}
+}
+
+func TestIOSSimulatorBuildsAsIOS(t *testing.T) {
+	sim := Platform{OS: "ios", Arch: "arm64", Simulator: true}
+	joined := strings.Join(sim.Env([]string{"GOOS=darwin"}), " ")
+	if !strings.Contains(joined, "GOOS=ios") || !strings.Contains(joined, "GOARCH=arm64") || strings.Contains(joined, "GOOS=darwin") {
+		t.Fatalf("Env = %s", joined)
+	}
+	for _, name := range []string{"ios", "darwin", "unix", "ios_arm64", "darwin_arm64"} {
+		if !Matches(name, sim) {
+			t.Errorf("Matches(%q, %s) = false, want true", name, sim)
+		}
+	}
+	if Matches("ios_amd64", sim) || Matches("linux", sim) {
+		t.Errorf("the Simulator matched another platform's name")
+	}
+	if sim.IntBits() != 64 {
+		t.Errorf("IntBits() = %d, want 64", sim.IntBits())
 	}
 }
 
@@ -76,7 +122,7 @@ func TestKnownIsSortedAndUnique(t *testing.T) {
 			t.Fatalf("platforms not sorted at %s", p)
 		}
 	}
-	for _, p := range []Platform{{"linux", "amd64"}, {"darwin", "arm64"}, {"windows", "amd64"}} {
+	for _, p := range []Platform{{OS: "linux", Arch: "amd64"}, {OS: "darwin", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}} {
 		if !IsKnown(p) {
 			t.Errorf("%s should be known", p)
 		}
@@ -105,7 +151,7 @@ func TestDetectReportsAKnownPlatform(t *testing.T) {
 func TestPreferredStartsWithHostThenCommonPlatforms(t *testing.T) {
 	host := Platform{OS: "freebsd", Arch: "arm64"}
 	preferred := Preferred(host)
-	want := []Platform{host, {"linux", "amd64"}, {"darwin", "arm64"}, {"windows", "amd64"}}
+	want := []Platform{host, {OS: "linux", Arch: "amd64"}, {OS: "darwin", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}}
 	for index, p := range want {
 		if preferred[index] != p {
 			t.Fatalf("Preferred[%d] = %s, want %s", index, preferred[index], p)
@@ -118,13 +164,13 @@ func TestPreferredStartsWithHostThenCommonPlatforms(t *testing.T) {
 
 func TestIntBits(t *testing.T) {
 	tests := map[Platform]int{
-		{"linux", "amd64"}:   64,
-		{"linux", "386"}:     32,
-		{"linux", "arm"}:     32,
-		{"linux", "mipsle"}:  32,
-		{"js", "wasm"}:       64,
-		{"darwin", "arm64"}:  64,
-		{"linux", "unknown"}: 0,
+		{OS: "linux", Arch: "amd64"}:   64,
+		{OS: "linux", Arch: "386"}:     32,
+		{OS: "linux", Arch: "arm"}:     32,
+		{OS: "linux", Arch: "mipsle"}:  32,
+		{OS: "js", Arch: "wasm"}:       64,
+		{OS: "darwin", Arch: "arm64"}:  64,
+		{OS: "linux", Arch: "unknown"}: 0,
 	}
 	for p, want := range tests {
 		if got := p.IntBits(); got != want {
@@ -142,11 +188,27 @@ func TestKnownMatchesTheGoToolchain(t *testing.T) {
 	for _, line := range strings.Fields(string(out)) {
 		want = append(want, line)
 	}
+	// Compared as GOOS/GOARCH: Ard names Go's ios/amd64 ios-sim/amd64.
 	var got []string
 	for _, p := range Known() {
-		got = append(got, p.String())
+		got = append(got, p.OS+"/"+p.Arch)
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("Known() = %v\ngo tool dist list = %v", got, want)
+	}
+}
+
+func TestEveryKnownPlatformNameParsesBack(t *testing.T) {
+	for _, p := range Known() {
+		parsed, err := Parse(p.String())
+		if err != nil || parsed != p {
+			t.Errorf("Parse(%q) = %+v, %v; want %+v", p.String(), parsed, err, p)
+		}
+	}
+	if got := (Platform{OS: "ios", Arch: "amd64"}).String(); got != "ios-sim/amd64" {
+		t.Errorf("ios/amd64 without the Simulator mark is named %q", got)
+	}
+	if got := Of("ios", "amd64"); !got.Simulator {
+		t.Errorf("Of(ios, amd64) = %+v, want the Simulator", got)
 	}
 }

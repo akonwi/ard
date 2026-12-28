@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/ardcache"
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/ctoolchain"
 	"github.com/akonwi/ard/compiler/gobuild"
 	"github.com/akonwi/ard/compiler/platform"
 	runtimesrc "github.com/akonwi/ard/compiler/runtime"
@@ -1570,6 +1572,14 @@ type goBuildOptions struct {
 	// platform is the explicit target platform (ADR 0082). When unset, the
 	// go tool builds for its default platform.
 	platform platform.Platform
+	// cc and cxx are the compilers from --cc and --cxx, and minVersions the
+	// minimum OS versions from ard.toml (ADR 0091).
+	cc, cxx     string
+	minVersions map[string]string
+	// env, once envResolved, is the go command's environment, with the cgo
+	// decision and the C compiler (resolveToolEnv).
+	env         []string
+	envResolved bool
 	// observer, when set, receives the duration of each step of the build.
 	observer StageObserver
 	// trimpath is a semicolon-separated list of Go compiler `-trimpath` rules
@@ -1579,13 +1589,215 @@ type goBuildOptions struct {
 	trimpath string
 }
 
-// goToolEnv is the environment for go tool commands that build for opts.
-// It is nil, inheriting the compiler's environment, unless a platform is set.
+// goToolEnv is the environment for go tool commands that build for opts:
+// the one resolveToolEnv chose, or else nil, inheriting the compiler's
+// environment, unless a platform is set.
 func goToolEnv(opts goBuildOptions) []string {
+	if opts.envResolved {
+		return opts.env
+	}
 	if opts.platform.IsZero() {
 		return nil
 	}
 	return opts.platform.Env(os.Environ())
+}
+
+// CgoUnavailableError reports that a build needs cgo and Ard has no C
+// compiler for its platform.
+type CgoUnavailableError struct {
+	// Packages are the packages that use cgo, if the platform does not
+	// require it of every program.
+	Packages []string
+	// Reason says why cgo is needed when no package does.
+	Reason  string
+	Missing *ctoolchain.MissingError
+}
+
+func (e *CgoUnavailableError) Error() string {
+	needs := e.Reason
+	if len(e.Packages) > 0 {
+		needs = ctoolchain.DescribeCgoUse(e.Packages)
+	}
+	return needs + ", and " + e.Missing.Error()
+}
+
+func (e *CgoUnavailableError) Hint() string  { return e.Missing.Hint() }
+func (e *CgoUnavailableError) Unwrap() error { return e.Missing }
+
+// resolveToolEnv decides whether the build in dir uses cgo and chooses its C
+// compiler (ADR 0091), and records the go command's environment in opts.
+// cgo is on when the user's CGO_ENABLED says so, or, without one, when the
+// platform links only through a C compiler, the race detector needs cgo, or a
+// package outside Go's standard library has cgo files or files built only
+// with or without cgo.
+func resolveToolEnv(dir string, opts goBuildOptions) (goBuildOptions, error) {
+	base := os.Environ()
+	target := opts.platform
+	if target.IsZero() {
+		target = platform.Detect(dir)
+	}
+	// use is asked for once, when the decision or a check needs it.
+	var use *gobuild.CgoUse
+	needs := func() (gobuild.CgoUse, error) {
+		if use == nil {
+			found, err := probeCgoUse(dir, target, base, opts)
+			if err != nil {
+				return gobuild.CgoUse{}, err
+			}
+			use = &found
+		}
+		return *use, nil
+	}
+
+	cgo, userSet := ctoolchain.UserCgo(base)
+	// --race, or -race in GOFLAGS, which the go command applies too.
+	race := opts.race || gobuild.RaceFlag(ctoolchain.GoSetting(base, "GOFLAGS"), nil)
+	reason := ""
+	switch {
+	case userSet:
+		if cgo {
+			reason = "CGO_ENABLED=1 turns cgo on"
+		}
+	case ctoolchain.PlatformRequiresCgo(target):
+		cgo, reason = true, "Go links every program for "+target.String()+" through a C compiler"
+	case race && ctoolchain.RaceRequiresCgo(target):
+		// A platform without a race detector is the problem to report,
+		// not a missing C compiler.
+		if err := checkRaceDetector(dir, ctoolchain.Env(base, target, true, ctoolchain.Compiler{})); err != nil {
+			return opts, err
+		}
+		cgo, reason = true, "the race detector needs cgo on "+target.String()
+	default:
+		found, err := needs()
+		if err != nil {
+			return opts, err
+		}
+		cgo = found.Needed()
+	}
+
+	var compiler ctoolchain.Compiler
+	if cgo {
+		chosen, err := ctoolchain.Choose(ctoolchain.Request{
+			Target:      target,
+			Host:        platform.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
+			CC:          opts.cc,
+			CXX:         opts.cxx,
+			MinVersions: opts.minVersions,
+			Environ:     base,
+		})
+		var missing *ctoolchain.MissingError
+		if errors.As(err, &missing) {
+			unavailable := &CgoUnavailableError{Reason: reason, Missing: missing}
+			if reason == "" {
+				found, _ := needs()
+				unavailable.Packages = cgoPackages(found)
+			}
+			return opts, unavailable
+		}
+		if err != nil {
+			return opts, err
+		}
+		// A C compiler from --cc for another platform needs a C++
+		// compiler to match, if the program has C++ to build. On the host
+		// the go command's own C++ compiler goes with it.
+		host := platform.Of(runtime.GOOS, runtime.GOARCH)
+		if chosen.FromFlag && !chosen.HasCXX(base) && target != host {
+			found, err := needs()
+			if err != nil {
+				return opts, err
+			}
+			if len(found.CXX) > 0 {
+				return opts, cxxCompilerNeeded(found.CXX, opts.cc, target)
+			}
+		}
+		compiler = chosen
+	} else {
+		// --cc and --cxx replace the environment's compilers even when the
+		// build does not use them, as they do for checking, so a broken
+		// CC there cannot fail one and not the other.
+		compiler = flagCompilers(opts)
+	}
+	opts.env = ctoolchain.Env(base, target, cgo, compiler)
+	opts.envResolved = true
+	return opts, nil
+}
+
+// probeCgoUse asks which packages of the build in dir need cgo. It lists
+// the packages as the build does, with the compilers from --cc and --cxx in
+// place of the environment's. A package graph the go command cannot list is
+// reported as the build would report it.
+func probeCgoUse(dir string, target platform.Platform, base []string, opts goBuildOptions) (gobuild.CgoUse, error) {
+	cacheDir := BuildCacheDir()
+	if os.Getenv(useGoBuildEnvVar) == "1" {
+		// The escape hatch leaves Ard's build cache alone.
+		cacheDir = ""
+	}
+	// The compilers from --cc and --cxx, as the build will have them.
+	env := ctoolchain.Env(base, target, true, flagCompilers(opts))
+	var stderr bytes.Buffer
+	use, err := gobuild.NeedsCgo(context.Background(), gobuild.Options{
+		Dir:      dir,
+		Env:      env,
+		Args:     cgoQueryArgs(opts),
+		GoBuilt:  []string{"ffi"},
+		CacheDir: cacheDir,
+		Stderr:   &stderr,
+	})
+	if err != nil {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return gobuild.CgoUse{}, fmt.Errorf("%s", detail)
+		}
+		return gobuild.CgoUse{}, fmt.Errorf("listing the program's Go packages: %w", err)
+	}
+	return use, nil
+}
+
+// flagCompilers are the compilers from --cc and --cxx, to replace the
+// environment's.
+func flagCompilers(opts goBuildOptions) ctoolchain.Compiler {
+	return ctoolchain.Compiler{CC: opts.cc, SetCC: opts.cc != "", CXX: opts.cxx, SetCXX: opts.cxx != ""}
+}
+
+// cgoPackages are the packages a CgoUse names as needing cgo.
+func cgoPackages(use gobuild.CgoUse) []string {
+	packages := append(append([]string(nil), use.Packages...), use.Constrained...)
+	sort.Strings(packages)
+	return packages
+}
+
+// cxxCompilerNeeded reports that packages with C++ files need --cxx to go
+// with --cc: C++ objects link with the C++ compiler, and the host's would not
+// match the C compiler named for the platform.
+func cxxCompilerNeeded(packages []string, cc string, target platform.Platform) error {
+	subject := packages[0] + " has C++ files"
+	if len(packages) > 1 {
+		subject = ctoolchain.DescribeCgoUse(packages)
+		subject = strings.TrimSuffix(subject, " use cgo") + " have C++ files"
+	}
+	hint := "pass --cxx with the C++ compiler that goes with --cc for " + target.String()
+	if fields := strings.Fields(cc); len(fields) >= 2 && filepath.Base(fields[0]) == "zig" && fields[1] == "cc" {
+		fields[1] = "c++"
+		hint += fmt.Sprintf(", such as --cxx %q", strings.Join(fields, " "))
+	}
+	return &hintedError{message: subject + ", and --cc names only a C compiler", hint: hint}
+}
+
+type hintedError struct{ message, hint string }
+
+func (e *hintedError) Error() string { return e.message }
+func (e *hintedError) Hint() string  { return e.hint }
+
+// cgoQueryArgs are the build flags that change which packages and files a
+// build has, for asking which packages use cgo: the ones goBuildArgs passes.
+func cgoQueryArgs(opts goBuildOptions) []string {
+	args := []string{"-mod=mod"}
+	if opts.race {
+		args = append(args, "-race")
+	}
+	if len(opts.tags) > 0 {
+		args = append(args, "-tags="+strings.Join(opts.tags, ","))
+	}
+	return args
 }
 
 const stripDebugLinkFlags = "-s -w"
@@ -1719,6 +1931,13 @@ func splitGoflags(goflags string) []string {
 }
 
 func buildGeneratedProgram(dir string, outputPath string, opts goBuildOptions) error {
+	if !opts.envResolved {
+		resolved, err := resolveToolEnv(dir, opts)
+		if err != nil {
+			return err
+		}
+		opts = resolved
+	}
 	if opts.race {
 		if err := checkRaceDetector(dir, goToolEnv(opts)); err != nil {
 			return err
@@ -1811,6 +2030,17 @@ func (e *RaceUnavailableError) Hint() string {
 	return "Go's race detector supports only some GOOS/GOARCH pairs and, outside macOS, needs cgo (CGO_ENABLED=1 and a C compiler); see https://go.dev/doc/articles/race_detector#Requirements"
 }
 
+// CheckRaceDetector reports a *RaceUnavailableError when Go has no race
+// detector for target, or for the go command's default platform when target
+// is zero, so a --race command can say so before checking the program, which
+// resolves Go packages as the race build does.
+func CheckRaceDetector(dir string, target platform.Platform) error {
+	if target.IsZero() {
+		target = platform.Detect(dir)
+	}
+	return checkRaceDetector(dir, ctoolchain.Env(os.Environ(), target, true, ctoolchain.Compiler{}))
+}
+
 // checkRaceDetector asks the go tool whether -race is usable for the current
 // GOOS, GOARCH and cgo settings. `go list -race` applies the same validation as
 // `go build -race` in a few milliseconds, so the answer always matches the
@@ -1842,6 +2072,13 @@ func goBuildOptionsFor(projectInfo *checker.ProjectInfo, options BuildOptions) g
 	}
 	if projectInfo != nil {
 		opts.platform = projectInfo.Platform
+		opts.cc, opts.cxx = projectInfo.CC, projectInfo.CXX
+		if len(projectInfo.Platforms) > 0 {
+			opts.minVersions = map[string]string{}
+			for osName, config := range projectInfo.Platforms {
+				opts.minVersions[osName] = config.MinVersion
+			}
+		}
 		if !options.NoSourceMap {
 			opts.trimpath = sourceMapTrimpath(projectInfo)
 		}

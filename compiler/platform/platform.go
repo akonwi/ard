@@ -16,22 +16,40 @@ import (
 )
 
 // Platform is a target operating system and architecture, named as Go's
-// GOOS and GOARCH.
+// GOOS and GOARCH, and whether an iOS target is the Simulator. Go builds the
+// Simulator as GOOS=ios; only the C compiler tells it apart (ADR 0091).
 type Platform struct {
 	OS   string
 	Arch string
+	// Simulator marks the iOS Simulator (`ios-sim/<arch>`) rather than a
+	// device. It is set only with OS "ios".
+	Simulator bool
 }
 
+// simulatorOS is the operating system part of the iOS Simulator's platform
+// names, as in `ios-sim/arm64`. It follows Rust's `aarch64-apple-ios-sim`.
+const simulatorOS = "ios-sim"
+
+// Of is the platform Go calls GOOS/GOARCH. Go's ios/amd64 is the iOS
+// Simulator on Intel Macs, so it is marked as the Simulator.
+func Of(goos, goarch string) Platform {
+	return Platform{OS: goos, Arch: goarch, Simulator: goos == "ios" && goarch == "amd64"}
+}
+
+// String is p's name, which Parse reads back.
 func (p Platform) String() string {
 	if p.IsZero() {
 		return ""
+	}
+	if p.Simulator || (p.OS == "ios" && p.Arch == "amd64") {
+		return simulatorOS + "/" + p.Arch
 	}
 	return p.OS + "/" + p.Arch
 }
 
 // IsZero reports whether p is unset.
 func (p Platform) IsZero() bool {
-	return p.OS == "" && p.Arch == ""
+	return p.OS == "" && p.Arch == "" && !p.Simulator
 }
 
 // IntBits is the width of Go's int on p's architecture, which Ard's Int,
@@ -60,53 +78,53 @@ func (p Platform) Env(base []string) []string {
 // known is `go tool dist list` for the supported Go release. Update it when
 // Go adds or removes a port.
 var known = []Platform{
-	{"aix", "ppc64"},
-	{"android", "386"},
-	{"android", "amd64"},
-	{"android", "arm"},
-	{"android", "arm64"},
-	{"darwin", "amd64"},
-	{"darwin", "arm64"},
-	{"dragonfly", "amd64"},
-	{"freebsd", "386"},
-	{"freebsd", "amd64"},
-	{"freebsd", "arm"},
-	{"freebsd", "arm64"},
-	{"illumos", "amd64"},
-	{"ios", "amd64"},
-	{"ios", "arm64"},
-	{"js", "wasm"},
-	{"linux", "386"},
-	{"linux", "amd64"},
-	{"linux", "arm"},
-	{"linux", "arm64"},
-	{"linux", "loong64"},
-	{"linux", "mips"},
-	{"linux", "mips64"},
-	{"linux", "mips64le"},
-	{"linux", "mipsle"},
-	{"linux", "ppc64"},
-	{"linux", "ppc64le"},
-	{"linux", "riscv64"},
-	{"linux", "s390x"},
-	{"netbsd", "386"},
-	{"netbsd", "amd64"},
-	{"netbsd", "arm"},
-	{"netbsd", "arm64"},
-	{"openbsd", "386"},
-	{"openbsd", "amd64"},
-	{"openbsd", "arm"},
-	{"openbsd", "arm64"},
-	{"openbsd", "ppc64"},
-	{"openbsd", "riscv64"},
-	{"plan9", "386"},
-	{"plan9", "amd64"},
-	{"plan9", "arm"},
-	{"solaris", "amd64"},
-	{"wasip1", "wasm"},
-	{"windows", "386"},
-	{"windows", "amd64"},
-	{"windows", "arm64"},
+	{OS: "aix", Arch: "ppc64"},
+	{OS: "android", Arch: "386"},
+	{OS: "android", Arch: "amd64"},
+	{OS: "android", Arch: "arm"},
+	{OS: "android", Arch: "arm64"},
+	{OS: "darwin", Arch: "amd64"},
+	{OS: "darwin", Arch: "arm64"},
+	{OS: "dragonfly", Arch: "amd64"},
+	{OS: "freebsd", Arch: "386"},
+	{OS: "freebsd", Arch: "amd64"},
+	{OS: "freebsd", Arch: "arm"},
+	{OS: "freebsd", Arch: "arm64"},
+	{OS: "illumos", Arch: "amd64"},
+	{OS: "ios", Arch: "amd64"},
+	{OS: "ios", Arch: "arm64"},
+	{OS: "js", Arch: "wasm"},
+	{OS: "linux", Arch: "386"},
+	{OS: "linux", Arch: "amd64"},
+	{OS: "linux", Arch: "arm"},
+	{OS: "linux", Arch: "arm64"},
+	{OS: "linux", Arch: "loong64"},
+	{OS: "linux", Arch: "mips"},
+	{OS: "linux", Arch: "mips64"},
+	{OS: "linux", Arch: "mips64le"},
+	{OS: "linux", Arch: "mipsle"},
+	{OS: "linux", Arch: "ppc64"},
+	{OS: "linux", Arch: "ppc64le"},
+	{OS: "linux", Arch: "riscv64"},
+	{OS: "linux", Arch: "s390x"},
+	{OS: "netbsd", Arch: "386"},
+	{OS: "netbsd", Arch: "amd64"},
+	{OS: "netbsd", Arch: "arm"},
+	{OS: "netbsd", Arch: "arm64"},
+	{OS: "openbsd", Arch: "386"},
+	{OS: "openbsd", Arch: "amd64"},
+	{OS: "openbsd", Arch: "arm"},
+	{OS: "openbsd", Arch: "arm64"},
+	{OS: "openbsd", Arch: "ppc64"},
+	{OS: "openbsd", Arch: "riscv64"},
+	{OS: "plan9", Arch: "386"},
+	{OS: "plan9", Arch: "amd64"},
+	{OS: "plan9", Arch: "arm"},
+	{OS: "solaris", Arch: "amd64"},
+	{OS: "wasip1", Arch: "wasm"},
+	{OS: "windows", Arch: "386"},
+	{OS: "windows", Arch: "amd64"},
+	{OS: "windows", Arch: "arm64"},
 }
 
 // unixOS is Go's `unix` build constraint set.
@@ -151,25 +169,44 @@ func indexes() {
 // Known returns every platform the compiler knows, sorted by OS then
 // architecture.
 func Known() []Platform {
-	out := append([]Platform(nil), known...)
+	out := make([]Platform, len(known))
+	for i, p := range known {
+		out[i] = Of(p.OS, p.Arch)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
 	return out
 }
 
-// IsKnown reports whether p is a platform the compiler knows.
+// IsKnown reports whether p is a platform the compiler knows. The iOS
+// Simulator is known for each architecture Go has an iOS port for.
 func IsKnown(p Platform) bool {
 	indexes()
+	if p.Simulator {
+		return p.OS == "ios" && knownSet[Platform{OS: "ios", Arch: p.Arch}]
+	}
 	return knownSet[p]
 }
 
-// Parse reads an `<os>/<arch>` platform, such as `windows/amd64`. The
-// platform must be known.
+// Parse reads an `<os>/<arch>` platform, such as `windows/amd64`, or the iOS
+// Simulator's `ios-sim/<arch>`. The platform must be known. `ios/amd64` is
+// rejected: there is no amd64 iPhone, and Go uses ios/amd64 only for the
+// Simulator on Intel Macs, which is `ios-sim/amd64`.
 func Parse(text string) (Platform, error) {
 	osName, arch, ok := strings.Cut(text, "/")
 	if !ok || osName == "" || arch == "" || strings.Contains(arch, "/") {
 		return Platform{}, fmt.Errorf("invalid platform %q: expected <os>/<arch>, such as linux/amd64", text)
 	}
+	if osName == simulatorOS {
+		p := Platform{OS: "ios", Arch: arch, Simulator: true}
+		if !IsKnown(p) {
+			return Platform{}, fmt.Errorf("unknown platform %q: the iOS Simulator runs on arm64 and amd64", text)
+		}
+		return p, nil
+	}
 	p := Platform{OS: osName, Arch: arch}
+	if p == (Platform{OS: "ios", Arch: "amd64"}) {
+		return Platform{}, fmt.Errorf("unknown platform %q: there is no amd64 iOS device; use ios-sim/amd64 for the Simulator", text)
+	}
 	if !IsKnown(p) {
 		return Platform{}, fmt.Errorf("unknown platform %q; run `go tool dist list` for supported platforms", text)
 	}
@@ -236,7 +273,7 @@ func ValidateName(name string) error {
 // most common platforms (linux/amd64, darwin/arm64, windows/amd64). Tools use
 // it to pick a representative platform for a set of equivalent ones.
 func Preferred(host Platform) []Platform {
-	candidates := append([]Platform{host, {"linux", "amd64"}, {"darwin", "arm64"}, {"windows", "amd64"}}, Known()...)
+	candidates := append([]Platform{host, {OS: "linux", Arch: "amd64"}, {OS: "darwin", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}}, Known()...)
 	ordered := make([]Platform, 0, len(candidates))
 	added := map[Platform]bool{}
 	for _, candidate := range candidates {
@@ -290,11 +327,11 @@ func Detect(dir string) Platform {
 	if cached, ok := detectCache[key]; ok {
 		return cached
 	}
-	detected := Platform{OS: runtime.GOOS, Arch: runtime.GOARCH}
+	detected := Of(runtime.GOOS, runtime.GOARCH)
 	if cmd, err := toolchain.GoCommand(dir, nil, "env", "GOOS", "GOARCH"); err == nil {
 		if out, err := cmd.Output(); err == nil {
 			if fields := strings.Fields(string(out)); len(fields) == 2 {
-				detected = Platform{OS: fields[0], Arch: fields[1]}
+				detected = Of(fields[0], fields[1])
 			}
 		}
 	}

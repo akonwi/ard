@@ -380,6 +380,12 @@ func testWatchChildArgs(args testArgs, filter string) []string {
 	if args.NoSourceMap {
 		argv = append(argv, "--no-source-map")
 	}
+	if args.CC != "" {
+		argv = append(argv, "--cc", args.CC)
+	}
+	if args.CXX != "" {
+		argv = append(argv, "--cxx", args.CXX)
+	}
 	if filter != "" {
 		argv = append(argv, "--filter", filter)
 	}

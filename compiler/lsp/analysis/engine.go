@@ -27,6 +27,7 @@ import (
 	"sync"
 
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/ctoolchain"
 	"github.com/akonwi/ard/compiler/parse"
 	"github.com/akonwi/ard/compiler/platform"
 )
@@ -105,6 +106,8 @@ type FileAnalysis struct {
 type goSession struct {
 	resolver *lockedGoResolver
 	modHash  string
+	// settings is goResolverSettings for the project the session loaded.
+	settings string
 	primed   map[string]bool // go import paths primed into the session
 }
 
@@ -174,8 +177,12 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, goPaths []strin
 	if projectInfo != nil {
 		target = projectInfo.Platform
 	}
+	settings := goResolverSettings(projectInfo)
 	session := e.goSessions[target]
-	if session != nil && session.modHash == sig {
+	if session != nil && (session.modHash != sig || session.settings != settings) {
+		session = nil
+	}
+	if session != nil {
 		covered := true
 		for _, path := range goPaths {
 			if !session.primed[path] {
@@ -194,7 +201,7 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, goPaths []strin
 		tags = projectInfo.Go.BuildTags
 	}
 	primed := map[string]bool{}
-	if session != nil && session.modHash == sig {
+	if session != nil {
 		// Carry previously primed paths into the new session so the rest of
 		// the workspace keeps resolving from the same universe. Paths that
 		// fail to load only cost a per-path error entry.
@@ -213,15 +220,37 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, goPaths []strin
 	resolver := checker.NewGoPackagesResolver(root, tags)
 	resolver.DependencyModuleRoots = checker.DependencyGoModuleRoots(projectInfo)
 	resolver.Platform = target
+	resolver.UseProjectCToolchain(projectInfo)
 	// Prime on a fresh resolver cannot fail: load-level failures (for
 	// example an unreadable go.mod) are recorded per path and surface as
 	// diagnostics at each Go import.
 	if err := resolver.Prime(union); err != nil {
 		panic(fmt.Sprintf("prime fresh Go resolver session: %v", err))
 	}
-	session = &goSession{resolver: &lockedGoResolver{inner: resolver}, modHash: sig, primed: primed}
+	session = &goSession{resolver: &lockedGoResolver{inner: resolver}, modHash: sig, settings: settings, primed: primed}
 	e.goSessions[target] = session
 	return session.resolver
+}
+
+// goResolverSettings describes the project settings a Go resolver session
+// loads packages with, other than the platform it is kept under: build
+// tags, and the C compilers and minimum OS versions cgo is built with
+// (ADR 0091), as well as the Go and C compiler settings of the environment.
+func goResolverSettings(info *checker.ProjectInfo) string {
+	var b strings.Builder
+	if info != nil {
+		fmt.Fprintf(&b, "root=%s\ntags=%s\ncc=%s\ncxx=%s\n", info.RootPath, strings.Join(info.Go.BuildTags, ","), info.CC, info.CXX)
+		names := make([]string, 0, len(info.Platforms))
+		for name := range info.Platforms {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			fmt.Fprintf(&b, "platform %s min_version=%s\n", name, info.Platforms[name].MinVersion)
+		}
+	}
+	b.WriteString(ctoolchain.EnvSignature(os.Environ()))
+	return b.String()
 }
 
 // manifestSignature hashes the project manifest and lockfile so dependency
@@ -893,6 +922,9 @@ func (s *Snapshot) signature(filePath string, content []byte, program *parse.Pro
 	// FFI configuration changes invalidate checks.
 	h.Write([]byte(s.engine.manifestSignature()))
 	h.Write([]byte(s.engine.goModSignature()))
+	// So do the environment's Go and C compiler settings, which decide
+	// whether cgo is on and so which Go files packages have.
+	h.Write([]byte(ctoolchain.EnvSignature(os.Environ())))
 	return hex.EncodeToString(h.Sum(nil))
 }
 

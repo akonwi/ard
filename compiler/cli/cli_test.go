@@ -107,7 +107,7 @@ func TestReportCLIError(t *testing.T) {
 
 func TestCheckReturnsLoadFailures(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.ard")
-	if err := check(missing, platform.Platform{}); err == nil || !strings.Contains(err.Error(), "error reading file") {
+	if err := check(missing, checker.BuildOptions{}); err == nil || !strings.Contains(err.Error(), "error reading file") {
 		t.Fatalf("check error = %v, want missing-file error", err)
 	}
 }
@@ -123,7 +123,7 @@ func TestCheckDoesNotRepeatRenderedDiagnostics(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		err := check(mainPath, platform.Platform{})
+		err := check(mainPath, checker.BuildOptions{})
 		if err == nil {
 			t.Fatal("check succeeded; expected type error")
 		}
@@ -2379,4 +2379,48 @@ func TestRunCacheCommand(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestParseCompilerFlags(t *testing.T) {
+	zig := "zig cc -target x86_64-linux-gnu"
+	zigxx := "zig c++ -target x86_64-linux-gnu"
+
+	build, err := parseBuildArgs([]string{"main.ard", "--platform", "linux/amd64", "--cc", zig, "--cxx", zigxx})
+	if err != nil || build.CC != zig || build.CXX != zigxx {
+		t.Fatalf("build = %#v, %v", build, err)
+	}
+	check, err := parseCheckArgs([]string{"--cc", zig, "--platform", "linux/amd64", "main.ard"})
+	if err != nil || check.CC != zig || check.CXX != "" {
+		t.Fatalf("check = %#v, %v", check, err)
+	}
+	run, err := parseRunArgs([]string{"--cc", "clang", "main.ard", "--cc", "for-the-program"})
+	if err != nil || run.CC != "clang" || run.Input != "main.ard" || fmt.Sprint(run.ProgramArgs) != "[--cc for-the-program]" {
+		t.Fatalf("run = %#v, %v", run, err)
+	}
+	test, err := parseTestArgs([]string{"--cxx", "clang++", "pkg"})
+	if err != nil || test.CXX != "clang++" || test.Input != "pkg" {
+		t.Fatalf("test = %#v, %v", test, err)
+	}
+
+	for _, tt := range []struct {
+		name  string
+		parse func() error
+		want  string
+	}{
+		{"missing value", func() error { _, err := parseBuildArgs([]string{"main.ard", "--cc"}); return err }, "--cc requires a command"},
+		{"flag as value", func() error { _, err := parseBuildArgs([]string{"main.ard", "--cxx", "--release"}); return err }, "--cxx requires a command"},
+		{"duplicate", func() error { _, err := parseCheckArgs([]string{"main.ard", "--cc", "a", "--cc", "b"}); return err }, "--cc may be provided only once"},
+		{"with every platform", func() error {
+			_, err := parseCheckArgs([]string{"main.ard", "--all-platforms", "--cc", zig})
+			return err
+		}, "--cc cannot be combined with --all-platforms: one C compiler cannot build for every platform"},
+		{"run missing value", func() error { _, err := parseRunArgs([]string{"--cc"}); return err }, "--cc requires a command"},
+		{"test duplicate", func() error { _, err := parseTestArgs([]string{"--cxx", "a", "--cxx", "b"}); return err }, "--cxx may be provided only once"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.parse(); err == nil || err.Error() != tt.want {
+				t.Fatalf("error = %v, want %q", err, tt.want)
+			}
+		})
+	}
 }

@@ -29,7 +29,7 @@ func TestWatchArgs(t *testing.T) {
 		})
 	}
 	root := t.TempDir()
-	watch, err := OpenTestWatch([]string{"--watch", root, "--filter", "--watch", "--race", "--fail-fast", "--no-source-map"})
+	watch, err := OpenTestWatch([]string{"--watch", root, "--filter", "--watch", "--race", "--fail-fast", "--no-source-map", "--cc", "zig cc", "--cxx", "zig c++"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,11 +37,11 @@ func TestWatchArgs(t *testing.T) {
 	if got := watch.Update(); got != (TestWatchUpdate{Filter: "--watch"}) {
 		t.Fatalf("before Start: %+v", got)
 	}
-	want := []string{"test", root, "--fail-fast", "--race", "--no-source-map", "--filter", "--watch"}
+	want := []string{"test", root, "--fail-fast", "--race", "--no-source-map", "--cc", "zig cc", "--cxx", "zig c++", "--filter", "--watch"}
 	if got := testWatchChildArgs(watch.args, "--watch"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("child args = %q, want %q", got, want)
 	}
-	if got := testWatchChildArgs(watch.args, ""); !reflect.DeepEqual(got, want[:5]) {
+	if got := testWatchChildArgs(watch.args, ""); !reflect.DeepEqual(got, want[:9]) {
 		t.Fatalf("cleared filter child args = %q", got)
 	}
 	for _, args := range [][]string{{"--watch", "--bogus"}, {"--watch", "--filter"}, {"--watch", filepath.Join(root, "missing")}} {

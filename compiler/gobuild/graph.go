@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash"
+	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
+	"github.com/akonwi/ard/compiler/ctoolchain"
 	"github.com/akonwi/ard/compiler/toolchain"
 )
 
@@ -58,32 +60,102 @@ func graphKey(tc toolchain.Toolchain, opts Options, files *fileHashes) (string, 
 	}
 	field("goenv", fileContent(goEnvFile(opts.Env)))
 	for _, name := range []string{"CC", "CXX"} {
-		compiler := lookupEnv(opts.Env, name)
+		compiler := ctoolchain.GoSetting(opts.Env, name)
 		if compiler == "" {
-			compiler = map[string]string{"CC": "clang", "CXX": "clang++"}[name]
-			if _, err := exec.LookPath(compiler); err != nil {
-				compiler = map[string]string{"CC": "gcc", "CXX": "g++"}[name]
+			// The go command's default for the host.
+			compiler = map[string]string{"CC": "gcc", "CXX": "g++"}[name]
+			switch runtime.GOOS {
+			case "darwin", "freebsd", "openbsd":
+				compiler = map[string]string{"CC": "clang", "CXX": "clang++"}[name]
 			}
 		}
-		if fields, err := splitQuoted(compiler); err == nil && len(fields) > 0 {
-			if path, err := exec.LookPath(fields[0]); err == nil {
-				field(name, path+" "+fileIdentity(path))
-			}
-		}
+		field(name, compiler+"\n"+ctoolchain.CommandIdentity(compiler))
 	}
 
-	for _, name := range []string{"go.mod", "go.sum"} {
-		data, err := os.ReadFile(filepath.Join(opts.Dir, name))
+	modfile := filepath.Join(opts.Dir, "go.mod")
+	if alternate := ModfileFlag(ctoolchain.GoSetting(opts.Env, "GOFLAGS"), opts.Args); alternate != "" {
+		modfile = alternate
+		if !filepath.IsAbs(modfile) {
+			modfile = filepath.Join(opts.Dir, modfile)
+		}
+	}
+	for _, path := range []string{modfile, strings.TrimSuffix(modfile, ".mod") + ".sum"} {
+		data, err := os.ReadFile(path)
 		if err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
-		field(name, string(data))
+		field(path, string(data))
 	}
 
+	if err := HashOverlay(h, opts.Dir, ctoolchain.GoSetting(opts.Env, "GOFLAGS"), opts.Args); err != nil {
+		return "", err
+	}
 	if err := hashGoFileHeaders(h, opts.Dir, files); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ModfileFlag is the file the go command reads as go.mod when given goflags
+// (GOFLAGS, split with its quoting) and then args, one field per flag: the
+// last -modfile flag's value, or "" for none.
+func ModfileFlag(goflags string, args []string) string {
+	return lastFlag(goflags, args, "modfile")
+}
+
+func lastFlag(goflags string, args []string, name string) string {
+	fields, _ := splitQuoted(goflags)
+	value := ""
+	for _, field := range append(fields, args...) {
+		if v, ok := strings.CutPrefix("-"+strings.TrimLeft(field, "-"), "-"+name+"="); ok {
+			value = v
+		}
+	}
+	return value
+}
+
+// HashOverlay writes to w what an -overlay flag in goflags or args makes
+// the go command read in dir: the overlay file and each file it puts in
+// place of a source file. These are outside the files the caches watch.
+func HashOverlay(w io.Writer, dir string, goflags string, args []string) error {
+	file := lastFlag(goflags, args, "overlay")
+	if file == "" {
+		return nil
+	}
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(dir, file)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		// The go command reports it.
+		fmt.Fprintf(w, "overlay %s unreadable\n", file)
+		return nil
+	}
+	fmt.Fprintf(w, "overlay %s %d\n", file, len(data))
+	w.Write(data)
+	var overlay struct{ Replace map[string]string }
+	if json.Unmarshal(data, &overlay) != nil {
+		return nil
+	}
+	sources := make([]string, 0, len(overlay.Replace))
+	for source := range overlay.Replace {
+		sources = append(sources, source)
+	}
+	sort.Strings(sources)
+	for _, source := range sources {
+		replacement := overlay.Replace[source]
+		content := []byte(nil)
+		if replacement != "" {
+			path := replacement
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(dir, path)
+			}
+			content, _ = os.ReadFile(path)
+		}
+		fmt.Fprintf(w, "overlay file %s %s %d\n", source, replacement, len(content))
+		w.Write(content)
+	}
+	return nil
 }
 
 // hashGoFileHeaders hashes, for every directory holding Go files, the names
@@ -308,9 +380,10 @@ func fileIdentity(path string) string {
 	return fmt.Sprintf("%d %d", info.Size(), info.ModTime().UnixNano())
 }
 
-// readRecord loads a record the cache keeps under name, if any.
+// readRecord loads a record the cache keeps under name, if any. A cache
+// without a directory keeps nothing.
 func (c archiveCache) readRecord(kind, key string, v any) bool {
-	if key == "" {
+	if key == "" || c.dir == "" {
 		return false
 	}
 	data, err := os.ReadFile(filepath.Join(c.dir, kind, key+".json"))
@@ -322,7 +395,7 @@ func (c archiveCache) readRecord(kind, key string, v any) bool {
 
 // writeRecord stores a record, replacing any earlier one atomically.
 func (c archiveCache) writeRecord(kind, key string, v any) {
-	if key == "" {
+	if key == "" || c.dir == "" {
 		return
 	}
 	data, err := json.Marshal(v)
