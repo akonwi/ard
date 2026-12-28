@@ -278,12 +278,17 @@ takes and returns one as `void *`, the type C's callbacks give a context.
 is never deleted keeps its value alive for the life of the program. The
 type `T` is the program's word, which C cannot check.
 
-A handle's identity is the address of a byte Ard allocates in C memory,
-with the value in a table keyed by that address. Go's own
-`runtime/cgo.Handle` numbers handles from 1, and Go must not hold such an
-integer as a pointer: the garbage collector and stack copier reject a
-pointer-typed value such as 1. An address in C memory is a valid pointer
-in Go and a valid integer in C, so the same handle passes as either.
+A handle's identity is an address in a block of address space Ard
+reserves with no memory behind it (`mmap` with `PROT_NONE`, or
+`VirtualAlloc` with `MEM_RESERVE`), one byte per handle, with the value in
+a table keyed by that address. Go's own `runtime/cgo.Handle` numbers
+handles from 1, and Go must not hold such an integer as a pointer: the
+garbage collector and stack copier reject a pointer-typed value such as 1.
+A reserved address is a valid pointer in Go, outside its heap, and a valid
+integer in C, so the same handle passes as either. Addresses are never
+reused, so a handle that was deleted, whether Ard or C still holds it,
+stays invalid rather than standing for a later handle's value; it costs a
+byte of address space, not memory.
 
 ### Platforms
 

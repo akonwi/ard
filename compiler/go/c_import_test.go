@@ -406,3 +406,32 @@ fn main() {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestDeletedHandlesStayInvalid(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"main.ard": `use ard/c
+use go:fmt
+
+fn main() {
+  mut count = 0
+  for i in 1..1000 {
+    let first = c::handle<Int>(1)
+    first.delete()
+    let second = c::handle<Int>(2)
+    match unsafe { first.value() } {
+      ok(value) => fmt::Println("stale handle read", value)
+      err(message) => {
+        count = count + 1
+      }
+    }
+    second.delete()
+  }
+  fmt::Println(count)
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "1000\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}

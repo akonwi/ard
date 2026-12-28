@@ -304,7 +304,7 @@ fn main() {
 }
 ```
 
-`value()` returns the value, and `delete()` releases it. A handle that is never deleted keeps its value alive for the life of the program, and one that is deleted must not be used again. C cannot check a handle's type: an export that says it takes a `c::Handle<fn(Int32)>` trusts that C passes one.
+`value()` returns the value, and `delete()` releases it. A handle that is never deleted keeps its value alive for the life of the program. Using a deleted handle, from Ard or from C, panics. C cannot check a handle's type: an export that says it takes a `c::Handle<fn(Int32)>` trusts that C passes one.
 
 ## Setup Before main
 

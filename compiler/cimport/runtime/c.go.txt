@@ -5,6 +5,19 @@ package c
 
 /*
 #include <stdlib.h>
+
+#ifdef _WIN32
+#include <windows.h>
+static void *ard_reserve(size_t size) {
+	return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+}
+#else
+#include <sys/mman.h>
+static void *ard_reserve(size_t size) {
+	void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	return p == MAP_FAILED ? NULL : p;
+}
+#endif
 */
 import "C"
 
@@ -60,8 +73,10 @@ func C_string(p C_Pointer, length ...int) (string, bool) {
 func C_free(p C_Pointer) { C.free(unsafe.Pointer(p)) }
 
 // C_Handle keeps an Ard value alive and stands for it in C. Its identity is
-// the address of a byte of C memory, so C can hold it as a uintptr_t or as
-// a void * context, and Go never holds an integer as a pointer.
+// an address no memory is behind, reserved for it alone and never reused,
+// so C can hold it as a void * context or a uintptr_t, Go holds it as a
+// pointer that is not into Go's heap, and a handle that was deleted stays
+// invalid.
 type C_Handle[T any] struct{ p unsafe.Pointer }
 
 type handleEntry struct {
@@ -72,12 +87,37 @@ type handleEntry struct {
 // handles are the live handles' values, by address.
 var handles sync.Map
 
+// handleAddresses hands out the addresses handles stand for, one byte of
+// a block of reserved address space each.
+var handleAddresses struct {
+	sync.Mutex
+	block      unsafe.Pointer
+	next, size uintptr
+}
+
+// handleBlockSize is the address space reserved at a time: a gigabyte on
+// 64-bit platforms, 4 megabytes on 32-bit ones.
+const handleBlockSize = 1 << (14 + 2*unsafe.Sizeof(uintptr(0)))
+
+func newHandleAddress() unsafe.Pointer {
+	a := &handleAddresses
+	a.Lock()
+	defer a.Unlock()
+	if a.next == a.size {
+		block := C.ard_reserve(C.size_t(handleBlockSize))
+		if block == nil {
+			panic("ard/c: no address space for a handle")
+		}
+		a.block, a.next, a.size = block, 0, handleBlockSize
+	}
+	p := unsafe.Add(a.block, a.next)
+	a.next++
+	return p
+}
+
 // C_handle makes a handle for v.
 func C_handle[T any](v T) C_Handle[T] {
-	p := C.malloc(1)
-	if p == nil {
-		panic("ard/c: no memory for a handle")
-	}
+	p := newHandleAddress()
 	handles.Store(uintptr(p), handleEntry{p: p, value: v})
 	return C_Handle[T]{p}
 }
@@ -91,12 +131,11 @@ func (h C_Handle[T]) C_value() T {
 	return entry.(handleEntry).value.(T)
 }
 
-// C_delete releases the value.
+// C_delete releases the value. The handle's address is never reused.
 func (h C_Handle[T]) C_delete() {
 	if _, ok := handles.LoadAndDelete(uintptr(h.p)); !ok {
 		panic("ard/c: delete of a deleted or invalid c::Handle")
 	}
-	C.free(h.p)
 }
 
 // C_uintptr is the integer C holds for h.
