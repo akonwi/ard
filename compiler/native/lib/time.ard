@@ -17,8 +17,10 @@ struct Time {
   unix_nanos: Int,
   // Nanoseconds on a clock that only moves forward. Differences between
   // times are taken on this clock, so they are right even when the system's
-  // clock was changed in between.
-  elapsed: Int,
+  // clock was changed in between. A time that did not come from `now`, such
+  // as when a file was changed, has none, and differences with it are taken
+  // on the system's clock.
+  elapsed: Int?,
 }
 
 impl Time {
@@ -39,31 +41,42 @@ impl Time {
 
   // The time that is `duration` later, or earlier if it is negative.
   fn add(duration: Int) Time {
-    Time{unix_nanos: self.unix_nanos + duration, elapsed: self.elapsed + duration}
+    match self.elapsed {
+      elapsed => Time{unix_nanos: self.unix_nanos + duration, elapsed: Maybe::new(elapsed + duration)},
+      _ => Time{unix_nanos: self.unix_nanos + duration, elapsed: Maybe::new()},
+    }
   }
 
   // How long after `earlier` this time is.
   fn sub(earlier: Time) Int {
-    self.elapsed - earlier.elapsed
+    match self.elapsed {
+      elapsed => {
+        match earlier.elapsed {
+          earlier_elapsed => elapsed - earlier_elapsed,
+          _ => self.unix_nanos - earlier.unix_nanos,
+        }
+      },
+      _ => self.unix_nanos - earlier.unix_nanos,
+    }
   }
 
   fn before(other: Time) Bool {
-    self.elapsed < other.elapsed
+    self.sub(other) < 0
   }
 
   fn after(other: Time) Bool {
-    self.elapsed > other.elapsed
+    self.sub(other) > 0
   }
 }
 
 // The time it is.
 fn now() Time {
-  Time{unix_nanos: rt::clock_wall(), elapsed: rt::clock_monotonic()}
+  Time{unix_nanos: rt::clock_wall(), elapsed: Maybe::new(rt::clock_monotonic())}
 }
 
 // How long ago `start` was.
 fn since(start: Time) Int {
-  rt::clock_monotonic() - start.elapsed
+  now().sub(start)
 }
 
 // Waits for `duration`. Only the calling fiber waits: its thread runs other

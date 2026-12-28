@@ -126,6 +126,8 @@ var runtimeModuleFuncs = map[string]string{
 	"fs_write":            "ard_fs_write",
 	"fs_write_text":       "ard_fs_write_text",
 	"fs_kind":             "ard_fs_kind",
+	"fs_info":             "ard_fs_info",
+	"fs_read_link":        "ard_fs_read_link",
 	"fs_remove":           "ard_fs_remove",
 	"fs_remove_all":       "ard_fs_remove_all",
 	"fs_rename":           "ard_fs_rename",
@@ -139,6 +141,7 @@ var runtimeModuleFuncs = map[string]string{
 	"fs_file_seek":        "ard_fs_file_seek",
 	"fs_file_position":    "ard_fs_file_position",
 	"fs_file_size":        "ard_fs_file_size",
+	"fs_file_info":        "ard_fs_file_info",
 	"fs_file_close":       "ard_fs_file_close",
 	"fs_file_read_line":   "ard_fs_file_read_line",
 	"fs_file_buffer":      "ard_fs_file_buffer",
@@ -194,6 +197,8 @@ func runtimeModuleType(code byte) checker.Type {
 		return checker.MakeList(checker.Byte)
 	case 'L':
 		return checker.MakeList(checker.Str)
+	case 'I':
+		return checker.MakeList(checker.Int)
 	case 'v':
 		return checker.Void
 	}

@@ -29,7 +29,8 @@ func RuntimeSources() (map[string][]byte, error) {
 // rtSig describes a runtime function with single-letter type codes:
 // i=i64 u=u64 b=u8 r=i32 f=f64 p=ptr s=ard_str l=ard_list z=size (u64),
 // and v or empty for no result. A function that `ard/rt` declares writes L
-// for a list of strings, since there l is a list of bytes.
+// for a list of strings and I for a list of Ints, since there l is a list
+// of bytes.
 type rtSig struct {
 	params   string
 	ret      byte
@@ -141,6 +142,8 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_fs_write":               {"sli", 'i', false},
 	"ard_fs_write_text":          {"ssi", 'i', false},
 	"ard_fs_kind":                {"s", 'i', false},
+	"ard_fs_info":                {"si", 'I', false},
+	"ard_fs_read_link":           {"s", 's', false},
 	"ard_fs_remove":              {"s", 'i', false},
 	"ard_fs_remove_all":          {"s", 'i', false},
 	"ard_fs_rename":              {"ss", 'i', false},
@@ -154,6 +157,7 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_fs_file_seek":           {"ii", 'i', false},
 	"ard_fs_file_position":       {"i", 'i', false},
 	"ard_fs_file_size":           {"i", 'i', false},
+	"ard_fs_file_info":           {"i", 'I', false},
 	"ard_fs_file_close":          {"i", 'i', false},
 	"ard_fs_file_read_line":      {"i", 's', false},
 	"ard_fs_file_buffer":         {"i", 'i', false},
@@ -204,7 +208,7 @@ func (l *lowerer) rtType(code byte) *Type {
 		return l.ptr
 	case 's':
 		return l.strT
-	case 'l', 'L':
+	case 'l', 'L', 'I':
 		return l.listT
 	}
 	return nil

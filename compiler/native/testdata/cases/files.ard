@@ -25,7 +25,7 @@ fn main() {
     fs::exists("work/nope"),
   )
   for entry in fs::list_dir("work").expect("list") {
-    fmt::Println(entry.name, entry.is_file)
+    fmt::Println(entry.name, entry.kind == fs::Kind::File)
   }
   match fs::read("work/nope") {
     ok(text) => fmt::Println("read it"),

@@ -40,7 +40,10 @@ How long ago `start` was.
 - `before(other: Time) Bool` and `after(other: Time) Bool` compare two times.
 
 Differences between times are taken on a clock that only moves forward, so
-they are right even when the system's clock was set in between.
+they are right even when the system's clock was set in between. A time that
+did not come from `now`, such as when a file was last changed, has no reading
+on that clock (its `elapsed` is empty), and differences with it are taken on
+the system's clock.
 
 ```ard
 use ard/io

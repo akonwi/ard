@@ -4186,10 +4186,57 @@ static int64_t with_paths(int (*run)(const char *, const char *), ard_str a, con
   return io_error(c.err);
 }
 
+// What there is at a path. `ard/fs` gives these the names of its `Kind`.
 #define FS_NOTHING 0
 #define FS_FILE 1
 #define FS_DIRECTORY 2
-#define FS_OTHER 3
+#define FS_LINK 3
+#define FS_PIPE 4
+#define FS_SOCKET 5
+#define FS_DEVICE 6
+#define FS_OTHER 7
+
+static int mode_kind(mode_t mode) {
+  if (S_ISREG(mode)) return FS_FILE;
+  if (S_ISDIR(mode)) return FS_DIRECTORY;
+  if (S_ISLNK(mode)) return FS_LINK;
+  if (S_ISFIFO(mode)) return FS_PIPE;
+  if (S_ISSOCK(mode)) return FS_SOCKET;
+  if (S_ISCHR(mode) || S_ISBLK(mode)) return FS_DEVICE;
+  return FS_OTHER;
+}
+
+static int dirent_kind(unsigned char type) {
+  switch (type) {
+  case DT_REG: return FS_FILE;
+  case DT_DIR: return FS_DIRECTORY;
+  case DT_LNK: return FS_LINK;
+  case DT_FIFO: return FS_PIPE;
+  case DT_SOCK: return FS_SOCKET;
+  case DT_CHR:
+  case DT_BLK: return FS_DEVICE;
+  case DT_UNKNOWN: return FS_NOTHING;
+  }
+  return FS_OTHER;
+}
+
+// stat_info is what `ard/fs` makes an `Info` from: the kind, the size, the
+// permission bits and when the file was last changed, in nanoseconds since
+// 1970.
+static ard_list stat_info(const struct stat *st) {
+  ard_list out = ard_list_make(4, 4, sizeof(int64_t), 1);
+  int64_t *at = out.ptr;
+#ifdef __APPLE__
+  struct timespec modified = st->st_mtimespec;
+#else
+  struct timespec modified = st->st_mtim;
+#endif
+  at[0] = mode_kind(st->st_mode);
+  at[1] = (int64_t)st->st_size;
+  at[2] = (int64_t)(st->st_mode & 07777);
+  at[3] = (int64_t)modified.tv_sec * 1000000000 + (int64_t)modified.tv_nsec;
+  return out;
+}
 
 typedef struct kind_call {
   const char *path;
@@ -4199,10 +4246,7 @@ typedef struct kind_call {
 static void kind_run(void *arg) {
   kind_call *k = arg;
   struct stat st;
-  if (stat(k->path, &st) != 0) k->kind = FS_NOTHING;
-  else if (S_ISREG(st.st_mode)) k->kind = FS_FILE;
-  else if (S_ISDIR(st.st_mode)) k->kind = FS_DIRECTORY;
-  else k->kind = FS_OTHER;
+  k->kind = stat(k->path, &st) == 0 ? mode_kind(st.st_mode) : FS_NOTHING;
 }
 
 int64_t ard_fs_kind(ard_str path) {
@@ -4211,6 +4255,53 @@ int64_t ard_fs_kind(ard_str path) {
   if (c_path(path, name) != 0) return FS_NOTHING;
   offload(kind_run, &k);
   return k.kind;
+}
+
+typedef struct info_call {
+  const char *path;
+  int follow, err;
+  struct stat st;
+} info_call;
+
+static void info_run(void *arg) {
+  info_call *c = arg;
+  int failed = c->follow ? stat(c->path, &c->st) : lstat(c->path, &c->st);
+  c->err = failed ? errno : 0;
+}
+
+// ard_fs_info is what stat_info says of a path, or of the link at it when
+// `follow` is 0.
+ard_list ard_fs_info(ard_str path, int64_t follow) {
+  char name[PATH_MAX];
+  info_call c = {.path = name, .follow = follow != 0};
+  c.err = c_path(path, name);
+  if (!c.err) offload(info_run, &c);
+  self()->current->io_status = io_error(c.err);
+  if (c.err) return (ard_list){NULL, 0, 0};
+  return stat_info(&c.st);
+}
+
+typedef struct link_call {
+  const char *path;
+  char target[PATH_MAX];
+  ssize_t len;
+  int err;
+} link_call;
+
+static void link_run(void *arg) {
+  link_call *c = arg;
+  c->len = readlink(c->path, c->target, sizeof c->target);
+  c->err = c->len < 0 ? errno : 0;
+}
+
+// ard_fs_read_link is the path a link holds.
+ard_str ard_fs_read_link(ard_str path) {
+  char name[PATH_MAX];
+  link_call c = {.path = name};
+  c.err = c_path(path, name);
+  if (!c.err) offload(link_run, &c);
+  self()->current->io_status = io_error(c.err);
+  return c.err ? (ard_str){NULL, 0} : str_new(c.target, (int64_t)c.len);
 }
 
 static int remove_run(const char *path, const char *unused) {
@@ -4310,7 +4401,7 @@ static int make_dirs(const char *path, const char *unused) {
 int64_t ard_fs_make_dirs(ard_str path) { return with_paths(make_dirs, path, NULL); }
 
 // A directory is read into one piece of memory from malloc, each entry a
-// byte that says whether it is a directory and then its name, ended by 0.
+// digit that is its kind and then its name, ended by 0.
 typedef struct dir_list {
   const char *path;
   char *entries;
@@ -4334,10 +4425,10 @@ static void dir_list_run(void *arg) {
     }
     const char *name = e->d_name;
     if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) continue;
-    int is_dir = e->d_type == DT_DIR;
-    if (e->d_type == DT_UNKNOWN) {
+    int kind = dirent_kind(e->d_type);
+    if (kind == FS_NOTHING) {
       struct stat st;
-      is_dir = fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
+      kind = fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) == 0 ? mode_kind(st.st_mode) : FS_OTHER;
     }
     size_t size = strlen(name) + 2;
     if (l->len + size > l->cap) {
@@ -4351,7 +4442,7 @@ static void dir_list_run(void *arg) {
       l->entries = grown;
       l->cap = cap;
     }
-    l->entries[l->len] = (char)is_dir;
+    l->entries[l->len] = (char)('0' + kind);
     memcpy(l->entries + l->len + 1, name, size - 1);
     l->len += size;
     l->count++;
@@ -4363,8 +4454,8 @@ static int entry_order(const void *a, const void *b) {
   return strcmp(*(const char *const *)a + 1, *(const char *const *)b + 1);
 }
 
-// ard_fs_list returns the names in a directory in order, a directory's
-// with "/" after it. No name has one otherwise.
+// ard_fs_list returns the names in a directory in order, each after a
+// digit that is its kind.
 ard_list ard_fs_list(ard_str path) {
   char name[PATH_MAX];
   dir_list l = {.path = name};
@@ -4382,13 +4473,7 @@ ard_list ard_fs_list(ard_str path) {
     qsort(order, l.count, sizeof *order, entry_order);
     out = ard_list_make((int64_t)l.count, (int64_t)l.count, sizeof(ard_str), 0);
     ard_str *names = out.ptr;
-    for (size_t i = 0; i < l.count; i++) {
-      // The byte before a name is free to write over once it is read, and
-      // the 0 after it becomes the "/".
-      size_t len = strlen(order[i] + 1);
-      if (order[i][0]) order[i][1 + len++] = '/';
-      names[i] = str_new(order[i] + 1, (int64_t)len);
-    }
+    for (size_t i = 0; i < l.count; i++) names[i] = str_new(order[i], (int64_t)strlen(order[i]));
     free(order);
   }
   free(l.entries);
@@ -4785,6 +4870,7 @@ typedef struct file_call {
   int64_t result;
   taken line;
   int found;
+  struct stat *st;
 } file_call;
 
 static void file_read_run(void *arg) {
@@ -5042,6 +5128,25 @@ static void file_size_run(void *arg) {
 int64_t ard_fs_file_size(int64_t handle) {
   file_call c = {0};
   return file_call_run(handle, file_size_run, &c);
+}
+
+static void file_info_run(void *arg) {
+  file_call *c = arg;
+  file_state *s = c->s;
+  pthread_mutex_lock(&s->lock);
+  c->result = before_read(s);
+  if (c->result == 0 && fstat(s->fd, c->st) != 0) c->result = io_error(errno);
+  pthread_mutex_unlock(&s->lock);
+}
+
+// ard_fs_file_info is what stat_info says of an open file.
+ard_list ard_fs_file_info(int64_t handle) {
+  struct stat st;
+  file_call c = {.st = &st};
+  int64_t status = file_call_run(handle, file_info_run, &c);
+  self()->current->io_status = status;
+  if (status < 0) return (ard_list){NULL, 0, 0};
+  return stat_info(&st);
 }
 
 // file_end_run writes out what the file holds back and has every call

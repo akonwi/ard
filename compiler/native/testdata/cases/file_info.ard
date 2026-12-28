@@ -1,0 +1,77 @@
+use ard/fs
+use ard/process
+use ard/time
+
+use go:fmt
+
+fn kind_name(kind: fs::Kind) Str {
+  match kind {
+    fs::Kind::File => "file",
+    fs::Kind::Dir => "dir",
+    fs::Kind::Link => "link",
+    fs::Kind::Pipe => "pipe",
+    fs::Kind::Socket => "socket",
+    fs::Kind::Device => "device",
+    fs::Kind::Other => "other",
+  }
+}
+
+fn show(label: Str, found: fs::Info!Str) {
+  match found {
+    ok(info) => fmt::Println(label, kind_name(info.kind), info.size, info.mode),
+    err(e) => fmt::Println(label, e),
+  }
+}
+
+fn main() {
+  fs::delete_dir("meta").expect("clean")
+  fs::create_dir("meta/sub").expect("mkdir")
+  let before = time::now()
+  fs::write("meta/data.txt", "twelve bytes").expect("write")
+  process::run("chmod", ["640", "meta/data.txt"]).expect("chmod")
+  process::run("ln", ["-s", "data.txt", "meta/link"]).expect("ln")
+  process::run("ln", ["-s", "missing", "meta/dangling"]).expect("ln")
+  process::run("mkfifo", ["meta/pipe"]).expect("mkfifo")
+
+  show("data", fs::info("meta/data.txt"))
+  show("link followed", fs::info("meta/link"))
+  let link = fs::link_info("meta/link").expect("link info")
+  fmt::Println("link itself", kind_name(link.kind), link.size)
+  show("dangling followed", fs::info("meta/dangling"))
+  fmt::Println("dangling itself", kind_name(fs::link_info("meta/dangling").expect("dangling").kind))
+  show("missing", fs::info("meta/missing"))
+  fmt::Println("dir", kind_name(fs::info("meta/sub").expect("dir").kind))
+  fmt::Println("pipe", kind_name(fs::link_info("meta/pipe").expect("pipe").kind))
+  fmt::Println("target", fs::read_link("meta/link").expect("read link"))
+  match fs::read_link("meta/data.txt") {
+    ok(target) => fmt::Println("read a file as a link"),
+    err(e) => fmt::Println(e),
+  }
+
+  for entry in fs::list_dir("meta").expect("list") {
+    fmt::Println(entry.name, kind_name(entry.kind))
+  }
+
+  // A file's time has only the system's clock, and comparisons with it
+  // use that clock.
+  let modified = fs::info("meta/data.txt").expect("info").modified
+  fmt::Println(
+    modified.elapsed.is_none(),
+    modified.unix_nano() >= before.unix_nano() - time::second,
+    not modified.after(time::now()),
+    time::since(modified) >= 0,
+    modified.add(time::second).sub(modified) == time::second,
+  )
+
+  let file = fs::create("meta/grow.txt").expect("create")
+  file.buffer_writes()
+  file.write_text("held back").expect("write")
+  // Asking for the info stores what the file holds back first.
+  fmt::Println("open file", file.info().expect("file info").size)
+  file.close().expect("close")
+  match file.info() {
+    ok(info) => fmt::Println("closed file has info"),
+    err(e) => fmt::Println(e),
+  }
+  fs::delete_dir("meta").expect("clean")
+}

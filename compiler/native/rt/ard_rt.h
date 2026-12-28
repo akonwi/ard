@@ -270,6 +270,8 @@ int64_t ard_fs_write(ard_str path, ard_list data, int64_t append);
 int64_t ard_fs_write_text(ard_str path, ard_str text, int64_t append);
 // 0 for nothing there, 1 for a file, 2 for a directory, 3 for anything else.
 int64_t ard_fs_kind(ard_str path);
+ard_list ard_fs_info(ard_str path, int64_t follow);
+ard_str ard_fs_read_link(ard_str path);
 // ard_fs_remove removes a file or an empty directory, and
 // ard_fs_remove_all whatever is there with all it holds.
 int64_t ard_fs_remove(ard_str path);
@@ -294,6 +296,7 @@ int64_t ard_fs_file_write_text(int64_t handle, ard_str text);
 int64_t ard_fs_file_seek(int64_t handle, int64_t to);
 int64_t ard_fs_file_position(int64_t handle);
 int64_t ard_fs_file_size(int64_t handle);
+ard_list ard_fs_file_info(int64_t handle);
 // Calls made with the handle afterwards fail.
 int64_t ard_fs_file_close(int64_t handle);
 ard_str ard_fs_file_read_line(int64_t handle);

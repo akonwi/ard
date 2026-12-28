@@ -32,7 +32,7 @@ fn report(worker: Int) Report!Str {
   let entries = try fs::list_dir(dir)
   let lines: &mut [Str] = &mut []
   for entry in entries {
-    lines.push("{entry.name} {entry.is_file}")
+    lines.push("{entry.name} {entry.kind == fs::Kind::File}")
   }
   lines.push("{text.size()} {data.size()}")
   try fs::delete("{dir}/moved.txt")
@@ -60,10 +60,12 @@ fn pieces(worker: Int) Str!Str {
     }
   }
   let size = try file.size()
+  let info = try file.info()
+  let named = try fs::info(path)
   try file.close()
   match file.read(4) {
     ok(data) => Result::err("read a closed file"),
-    err(e) => Result::ok("{text.size()} of {size}: {e}"),
+    err(e) => Result::ok("{text.size()} of {size}, {info.size}, {named.size}: {e}"),
   }
 }
 

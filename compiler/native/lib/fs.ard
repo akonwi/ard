@@ -1,4 +1,5 @@
 use ard/rt
+use ard/time
 
 // Files and directories.
 //
@@ -10,15 +11,64 @@ use ard/rt
 // other fibers, the call is made on a spare thread and only its own fiber
 // waits.
 
-// One of the things a directory holds.
+// What there is at a path.
+enum Kind {
+  File,
+  Dir,
+  // A symbolic link.
+  Link,
+  // A named pipe.
+  Pipe,
+  Socket,
+  // A block or character device.
+  Device,
+  Other,
+}
+
+// The runtime's number for each kind, in the order of `Kind`.
+private fn kind_of(code: Int) Kind {
+  match code {
+    1 => Kind::File,
+    2 => Kind::Dir,
+    3 => Kind::Link,
+    4 => Kind::Pipe,
+    5 => Kind::Socket,
+    6 => Kind::Device,
+    _ => Kind::Other,
+  }
+}
+
+// One of the things a directory holds. The kind of a link is `Link`,
+// whatever it points to.
 struct DirEntry {
   name: Str,
-  is_file: Bool,
+  kind: Kind,
+}
+
+// What the system knows of a file.
+struct Info {
+  kind: Kind,
+  // How many bytes the file holds.
+  size: Int,
+  // The permission bits, such as 0o755.
+  mode: Int,
+  // When what the file holds was last changed.
+  modified: time::Time,
 }
 
 // What went wrong with a path, as the error a call returns.
 private fn failure(path: Str, status: Int) Str {
   "{path}: {rt::io_error_text(status)}"
+}
+
+// The runtime gives the kind, size, mode and time changed, in that order.
+private fn info_from(fields: [Int]) Info {
+  Info{
+    kind: kind_of(fields[0]),
+    size: fields[1],
+    mode: fields[2],
+    modified: time::Time{unix_nanos: fields[3], elapsed: Maybe::new()},
+  }
 }
 
 private fn finish(path: Str, status: Int) Void!Str {
@@ -87,6 +137,38 @@ fn is_dir(path: Str) Bool {
   rt::fs_kind(path) == 2
 }
 
+// What the system knows of the file at `path`, or of what a link there
+// points to.
+fn info(path: Str) Info!Str {
+  let fields = rt::fs_info(path, 1)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(failure(path, status)),
+    false => Result::ok(info_from(fields)),
+  }
+}
+
+// What the system knows of the file at `path`, or of a link there itself.
+fn link_info(path: Str) Info!Str {
+  let fields = rt::fs_info(path, 0)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(failure(path, status)),
+    false => Result::ok(info_from(fields)),
+  }
+}
+
+// The path a link holds, as it was written: it may be relative to the
+// link's directory, and there may be nothing there.
+fn read_link(path: Str) Str!Str {
+  let target = rt::fs_read_link(path)
+  let status = rt::io_status()
+  match status < 0 {
+    true => Result::err(failure(path, status)),
+    false => Result::ok(target),
+  }
+}
+
 // Removes a file, or a directory that holds nothing.
 fn delete(path: Str) Void!Str {
   finish(path, rt::fs_remove(path))
@@ -123,15 +205,10 @@ fn list_dir(path: Str) [DirEntry]!Str {
     false => {
       let entries: &mut [DirEntry] = &mut []
       for name in names {
-        // The runtime marks a directory with "/" after its name.
-        match name.ends_with("/") {
-          true => {
-            entries.push(
-              DirEntry{name: name.slice(start: 0, end: name.size() - 1).or(name), is_file: false},
-            )
-          },
-          false => entries.push(DirEntry{name: name, is_file: true}),
-        }
+        // The runtime puts a digit that is the kind before each name.
+        let code = Int::fit(Uint32::from(name.at(0).or('0'))) - 48
+        let rest = name.slice(start: 1, end: name.size()).or(name)
+        entries.push(DirEntry{name: rest, kind: kind_of(code)})
       }
       Result::ok(entries.*)
     },
@@ -273,6 +350,16 @@ impl File {
   // How many bytes the file holds.
   fn size() Int!Str {
     count_of(rt::fs_file_size(self.handle))
+  }
+
+  // What the system knows of the file.
+  fn info() Info!Str {
+    let fields = rt::fs_file_info(self.handle)
+    let status = rt::io_status()
+    match status < 0 {
+      true => Result::err(rt::io_error_text(status)),
+      false => Result::ok(info_from(fields)),
+    }
   }
 
   // Closes the file. It fails if something written could not be stored,

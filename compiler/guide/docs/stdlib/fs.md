@@ -46,13 +46,47 @@ the others.
 | `exists(path: Str) Bool` | Whether there is anything at `path` |
 | `is_file(path: Str) Bool` | Whether `path` is a file |
 | `is_dir(path: Str) Bool` | Whether `path` is a directory |
+| `info(path: Str) Info!Str` | What the system knows of the file at `path`, or of what a link there points to |
+| `link_info(path: Str) Info!Str` | The same, but of a link at `path` itself |
+| `read_link(path: Str) Str!Str` | The path a link holds, as it was written |
 | `create_dir(path: Str) Void!Str` | Makes a directory and the missing directories above it. It is no failure for it to be there already |
 | `delete_dir(path: Str) Void!Str` | Removes a directory and all it holds. It is no failure for there to be nothing at `path` |
 | `list_dir(path: Str) [DirEntry]!Str` | What a directory holds, in order of name |
 | `cwd() Str!Str` | The directory that paths without a leading `/` start from |
 | `abs(path: Str) Str!Str` | The path from the root, with every `.`, `..` and repeated `/` taken out |
 
-A `DirEntry` has a `name: Str` and `is_file: Bool`.
+`exists`, `is_file`, `is_dir` and `info` follow links. A `DirEntry` has a
+`name: Str` and a `kind: Kind`, and the kind of a link there is `Link`,
+whatever it points to.
+
+`Kind` is one of `File`, `Dir`, `Link`, `Pipe`, `Socket`, `Device` (block or
+character) and `Other`. An `Info` has:
+
+- `kind: Kind`
+- `size: Int`, in bytes
+- `mode: Int`, the permission bits, such as `0o755`
+- `modified: time::Time`, when what the file holds was last changed
+
+```ard
+use ard/fs
+use ard/io
+
+fn main() {
+  for entry in fs::list_dir(".").expect("list") {
+    match entry.kind {
+      fs::Kind::Link => {
+        let target = fs::read_link(entry.name).expect("link")
+        io::print("{entry.name} -> {target}")
+      },
+      fs::Kind::File => {
+        let info = fs::info(entry.name).expect("info")
+        io::print("{entry.name} {info.size}")
+      },
+      _ => (),
+    }
+  }
+}
+```
 
 ## Open files
 
@@ -118,6 +152,7 @@ so reading a line or a few bytes at a time costs little.
 - `seek(to: Int) Void!Str` moves to `to` bytes from the start of the file.
 - `position() Int!Str` is how many bytes from the start the file is at.
 - `size() Int!Str` is how many bytes the file holds.
+- `info() Info!Str` is what the system knows of the file.
 - `close() Void!Str` closes the file. It fails if something written could not
   be stored, and every call on the file afterwards fails.
 

@@ -1,0 +1,18 @@
+data file 12 416
+link followed file 12 416
+link itself link 8
+dangling followed meta/dangling: No such file or directory
+dangling itself link
+missing meta/missing: No such file or directory
+dir dir
+pipe pipe
+target data.txt
+meta/data.txt: Invalid argument
+dangling link
+data.txt file
+link link
+pipe pipe
+sub dir
+true true true true true
+open file 9
+the file is closed
