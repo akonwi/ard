@@ -56,12 +56,20 @@ fn b() {}
 fn c() {}
 
 #export("init")
-fn d() {}`,
+fn d() {}
+
+#export("ArdAddress_d")
+fn e() {}
+
+#export("_ard_address_d")
+fn f() {}`,
 			diagnostics: []checker.Diagnostic{
 				{Kind: checker.Error, Message: `Cannot export a as not a name: "not a name" is not a C name`},
 				{Kind: checker.Error, Message: `#export takes at most one argument, the C name as a string, such as #export("ntOnFrame")`},
 				{Kind: checker.Error, Message: `Cannot export c as int: "int" is a C keyword`},
 				{Kind: checker.Error, Message: `Cannot export d as init: Ard's generated Go reserves "init"`},
+				{Kind: checker.Error, Message: `Cannot export e as ArdAddress_d: Ard's generated code reserves names that start with "ArdAddress_"`},
+				{Kind: checker.Error, Message: `Cannot export f as _ard_address_d: Ard's generated code reserves names that start with "_ard_"`},
 			},
 		},
 		{

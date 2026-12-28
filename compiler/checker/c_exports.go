@@ -226,8 +226,24 @@ func exportNameProblem(name string) string {
 		return fmt.Sprintf("Ard's generated Go reserves %q", name)
 	case strings.HasPrefix(name, "_cgo") || strings.HasPrefix(name, "_C"):
 		return fmt.Sprintf("cgo reserves names that start with %q", name[:2])
+	case strings.HasPrefix(name, ExportAddressPrefix) || strings.HasPrefix(name, ExportCPrefix):
+		return fmt.Sprintf("Ard's generated code reserves names that start with %q", reservedPrefix(name))
 	}
 	return ""
+}
+
+// ExportAddressPrefix and ExportCPrefix start the names of the Go and C
+// functions Ard generates beside exports, which share their namespaces.
+const (
+	ExportAddressPrefix = "ArdAddress_"
+	ExportCPrefix       = "_ard_"
+)
+
+func reservedPrefix(name string) string {
+	if strings.HasPrefix(name, ExportAddressPrefix) {
+		return ExportAddressPrefix
+	}
+	return ExportCPrefix
 }
 
 // exportHooksName is the variable the generated Go uses to reach exported

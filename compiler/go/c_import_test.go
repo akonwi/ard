@@ -370,3 +370,39 @@ fn main() {
 		}
 	}
 }
+
+func TestExportsUseTheCTypesTheirHeaderDeclares(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/types/types.h": "#include <stdbool.h>\n#include <stdint.h>\nvoid run(void);\n",
+		"ffi/types/types.c": `#include <stdio.h>
+#include "types.h"
+#include "ard_export.h"
+typedef bool (*mix_fn)(bool, int64_t, uint8_t, bool *, float);
+void run(void) {
+  bool flag = false;
+  mix_fn mix = ard_mix;
+  bool result = mix(true, -5000000000, 200, &flag, 1.5f);
+  printf("%d %d\n", result, flag);
+  fflush(stdout);
+}
+`,
+		"main.ard": `use c:ffi/types
+use go:fmt
+
+#export
+fn ard_mix(on: Bool, big: Int64, small: Uint8, out: &mut Bool, scale: Float32) Bool {
+  fmt::Println(on, big, small, scale)
+  out.* = true
+  big < 0
+}
+
+fn main() {
+  types::run()
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "true -5000000000 200 1.5\n1 1\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
