@@ -85,6 +85,19 @@ fn configure(level: Int) {}`,
 use ard/map as _`,
 		},
 		{
+			name: "not on imports, and only once",
+			input: `#init
+use ard/list
+
+#init
+#init
+fn setup() {}`,
+			diagnostics: []checker.Diagnostic{
+				{Kind: checker.Error, Message: "#init applies only to top-level functions"},
+				{Kind: checker.Error, Message: "Duplicate attribute: #init"},
+			},
+		},
+		{
 			name: "only on top-level functions",
 			input: `#init
 struct Point {

@@ -153,3 +153,22 @@ fn main() {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestPlatformKeepsEachImportForInitFunctions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the program selects unix")
+	}
+	mainPath := writeCProject(t, "", map[string]string{
+		"a.ard": "use go:fmt\n\n#init\nfn announce() {\n  fmt::Println(\"a\")\n}\n",
+		"b.ard": "use go:fmt\n\n#init\nfn announce() {\n  fmt::Println(\"b\")\n}\n",
+		"main.ard": `#platform(unix)
+use capp/a as _
+use capp/b as _
+
+fn main() {}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "a\nb\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
