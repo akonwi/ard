@@ -345,3 +345,45 @@ func TestTheGoEnvFileCountsAsTheUsersSetting(t *testing.T) {
 		t.Error("UserCgo read a go env file with GOENV=off")
 	}
 }
+
+func TestCommandIdentityFollowsAProgramAWrapperRuns(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	for i, dir := range []string{first, second} {
+		if err := os.WriteFile(filepath.Join(dir, "variant-cc"), []byte(strings.Repeat("#", i+1)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", first)
+	before := CommandIdentity("env variant-cc -O2")
+	t.Setenv("PATH", second)
+	if after := CommandIdentity("env variant-cc -O2"); after == before {
+		t.Fatalf("CommandIdentity did not follow variant-cc to another directory: %s", after)
+	}
+}
+
+func TestGoSettingReadsTheGoEnvFileLikeGo(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "env")
+	if err := os.WriteFile(file, []byte("  CGO_ENABLED=1\n# CC=commented\nCXX= spaced\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"GOENV=" + file}
+	if got := GoSetting(env, "CGO_ENABLED"); got != "" {
+		t.Errorf("an indented line counted: CGO_ENABLED = %q", got)
+	}
+	if got := GoSetting(env, "CC"); got != "" {
+		t.Errorf("a comment counted: CC = %q", got)
+	}
+	if got := GoSetting(env, "CXX"); got != " spaced" {
+		t.Errorf("CXX = %q, want the value untrimmed", got)
+	}
+}
+
+func TestChooseRejectsAnXcodePathGoCannotQuote(t *testing.T) {
+	fakeMachine(t, nil, nil)
+	xcodeTools = func(sdk string) (XcodeTools, bool) {
+		return XcodeTools{Clang: "/X/clang", ClangXX: "/X/clang++", SDK: `/Apps/Bob's "Xcode"/MacOSX.sdk`}, true
+	}
+	if got, err := Choose(Request{Target: macArm, Host: macArm}); err == nil {
+		t.Fatalf("Choose = %+v; want an error for a path with both quotes", got)
+	}
+}

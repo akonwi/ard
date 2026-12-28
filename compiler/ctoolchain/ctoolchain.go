@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -163,6 +164,11 @@ func chooseXcode(req Request, compiler Compiler) (Compiler, error) {
 		}
 		return Compiler{}, &MissingError{Target: req.Target, hint: hint}
 	}
+	for _, path := range []string{tools.Clang, tools.ClangXX, tools.SDK} {
+		if strings.ContainsRune(path, '\'') && strings.ContainsRune(path, '"') {
+			return Compiler{}, fmt.Errorf("the selected Xcode's path %q has both kinds of quote, which the go command cannot pass to the C compiler; select an Xcode at another path with xcode-select or DEVELOPER_DIR", path)
+		}
+	}
 	command := func(clang string) string {
 		return strings.Join([]string{quote(clang), "-isysroot", quote(tools.SDK), "-target", triple, versionFlag}, " ")
 	}
@@ -252,26 +258,35 @@ func DescribeCgoUse(packages []string) string {
 	return fmt.Sprintf("%s, %s and %d other packages use cgo", packages[0], packages[1], len(packages)-2)
 }
 
-// CommandIdentity identifies what a compiler command runs: the program it
-// names, found on PATH, with the file's size and modification time, and the
-// same for every absolute path among its arguments, such as an SDK, followed
-// through symbolic links. Caches include it so a different compiler or SDK
-// behind the same command is noticed.
+// CommandIdentity identifies what a compiler command runs: each word of it
+// that names a program on PATH, such as the compiler behind `env cc`, and
+// each absolute path among its arguments, such as an SDK, with the file's
+// size and modification time, followed through symbolic links. On macOS it
+// includes the selected Xcode, which /usr/bin's compiler shims and xcrun
+// run. Caches include it so a different compiler or SDK behind the same
+// command is noticed. A wrapper that changes what it runs without changing
+// any of these is not.
 func CommandIdentity(command string) string {
 	fields := SplitCommand(command)
 	if len(fields) == 0 {
 		return ""
 	}
 	var parts []string
-	if path, err := lookPath(fields[0]); err == nil {
-		parts = append(parts, fileIdentity(path))
-	} else {
-		parts = append(parts, fields[0]+" not found")
-	}
-	for _, arg := range fields[1:] {
-		if filepath.IsAbs(arg) {
-			parts = append(parts, fileIdentity(arg))
+	for i, field := range fields {
+		switch {
+		case filepath.IsAbs(field):
+			parts = append(parts, fileIdentity(field))
+		case field == "" || strings.HasPrefix(field, "-") || strings.ContainsAny(field, "=/\\"):
+		default:
+			if path, err := lookPath(field); err == nil {
+				parts = append(parts, fileIdentity(path))
+			} else if i == 0 {
+				parts = append(parts, field+" not found")
+			}
 		}
+	}
+	if runtime.GOOS == "darwin" {
+		parts = append(parts, "xcode "+os.Getenv("DEVELOPER_DIR")+" "+fileIdentity("/var/db/xcode_select_link"))
 	}
 	return strings.Join(parts, "\n")
 }
@@ -286,6 +301,22 @@ func fileIdentity(path string) string {
 		return path + " missing"
 	}
 	return fmt.Sprintf("%s %s %d %d", path, resolved, info.Size(), info.ModTime().UnixNano())
+}
+
+// EnvSignature describes the Go and C compiler settings of environ and the
+// go env file that change how Go packages resolve and build, and what the C
+// compilers run, for caches that must notice when they change.
+func EnvSignature(environ []string) string {
+	var b strings.Builder
+	for _, name := range []string{"CC", "CXX", "CGO_ENABLED", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS", "GOFLAGS"} {
+		fmt.Fprintf(&b, "%s=%s\n", name, GoSetting(environ, name))
+	}
+	cc := GoSetting(environ, "CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	b.WriteString(CommandIdentity(cc))
+	return b.String()
 }
 
 // SplitCommand splits a command the way the go command splits CC: at
@@ -333,7 +364,8 @@ func onPath(name string) bool {
 
 // quote quotes a path, if it needs it, for a command the go command
 // splits. Its quotes have no escapes, so a path with a single quote is put
-// in double quotes.
+// in double quotes; one with both cannot be quoted, and chooseXcode rejects
+// it.
 func quote(path string) string {
 	switch {
 	case !strings.ContainsAny(path, " \t\n\r'\""):
@@ -375,9 +407,14 @@ func GoSetting(env []string, name string) string {
 	if err != nil {
 		return ""
 	}
+	// As the go command reads it: a line is KEY=VALUE, untrimmed, and one
+	// not starting with an uppercase letter is a comment or ignored.
 	value := ""
 	for _, line := range strings.Split(string(data), "\n") {
-		if key, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && key == name {
+		if line == "" || line[0] < 'A' || line[0] > 'Z' {
+			continue
+		}
+		if key, v, ok := strings.Cut(line, "="); ok && key == name {
 			value = v
 		}
 	}
@@ -394,7 +431,7 @@ func lookup(env []string, name string) (string, bool) {
 	return value, found
 }
 
-type xcodeKey struct{ sdk, developerDir string }
+type xcodeKey struct{ sdk, developerDir, selected string }
 
 var (
 	xcodeMu    sync.Mutex
@@ -407,10 +444,11 @@ type xcodeResult struct {
 }
 
 // findXcodeTools asks xcrun where the selected Xcode keeps clang, clang++
-// and the SDK. Answers are kept per process and per DEVELOPER_DIR: xcrun
-// takes about half a second to report a missing SDK.
+// and the SDK. Answers are kept per process, per DEVELOPER_DIR and per
+// Xcode chosen with xcode-select: xcrun takes about half a second to report a
+// missing SDK.
 func findXcodeTools(sdk string) (XcodeTools, bool) {
-	key := xcodeKey{sdk: sdk, developerDir: os.Getenv("DEVELOPER_DIR")}
+	key := xcodeKey{sdk: sdk, developerDir: os.Getenv("DEVELOPER_DIR"), selected: fileIdentity("/var/db/xcode_select_link")}
 	xcodeMu.Lock()
 	cached, ok := xcodeFound[key]
 	xcodeMu.Unlock()
@@ -424,7 +462,24 @@ func findXcodeTools(sdk string) (XcodeTools, bool) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	result := xcodeResult{tools: XcodeTools{SDK: run("--show-sdk-path"), Clang: run("--find", "clang"), ClangXX: run("--find", "clang++")}}
+	// Each xcrun call takes several milliseconds, and every check and
+	// build for an Apple platform asks: ask for the SDK and clang at once,
+	// and take clang++ from beside clang.
+	var result xcodeResult
+	var wait sync.WaitGroup
+	wait.Add(1)
+	go func() {
+		defer wait.Done()
+		result.tools.SDK = run("--show-sdk-path")
+	}()
+	result.tools.Clang = run("--find", "clang")
+	wait.Wait()
+	if result.tools.Clang != "" {
+		result.tools.ClangXX = filepath.Join(filepath.Dir(result.tools.Clang), "clang++")
+		if _, err := os.Stat(result.tools.ClangXX); err != nil {
+			result.tools.ClangXX = run("--find", "clang++")
+		}
+	}
 	result.ok = result.tools.SDK != "" && result.tools.Clang != "" && result.tools.ClangXX != ""
 	xcodeMu.Lock()
 	xcodeFound[key] = result
