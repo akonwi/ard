@@ -90,34 +90,9 @@ func run(ctx context.Context, opts Options) (*builder, error) {
 	cache := archiveCache{dir: opts.CacheDir}
 	files := loadFileHashes(cache, opts.Dir)
 	defer files.save()
-	graph, err := graphKey(tc, opts, files)
+	record, graph, ranGo, listErr, err := loadGraph(ctx, tc, opts, cache, files)
 	if err != nil {
 		return nil, err
-	}
-	var record graphRecord
-	ranGo := 0
-	var listErr error
-	if !cache.readRecord("graphs", graph, &record) || !watchedUnchanged(opts.Dir, record, files) {
-		record = graphRecord{}
-		ranGo++
-		var envErr error
-		envDone := make(chan struct{})
-		go func() {
-			defer close(envDone)
-			record.Env, envErr = readGoEnv(ctx, tc, opts.Dir, opts.Env)
-		}()
-		listArgs := append(append([]string{"-deps", "-json=" + listFields}, opts.Args...), ".")
-		record.Packages, listErr = goList(ctx, tc, opts.Dir, opts.Env, opts.Stderr, listArgs...)
-		<-envDone
-		if envErr != nil {
-			return nil, envErr
-		}
-		if listErr == nil {
-			if record.Watched, err = watchedInputs(opts.Dir, record.Packages, files); err != nil {
-				return nil, err
-			}
-			cache.writeRecord("graphs", graph, record)
-		}
 	}
 	env, packages := record.Env, record.Packages
 	goflags, err := splitQuoted(env.GOFLAGS)

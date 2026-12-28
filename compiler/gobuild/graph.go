@@ -308,9 +308,10 @@ func fileIdentity(path string) string {
 	return fmt.Sprintf("%d %d", info.Size(), info.ModTime().UnixNano())
 }
 
-// readRecord loads a record the cache keeps under name, if any.
+// readRecord loads a record the cache keeps under name, if any. A cache
+// without a directory keeps nothing.
 func (c archiveCache) readRecord(kind, key string, v any) bool {
-	if key == "" {
+	if key == "" || c.dir == "" {
 		return false
 	}
 	data, err := os.ReadFile(filepath.Join(c.dir, kind, key+".json"))
@@ -322,7 +323,7 @@ func (c archiveCache) readRecord(kind, key string, v any) bool {
 
 // writeRecord stores a record, replacing any earlier one atomically.
 func (c archiveCache) writeRecord(kind, key string, v any) {
-	if key == "" {
+	if key == "" || c.dir == "" {
 		return
 	}
 	data, err := json.Marshal(v)
