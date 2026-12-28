@@ -408,6 +408,11 @@ func (m *mover) fresh(e *air.Expr) bool {
 		air.ExprListPop, air.ExprDiscardingFunctionCoercion, air.ExprStrOp:
 		// An adapted function is a new function value around the original.
 		return true
+	case air.ExprEmbeddedBytes, air.ExprEmbeddedFSReadFile, air.ExprEmbeddedFSReadText,
+		air.ExprEmbeddedFSReadDir, air.ExprEmbeddedFSStat, air.ExprEmbeddedFSSub:
+		// Bytes and lists made from an embedded file, and the error one of
+		// its filesystem's methods may return.
+		return true
 	case air.ExprMakeError:
 		// An error keeps a message of its own.
 		return true
@@ -815,6 +820,8 @@ func (m *mover) aliasOf(e *air.Expr) (alias, bool) {
 	switch e.Kind {
 	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:
 		return alias{from: "the collection it was read from"}, true
+	case air.ExprUnsafeCast:
+		return alias{from: "the `Any` it was read from"}, true
 	case air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
 		root := placeRoot(e)
 		if root.Kind == air.ExprLoadGlobal {
@@ -976,9 +983,10 @@ func (m *mover) expr(e *air.Expr, how string) {
 				return
 			}
 		}
-	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeys, air.ExprListToList:
+	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeys, air.ExprListToList, air.ExprUnsafeCast:
 		// Each of these hands out elements that still belong to the
-		// collection they were read from: `xs[i]`, `at`, `get`. A `for`
+		// collection they were read from: `xs[i]`, `at`, `get`, and
+		// `unsafe::cast`, which reads the value an `Any` holds. A `for`
 		// loop's own element reads, and `let x = xs[i]`, are bound in
 		// place; see bind.
 		handed := e.Type
@@ -992,8 +1000,13 @@ func (m *mover) expr(e *air.Expr, how string) {
 			m.taken(e, how)
 		}
 		if how != "" && m.movable(handed) {
-			m.report("an element cannot be moved out of the collection it is read from",
-				"write `.copy()` on the element", air.SourcePos{}, "")
+			if e.Kind == air.ExprUnsafeCast {
+				m.report("a value cannot be moved out of the `Any` that holds it",
+					"write `.copy()` on the value", air.SourcePos{}, "")
+			} else {
+				m.report("an element cannot be moved out of the collection it is read from",
+					"write `.copy()` on the element", air.SourcePos{}, "")
+			}
 			eachChild(e, read, readBlock)
 			return
 		}

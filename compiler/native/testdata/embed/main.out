@@ -1,0 +1,112 @@
+[MIT
+]
+6 255 0
+768 97920 255 0
+quote " back\slash ??/ trigraph 	 tab 007  end
+quote " back\slash ??/ trigraph 	 tab 007  end
+quote " back\slash ??/ trigraph 	 tab 007  end
+quote " back\slash ??/ trigraph 	 tab 007  end
+
+[] 0
+read_file LICENSE: 4 bytes
+read_text LICENSE: [MIT
+]
+read_file public/index.html: 12 bytes
+read_text public/index.html: [<h1>hi</h1>
+]
+read_file public/css/site.css: 8 bytes
+read_text public/css/site.css: [body {}
+]
+read_file public/a.txt: 6 bytes
+read_text public/a.txt: [héllo]
+read_file public/empty.txt: 0 bytes
+read_text public/empty.txt: []
+read_file public: error: read public: is a directory
+read_text public: error: read public: is a directory
+read_file missing: error: open missing: file does not exist
+read_text missing: error: open missing: file does not exist
+read_file public/missing.txt: error: open public/missing.txt: file does not exist
+read_text public/missing.txt: error: open public/missing.txt: file does not exist
+read_file : error: read : invalid argument
+read_text : error: read : invalid argument
+read_file .: error: read .: is a directory
+read_text .: error: read .: is a directory
+read_file /public: error: read /public: invalid argument
+read_text /public: error: read /public: invalid argument
+read_file public/: error: read public/: invalid argument
+read_text public/: error: read public/: invalid argument
+read_file public//css: error: read public//css: invalid argument
+read_text public//css: error: read public//css: invalid argument
+read_file public/../LICENSE: error: read public/../LICENSE: invalid argument
+read_text public/../LICENSE: error: read public/../LICENSE: invalid argument
+read_file ./LICENSE: error: read ./LICENSE: invalid argument
+read_text ./LICENSE: error: read ./LICENSE: invalid argument
+read_file public/.well-known/x.txt: 6 bytes
+read_text public/.well-known/x.txt: [secret]
+read_file assets/logo.bin: 6 bytes
+read_text assets/logo.bin: error: read_text assets/logo.bin: invalid argument
+read_file LICENSE/x: error: open LICENSE/x: file does not exist
+read_text LICENSE/x: error: open LICENSE/x: file does not exist
+read_file templates/other.txt: error: open templates/other.txt: file does not exist
+read_text templates/other.txt: error: open templates/other.txt: file does not exist
+all.bin: 768 97920
+read_dir .: LICENSE(false) assets(true) public(true) templates(true)
+stat .: . dir=true size=-1
+read_dir public: .well-known(true) a.txt(false) css(true) empty.txt(false) index.html(false)
+stat public: public dir=true size=-1
+read_dir public/css: a.css(false) site.css(false)
+stat public/css: css dir=true size=-1
+read_dir public/.well-known: x.txt(false)
+stat public/.well-known: .well-known dir=true size=-1
+read_dir templates: page.html(false) part.html(false)
+stat templates: templates dir=true size=-1
+read_dir assets: all.bin(false) logo.bin(false) tricky.txt(false)
+stat assets: assets dir=true size=-1
+read_dir LICENSE: error: read LICENSE: not a directory
+stat LICENSE: LICENSE dir=false size=4
+read_dir missing: error: open missing: file does not exist
+stat missing: error: open missing: file does not exist
+read_dir : error: read : invalid argument
+stat : error: open : invalid argument
+read_dir public/: error: read public/: invalid argument
+stat public/: error: open public/: invalid argument
+read_dir pub: error: open pub: file does not exist
+stat pub: error: open pub: file does not exist
+stat public/css/a.css: a.css dir=false size=4
+stat public/empty.txt: empty.txt dir=false size=0
+sub public: ok
+read_dir .: .well-known(true) a.txt(false) css(true) empty.txt(false) index.html(false)
+stat .: . dir=true size=-1
+sub public/css: ok
+read_dir .: a.css(false) site.css(false)
+stat .: . dir=true size=-1
+sub LICENSE: error: sub LICENSE: invalid argument: not a directory
+sub missing: error: open missing: file does not exist
+sub .: ok
+read_dir .: LICENSE(false) assets(true) public(true) templates(true)
+stat .: . dir=true size=-1
+sub : error: open : invalid argument
+sub public/: error: open public/: invalid argument
+read_file index.html: 12 bytes
+read_text index.html: [<h1>hi</h1>
+]
+read_file css/a.css: 4 bytes
+read_text css/a.css: [a {}]
+read_file ../LICENSE: error: read ../LICENSE: invalid argument
+read_text ../LICENSE: error: read ../LICENSE: invalid argument
+read_file public/index.html: error: open public/index.html: file does not exist
+read_text public/index.html: error: open public/index.html: file does not exist
+read_dir css: a.css(false) site.css(false)
+stat css: css dir=true size=-1
+stat css/site.css: site.css dir=false size=8
+read_file site.css: 8 bytes
+read_text site.css: [body {}
+]
+read_dir .: a.css(false) site.css(false)
+stat missing: error: open missing: file does not exist
+sub .: ok
+read_dir .: a.css(false) site.css(false)
+stat .: . dir=true size=-1
+4 4
+seen 1482
+74100

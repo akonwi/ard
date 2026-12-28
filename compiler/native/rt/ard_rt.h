@@ -346,6 +346,40 @@ int64_t ard_process_started(int64_t which);
 int64_t ard_process_wait(int64_t handle);
 int64_t ard_process_signal(int64_t handle, int64_t number);
 
+// ---- embedded files ----
+// The files a program embeds are part of it. A set of them is a table of
+// entries in order of path, and a filesystem is a set looked at from one
+// of its directories. Nothing here is allocated: a filesystem can be
+// copied and dropped freely, and the names it hands out are the program's
+// own bytes.
+typedef struct ard_embed_entry {
+  ard_str path; // from the root of the set, with / between the parts
+  const uint8_t *data;
+  int64_t size;
+} ard_embed_entry;
+
+typedef struct ard_embed_fs {
+  const ard_embed_entry *entries;
+  int64_t count;
+  ard_str dir; // empty for the root of the set
+} ard_embed_fs;
+
+// What a directory holds, as `embed::DirEntry` is laid out.
+typedef struct ard_embed_dirent {
+  ard_str name;
+  uint8_t is_dir;
+} ard_embed_dirent;
+
+// Each of these returns 1 and fills what it was given, or returns 0 and
+// puts what went wrong in *problem, worded as Go words it.
+// ard_embed_read gives a file's bytes where the program keeps them. With
+// text set it also requires them to be UTF-8.
+uint8_t ard_embed_read(const ard_embed_fs *fs, ard_str path, uint8_t text, ard_str *out, ard_str *problem);
+uint8_t ard_embed_stat(const ard_embed_fs *fs, ard_str path, ard_str *name, uint8_t *is_dir, int64_t *size, ard_str *problem);
+uint8_t ard_embed_sub(const ard_embed_fs *fs, ard_str path, ard_embed_fs *out, ard_str *problem);
+// ard_embed_read_dir gives a list of ard_embed_dirent in order of name.
+uint8_t ard_embed_read_dir(const ard_embed_fs *fs, ard_str path, ard_list *out, ard_str *problem);
+
 // ---- I/O ----
 void ard_write(int fd, ard_str s);
 

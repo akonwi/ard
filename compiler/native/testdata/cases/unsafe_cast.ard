@@ -1,0 +1,73 @@
+use ard/unsafe
+
+use go:fmt
+
+struct Point {
+  x: Int,
+  y: Int,
+}
+
+struct Node {
+  value: Int,
+  next: Node?,
+}
+
+enum Level {
+  low,
+  high,
+}
+
+// An `Any` holds one value of any type. `unsafe::cast` gives it back when
+// it is asked for as the type it is.
+fn describe(value: Any) Str {
+  match unsafe::cast<Int>(value) {
+    n => "int {n}",
+    _ => {
+      match unsafe::cast<Str>(value) {
+        s => "str {s}",
+        _ => {
+          match unsafe::cast<Point>(value) {
+            p => "point {p.x},{p.y}",
+            _ => {
+              match unsafe::cast<[Int]>(value) {
+                xs => "list {xs.size()}",
+                _ => {
+                  match unsafe::cast<Node>(value) {
+                    node => "node {node.value} {node.next.is_some()}",
+                    _ => "other",
+                  }
+                },
+              }
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
+fn main() {
+  fmt::Println(describe(1))
+  fmt::Println(describe("two"))
+  fmt::Println(describe(Point{x: 3, y: 4}))
+  fmt::Println(describe([5, 6]))
+  fmt::Println(describe(7.5))
+  fmt::Println(describe(Node{value: 1, next: Maybe::new(Node{value: 2, next: Maybe::new()})}))
+  fmt::Println(describe(["a", "b"]))
+
+  let boxed: [Any] = [1, "two", Point{x: 3, y: 4}, true]
+  for item in boxed {
+    fmt::Println(describe(item))
+  }
+
+  // A type is itself and no other, however alike two are.
+  let small: Int8 = 5
+  fmt::Println(unsafe::cast<Int>(small).is_none(), unsafe::cast<Int8>(small).or(0))
+  fmt::Println(unsafe::cast<Level>(Level::high).is_some(), unsafe::cast<Int>(Level::high).is_none())
+  let maybe: Int? = Maybe::new(4)
+  fmt::Println(unsafe::cast<Int?>(maybe).is_some(), unsafe::cast<Str?>(maybe).is_none())
+
+  let held: Any = "kept"
+  fmt::Println(unsafe::cast<Str>(held).or("none"), unsafe::cast<Int>(held).or(0 - 1))
+  fmt::Println(unsafe::cast<Bool>(true).or(false), unsafe::cast<Float64>(2.5).or(0.0))
+}

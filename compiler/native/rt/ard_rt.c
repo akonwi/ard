@@ -6246,3 +6246,199 @@ int64_t ard_select(ard_select_arm *arms, int64_t count, uint8_t has_default) {
   arms[state.which].ok = state.ok;
   return state.which;
 }
+
+// ---------------------------------------------------------------------------
+// Embedded files
+//
+// A set's entries are in order of path, byte by byte, so a file is found by
+// halving and the entries under a directory lie together.
+// ---------------------------------------------------------------------------
+
+// embed_valid reports whether a path is one a filesystem takes: parts
+// separated by single slashes, none of them empty, "." or "..", or the
+// whole path ".", which is the filesystem's root.
+static int embed_valid(ard_str path) {
+  if (path.len == 1 && path.ptr[0] == '.') return 1;
+  if (path.len == 0) return 0;
+  int64_t start = 0;
+  for (int64_t i = 0; i <= path.len; i++) {
+    if (i < path.len && path.ptr[i] != '/') continue;
+    int64_t n = i - start;
+    if (n == 0) return 0;
+    if (n == 1 && path.ptr[start] == '.') return 0;
+    if (n == 2 && path.ptr[start] == '.' && path.ptr[start + 1] == '.') return 0;
+    start = i + 1;
+  }
+  return 1;
+}
+
+// A path within a filesystem as its two parts, the directory the
+// filesystem looks from and the path given, which together are the path
+// from the root of the set.
+typedef struct {
+  ard_str dir, rest;
+} embed_path;
+
+static embed_path embed_full(const ard_embed_fs *fs, ard_str path) {
+  if (path.len == 1 && path.ptr[0] == '.') path.len = 0;
+  return (embed_path){fs->dir, path};
+}
+
+static int64_t embed_len(embed_path p) { return p.dir.len + (p.dir.len && p.rest.len ? 1 : 0) + p.rest.len; }
+
+static uint8_t embed_at(embed_path p, int64_t i) {
+  if (i < p.dir.len) return p.dir.ptr[i];
+  if (p.rest.len == 0) return 0;
+  if (i == p.dir.len && p.dir.len) return '/';
+  return p.rest.ptr[i - p.dir.len - (p.dir.len ? 1 : 0)];
+}
+
+// embed_cmp orders an entry's path against a wanted one. With under set
+// the wanted path is taken to end in a slash, and an entry that begins
+// with it is equal: it lies under that directory.
+static int embed_cmp(ard_str have, embed_path want, int under) {
+  int64_t n = embed_len(want), total = n + (under && n ? 1 : 0);
+  for (int64_t i = 0; i < total; i++) {
+    if (i >= have.len) return -1;
+    uint8_t w = i < n ? embed_at(want, i) : '/';
+    if (have.ptr[i] != w) return have.ptr[i] < w ? -1 : 1;
+  }
+  if (under) return 0;
+  return have.len == total ? 0 : 1;
+}
+
+// embed_first is the first entry that is not before the wanted path.
+static int64_t embed_first(const ard_embed_fs *fs, embed_path want, int under) {
+  int64_t lo = 0, hi = fs->count;
+  while (lo < hi) {
+    int64_t mid = lo + (hi - lo) / 2;
+    if (embed_cmp(fs->entries[mid].path, want, under) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+static const ard_embed_entry *embed_file(const ard_embed_fs *fs, embed_path want) {
+  int64_t i = embed_first(fs, want, 0);
+  if (i < fs->count && embed_cmp(fs->entries[i].path, want, 0) == 0) return &fs->entries[i];
+  return NULL;
+}
+
+// embed_dir is the first entry under a directory, or -1 when there is no
+// such directory. The root is a directory even when it holds nothing.
+static int64_t embed_dir(const ard_embed_fs *fs, embed_path want) {
+  int64_t i = embed_first(fs, want, 1);
+  if (i < fs->count && embed_cmp(fs->entries[i].path, want, 1) == 0) return i;
+  return embed_len(want) == 0 ? i : -1;
+}
+
+static uint8_t embed_fail(ard_str *problem, const char *op, ard_str path, const char *why) {
+  size_t a = strlen(op), b = strlen(why);
+  uint8_t *p = alloc_bytes(a + 1 + (size_t)path.len + 2 + b + 1);
+  size_t n = 0;
+  memcpy(p + n, op, a), n += a;
+  p[n++] = ' ';
+  if (path.len) memcpy(p + n, path.ptr, (size_t)path.len), n += (size_t)path.len;
+  p[n++] = ':', p[n++] = ' ';
+  memcpy(p + n, why, b), n += b;
+  p[n] = 0;
+  *problem = (ard_str){p, (int64_t)n};
+  return 0;
+}
+
+uint8_t ard_embed_read(const ard_embed_fs *fs, ard_str path, uint8_t text, ard_str *out, ard_str *problem) {
+  if (!embed_valid(path)) return embed_fail(problem, "read", path, "invalid argument");
+  embed_path want = embed_full(fs, path);
+  const ard_embed_entry *e = embed_file(fs, want);
+  if (!e) {
+    if (embed_dir(fs, want) >= 0) return embed_fail(problem, "read", path, "is a directory");
+    return embed_fail(problem, "open", path, "file does not exist");
+  }
+  if (text && !utf8_valid(e->data, (size_t)e->size)) return embed_fail(problem, "read_text", path, "invalid argument");
+  *out = (ard_str){e->size ? e->data : (const uint8_t *)"", e->size};
+  return 1;
+}
+
+// embed_base is the last part of a path.
+static ard_str embed_base(ard_str path) {
+  int64_t start = path.len;
+  while (start > 0 && path.ptr[start - 1] != '/') start--;
+  return (ard_str){path.ptr + start, path.len - start};
+}
+
+uint8_t ard_embed_stat(const ard_embed_fs *fs, ard_str path, ard_str *name, uint8_t *is_dir, int64_t *size, ard_str *problem) {
+  if (!embed_valid(path)) return embed_fail(problem, "open", path, "invalid argument");
+  embed_path want = embed_full(fs, path);
+  const ard_embed_entry *e = embed_file(fs, want);
+  if (e) {
+    *name = embed_base(e->path);
+    *is_dir = 0;
+    *size = e->size;
+    return 1;
+  }
+  int64_t first = embed_dir(fs, want);
+  if (first < 0) return embed_fail(problem, "open", path, "file does not exist");
+  *is_dir = 1;
+  *size = 0;
+  if (want.rest.len == 0) {
+    *name = (ard_str){(const uint8_t *)".", 1};
+    return 1;
+  }
+  // The name is read out of an entry under the directory, whose path
+  // begins with the directory's.
+  ard_str whole = fs->entries[first].path;
+  whole.len = embed_len(want);
+  *name = embed_base(whole);
+  return 1;
+}
+
+uint8_t ard_embed_sub(const ard_embed_fs *fs, ard_str path, ard_embed_fs *out, ard_str *problem) {
+  if (!embed_valid(path)) return embed_fail(problem, "open", path, "invalid argument");
+  embed_path want = embed_full(fs, path);
+  if (embed_file(fs, want)) return embed_fail(problem, "sub", path, "invalid argument: not a directory");
+  int64_t first = embed_dir(fs, want);
+  if (first < 0) return embed_fail(problem, "open", path, "file does not exist");
+  *out = *fs;
+  if (embed_len(want) > 0) {
+    // The directory's path is the start of the path of any entry under it.
+    out->dir = fs->entries[first].path;
+    out->dir.len = embed_len(want);
+  }
+  return 1;
+}
+
+static int embed_by_name(const void *a, const void *b) {
+  const ard_embed_dirent *x = a, *y = b;
+  int64_t n = x->name.len < y->name.len ? x->name.len : y->name.len;
+  int order = n ? memcmp(x->name.ptr, y->name.ptr, (size_t)n) : 0;
+  if (order) return order;
+  return x->name.len < y->name.len ? -1 : x->name.len > y->name.len;
+}
+
+uint8_t ard_embed_read_dir(const ard_embed_fs *fs, ard_str path, ard_list *out, ard_str *problem) {
+  if (!embed_valid(path)) return embed_fail(problem, "read", path, "invalid argument");
+  embed_path want = embed_full(fs, path);
+  if (embed_file(fs, want)) return embed_fail(problem, "read", path, "not a directory");
+  int64_t first = embed_dir(fs, want);
+  if (first < 0) return embed_fail(problem, "open", path, "file does not exist");
+  // Everything under the directory lies together, and so does everything
+  // under each thing it holds, so a name that differs from the one before
+  // is a new one.
+  int64_t skip = embed_len(want) + (embed_len(want) ? 1 : 0), last = first;
+  while (last < fs->count && embed_cmp(fs->entries[last].path, want, 1) == 0) last++;
+  ard_list list = ard_list_make(0, last - first, sizeof(ard_embed_dirent), 0);
+  ard_embed_dirent *held = list.ptr;
+  for (int64_t i = first; i < last; i++) {
+    ard_str rest = {fs->entries[i].path.ptr + skip, fs->entries[i].path.len - skip};
+    int64_t n = 0;
+    while (n < rest.len && rest.ptr[n] != '/') n++;
+    ard_embed_dirent entry = {{rest.ptr, n}, n < rest.len};
+    if (list.len > 0 && embed_by_name(&held[list.len - 1], &entry) == 0) continue;
+    held[list.len++] = entry;
+  }
+  // In order of path a name comes before the same name with more after
+  // it only when what follows sorts after a slash: `a.txt` is before `a/b`.
+  qsort(held, (size_t)list.len, sizeof *held, embed_by_name);
+  *out = list;
+  return 1;
+}

@@ -294,14 +294,39 @@ type Table struct {
 	Strs   []string
 }
 
+// Blob is the content of a file the program embeds, held as read-only
+// bytes under a name.
+type Blob struct {
+	Name string
+	Data []byte
+}
+
+// EmbedSet is a set of embedded files: a read-only table of
+// `ard_embed_entry`, one for each file, in order of path.
+type EmbedSet struct {
+	Name    string
+	Entries []EmbedEntry
+}
+
+// EmbedEntry is one file of a set: its path from the root of the set and
+// the blob that holds its content.
+type EmbedEntry struct {
+	Path string
+	Blob string
+	Size int
+}
+
 type Program struct {
 	// Types lists every struct and union type in dependency order: a type
 	// appears after each type it holds by value.
 	Types   []*Type
 	Globals []Global
 	Tables  []*Table
-	Funcs   []*Func
-	Externs []Extern
+	// Blobs and EmbedSets are the files the program embeds.
+	Blobs     []Blob
+	EmbedSets []EmbedSet
+	Funcs     []*Func
+	Externs   []Extern
 	// Init runs once before Entry to initialize globals.
 	Init string
 	// Entry is the function called for the program's main.

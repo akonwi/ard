@@ -127,6 +127,46 @@ func TestNativeProjectWithoutCollector(t *testing.T) {
 	}
 }
 
+// The native target's `ard/unsafe` reads what C hands over, and also takes
+// a value back out of an `Any`, as the module does everywhere else. Whether
+// a value is nil is a question about Go's values, which it does not answer.
+func TestNativeUnsafeModule(t *testing.T) {
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
+	tests := []struct {
+		name    string
+		source  string
+		wantErr bool
+	}{
+		{
+			name:   "a value taken back out of an Any",
+			source: "use ard/io\nuse ard/unsafe\n\nfn main() {\n  let held: Any = 4\n  io::print(\"{unsafe::cast<Int>(held).or(0)}\")\n}\n",
+		},
+		{
+			name:    "a cast that names no type",
+			source:  "use ard/unsafe\n\nfn main() {\n  let held: Any = 4\n  unsafe::cast(held)\n}\n",
+			wantErr: true,
+		},
+		{
+			name:    "whether a value is nil",
+			source:  "use ard/unsafe\n\nfn main() {\n  let held: Any = 4\n  unsafe::is_nil(held)\n}\n",
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "ard.toml"), []byte(manifest))
+			input := filepath.Join(root, "main.ard")
+			writeTestFile(t, input, []byte(tt.source))
+			var reported bytes.Buffer
+			_, err := loadNativeProgram(&reported, input, checker.BuildOptions{})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("load: %v, want an error: %v\n%s", err, tt.wantErr, reported.String())
+			}
+		})
+	}
+}
+
 const usesNativeModule = `use ard/io
 
 fn main() {

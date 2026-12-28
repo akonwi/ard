@@ -154,7 +154,7 @@ asks.
 
 - Windows.
 - Building for another system than the one doing the build (`--platform`).
-- Embedded files (`ard/embed`) and `ard/unsafe`.
+- `unsafe::is_nil`, which asks about a state only Go's values have.
 - TLS, UDP and Unix sockets.
-- File permissions, modification times, links and temporary files.
+- Setting a file's permissions and times, making links, and temporary files.
 - Stopping a fiber that never waits.

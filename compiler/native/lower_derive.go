@@ -631,6 +631,61 @@ func (l *lowerer) describe(id air.TypeID, owns bool) (string, error) {
 	return name, nil
 }
 
+// unsafeCast lowers `unsafe::cast<T>(value)`: the value an Any holds, when
+// it is a T. An Any names the type of what it holds by the address of that
+// type's description, so the two are the same type when the addresses are.
+// The value is read where the Any keeps it, and stays the Any's.
+func (c *fnCtx) unsafeCast(e *air.Expr) (Temp, error) {
+	any, err := c.expr(e.Target)
+	if err != nil {
+		return NoTemp, err
+	}
+	id, err := c.cty(e.Type)
+	if err != nil {
+		return NoTemp, err
+	}
+	info, err := c.l.tt.info(id)
+	if err != nil {
+		return NoTemp, err
+	}
+	if info.Kind != air.TypeMaybe || c.typeOf(any) != c.l.anyT {
+		return NoTemp, fmt.Errorf("native: unsafe::cast makes %s from %s", info.Name, c.typeOf(any))
+	}
+	t, err := c.l.nt(id)
+	if err != nil {
+		return NoTemp, err
+	}
+	held, err := c.l.nt(info.Elem)
+	if err != nil {
+		return NoTemp, err
+	}
+	// A program that frees its values describes a type twice: once for an
+	// Any that owns what it holds, and once for one that was lent it.
+	described := c.getField(any, anyType)
+	same := c.constInt(c.l.u8, 0)
+	for _, owns := range []bool{false, true} {
+		if owns && c.l.drops == nil {
+			continue
+		}
+		name, err := c.l.describe(info.Elem, owns)
+		if err != nil {
+			return NoTemp, err
+		}
+		table := c.temp(c.l.ptr)
+		c.emit(Instr{Op: OpGlobalAddr, Dst: table, Sym: name})
+		if err := c.ifThen(c.cmp(CmpEq, described, table), func() error {
+			return c.assign(same, c.constInt(c.l.u8, 1))
+		}); err != nil {
+			return NoTemp, err
+		}
+	}
+	result := c.zero(t)
+	err = c.ifThen(same, func() error {
+		return c.assign(result, c.lent(t, c.load(c.getField(any, anyData), held)))
+	})
+	return result, err
+}
+
 // toAny boxes a value as a dynamically typed one.
 func (c *fnCtx) toAny(e *air.Expr) (Temp, error) {
 	value, err := c.expr(e.Target)

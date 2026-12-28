@@ -89,6 +89,12 @@ type lowerer struct {
 	closureT, traitT  *Type
 	anyT              *Type
 	selectArmT        *Type
+	embedFST          *Type
+	embedDirentT      *Type
+	// blobs and embedSets name the embedded files and sets the program
+	// uses, which are the ones made part of it.
+	blobs     map[air.EmbeddedBlobID]string
+	embedSets map[air.EmbeddedSetID]string
 
 	named map[air.TypeID]*Type
 	// shells are the named types being laid out, each with its name and no
@@ -186,12 +192,16 @@ func newLowerer(program *air.Program) *lowerer {
 		refThunks:     map[string]string{},
 		sortThunks:    map[air.TypeID]string{},
 		symbols:       map[string]int{},
+		blobs:         map[air.EmbeddedBlobID]string{},
+		embedSets:     map[air.EmbeddedSetID]string{},
 	}
 	l.strT = &Type{Kind: KindStruct, Name: "ard_str", Runtime: true, Fields: []Field{{"ptr", l.ptr}, {"len", l.i64}}}
 	l.listT = &Type{Kind: KindStruct, Name: "ard_list", Runtime: true, Fields: []Field{{"ptr", l.ptr}, {"len", l.i64}, {"cap", l.i64}}}
 	l.closureT = l.declare(&Type{Kind: KindStruct, Name: "ard_closure", Fields: []Field{{"fn", l.ptr}, {"env", l.ptr}}})
 	l.traitT = l.declare(&Type{Kind: KindStruct, Name: "ard_trait", Fields: []Field{{"data", l.ptr}, {"vtable", l.ptr}}})
 	l.anyT = l.declare(&Type{Kind: KindStruct, Name: "ard_any", Fields: []Field{{"type", l.ptr}, {"data", l.ptr}}})
+	l.embedDirentT = &Type{Kind: KindStruct, Name: "ard_embed_dirent", Runtime: true, Fields: []Field{{"name", l.strT}, {"is_dir", l.u8}}}
+	l.embedFST = &Type{Kind: KindStruct, Name: "ard_embed_fs", Runtime: true, Fields: []Field{{"entries", l.ptr}, {"count", l.i64}, {"dir", l.strT}}}
 	l.selectArmT = &Type{Kind: KindStruct, Name: "ard_select_arm", Runtime: true, Fields: []Field{{"chan", l.ptr}, {"value", l.ptr}, {"kind", l.u8}, {"ok", l.u8}}}
 	l.out.Externs = l.runtimeExterns()
 	return l
@@ -317,7 +327,7 @@ func (l *lowerer) nt(id air.TypeID) (*Type, error) {
 	case air.TypeForeignType:
 		return nil, fmt.Errorf("native: Go type %s.%s is not available on the native target", info.ForeignNamespace, info.ForeignSymbol)
 	case air.TypeEmbeddedFS:
-		return nil, fmt.Errorf("native: embedded filesystems are not supported yet")
+		return l.embedFST, nil
 	default:
 		return nil, fmt.Errorf("native: unsupported type %s", info.Name)
 	}

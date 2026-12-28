@@ -110,6 +110,10 @@ let public = embed::fs(["public"]).sub("public").expect("embedded public files")
 let index = public.read_text("index.html").expect("embedded index")
 ```
 
+The native target keeps the files in the program's read-only data. Text and
+names are handed out as they lie there, without a copy, and a filesystem
+allocates nothing.
+
 On the Go target, `embed::FS` implements `io/fs.FS` and can be passed directly
 to compatible Go APIs:
 

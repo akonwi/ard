@@ -98,6 +98,12 @@ func EmitUnits(p *Program) (map[string][]byte, error) {
 		}
 		header.line("extern %s;", cDecl(g.Type, g.Name))
 	}
+	for _, blob := range p.Blobs {
+		header.line("extern const uint8_t %s[];", blob.Name)
+	}
+	for _, set := range p.EmbedSets {
+		header.line("extern const ard_embed_entry %s[];", set.Name)
+	}
 	files[ProgramHeader] = []byte(header.sb.String())
 
 	byName := make(map[string]*Func, len(p.Funcs))
@@ -248,6 +254,34 @@ func (e *cEmitter) globals(storage string) {
 			continue
 		}
 		e.line("%s%s;", storage, cDecl(g.Type, g.Name))
+	}
+	e.line("")
+	e.embedded(storage)
+}
+
+// embedded defines the files the program embeds and the tables that name
+// them, with the given storage class.
+func (e *cEmitter) embedded(storage string) {
+	if len(e.p.Blobs) == 0 && len(e.p.EmbedSets) == 0 {
+		return
+	}
+	for _, blob := range e.p.Blobs {
+		// A string gives the bytes one more, a zero at the end, so that an
+		// empty file still has an address.
+		e.line("%sconst uint8_t %s[] =", storage, blob.Name)
+		const perLine = 64
+		for start := 0; start < len(blob.Data) || start == 0; start += perLine {
+			end := min(start+perLine, len(blob.Data))
+			e.line("  %s", cStringLiteral(string(blob.Data[start:end])))
+		}
+		e.line("  ;")
+	}
+	for _, set := range e.p.EmbedSets {
+		e.line("%sconst ard_embed_entry %s[] = {", storage, set.Name)
+		for _, entry := range set.Entries {
+			e.line("  {{(const uint8_t *)%s, %d}, %s, %d},", cStringLiteral(entry.Path), len(entry.Path), entry.Blob, entry.Size)
+		}
+		e.line("};")
 	}
 	e.line("")
 }

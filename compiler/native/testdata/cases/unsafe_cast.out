@@ -1,0 +1,16 @@
+int 1
+str two
+point 3,4
+list 2
+other
+node 1 true
+other
+int 1
+str two
+point 3,4
+other
+true 5
+true true
+true true
+kept -1
+true 2.5

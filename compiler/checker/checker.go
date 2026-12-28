@@ -11026,6 +11026,17 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					case "cast":
 						return c.checkUnsafeCast(s)
 					case "is_nil":
+						if c.options.TargetModules != nil {
+							// Nil is a state only Go's values have, so a
+							// target with modules of its own has no such
+							// function.
+							c.addDiagnostic(undefinedNameDiagnostic{
+								Kind: undefinedFunction,
+								Name: modName + "::" + name,
+								Span: c.sourceSpan(s.GetLocation()),
+							}.build())
+							return nil
+						}
 						return c.checkUnsafeIsNil(s)
 					}
 				}

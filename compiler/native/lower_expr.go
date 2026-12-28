@@ -209,6 +209,11 @@ func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 		return c.traitUpcast(e)
 	case air.ExprCallTrait:
 		return c.callTrait(e)
+	case air.ExprUnsafeCast:
+		return c.unsafeCast(e)
+	case air.ExprEmbeddedText, air.ExprEmbeddedBytes, air.ExprMakeEmbeddedFS, air.ExprEmbeddedFSReadFile,
+		air.ExprEmbeddedFSReadText, air.ExprEmbeddedFSReadDir, air.ExprEmbeddedFSStat, air.ExprEmbeddedFSSub:
+		return c.embedded(e)
 	case air.ExprForeignCall:
 		return c.hostCall(e)
 	case air.ExprMath:

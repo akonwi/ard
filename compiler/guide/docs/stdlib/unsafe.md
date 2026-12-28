@@ -39,6 +39,11 @@ fn has_url(req: &mut http::Request) Bool {
 }
 ```
 
+On the native target `cast` is the same, and reads the value where the `Any`
+holds it: a program built [without the collector](/advanced/ownership/)
+writes `.copy()` to keep a value that owns storage. The module there has no
+`is_nil`.
+
 `is_nil` is mainly for direct Go interop. Go nil is a host value state, not Ard absence. Ard APIs should still use `Maybe<T>` when they intentionally model optional values.
 
 :::caution

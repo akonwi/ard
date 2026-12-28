@@ -1,0 +1,67 @@
+use ard/io
+use ard/unsafe
+
+struct Point {
+  x: Int,
+  tags: [Str],
+}
+
+struct Node {
+  value: Int,
+  next: Node?,
+}
+
+// What `unsafe::cast` hands out is read where the `Any` holds it, and
+// stays the `Any`'s: keeping it takes a copy.
+fn describe(value: Any) Str {
+  match unsafe::cast<Int>(value) {
+    n => "int {n}",
+    _ => {
+      match unsafe::cast<Str>(value) {
+        s => "str {s}",
+        _ => {
+          match unsafe::cast<Point>(value) {
+            p => "point {p.x},{p.tags.size()}",
+            _ => {
+              match unsafe::cast<[Int]>(value) {
+                xs => "list {xs.size()}",
+                _ => {
+                  match unsafe::cast<Node>(value) {
+                    node => "node {node.value} {node.next.is_some()}",
+                    _ => "other",
+                  }
+                },
+              }
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
+fn main() {
+  mut total = 0
+  for mut round = 0; round < 200; round =+ 1 {
+    total =+ describe(round).size()
+    total =+ describe("two {round}").size()
+    total =+ describe(Point{x: 3, tags: ["a", "b"]}).size()
+    total =+ describe([5, 6, round]).size()
+    total =+ describe(7.5).size()
+    total =+ describe(Node{value: 1, next: Maybe::new(Node{value: 2, next: Maybe::new()})}).size()
+    let point = Point{x: round, tags: ["t"]}
+    total =+ describe(point).size() + point.tags.size()
+    let boxed: [Any] = [1, "two", Point{x: 3, tags: []}, [5, 6]]
+    for item in boxed {
+      total =+ describe(item).size()
+    }
+    let numbers = [1, 2, round]
+    let held: Any = numbers
+    let copied = unsafe::cast<[Int]>(held).or([]).copy()
+    total =+ copied.size() + unsafe::cast<[Int]>(held).or([]).size()
+    let text: Any = "kept {round}"
+    let first = unsafe::cast<Str>(text).or("none")
+    total =+ first.size() + unsafe::cast<Int>(text).or(0 - 1)
+  }
+  io::print("{total}")
+}
