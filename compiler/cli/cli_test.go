@@ -2470,3 +2470,62 @@ test fn init_ran() Void!Str {
 		t.Fatalf("unexpected output:\n%s", output)
 	}
 }
+
+func writeTestProject(t *testing.T, files map[string]string) string {
+	t.Helper()
+	projectDir := filepath.Join(t.TempDir(), "project")
+	t.Setenv("ARD_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
+	files["ard.toml"] = "name = \"demo\"\nard = \">= 0.1.0\"\n"
+	for name, content := range files {
+		path := filepath.Join(projectDir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return projectDir
+}
+
+func TestTestCommandRejectsExportsSharingACNameAcrossFiles(t *testing.T) {
+	projectDir := writeTestProject(t, map[string]string{
+		"a_test.ard": "use ard/testing\n\n#export(\"on_event\")\nfn a() {}\n\ntest fn a_runs() Void!Str {\n  testing::assert(true, \"a\")\n}\n",
+		"b_test.ard": "use ard/testing\n\n#export(\"on_event\")\nfn b() {}\n\ntest fn b_runs() Void!Str {\n  testing::assert(true, \"b\")\n}\n",
+	})
+	var ok bool
+	stderr := captureStderr(t, func() {
+		captureStdout(t, func() {
+			ok = runTests(projectDir, "", false)
+		})
+	})
+	if ok || !strings.Contains(stderr, "Two functions are exported to C as on_event") {
+		t.Fatalf("ok = %v, stderr:\n%s", ok, stderr)
+	}
+}
+
+func TestTestCommandLinksExportsOfFilesWithoutTests(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler")
+	}
+	projectDir := writeTestProject(t, map[string]string{
+		"ffi/events/events.h": "#include <stdint.h>\nint32_t fire(int32_t code);\n",
+		"ffi/events/events.c": "#include \"events.h\"\n#include \"ard_export.h\"\nint32_t fire(int32_t code) { return on_code(code); }\n",
+		"handlers.ard": "#export\nfn on_code(code: Int32) Int32 {\n  code + code\n}\n",
+		"events_test.ard": `use ard/testing
+use c:ffi/events
+
+test fn fires() Void!Str {
+  let doubled = events::fire(21)
+  testing::assert(doubled == 42, "C calls on_code")
+}
+`,
+	})
+	var ok bool
+	output := captureStdout(t, func() {
+		ok = runTests(projectDir, "fires", false)
+	})
+	if !ok || !strings.Contains(output, "1 passed; 0 failed; 0 panicked") {
+		t.Fatalf("unexpected output:\n%s", output)
+	}
+}

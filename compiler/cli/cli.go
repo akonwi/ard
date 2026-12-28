@@ -1537,7 +1537,9 @@ func runGoTests(args testArgs) bool {
 	modules := make([]checker.Module, 0, len(loadedModules))
 	tests := make([]discoveredTest, 0)
 	for _, loaded := range loadedModules {
-		if len(loaded.tests) == 0 {
+		// A file without tests is linked in only for the exports it reaches,
+		// which the header C sources include declares (ADR 0092).
+		if len(loaded.tests) == 0 && !loaded.module.Program().ReachesExports() {
 			continue
 		}
 		modules = append(modules, loaded.module)
@@ -1727,6 +1729,19 @@ func loadGoTestModules(profile *pipelineProfile, inputPath string, files []strin
 				module: module,
 				tests:  collectTests(module, path, filter),
 			})
+		}
+		// The test files are checked one at a time but linked into one
+		// program, where C has one namespace for their exports.
+		modules := make([]checker.Module, len(loaded))
+		for i := range loaded {
+			modules[i] = loaded[i].module
+		}
+		if duplicates := checker.DuplicateExports(modules); len(duplicates) > 0 {
+			collected = append(collected, duplicates...)
+			if err := renderTestDiagnostics(collected, root); err != nil {
+				return err
+			}
+			return diagnostics.AlreadyReported(fmt.Errorf("type errors"))
 		}
 		return renderTestDiagnostics(collected, root)
 	}); err != nil {

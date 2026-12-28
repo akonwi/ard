@@ -346,27 +346,28 @@ func (c *Checker) checkExport(def *parse.FunctionDeclaration, fn *FunctionDef) {
 // checkDuplicateExports reports exports anywhere in the program that share
 // a C name, which C cannot tell apart.
 func (c *Checker) checkDuplicateExports() {
-	var all []exportDecl
-	seenModules := map[*Program]bool{}
-	var walk func(program *Program)
-	walk = func(program *Program) {
-		if program == nil || seenModules[program] {
-			return
-		}
-		seenModules[program] = true
-		all = append(all, program.exports...)
-		paths := make([]string, 0, len(program.Imports))
-		for name := range program.Imports {
-			paths = append(paths, name)
-		}
-		sort.Strings(paths)
-		for _, name := range paths {
-			if module := program.Imports[name]; module != nil {
-				walk(module.Program())
-			}
+	for _, diagnostic := range duplicateExports([]*Program{c.program}) {
+		c.addDiagnostic(diagnostic)
+	}
+}
+
+// DuplicateExports reports exports that share a C name anywhere in the
+// modules and the modules they import, which are linked into one program,
+// such as the test files of one run.
+func DuplicateExports(modules []Module) []Diagnostic {
+	programs := make([]*Program, 0, len(modules))
+	for _, module := range modules {
+		if module != nil {
+			programs = append(programs, module.Program())
 		}
 	}
-	walk(c.program)
+	return duplicateExports(programs)
+}
+
+func duplicateExports(roots []*Program) []Diagnostic {
+	var all []exportDecl
+	walkPrograms(roots, func(p *Program) { all = append(all, p.exports...) })
+	var diagnostics []Diagnostic
 	first := map[string]exportDecl{}
 	for _, export := range all {
 		original, duplicate := first[export.name]
@@ -379,8 +380,9 @@ func (c *Checker) checkDuplicateExports() {
 			DiagnosticLabel{Span: export.span, Message: "exported as " + export.name + " here"},
 			DiagnosticLabel{Span: original.span, Message: "and here"})
 		diagnostic.Code = DiagnosticCodeDuplicateAttribute
-		c.addDiagnostic(diagnostic)
+		diagnostics = append(diagnostics, diagnostic)
 	}
+	return diagnostics
 }
 
 // isCRuntimeType reports whether t is the ard/c type named name, such as
@@ -447,6 +449,41 @@ func exportAddress(expected Type, actual Expression) (Expression, bool) {
 // may call though no Ard code does.
 func (p *Program) HasExports() bool {
 	return p != nil && len(p.exports) > 0
+}
+
+// ReachesExports reports whether the module, or a module it imports,
+// exports functions to C.
+func (p *Program) ReachesExports() bool {
+	reaches := false
+	walkPrograms([]*Program{p}, func(program *Program) { reaches = reaches || len(program.exports) > 0 })
+	return reaches
+}
+
+// walkPrograms visits roots and the modules they import, each once, in a
+// stable order.
+func walkPrograms(roots []*Program, visit func(*Program)) {
+	seen := map[*Program]bool{}
+	var walk func(program *Program)
+	walk = func(program *Program) {
+		if program == nil || seen[program] {
+			return
+		}
+		seen[program] = true
+		visit(program)
+		paths := make([]string, 0, len(program.Imports))
+		for name := range program.Imports {
+			paths = append(paths, name)
+		}
+		sort.Strings(paths)
+		for _, name := range paths {
+			if module := program.Imports[name]; module != nil {
+				walk(module.Program())
+			}
+		}
+	}
+	for _, root := range roots {
+		walk(root)
+	}
 }
 
 // unsafePointerConversion converts between c::Pointer and Go's
