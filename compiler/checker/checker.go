@@ -29,6 +29,10 @@ type Program struct {
 	AmbiguousTraitMethods map[MethodOwner]map[string]bool
 	RequiredGoMethods     map[MethodOwner]map[string]*FunctionDef
 	ForeignInterfaceImpls map[MethodOwner][]*ForeignType
+	// exports are the functions the module exports to C (ADR 0092).
+	exports []exportDecl
+	// hasInits reports that the module has #init functions (ADR 0093).
+	hasInits bool
 }
 
 type Module interface {
@@ -918,6 +922,9 @@ func (c Checker) isMutable(expr Expression) bool {
 }
 
 type Checker struct {
+	// imported marks the check of a module another module imports, rather
+	// than of the program's root.
+	imported                          bool
 	diagnostics                       []Diagnostic
 	input                             *parse.Program
 	scope                             *SymbolTable
@@ -1238,6 +1245,11 @@ func (c *Checker) Check() {
 	c.primeGoResolver()
 	seenImportAliases := map[string]parse.Location{}
 	for _, imp := range c.input.Imports {
+		if imp.Name == "_" {
+			// Imported for its #init functions alone (ADR 0093). Nothing
+			// refers to it by name, so several may share the name.
+			imp.Name = "_" + imp.Path
+		}
 		if original, dup := seenImportAliases[imp.Name]; dup {
 			c.addDiagnostic(duplicateImportDiagnostic{
 				Name:           imp.Name,
@@ -1248,6 +1260,13 @@ func (c *Checker) Check() {
 			continue
 		}
 		seenImportAliases[imp.Name] = imp.PathLocation
+
+		if imp.Kind == parse.ImportKindC || imp.Path == CModulePath {
+			if pkg := c.resolveCImport(imp); pkg != nil {
+				c.program.GoImports[imp.Name] = pkg
+			}
+			continue
+		}
 
 		if imp.Kind == parse.ImportKindGo {
 			goImportPath := imp.Path
@@ -1440,6 +1459,11 @@ func (c *Checker) Check() {
 	c.checkRecursiveStructLayouts()
 	c.checkGenericInstantiationCycles()
 	c.validatePublicAPI()
+	c.checkExportAttributes()
+	c.checkInitAttributes()
+	if !c.imported {
+		c.checkDuplicateExports()
+	}
 
 	// now that we're done with the aliases, use module paths for the import keys
 	for alias, mod := range c.program.Imports {
@@ -1477,6 +1501,7 @@ func (c *Checker) Module() Module {
 func check(input *parse.Program, moduleResolver *ModuleResolver, filePath string, modulePath string, options CheckOptions) (Module, []Diagnostic) {
 	c := New(filePath, input, moduleResolver, options)
 	c.modulePath = modulePath
+	c.imported = true
 
 	c.Check()
 
@@ -2413,8 +2438,8 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 								}
 							}
 							baseType = application
-						} else {
-							baseType = c.instantiateForeignStructForLiteral(foreign, ty.TypeArgs, nil, ty.GetLocation())
+						} else if instance := c.instantiateForeignStructForLiteral(foreign, ty.TypeArgs, nil, ty.GetLocation()); instance != nil {
+							baseType = instance
 						}
 					} else {
 						baseType = goType
@@ -3552,6 +3577,15 @@ func (c *Checker) destinationConversion(expected Type, actual Expression) (Expre
 	if converted, ok := c.interfaceConversion(expected, actual); ok {
 		return converted, true
 	}
+	if converted, ok := handleConversion(expected, actual); ok {
+		return converted, true
+	}
+	if converted, ok := exportAddress(expected, actual); ok {
+		return converted, true
+	}
+	if converted, ok := unsafePointerConversion(expected, actual); ok {
+		return converted, true
+	}
 	return referenceTraitProjection(expected, actual)
 }
 
@@ -4566,7 +4600,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 									c.addTypeMismatch(typ, value.Type(), s.Value.GetLocation())
 									return nil
 								}
-								return &Statement{Stmt: &Reassignment{Target: &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: prop.Name, ValueType: typ, Assignable: true}, Value: value}}
+								return &Statement{Stmt: &Reassignment{Target: &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: typ, Assignable: true}, Value: value}}
 							}
 							if goPkg.Constants[prop.Name] != nil {
 								c.addDiagnostic(nonAssignableStaticPropertyDiagnostic{
@@ -6231,8 +6265,8 @@ func (c *Checker) primeGoResolver() {
 		// module.
 		return
 	}
-	paths := CollectGoImportPaths(c.moduleResolver, GoImportScanEntry{Program: c.input, ModulePath: c.modulePath, Selected: true, Platform: c.targetPlatform()})
-	if len(paths) == 0 {
+	imports := CollectForeignImports(c.moduleResolver, GoImportScanEntry{Program: c.input, ModulePath: c.modulePath, Selected: true, Platform: c.targetPlatform()})
+	if len(imports.Go) == 0 && len(imports.C) == 0 && !imports.CRuntime {
 		return
 	}
 	if resolver == nil {
@@ -6267,7 +6301,7 @@ func (c *Checker) primeGoResolver() {
 	// A coverage miss is reported by the normal import-resolution pass below,
 	// which has the exact importing path and avoids duplicate diagnostics. A
 	// transitive-only miss is reported when that module is checked.
-	_ = resolver.Prime(paths)
+	_ = resolver.PrimeImports(c.moduleResolver, imports)
 }
 
 // mutRefPlaceName renders a place expression for diagnostics without
@@ -6667,11 +6701,13 @@ func (c *Checker) validateForeignStructInstance(foreign *ForeignType, typeArgs [
 		if value == nil {
 			continue
 		}
-		if !c.areCompatible(fieldType, value.Type()) {
+		if converted, ok := unsafePointerConversion(fieldType, value); ok {
+			value = converted
+		} else if !c.areCompatible(fieldType, value.Type()) {
 			c.addTypeMismatch(fieldType, value.Type(), property.Value.GetLocation())
 			continue
 		}
-		fields = append(fields, StructFieldValue{Name: name, Value: value})
+		fields = append(fields, StructFieldValue{Name: goSymbolName(foreign.Namespace, name), Value: value})
 	}
 	return &ForeignStructInstance{Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Name: foreign.Name, Fields: fields, _type: foreign}
 }
@@ -7030,6 +7066,26 @@ func checkerTypeToGoTypeWithContext(t Type, context *checkerGoTypeContext) (goty
 		return gotypes.NewPointer(opaque), true
 	case *Trait:
 		return checkerTraitInterfaceGoType(typ, context)
+	case *FunctionDef:
+		// A function type argument, as in c::Handle<fn(Int32)>. Parts with no
+		// Go representation of their own stand in as an opaque named type,
+		// enough for Go to check constraints; Ard maps the bound parameter
+		// back to the function type itself.
+		goPart := func(t Type) gotypes.Type {
+			if converted, ok := checkerTypeToGoTypeWithContext(t, context); ok {
+				return converted
+			}
+			return gotypes.NewNamed(gotypes.NewTypeName(0, nil, "ArdValue", nil), gotypes.NewStruct(nil, nil), nil)
+		}
+		params := make([]*gotypes.Var, 0, len(typ.Parameters))
+		for _, param := range typ.Parameters {
+			params = append(params, gotypes.NewVar(0, nil, "", goPart(param.Type)))
+		}
+		var results []*gotypes.Var
+		if typ.ReturnType != nil && typ.ReturnType != Void {
+			results = append(results, gotypes.NewVar(0, nil, "", goPart(typ.ReturnType)))
+		}
+		return gotypes.NewSignatureType(nil, nil, nil, gotypes.NewTuple(params...), gotypes.NewTuple(results...), false), true
 	case *ForeignType:
 		if typ.GoType != nil {
 			if len(typ.TypeArgs) > 0 {
@@ -9376,6 +9432,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 		}
 	case *parse.Identifier:
 		if sym, ok := c.scope.get(s.Name); ok {
+			if fn, isFn := sym.Type.(*FunctionDef); isFn && fn.Init {
+				c.addInitReference(s.Name, s.GetLocation())
+				return nil
+			}
 			if IsInvalid(sym.Type) {
 				// The binding's initializer already failed and was reported;
 				// uses of it fail silently (ADR 0074).
@@ -9450,6 +9510,10 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 			}
 			if fnSym.typeDeclaration {
 				c.addNonCallable(s.Name, s.GetLocation(), sourceSpanIfPresent(fnSym.declaredAt), nonCallablePrefix)
+				return nil
+			}
+			if fn, ok := fnSym.Type.(*FunctionDef); ok && fn.Init {
+				c.addInitReference(s.Name, s.GetLocation())
 				return nil
 			}
 			if IsInvalid(fnSym.Type) {
@@ -9548,7 +9612,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					return nil
 				}
 				if fieldType := foreign.Fields[s.Property.Name]; fieldType != nil {
-					return &ForeignFieldAccess{Subject: subj, Target: foreign.Target, Symbol: s.Property.Name, _type: fieldType}
+					return &ForeignFieldAccess{Subject: subj, Target: foreign.Target, Symbol: goSymbolName(foreign.Namespace, s.Property.Name), _type: fieldType}
 				}
 			}
 
@@ -9602,7 +9666,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						return nil
 					}
 					pointer := foreign.Pointer || foreignPointerReceiver
-					return &ForeignMethodValue{Subject: subj, Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Receiver: foreign.Name, Pointer: pointer, Symbol: s.Property.Name, ForeignResultShape: fnDef.ForeignResultShape, _type: fnDef}
+					return &ForeignMethodValue{Subject: subj, Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Receiver: foreign.Name, Pointer: pointer, Symbol: goSymbolName(foreign.Namespace, s.Property.Name), ForeignResultShape: fnDef.ForeignResultShape, _type: fnDef}
 				}
 			}
 
@@ -9840,7 +9904,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					}
 				}
 				pointer := foreign.Pointer || foreignPointerReceiver
-				return &ForeignMethodCall{Subject: subj, Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Receiver: foreign.Name, Pointer: pointer, Symbol: s.Method.Name, ForeignResultShape: fnToUse.ForeignResultShape, Call: &FunctionCall{Name: s.Method.Name, Args: args, TailSpread: tailSpread, signature: fnToUse, ReturnType: fnToUse.ReturnType}}
+				return &ForeignMethodCall{Subject: subj, Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Receiver: foreign.Name, Pointer: pointer, Symbol: goSymbolName(foreign.Namespace, s.Method.Name), ForeignResultShape: fnToUse.ForeignResultShape, Call: &FunctionCall{Name: s.Method.Name, Args: args, TailSpread: tailSpread, signature: fnToUse, ReturnType: fnToUse.ReturnType}}
 			}
 			// Create function call. Named arguments are stored by parameter
 			// index; the call keeps the order they are written in.
@@ -10513,7 +10577,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						args[i] = checkedArg
 					}
 				}
-				return &ForeignFunctionCall{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: name, TypeArgs: callTypeArgs, PointerResult: pointerResult, ForeignResultShape: effectiveFnDef.ForeignResultShape, Call: &FunctionCall{Name: name, Args: args, TailSpread: tailSpread, signature: effectiveFnDef, ReturnType: effectiveFnDef.ReturnType}}
+				return &ForeignFunctionCall{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, name), TypeArgs: callTypeArgs, PointerResult: pointerResult, ForeignResultShape: effectiveFnDef.ForeignResultShape, Call: &FunctionCall{Name: name, Args: args, TailSpread: tailSpread, signature: effectiveFnDef, ReturnType: effectiveFnDef.ReturnType}}
 			}
 
 			var fnDef *FunctionDef
@@ -10935,21 +10999,21 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					switch prop := s.Property.(type) {
 					case *parse.Identifier:
 						if typ := goPkg.Constants[prop.Name]; typ != nil {
-							value := &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: prop.Name, ValueType: typ}
+							value := &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: typ}
 							if constant, ok := goPkg.IntConstants[prop.Name]; ok {
 								c.recordConstant(value, constant)
 							}
 							return value
 						}
 						if typ := goPkg.Variables[prop.Name]; typ != nil {
-							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: prop.Name, ValueType: typ, Assignable: true}
+							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: typ, Assignable: true}
 						}
 						// Imported Go functions are first-class values carrying their
 						// complete Ard-facing callable type. AIR preserves foreign ABI
 						// metadata so targets can synthesize a wrapper only when a
 						// parameter projection genuinely requires one.
 						if def := goPkg.Functions[prop.Name]; def != nil {
-							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: prop.Name, ValueType: def, ForeignResultShape: def.ForeignResultShape}
+							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: def, ForeignResultShape: def.ForeignResultShape}
 						}
 						if _, isGeneric := goPkg.Generics[prop.Name]; isGeneric {
 							qualified := id.Name + "::" + prop.Name
@@ -11713,6 +11777,9 @@ func foreignScalarWidens(expected Type, actual Type) bool {
 // The AIR lowering asserts this so future widening of the checker-side gates
 // cannot silently emit an unchecked Go conversion.
 func ValidForeignScalarConversion(from, to Type) bool {
+	if isUnsafePointerLike(from) && isUnsafePointerLike(to) {
+		return true
+	}
 	if prim := foreignScalarPrimitive(from); prim != nil && prim.equal(to) {
 		return true
 	}
@@ -11865,8 +11932,8 @@ func (c *Checker) checkScalarOperands(leftExpr, rightExpr parse.Expression) (Exp
 }
 
 func (c *Checker) checkScalarOperandExprs(leftExpr, rightExpr parse.Expression) (Expression, Expression) {
-	leftLit := isUntypedNumLiteral(leftExpr)
-	rightLit := isUntypedNumLiteral(rightExpr)
+	leftLit := isUntypedNumLiteral(leftExpr) || c.isUntypedGoConstant(leftExpr)
+	rightLit := isUntypedNumLiteral(rightExpr) || c.isUntypedGoConstant(rightExpr)
 	if leftLit == rightLit {
 		left := c.checkExpr(leftExpr)
 		if left == nil {
@@ -12069,6 +12136,9 @@ func discardingFunctionTypes(expected Type, actual Type) (*FunctionDef, *Functio
 func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, expectation *typeExpectation, argumentParameter *Parameter) Expression {
 	if literal := c.checkNumericLiteralAs(expr, expectedType); literal != nil {
 		return literal
+	}
+	if constant := c.checkUntypedGoConstantAs(expr, expectedType); constant != nil {
+		return constant
 	}
 	if checked, ok := c.checkGenericFunctionValueAs(expr, expectedType, expectation, argumentParameter); ok {
 		return checked
@@ -12709,6 +12779,10 @@ func (c *Checker) checkFunctionWithSignature(def *parse.FunctionDeclaration, ini
 
 	fn.LocalNamed = localNamed
 	fn.Location = def.GetLocation()
+	if init == nil && signature == nil && !localNamed {
+		c.checkExport(def, fn)
+		c.checkInit(def, fn)
+	}
 
 	if paramABI, foreignABI := c.foreignABIParameters[def]; foreignABI {
 		for i := range fn.Parameters {
@@ -13722,9 +13796,14 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 				checkedArg = c.checkExprAsArgument(resolvedExprs[i], expectedType, fnDefCopy.Parameters[i])
 			case *parse.Identifier, *parse.StaticProperty:
 				// A generic function reference is instantiated from the
-				// parameter's function type (issue #593).
+				// parameter's function type (issue #593). An untyped Go
+				// constant takes the parameter's integer type when it can;
+				// otherwise it is checked as before, so nullable argument
+				// sugar still applies.
 				if c.isGenericFunctionReference(resolvedExprs[i]) {
 					checkedArg = c.checkExprAsArgument(resolvedExprs[i], expectedType, fnDefCopy.Parameters[i])
+				} else if constant := c.checkUntypedGoConstantAs(resolvedExprs[i], expectedType); constant != nil {
+					checkedArg = constant
 				} else {
 					checkedArg = c.checkExpr(resolvedExprs[i])
 				}

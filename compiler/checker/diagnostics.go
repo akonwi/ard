@@ -47,6 +47,7 @@ const (
 	DiagnosticCodeImmutableAssignment           DiagnosticCode = "immutable_assignment"
 	DiagnosticCodeIncorrectArgumentType         DiagnosticCode = "incorrect_argument_type"
 	DiagnosticCodeGoImportResolution            DiagnosticCode = "go_import_resolution"
+	DiagnosticCodeCExportOutsideProgram         DiagnosticCode = "c_export_outside_program"
 	DiagnosticCodeEmbedStaticArgument           DiagnosticCode = "embed_static_argument"
 	DiagnosticCodeEmbedResource                 DiagnosticCode = "embed_resource"
 	DiagnosticCodeEmbedTextUTF8                 DiagnosticCode = "embed_text_utf8"

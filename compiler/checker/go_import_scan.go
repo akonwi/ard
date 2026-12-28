@@ -33,6 +33,40 @@ type GoImportScanEntry struct {
 // importing `use` statement. For valid programs the scan is complete because
 // `use go:` is the only mechanism that introduces a Go package path.
 func CollectGoImportPaths(resolver *ModuleResolver, entries ...GoImportScanEntry) []string {
+	return CollectForeignImports(resolver, entries...).Go
+}
+
+// ForeignImports are the foreign imports reachable from a program.
+type ForeignImports struct {
+	// Go holds every `use go:` path, sorted.
+	Go []string
+	// C holds every `use c:` import, with the C names the program uses
+	// through it (ADR 0092).
+	C []CImportUse
+	// CExports are the functions the program exports to C, as its source
+	// declares them, for the header C sources include.
+	CExports []CExport
+	// CRuntime reports that the program imports C or `ard/c`, and so needs
+	// the ard/c Go package.
+	CRuntime bool
+}
+
+// CImportUse is one `use c:` import of an Ard package, and the C names its
+// modules use through it.
+type CImportUse struct {
+	PackageID string
+	// Name is the name in `use c:<name>`.
+	Name  string
+	Names []string
+}
+
+// CollectForeignImports walks the Ard import graph as CollectGoImportPaths
+// does, and also finds each `use c:` import and the C names used through it,
+// which must be known before the Go packages for C can be generated.
+func CollectForeignImports(resolver *ModuleResolver, entries ...GoImportScanEntry) ForeignImports {
+	var result ForeignImports
+	type cKey struct{ packageID, name string }
+	cNames := map[cKey]map[string]bool{}
 	goPaths := map[string]bool{}
 	visited := map[string]bool{}
 	queue := entries
@@ -64,6 +98,8 @@ func CollectGoImportPaths(resolver *ModuleResolver, entries ...GoImportScanEntry
 			// `use` lines for other platforms load no packages.
 			program = SelectPlatform(program, targetFor())
 		}
+		var uses map[string]map[string]bool
+		result.CExports = append(result.CExports, DeclaredExports(program)...)
 		for _, imp := range program.Imports {
 			if imp.Kind == parse.ImportKindGo {
 				path := imp.Path
@@ -76,6 +112,28 @@ func CollectGoImportPaths(resolver *ModuleResolver, entries ...GoImportScanEntry
 				}
 				goPaths[path] = true
 				continue
+			}
+			if imp.Kind == parse.ImportKindC {
+				result.CRuntime = true
+				key := cKey{name: imp.Path}
+				if resolver != nil {
+					key.packageID = resolver.packageIDForModule(entry.ModulePath)
+				}
+				if cNames[key] == nil {
+					cNames[key] = map[string]bool{}
+				}
+				if uses == nil {
+					uses = parse.ImportUses(program)
+				}
+				for name := range uses[imp.Name] {
+					if name != "" {
+						cNames[key][name] = true
+					}
+				}
+				continue
+			}
+			if imp.Path == CModulePath {
+				result.CRuntime = true
 			}
 			if strings.HasPrefix(imp.Path, "ard/") || resolver == nil {
 				continue
@@ -96,10 +154,25 @@ func CollectGoImportPaths(resolver *ModuleResolver, entries ...GoImportScanEntry
 			queue = append(queue, GoImportScanEntry{Program: program, ModulePath: resolved.ModulePath})
 		}
 	}
-	paths := make([]string, 0, len(goPaths))
+	result.Go = make([]string, 0, len(goPaths))
 	for path := range goPaths {
-		paths = append(paths, path)
+		result.Go = append(result.Go, path)
 	}
-	sort.Strings(paths)
-	return paths
+	sort.Strings(result.Go)
+	for key, names := range cNames {
+		use := CImportUse{PackageID: key.packageID, Name: key.name}
+		for name := range names {
+			use.Names = append(use.Names, name)
+		}
+		sort.Strings(use.Names)
+		result.C = append(result.C, use)
+	}
+	sort.Slice(result.CExports, func(i, j int) bool { return result.CExports[i].Name < result.CExports[j].Name })
+	sort.Slice(result.C, func(i, j int) bool {
+		if result.C[i].PackageID != result.C[j].PackageID {
+			return result.C[i].PackageID < result.C[j].PackageID
+		}
+		return result.C[i].Name < result.C[j].Name
+	})
+	return result
 }

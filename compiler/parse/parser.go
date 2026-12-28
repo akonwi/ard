@@ -369,6 +369,15 @@ func (p *parser) parseImport() *Import {
 			p.synchronize()
 			return nil
 		}
+	} else if strings.HasPrefix(importPath, "c:") {
+		importKind = ImportKindC
+		importPath = strings.TrimPrefix(importPath, "c:")
+		pathLocation.Start.Col += len("c:")
+		if importPath == "" {
+			p.addError(&pathToken, "Expected a C library or directory after 'c:'")
+			p.synchronize()
+			return nil
+		}
 	}
 
 	// Parse optional alias

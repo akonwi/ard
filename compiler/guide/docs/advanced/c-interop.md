@@ -1,0 +1,329 @@
+---
+title: C Interop
+description: Call C libraries and your project's C code with use c:, pass pointers and strings, and let C call Ard functions with #export.
+---
+
+Ard calls C directly. Import a C library or a directory of your own C with `use c:`, and call its functions by their C names. Ard writes the glue that Go's cgo would otherwise need, so a project needs no Go code to reach C.
+
+:::caution
+C is not memory safe, and Ard cannot check what a C function does with the values it is given. Ard checks the types it can see in the headers; who owns a pointer, and how long it lives, is up to the program.
+:::
+
+C imports need a C compiler for the platform being built; see [C code and Apple platforms](/guide/platforms/#c-code-and-apple-platforms).
+
+## Importing a C Library
+
+Declare a library in `ard.toml` with a `[c.<name>]` table, then import it by that name:
+
+```toml
+[c.sqlite3]
+pkg_config = "sqlite3"
+```
+
+```ard
+use ard/c
+use c:sqlite3
+use go:fmt
+
+fn main() {
+  mut db = c::null()
+  let rc = sqlite3::sqlite3_open(":memory:", &mut db)
+  if rc == sqlite3::SQLITE_OK {
+    fmt::Println("SQLite", c::string(sqlite3::sqlite3_libversion()).or("?"))
+  }
+  sqlite3::sqlite3_close(db)
+}
+```
+
+`pkg_config` names the pkg-config package that supplies the compiler and linker flags. With it, the header defaults to `<name>.h`. A library without a `.pc` file lists its headers and flags instead:
+
+```toml
+[c.sqlite3]
+headers = ["sqlite3.h"]
+cflags = ["-I/opt/homebrew/opt/sqlite/include"]
+ldflags = ["-L/opt/homebrew/opt/sqlite/lib", "-lsqlite3"]
+```
+
+Headers are included in the order listed, as `#include <...>`, so they are found on the compiler's include path. A table can have:
+
+| Key | Meaning |
+| --- | --- |
+| `pkg_config` | the pkg-config package to take flags from |
+| `headers` | the headers to include; needed when there is no `pkg_config` |
+| `cflags` | flags for the C compiler, such as `-I` and `-D` |
+| `ldflags` | flags for the linker, such as `-L`, `-l` and `-framework` |
+| `platforms` | more flags for particular platforms (see [Flags for Each Platform](#flags-for-each-platform)) |
+
+The C standard library is a library like any other:
+
+```toml
+[c.libc]
+headers = ["stdlib.h", "string.h"]
+```
+
+```ard
+use c:libc
+
+let n = libc::strlen("hello")
+```
+
+## Project C
+
+Put your own C in a directory under the project's `ffi/` and import it by its path:
+
+```
+my_app/
+├── ard.toml
+├── main.ard
+└── ffi/
+    └── point/
+        ├── point.h
+        └── point.c
+```
+
+```ard
+use c:ffi/point
+```
+
+Every header directly in the directory is included, in name order, and its `.c`, `.m` (Objective-C) and `.cc` files are compiled into the program. A project C directory needs no `ard.toml` table unless it needs flags, and then its table is named by its path:
+
+```toml
+[c."ffi/host"]
+cflags = ["-fobjc-arc"]
+ldflags = ["-framework QuartzCore"]
+```
+
+A name with a `/` is a directory under `ffi/`; a name without one is a library declared in `ard.toml`. An import is named by the library's name or the directory's last element (`sqlite3`, `point`), and `as` renames it:
+
+```ard
+use c:sqlite3 as sql
+```
+
+A dependency's `[c]` tables configure that dependency's own imports, so a project that uses an Ard library wrapping sqlite3 does not declare sqlite3 again.
+
+## Flags for Each Platform
+
+A `platforms` table adds flags for one platform, using the names [`#platform`](/guide/platforms/) uses:
+
+```toml
+[c."ffi/host".platforms.darwin]
+ldflags = ["-framework AppKit"]
+
+[c."ffi/host".platforms.ios]
+ldflags = ["-framework UIKit"]
+```
+
+A `use c:` line can carry `#platform` like any import, with code for other platforms beside it:
+
+```ard
+#platform(darwin)
+use c:ffi/host
+```
+
+## Names and Types
+
+C declarations are used by their C names under the import's name: `sqlite3::sqlite3_open`, `point::mid`. Ard resolves only the names a program uses, by asking the C compiler, so a misspelled name is reported where it is used.
+
+C types map to Ard types:
+
+| C | Ard |
+| --- | --- |
+| `char`, `signed char`, `unsigned char` | `Int8`, `Int8`, `Uint8` |
+| `short`, `int`, `long`, `long long`, and unsigned | `Int16`, `Int32`, `Int64`, ... by the platform's sizes |
+| `int8_t` ... `uint64_t` | `Int8` ... `Uint64` |
+| `float`, `double` | `Float32`, `Float64` |
+| `bool` | `Bool` |
+| `size_t`, `uintptr_t` | `Uint`, `Uintptr` |
+| enums | their integer type |
+| structs, by value | a struct with the same fields, copied across |
+| `char *` parameter | `Str` or `c::Pointer` |
+| `T *` parameter, for a number or struct `T` | `&mut T` |
+| `T **` parameter | `&mut c::Pointer` |
+| `void *` and other pointers | `c::Pointer` |
+| any pointer result or struct field | `c::Pointer` |
+| integer and float macros, enum constants | constants |
+
+`long` and `size_t` follow the platform being built for. A struct is used through its typedef, and its fields by their C names:
+
+```c
+typedef struct { double x, y; } pt;
+pt mid(pt a, pt b);
+void scale(pt *p, double by);
+```
+
+```ard
+let m = point::mid(point::pt{x: 1.0, y: 2.0}, point::pt{x: 3.0, y: 6.0})
+
+mut p = point::pt{x: 2.0, y: 3.0}
+point::scale(&mut p, 2.0)
+```
+
+A constant from a macro has no C type, so, like an untyped constant in Go, it takes the integer type its context expects when its value fits: `rc == sqlite3::SQLITE_OK` compares with `rc`'s `Int32`.
+
+`const` is not kept: a `const T *` parameter is `&mut T`, and a `const char *` result is a `c::Pointer` like any other.
+
+## Pointers and Strings
+
+`ard/c` holds Ard's side of C:
+
+```ard
+use ard/c
+```
+
+A `c::Pointer` is a C pointer Ard does not look into. It can be stored, passed back to C, and checked for NULL:
+
+```ard
+let p = c::null()      // NULL
+c::is_null(p)          // true
+```
+
+A `Str` passed for a `char *` parameter is copied to a C string that is freed when the call returns, so C never writes to Ard's memory. C must not keep that pointer or return it: a pointer the function returns into its argument dangles. Pass a `c::Pointer` to memory C allocated instead, for a string C keeps, returns or writes to.
+
+An `&mut T` argument points into Ard's memory, and only for the call: C may read and write through it until it returns, but must not keep it.
+
+A returned `char *` is a `c::Pointer`, because C's types do not say who frees it. Copy it into a `Str` with `c::string`, which is `None` for NULL, and free it with `c::free` if the caller owns it:
+
+```ard
+let greeting = point::greet("ard")
+let text = c::string(greeting).or("")
+c::free(greeting)
+```
+
+`c::string(p, length)` copies `length` bytes instead of stopping at the first NUL. `c::free` calls C's `free`. Ard never frees a C pointer on its own.
+
+A `c::Pointer` is a Go `unsafe.Pointer` underneath, so it passes to a Go API that takes `unsafe::Pointer` and back:
+
+```ard
+use c:ffi/host
+use go:my_app/ffi/gpu
+
+let surface = gpu::Surface(gpu::Descriptor{Layer: host::metal_layer()})
+```
+
+## Calling Ard from C
+
+Mark a top-level function `#export` to let C call it. It is exported under its own name, or under the name the attribute gives:
+
+```ard
+use go:fmt
+
+#export
+fn on_code(code: Int32) {
+  fmt::Println("code", code)
+}
+
+#export("ardMeasure")
+fn measure(width: &mut Float64) Int32 {
+  width.* = 2.5
+  let n: Int32 = 4
+  n
+}
+```
+
+Ard declares every export in a generated header, `ard_export.h`, which a project C directory's sources include:
+
+```c
+#include "ard_export.h"
+
+void fire(int32_t code) { on_code(code); }
+```
+
+```c
+// ard_export.h, generated
+void on_code(int32_t code);
+int32_t ardMeasure(double *width);
+```
+
+C has one namespace for the whole program, so two exports with the same C name are an error, even from different modules. A module with exports is built into the program even if no Ard code calls into it.
+
+`ard_export.h` declares the exports of the modules a program includes, so C code can call only those. Define the exports a C directory calls in the module that imports it, or in modules that module imports, so the module checks and builds on its own. A module that imports it, such as one that handles the events C reports, is not part of a program that starts below it.
+
+An export's parameters and result must have these types, written directly rather than through a type alias, because the header is written before the program is checked:
+
+| Ard | C |
+| --- | --- |
+| `Int8` ... `Int64`, `Uint8` ... `Uint64`, `Byte` | `int8_t` ... `uint64_t` |
+| `Uint`, `Uintptr` | `size_t`, `uintptr_t` |
+| `Float32`, `Float64` | `float`, `double` |
+| `Bool` | `bool` |
+| `&mut T`, for one of the above, as a parameter | `T *` |
+| `c::Pointer` | `void *` |
+| `c::Handle<T>` | `void *` |
+
+An exported function cannot be generic or a test, and cannot return a reference, which would give C a pointer into Ard's memory.
+
+## Function Pointers
+
+Pass an exported function where C takes a function pointer, such as a comparator or a callback, and C gets its address:
+
+```c
+void sort_values(int (*compare)(const void *, const void *));
+```
+
+```ard
+use ard/c
+use c:ffi/callback
+
+#export("ard_compare")
+fn compare(a: c::Pointer, b: c::Pointer) Int32 {
+  callback::read_int(a) - callback::read_int(b)
+}
+
+fn main() {
+  callback::sort_values(compare)
+}
+```
+
+A function pointer is a `c::Pointer` to Ard. Only an exported function converts, and only when it is named directly: a function that is not exported has no C address, and neither does a variable holding one. To give C a closure, pass it through a [handle](#handles) to an exported function that calls it.
+
+C cannot check that the export's parameters match the ones it calls the pointer with, so make them agree.
+
+## Handles
+
+C can hold an Ard value, such as a closure to call back later, through a `c::Handle`. A handle keeps the value alive and stands for it in C as a pointer, which C passes where it takes a `void *` context, or a `uintptr_t`. An export takes it back as a `void *`:
+
+```c
+typedef void (*visit_fn)(void *context, int value);
+void each_value(visit_fn visit, void *context);
+```
+
+```ard
+use ard/c
+use c:ffi/callback
+use go:fmt
+
+#export
+fn visit(context: c::Handle<fn(Int32)>, value: Int32) {
+  context.value()(value)
+}
+
+fn main() {
+  let print = c::handle<fn(Int32)>(fn(value: Int32) {
+    fmt::Println("visit", value)
+  })
+  callback::each_value(visit, print)  // C calls visit with print
+  print.delete()                      // once C will not call back again
+}
+```
+
+`value()` returns the value, and `delete()` releases it. A handle that is never deleted keeps its value alive for the life of the program. Using a deleted handle, from Ard or from C, panics. C cannot check a handle's type: an export that says it takes a `c::Handle<fn(Int32)>` trusts that C passes one.
+
+## Setup Before main
+
+Some C libraries must be called from the main thread, such as macOS and iOS user interfaces. Lock `main` to it with an [`#init` function](/guide/functions/#running-setup-before-main), which runs before `main` starts:
+
+```ard
+use go:runtime
+
+#init
+fn lock_main_thread() {
+  runtime::LockOSThread()
+}
+```
+
+## Current Limits
+
+C interop is incremental. Current limitations include:
+
+- C global variables, unions, bit fields and variadic functions (such as `printf`) are not supported;
+- the language server does not complete C names.

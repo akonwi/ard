@@ -239,10 +239,14 @@ const (
 	ExprIntShr
 	// ExprIntBitNot complements its integer Target.
 	ExprIntBitNot
+	// ExprCFunctionAddress is the C address of the function exported to C
+	// that Target, an ExprFunctionRef, refers to (ADR 0092). Type is
+	// c::Pointer.
+	ExprCFunctionAddress
 )
 
 // lastExprKind is the highest valid ExprKind; keep it at the end of the list.
-const lastExprKind = ExprIntBitNot
+const lastExprKind = ExprCFunctionAddress
 
 type ForeignResultShape uint8
 

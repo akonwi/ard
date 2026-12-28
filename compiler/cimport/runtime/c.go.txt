@@ -1,0 +1,165 @@
+// Package c is `ard/c` (ADR 0092): the types and functions Ard programs
+// use with C, and the helpers the Go packages Ard generates for C imports
+// share. Ard sees only the names that start with C_, without it.
+package c
+
+/*
+#include <stdlib.h>
+
+#ifdef _WIN32
+#include <windows.h>
+static void *ard_reserve(size_t size) {
+	return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+}
+#else
+#include <sys/mman.h>
+static void *ard_reserve(size_t size) {
+	void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	return p == MAP_FAILED ? NULL : p;
+}
+#endif
+*/
+import "C"
+
+import (
+	"sync"
+	"unsafe"
+)
+
+// C_Pointer is a C pointer: void *, char *, or a pointer to a type C does
+// not complete. It converts to and from Go's unsafe.Pointer, which Ard does
+// where one is passed for the other.
+type C_Pointer unsafe.Pointer
+
+// C_null is NULL.
+func C_null() C_Pointer { return nil }
+
+// C_is_null reports whether p is NULL.
+func C_is_null(p C_Pointer) bool { return p == nil }
+
+// Wrap makes a C_Pointer of a pointer C returned.
+func Wrap(p unsafe.Pointer) C_Pointer { return C_Pointer(p) }
+
+// Unwrap is the pointer a C_Pointer holds.
+func Unwrap(p C_Pointer) unsafe.Pointer { return unsafe.Pointer(p) }
+
+// Chars is what a char * parameter takes: an Ard string, copied for the
+// call, or a pointer.
+type Chars interface{ ~string | C_Pointer }
+
+// CChars is v as a char *, and the function that frees what the call
+// copied.
+func CChars[T Chars](v T) (unsafe.Pointer, func()) {
+	if p, ok := any(v).(C_Pointer); ok {
+		return unsafe.Pointer(p), func() {}
+	}
+	s := C.CString(*(*string)(unsafe.Pointer(&v)))
+	return unsafe.Pointer(s), func() { C.free(unsafe.Pointer(s)) }
+}
+
+// C_string copies the NUL-terminated string at p, or length bytes from it,
+// and is None for NULL. Ard sees the length as optional; it panics on more
+// than one, or a negative one.
+func C_string(p C_Pointer, length ...int) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	switch len(length) {
+	case 0:
+		return C.GoString((*C.char)(p)), true
+	case 1:
+		if length[0] < 0 {
+			panic("ard/c: c::string with a negative length")
+		}
+		return string(unsafe.Slice((*byte)(p), length[0])), true
+	}
+	panic("ard/c: c::string takes at most one length")
+}
+
+// C_free calls C's free.
+func C_free(p C_Pointer) { C.free(unsafe.Pointer(p)) }
+
+// C_Handle keeps an Ard value alive and stands for it in C. Its identity is
+// an address no memory is behind, reserved for it alone and never reused,
+// so C can hold it as a void * context or a uintptr_t, Go holds it as a
+// pointer that is not into Go's heap, and a handle that was deleted stays
+// invalid.
+type C_Handle[T any] struct{ p unsafe.Pointer }
+
+type handleEntry struct {
+	p     unsafe.Pointer
+	value any
+}
+
+// handles are the live handles' values, by address.
+var handles sync.Map
+
+// handleAddresses hands out the addresses handles stand for, one byte of
+// a block of reserved address space each.
+var handleAddresses struct {
+	sync.Mutex
+	block      unsafe.Pointer
+	next, size uintptr
+}
+
+// handleBlockSize is the address space reserved at a time: a gigabyte on
+// 64-bit platforms, 4 megabytes on 32-bit ones.
+const handleBlockSize = 1 << (14 + 2*unsafe.Sizeof(uintptr(0)))
+
+func newHandleAddress() unsafe.Pointer {
+	a := &handleAddresses
+	a.Lock()
+	defer a.Unlock()
+	if a.next == a.size {
+		block := C.ard_reserve(C.size_t(handleBlockSize))
+		if block == nil {
+			panic("ard/c: no address space for a handle")
+		}
+		a.block, a.next, a.size = block, 0, handleBlockSize
+	}
+	p := unsafe.Add(a.block, a.next)
+	a.next++
+	return p
+}
+
+// C_handle makes a handle for v.
+func C_handle[T any](v T) C_Handle[T] {
+	p := newHandleAddress()
+	handles.Store(uintptr(p), handleEntry{p: p, value: v})
+	return C_Handle[T]{p}
+}
+
+// C_value is the value h stands for.
+func (h C_Handle[T]) C_value() T {
+	entry, ok := handles.Load(uintptr(h.p))
+	if !ok {
+		panic("ard/c: use of a deleted or invalid c::Handle")
+	}
+	return entry.(handleEntry).value.(T)
+}
+
+// C_delete releases the value. The handle's address is never reused.
+func (h C_Handle[T]) C_delete() {
+	if _, ok := handles.LoadAndDelete(uintptr(h.p)); !ok {
+		panic("ard/c: delete of a deleted or invalid c::Handle")
+	}
+}
+
+// C_uintptr is the integer C holds for h.
+func (h C_Handle[T]) C_uintptr() uintptr { return uintptr(h.p) }
+
+// C_pointer is the pointer C holds for h, as a void * context.
+func (h C_Handle[T]) C_pointer() C_Pointer { return C_Pointer(h.p) }
+
+// HandleOf is the handle C passed back to an export. A handle C made up,
+// or one already deleted, is invalid, and C_value panics.
+func HandleOf[T any](p unsafe.Pointer) C_Handle[T] {
+	entry, ok := handles.Load(uintptr(p))
+	if !ok {
+		return C_Handle[T]{}
+	}
+	return C_Handle[T]{entry.(handleEntry).p}
+}
+
+// HandlePointer is the pointer an export returns to C for h.
+func HandlePointer[T any](h C_Handle[T]) unsafe.Pointer { return h.p }

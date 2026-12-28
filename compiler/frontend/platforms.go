@@ -77,7 +77,7 @@ func reachablePlatformAnalyses(inputPath string) ([]*checker.PlatformAnalysis, e
 			analyses = append(analyses, analysis)
 		}
 		for _, imp := range current.program.Imports {
-			if imp.Kind == parse.ImportKindGo || strings.HasPrefix(imp.Path, "ard/") {
+			if imp.IsForeign() || strings.HasPrefix(imp.Path, "ard/") {
 				continue
 			}
 			// Unresolvable imports are reported when each platform is checked.

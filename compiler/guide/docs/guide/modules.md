@@ -47,6 +47,19 @@ use go:net/http as gohttp
 
 The imported Go package is available as a namespace, not as an Ard module.
 
+C libraries and a project's own C use a `c:` prefix; see [C Interop](/advanced/c-interop/):
+
+```ard
+use c:sqlite3
+use c:ffi/host
+```
+
+A module imported only so that its [`#init` functions](/guide/functions/#running-setup-before-main) run is named `_`:
+
+```ard
+use my_app/register as _
+```
+
 ## Standard Library Imports
 
 Ard's standard library modules start with the `ard/` prefix:
@@ -56,6 +69,7 @@ use ard/list        // List helpers
 use ard/map         // Map helpers
 use ard/testing     // Test assertions
 use ard/unsafe      // Interop escape hatches
+use ard/c           // Pointers, strings and handles for C
 ```
 
 ## Project Structure

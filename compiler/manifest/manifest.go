@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/akonwi/ard/compiler/parse"
+	"github.com/akonwi/ard/compiler/platform"
 	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/mod/module"
 )
@@ -30,7 +33,39 @@ type Document struct {
 	// Platforms holds per-platform settings from `[platforms.<os>]`, keyed
 	// by Go operating system name (ADR 0091).
 	Platforms map[string]PlatformConfig
+	// C holds the `[c.<name>]` tables (ADR 0092), keyed by the name in
+	// `use c:<name>`: a C library, or a project C directory under ffi/.
+	C map[string]CConfig
 }
+
+// CConfig is a `[c.<name>]` table.
+type CConfig struct {
+	// PkgConfig is the pkg-config package that supplies a library's flags.
+	PkgConfig string
+	// Headers are the headers a library's import includes, in order. A
+	// library with PkgConfig and no headers includes <name>.h. A project
+	// directory includes its own headers and has none here.
+	Headers []string
+	// Flags apply on every platform.
+	Flags CFlags
+	// Platforms add flags on the platforms they name, keyed by the
+	// platform names of ADR 0082.
+	Platforms map[string]CFlags
+}
+
+// CFlags are C compiler and linker flags.
+type CFlags struct {
+	CFlags  []string
+	LDFlags []string
+}
+
+// IsCDirectory reports whether name, from `use c:<name>`, is a project C
+// directory rather than a library.
+func IsCDirectory(name string) bool {
+	return strings.Contains(name, "/")
+}
+
+var validCLibrary = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
 
 // PlatformConfig is a `[platforms.<os>]` table.
 type PlatformConfig struct {
@@ -115,7 +150,130 @@ func Parse(data []byte) (*Document, error) {
 			return nil, err
 		}
 	}
+	if raw, ok := root["c"]; ok {
+		if doc.C, err = parseC(raw); err != nil {
+			return nil, err
+		}
+	}
 	return doc, nil
+}
+
+func parseC(raw any) (map[string]CConfig, error) {
+	table, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("c must be a table")
+	}
+	imports := make(map[string]CConfig, len(table))
+	for _, name := range sortedKeys(table) {
+		label := "[c." + name + "]"
+		directory := IsCDirectory(name)
+		if directory || strings.ContainsAny(name, " .") {
+			label = fmt.Sprintf("[c.%q]", name)
+		}
+		settings, ok := table[name].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%s must be a table", label)
+		}
+		var config CConfig
+		var err error
+		if directory {
+			if clean := path.Clean(name); clean != name || !strings.HasPrefix(name, "ffi/") || strings.Contains(name, "..") {
+				return nil, fmt.Errorf("%s must name a directory under ffi/, such as \"ffi/host\"", label)
+			}
+			if err := rejectUnknown(settings, label, "cflags", "ldflags", "platforms"); err != nil {
+				return nil, err
+			}
+		} else {
+			if !validCLibrary.MatchString(name) {
+				return nil, fmt.Errorf("C library name %q must be letters, digits, '_', '.', '+' or '-'", name)
+			}
+			if err := rejectUnknown(settings, label, "pkg_config", "headers", "cflags", "ldflags", "platforms"); err != nil {
+				return nil, err
+			}
+			if value, ok := settings["pkg_config"]; ok {
+				text, ok := value.(string)
+				if !ok || !validCLibrary.MatchString(text) {
+					return nil, fmt.Errorf("%s.pkg_config must be a pkg-config package name, such as \"sqlite3\"", label)
+				}
+				config.PkgConfig = text
+			}
+			if config.Headers, err = stringList(settings, "headers", label); err != nil {
+				return nil, err
+			}
+			for _, header := range config.Headers {
+				if header == "" {
+					return nil, fmt.Errorf("%s.headers must not be empty", label)
+				}
+			}
+			if len(config.Headers) == 0 {
+				if config.PkgConfig == "" {
+					return nil, fmt.Errorf("%s needs pkg_config or headers to say what to include", label)
+				}
+				config.Headers = []string{name + ".h"}
+			}
+		}
+		if config.Flags, err = parseCFlags(settings, label); err != nil {
+			return nil, err
+		}
+		if raw, ok := settings["platforms"]; ok {
+			platforms, ok := raw.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("%s.platforms must be a table", label)
+			}
+			config.Platforms = make(map[string]CFlags, len(platforms))
+			for _, platformName := range sortedKeys(platforms) {
+				platformLabel := strings.TrimSuffix(label, "]") + ".platforms." + platformName + "]"
+				if err := platform.ValidateName(platformName); err != nil {
+					return nil, fmt.Errorf("%s: %v", platformLabel, err)
+				}
+				flags, ok := platforms[platformName].(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("%s must be a table", platformLabel)
+				}
+				if err := rejectUnknown(flags, platformLabel, "cflags", "ldflags"); err != nil {
+					return nil, err
+				}
+				if config.Platforms[platformName], err = parseCFlags(flags, platformLabel); err != nil {
+					return nil, err
+				}
+			}
+		}
+		imports[name] = config
+	}
+	return imports, nil
+}
+
+func parseCFlags(table map[string]any, label string) (CFlags, error) {
+	var flags CFlags
+	var err error
+	if flags.CFlags, err = stringList(table, "cflags", label); err != nil {
+		return CFlags{}, err
+	}
+	if flags.LDFlags, err = stringList(table, "ldflags", label); err != nil {
+		return CFlags{}, err
+	}
+	return flags, nil
+}
+
+// stringList reads table[key] as a list of strings, or nil when absent.
+func stringList(table map[string]any, key string, label string) ([]string, error) {
+	raw, ok := table[key]
+	if !ok {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s.%s must be a list of quoted strings", label, key)
+	}
+	list := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s.%s must be a list of quoted strings", label, key)
+		}
+		list = append(list, text)
+	}
+	return list, nil
 }
 
 func parsePlatforms(raw any) (map[string]PlatformConfig, error) {

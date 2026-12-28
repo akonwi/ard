@@ -385,6 +385,16 @@ type ForeignScalarConvert struct {
 
 func (f *ForeignScalarConvert) Type() Type { return f.Target }
 
+// CFunctionAddress is the C address of a function exported to C, passed
+// where a c::Pointer is expected, as C takes a function pointer (ADR 0092).
+// Function is the reference to the function.
+type CFunctionAddress struct {
+	Function Expression
+	Target   Type
+}
+
+func (a *CFunctionAddress) Type() Type { return a.Target }
+
 // ScalarFrom is a tiered numeric conversion into a bare sized scalar (Int64,
 // Uint32, ...), a default scalar (Int, Float64, Rune), or a foreign named
 // scalar type (#284, #500), and Str::from building a string from a
@@ -1289,9 +1299,14 @@ type FunctionDef struct {
 	InferReturnTypeFromBody bool
 	Mutates                 bool
 	IsTest                  bool
-	Body                    *Block
-	Private                 bool
-	GenericBindings         map[string]Type
+	// Export is set for a top-level function exported to C (ADR 0092).
+	Export *CExport
+	// Init marks a top-level #init function, which runs before main and
+	// cannot be called (ADR 0093).
+	Init            bool
+	Body            *Block
+	Private         bool
+	GenericBindings map[string]Type
 	// requiredComparable records receiver or function generic parameters whose
 	// use in this body requires Go's comparable constraint.
 	requiredComparable map[string]SourceSpan

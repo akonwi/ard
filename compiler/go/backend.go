@@ -84,6 +84,10 @@ func GenerateSources(program *air.Program, options Options) (map[string][]byte, 
 	}
 	out := make(map[string][]byte, len(generated)+1)
 	for name, unit := range generated {
+		if unit.file == nil {
+			out[name] = unit.source
+			continue
+		}
 		source, err := renderFileWithLines(unit.file, unit.lines)
 		if err != nil {
 			return nil, err
@@ -545,6 +549,28 @@ func renderTestRunner(program *air.Program, tests []TestCase, options TestOption
 			projectName = projectInfo.ProjectName
 		}
 		writeImportSpec(&b, imports.modules[id], modulePackageName(program, id), moduleImportPathForProject(program, id, generatedModulePath(projectInfo), projectName))
+	}
+	// Modules that export to C or have #init functions run their Go init
+	// functions though no test calls into them (ADRs 0092, 0093).
+	blank := map[air.ModuleID]bool{}
+	for _, fn := range program.Functions {
+		if (fn.Export != nil || fn.Init) && !blank[fn.Module] {
+			if _, imported := imports.modules[fn.Module]; !imported {
+				blank[fn.Module] = true
+			}
+		}
+	}
+	blankIDs := make([]int, 0, len(blank))
+	for id := range blank {
+		blankIDs = append(blankIDs, int(id))
+	}
+	sort.Ints(blankIDs)
+	for _, moduleID := range blankIDs {
+		projectName := ""
+		if projectInfo != nil {
+			projectName = projectInfo.ProjectName
+		}
+		fmt.Fprintf(&b, "\t_ %q\n", moduleImportPathForProject(program, air.ModuleID(moduleID), generatedModulePath(projectInfo), projectName))
 	}
 	b.WriteString(")\n\n")
 	b.WriteString("type ardTestOutcome struct {\n")

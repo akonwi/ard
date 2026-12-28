@@ -273,3 +273,24 @@ let maybe_name: fn(Int) Str? = lookup_name             // non-null function retu
 ```
 
 `fn(Int) Void?` is rejected because it is ambiguous and usually means an optional callback. Use `fn(Int)?` or `(fn(Int) Void)?` instead.
+
+## Running Setup Before main
+
+Mark a top-level function `#init` to run it once before `main` starts:
+
+```ard
+use go:runtime
+
+#init
+fn lock_main_thread() {
+  runtime::LockOSThread()
+}
+```
+
+An `#init` function takes no parameters and returns nothing. A module can have several, and they run in the order they are written. Every module in the program runs its `#init` functions, after those of the modules it imports and after its own top-level `let` declarations are set, so an `#init` function can use them. Tests run them too.
+
+An `#init` function runs only that once: Ard code cannot call it or refer to it, and other modules cannot import it. To import a module only so that its `#init` functions run, name the import `_`:
+
+```ard
+use my_app/register as _
+```

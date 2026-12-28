@@ -60,7 +60,7 @@ func NewUserModule(filePath string, program *Program, globalScope *SymbolTable, 
 		}
 		switch s := sym.Type.(type) {
 		case *FunctionDef:
-			if !s.Private {
+			if !s.Private && !s.Init {
 				publicSymbols[name] = *sym
 			}
 		case *StructDef:

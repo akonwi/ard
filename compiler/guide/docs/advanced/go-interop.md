@@ -5,6 +5,8 @@ description: Use Go packages directly from Ard, including Go structs, fields, ni
 
 Ard's active backend is Go, so Ard code can import Go packages directly for APIs that map cleanly to Ard values. Use direct Go interop for thin bindings and keep companion FFI wrappers when you need domain-specific adaptation.
 
+To call C without writing Go, see [C Interop](/advanced/c-interop/).
+
 :::caution
 Direct Go interop preserves Go semantics. Ard's typechecker still checks Ard types, but it cannot prove every invariant or nil assumption made by arbitrary Go packages.
 :::

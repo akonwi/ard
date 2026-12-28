@@ -64,7 +64,12 @@ func AnalyzePlatforms(program *parse.Program) *PlatformAnalysis {
 	analysis := &PlatformAnalysis{}
 	for index := range program.Imports {
 		imp := &program.Imports[index]
-		member := platformMember{isImport: true, index: index, location: imp.Location, key: "use " + imp.Name}
+		key := "use " + imp.Name
+		if imp.Name == "_" {
+			// Imports for #init functions alone share the name _ (ADR 0093).
+			key = "use _ " + imp.Path
+		}
+		member := platformMember{isImport: true, index: index, location: imp.Location, key: key}
 		analysis.readAttributes(&member, imp.Attributes)
 		analysis.members = append(analysis.members, member)
 	}
@@ -154,7 +159,35 @@ func (a *PlatformAnalysis) addIssue(issue platformIssue) {
 }
 
 func (a *PlatformAnalysis) readAttributes(member *platformMember, attributes []parse.Attribute) {
+	seen := map[string]parse.Attribute{}
 	for _, attribute := range attributes {
+		if attribute.Namespace == nil && (attribute.Name.Name == exportAttributeName || attribute.Name.Name == initAttributeName) {
+			// Declarations check their own (ADRs 0092, 0093); here, only
+			// where they appear and how often.
+			name := attribute.Name.Name
+			if first, duplicate := seen[name]; duplicate {
+				firstLocation := first.Name.GetLocation()
+				a.addIssue(platformIssue{
+					code:     DiagnosticCodeDuplicateAttribute,
+					title:    "Duplicate attribute",
+					message:  "Duplicate attribute: #" + name,
+					location: attribute.Name.GetLocation(),
+					related:  &firstLocation,
+					note:     "first #" + name + " attribute",
+				})
+				continue
+			}
+			seen[name] = attribute
+			if member.isImport {
+				a.addIssue(platformIssue{
+					code:     DiagnosticCodeInvalidAttributeArgument,
+					title:    "Invalid #" + name,
+					message:  "#" + name + " applies only to top-level functions",
+					location: attribute.GetLocation(),
+				})
+			}
+			continue
+		}
 		if attribute.Namespace != nil || attribute.Name.Name != platformAttributeName {
 			a.addIssue(platformIssue{
 				code:     DiagnosticCodeUnknownAttribute,

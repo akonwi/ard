@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -149,6 +150,77 @@ func TestParseRejectsInvalidPlatformSettings(t *testing.T) {
 		{name: "version must be numeric", decl: "[platforms.ios]\nmin_version = \"sixteen\"", wantErr: `invalid [platforms.ios].min_version "sixteen"`},
 		{name: "version has at most three parts", decl: "[platforms.darwin]\nmin_version = \"14.0.1.2\"", wantErr: `invalid [platforms.darwin].min_version "14.0.1.2"`},
 		{name: "unknown field", decl: "[platforms.darwin]\nsdk = \"macosx\"", wantErr: `[platforms.darwin] has unknown field "sdk"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte("name = \"demo\"\n" + tt.decl + "\n"))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Parse error = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseReadsCImports(t *testing.T) {
+	input := []byte(`name = "demo"
+
+[c.sqlite3]
+pkg_config = "sqlite3"
+
+[c.sqlite3.platforms.darwin]
+cflags = ["-I/opt/homebrew/opt/sqlite/include"]
+ldflags = ["-L/opt/homebrew/opt/sqlite/lib"]
+
+[c.zlib]
+headers = ["zlib.h"]
+ldflags = ["-lz"]
+
+[c."ffi/host"]
+cflags = ["-fobjc-arc"]
+ldflags = ["-framework QuartzCore", "-framework Metal"]
+
+[c."ffi/host".platforms.ios]
+ldflags = ["-framework UIKit"]
+`)
+	got, err := Parse(input)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	want := map[string]CConfig{
+		"sqlite3": {
+			PkgConfig: "sqlite3",
+			Headers:   []string{"sqlite3.h"},
+			Platforms: map[string]CFlags{"darwin": {CFlags: []string{"-I/opt/homebrew/opt/sqlite/include"}, LDFlags: []string{"-L/opt/homebrew/opt/sqlite/lib"}}},
+		},
+		"zlib": {Headers: []string{"zlib.h"}, Flags: CFlags{LDFlags: []string{"-lz"}}},
+		"ffi/host": {
+			Flags:     CFlags{CFlags: []string{"-fobjc-arc"}, LDFlags: []string{"-framework QuartzCore", "-framework Metal"}},
+			Platforms: map[string]CFlags{"ios": {LDFlags: []string{"-framework UIKit"}}},
+		},
+	}
+	if !reflect.DeepEqual(got.C, want) {
+		t.Fatalf("C = %#v\nwant %#v", got.C, want)
+	}
+}
+
+func TestParseRejectsInvalidCImports(t *testing.T) {
+	tests := []struct {
+		name    string
+		decl    string
+		wantErr string
+	}{
+		{name: "c must be a table", decl: `c = "sqlite3"`, wantErr: "c must be a table"},
+		{name: "import must be a table", decl: "[c]\nsqlite3 = \"sqlite3\"", wantErr: "[c.sqlite3] must be a table"},
+		{name: "library needs headers", decl: "[c.sqlite3]\nldflags = [\"-lsqlite3\"]", wantErr: "[c.sqlite3] needs pkg_config or headers"},
+		{name: "library name", decl: "[c.\"sql ite\"]\nheaders = [\"x.h\"]", wantErr: `C library name "sql ite"`},
+		{name: "directory under ffi", decl: "[c.\"lib/host\"]\ncflags = [\"-O2\"]", wantErr: `[c."lib/host"] must name a directory under ffi/`},
+		{name: "directory stays in ffi", decl: "[c.\"ffi/../host\"]\ncflags = [\"-O2\"]", wantErr: `[c."ffi/../host"] must name a directory under ffi/`},
+		{name: "directory takes no headers", decl: "[c.\"ffi/host\"]\nheaders = [\"host.h\"]", wantErr: `[c."ffi/host"] has unknown field "headers"`},
+		{name: "flags are strings", decl: "[c.zlib]\nheaders = [\"zlib.h\"]\nldflags = \"-lz\"", wantErr: "[c.zlib].ldflags must be a list of quoted strings"},
+		{name: "header is a name", decl: "[c.zlib]\nheaders = [\"\"]", wantErr: "[c.zlib].headers must not be empty"},
+		{name: "unknown platform", decl: "[c.zlib]\nheaders = [\"zlib.h\"]\n[c.zlib.platforms.macos]\nldflags = [\"-lz\"]", wantErr: `[c.zlib.platforms.macos]: unknown platform "macos"`},
+		{name: "unknown field", decl: "[c.zlib]\nheaders = [\"zlib.h\"]\nlibs = [\"z\"]", wantErr: `[c.zlib] has unknown field "libs"`},
+		{name: "platform flags only", decl: "[c.zlib]\nheaders = [\"zlib.h\"]\n[c.zlib.platforms.linux]\nheaders = [\"z.h\"]", wantErr: `[c.zlib.platforms.linux] has unknown field "headers"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

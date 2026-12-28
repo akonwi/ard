@@ -3,10 +3,11 @@ package checker
 import (
 	"fmt"
 	"go/constant"
-	"go/token"
 	"go/types"
 	"math"
 	"math/big"
+
+	"github.com/akonwi/ard/compiler/cimport"
 )
 
 // GoPackage is target metadata for a directly imported Go package. It is kept
@@ -23,7 +24,11 @@ type GoPackage struct {
 	Constants               map[string]Type
 	// IntConstants holds the exact value of each integer constant, so the
 	// checker can evaluate constant expressions as Go will.
-	IntConstants         map[string]*big.Int
+	IntConstants map[string]*big.Int
+	// UntypedIntConstants marks the integer constants Go declares without a
+	// type, such as C's macros (ADR 0092), which take the integer type their
+	// context expects.
+	UntypedIntConstants  map[string]bool
 	Variables            map[string]Type
 	UnsupportedTypes     map[string]string
 	UnsupportedConstants map[string]string
@@ -58,12 +63,20 @@ func goPackageFromTypesPackage(path string, pkg *types.Package) *GoPackage {
 		UnsupportedFunctions: map[string]string{},
 	}
 	scope := pkg.Scope()
-	for _, name := range scope.Names() {
-		if !token.IsExported(name) {
+	for _, goName := range scope.Names() {
+		name, visible := goVisibleName(pkg, goName)
+		if !visible {
 			continue
 		}
-		obj := scope.Lookup(name)
+		obj := scope.Lookup(goName)
 		if typeName, ok := obj.(*types.TypeName); ok {
+			if alias, ok := typeName.Type().(*types.Alias); ok && cimport.IsGoPath(path) {
+				// A C typedef of a scalar is the scalar itself.
+				if prim, reason := primitiveTypeFromGo(types.Unalias(alias)); reason == "" {
+					goPkg.Types[name] = prim
+					continue
+				}
+			}
 			if typ, reason := exportedNamedTypeFromGo(typeName); reason == "" {
 				goPkg.Types[name] = typ
 			} else {
@@ -79,6 +92,12 @@ func goPackageFromTypesPackage(path string, pkg *types.Package) *GoPackage {
 						goPkg.IntConstants = map[string]*big.Int{}
 					}
 					goPkg.IntConstants[name] = value
+					if basic, ok := constant.Type().(*types.Basic); ok && basic.Info()&types.IsUntyped != 0 {
+						if goPkg.UntypedIntConstants == nil {
+							goPkg.UntypedIntConstants = map[string]bool{}
+						}
+						goPkg.UntypedIntConstants[name] = true
+					}
 				}
 			} else {
 				goPkg.UnsupportedConstants[name] = reason
@@ -522,6 +541,9 @@ func typeFromGoWithMethods(t types.Type, includeMethods bool) (Type, string) {
 		}
 		return MakeMap(key, value), ""
 	}
+	if isGoUnsafePointer(t) {
+		return GoUnsafePointer, ""
+	}
 	return primitiveTypeFromGo(t)
 }
 
@@ -563,6 +585,10 @@ func exportedNamedTypeFromGo(typeName *types.TypeName) (Type, string) {
 
 func unsupportedForeignNamedUnderlying(underlying types.Type, pointer bool) string {
 	if _, reason := primitiveTypeFromGo(underlying); reason == "" {
+		return ""
+	}
+	if isGoUnsafePointer(underlying) {
+		// Opaque to Ard, as c::Pointer is (ADR 0092).
 		return ""
 	}
 	if _, ok := underlying.(*types.Struct); ok {
@@ -691,14 +717,15 @@ func goFieldsForBoundGenericNamedType(named *types.Named, args []Type) (map[stri
 	unsupported := map[string]string{}
 	for i := 0; i < strct.NumFields(); i++ {
 		field := strct.Field(i)
-		if !field.Exported() {
+		name, visible := goVisibleName(field.Pkg(), field.Name())
+		if !visible {
 			continue
 		}
 		bound, reason := boundTypeFromGo(field.Type(), named.TypeParams(), bindings)
 		if reason == "" {
-			fields[field.Name()] = bound
+			fields[name] = bound
 		} else {
-			unsupported[field.Name()] = reason
+			unsupported[name] = reason
 		}
 	}
 	return fields, unsupported
@@ -717,14 +744,15 @@ func goFieldsForStruct(strct *types.Struct) (map[string]Type, map[string]string)
 	unsupported := map[string]string{}
 	for i := 0; i < strct.NumFields(); i++ {
 		field := strct.Field(i)
-		if !field.Exported() {
+		name, visible := goVisibleName(field.Pkg(), field.Name())
+		if !visible {
 			continue
 		}
 		typ, reason := typeFromGoWithMethods(field.Type(), false)
 		if reason == "" {
-			fields[field.Name()] = typ
+			fields[name] = typ
 		} else {
-			unsupported[field.Name()] = reason
+			unsupported[name] = reason
 		}
 	}
 	return fields, unsupported
@@ -741,16 +769,20 @@ func goMethodsForNamedType(named *types.Named, pointer bool) (map[string]*Functi
 	for i := 0; i < methodSet.Len(); i++ {
 		selection := methodSet.At(i)
 		method, ok := selection.Obj().(*types.Func)
-		if !ok || !token.IsExported(method.Name()) {
+		if !ok {
+			continue
+		}
+		name, visible := goVisibleName(method.Pkg(), method.Name())
+		if !visible {
 			continue
 		}
 		declared := method.Origin().Type().(*types.Signature)
 		instantiated := method.Type().(*types.Signature)
-		def, reason := functionDefFromGoMethodSignatures(method.Name(), declared, instantiated)
+		def, reason := functionDefFromGoMethodSignatures(name, declared, instantiated)
 		if reason == "" {
-			methods[method.Name()] = def
+			methods[name] = def
 		} else {
-			unsupported[method.Name()] = reason
+			unsupported[name] = reason
 		}
 	}
 	return methods, unsupported
@@ -1155,4 +1187,24 @@ func isGoBool(t types.Type) bool {
 func isGoError(t types.Type) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	return ok && named.Obj().Pkg() == nil && named.Obj().Name() == "error"
+}
+
+// GoUnsafePointer is Go's unsafe.Pointer, which Ard holds and passes but does
+// not look through, as unsafe::Pointer. It converts to and from c::Pointer
+// where one is passed for the other (ADR 0092).
+var GoUnsafePointer = &ForeignType{Target: "go", Namespace: "unsafe", Qualifier: "unsafe", Name: "Pointer", GoType: types.Typ[types.UnsafePointer]}
+
+func isGoUnsafePointer(t types.Type) bool {
+	basic, ok := t.(*types.Basic)
+	return ok && basic.Kind() == types.UnsafePointer
+}
+
+// isUnsafePointerLike reports whether t is unsafe::Pointer or a named Go
+// type whose underlying type it is, such as c::Pointer.
+func isUnsafePointerLike(t Type) bool {
+	foreign, ok := t.(*ForeignType)
+	if !ok || foreign.Pointer || foreign.GoType == nil {
+		return false
+	}
+	return isGoUnsafePointer(foreign.GoType.Underlying())
 }

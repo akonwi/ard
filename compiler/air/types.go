@@ -130,6 +130,10 @@ type Function struct {
 	Pos       SourcePos
 	IsTest    bool
 	Private   bool
+	// Export is set for a function C calls (ADR 0092).
+	Export *Export
+	// Init marks a function that runs once before main (ADR 0093).
+	Init bool
 
 	// TypeParams names the generic parameters for a generic function definition
 	// (ADR 0031). When set, the function is emitted as `func Name[T any](...)`
@@ -147,6 +151,14 @@ type Function struct {
 	// Targets must emit this exact receiver method or reject lowering; a
 	// standalone helper cannot satisfy the foreign interface.
 	RequiredGoMethodName string
+}
+
+// Export is a function exported to C under Name, with the C types of its
+// parameters and result, such as "int32_t" or "void *".
+type Export struct {
+	Name   string
+	Params []string
+	Result string
 }
 
 type Signature struct {
