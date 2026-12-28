@@ -1,0 +1,166 @@
+use ard/regex
+
+use go:fmt
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got [{got}], want [{want}]")
+  }
+}
+
+fn compile(pattern: Str) regex::Regex {
+  regex::compile(pattern).expect(pattern)
+}
+
+fn found(m: regex::Match?) Str {
+  match m {
+    m => "{m.start}-{m.end} {m.text}",
+    _ => "none",
+  }
+}
+
+fn texts(matches: [regex::Match]) Str {
+  mut out: [Str] = []
+  let list = &mut out
+  for m in matches {
+    list.push(m.text)
+  }
+  Str::join(out, ",")
+}
+
+fn spans(found: [regex::Span]) Str {
+  mut out = ""
+  for span in found {
+    out = "{out}[{span.start} {span.end}]"
+  }
+  out
+}
+
+fn error_of(pattern: Str) Str {
+  match regex::compile(pattern) {
+    ok(re) => "compiled",
+    err(e) => e,
+  }
+}
+
+fn main() {
+  // Matching and finding.
+  let words = compile(`\b\w+\b`)
+  check("matches", "{words.matches("  ")} {words.matches(" a ")}", "false true")
+  check("find", found(compile(`o+`).find("foo boo")), "1-3 oo")
+  check("find nothing", found(compile(`x`).find("foo")), "none")
+  check("find_all", texts(words.find_all("one two  three")), "one,two,three")
+  check("leftmost first", found(compile(`a|ab`).find("ab")), "0-1 a")
+  check("lazy", found(compile(`<.+?>`).find("<a><b>")), "0-3 <a>")
+  check("multiline", texts(compile(`(?m)^\w+$`).find_all("one\ntwo")), "one,two")
+  check("whole text", "{compile(`^\w+$`).matches("one\ntwo")}", "false")
+
+  // Groups.
+  let date = compile(`(?P<year>\d{{4}})-(?P<month>\d\d)(-(\d\d))?`)
+  match date.captures("on 2026-12 and 2027-01-15") {
+    groups => {
+      check("group count", "{groups.size()}", "5")
+      check("group 0", found(groups.get(0)), "3-10 2026-12")
+      check("named", found(groups.named("month")), "8-10 12")
+      check("not taken part", found(groups.get(4)), "none")
+      check("out of range", found(groups.get(9)), "none")
+      check("unknown name", found(groups.named("day")), "none")
+    },
+    _ => panic("no captures"),
+  }
+  let all = date.captures_all("2026-12 2027-01-15")
+  check("captures_all", "{all.size()}", "2")
+  match all[1].get(4) {
+    day => check("day", day.text, "15"),
+    _ => panic("no day"),
+  }
+  check("names", Str::join(date.names, ","), ",year,month,,")
+
+  // Replacing.
+  check("replace", compile(`a+`).replace_all("caaat aa", "o"), "cot o")
+  check("numbered", date.replace_all("2026-12", "$2/$1"), "12/2026")
+  check("named", date.replace_all("2026-12", "${{month}}.${{year}}"), "12.2026")
+  check("dollar", compile(`\d+`).replace_all("5 and 7", "$$$0"), "$5 and $7")
+  check("name runs on", date.replace_all("2026-12", "$1x|${{1}}x"), "|2026x")
+  check("missing group", date.replace_all("2026-12", "[$4][$9][$nope]"), "[][][]")
+  check("lone dollar", compile(`b`).replace_all("abc", "$"), "a$c")
+  check("empty matches", compile(`x*`).replace_all("abc", "-"), "-a-b-c-")
+  check("no match", compile(`z`).replace_all("abc", "-"), "abc")
+
+  // Splitting.
+  check("split", Str::join(compile(`,\s*`).split("a, b,c"), "|"), "a|b|c")
+  check("split ends", Str::join(compile(`,`).split(",a,"), "|"), "|a|")
+  check("split empty", "{compile(`,`).split("").size()}", "1")
+  check("split chars", Str::join(compile(``).split("abc"), "|"), "a|b|c")
+
+  // Characters.
+  check("case", texts(compile(`(?i)straße`).find_all("STRAßE straße")), "STRAßE,straße")
+  check("title case", "{compile(`(?i)ǅ`).matches("ǆ")}", "true")
+  check("not ascii", found(compile(`é+`).find("café éé")), "3-5 é")
+  check("dot is a character", found(compile(`^.$`).find("é")), "0-2 é")
+  check("class range", found(compile(`[à-ê]+`).find("café")), "3-5 é")
+  check("posix", texts(compile(`[[:upper:]][[:lower:]]+`).find_all("Ada and Bob")), "Ada,Bob")
+  check("perl in class", found(compile(`[\d\s]+`).find("a 1 2b")), "1-5  1 2")
+  check("hex", found(compile(`\x41\x{{263a}}`).find("zA☺")), "1-5 A☺")
+  check("quoted", found(compile(`\Qa.b\E+`).find("a.bbb")), "0-5 a.bbb")
+  check(
+    "escape",
+    regex::escape(`1+1=2? (a) [b] {{c}} ^$|\.`),
+    `1\+1=2\? \(a\) \[b\] \{{c\}} \^\$\|\\\.`,
+  )
+  check(
+    "escaped matches itself",
+    found(compile(regex::escape("a.b*")).find("aXb a.b*")),
+    "4-8 a.b*",
+  )
+
+  // Bytes.
+  let data: [Byte] = [Byte::from(255), 'a', 'b', Byte::from(255), 'a']
+  let bytes = data.slice().expect("all")
+  check("bytes match", "{compile(`ab`).matches_bytes(bytes)}", "true")
+  check("bytes find", spans(compile(`a`).find_all_bytes(bytes)), "[1 2][4 5]")
+  check("bad byte is one character", spans(compile(`.a`).find_all_bytes(bytes)), "[0 2][3 5]")
+  match compile(`(a)(x)?`).captures_bytes(bytes) {
+    groups => {
+      check("bytes groups", "{groups.size()}", "3")
+      check("bytes group", "{groups[1].is_some()} {groups[2].is_none()}", "true true")
+    },
+    _ => panic("no byte captures"),
+  }
+  match compile(`b`).find_bytes(bytes) {
+    span => check("find_bytes", "{span.start} {span.end}", "2 3"),
+    _ => panic("no b"),
+  }
+  check(
+    "part of the bytes",
+    "{compile(`^a`).matches_bytes(data.slice(start: 1).expect("part"))}",
+    "true",
+  )
+
+  // Patterns that are refused.
+  check("unclosed", error_of("(ab"), "missing closing ) at byte 0 of `(ab`")
+  check("unopened", error_of("ab)"), "unexpected ) at byte 2 of `ab)`")
+  check("nested repeat", error_of("a**"), "invalid nested repetition operator at byte 2 of `a**`")
+  check("bare repeat", error_of("*a"), "missing argument to repetition operator at byte 0 of `*a`")
+  check("bad range", error_of("[z-a]"), "invalid character class range at byte 1 of `[z-a]`")
+  check("too many", error_of("a{{1001}}"), "invalid repeat count at byte 1 of `a{{1001}}`")
+  check(
+    "backreference",
+    error_of(`(a)\1`),
+    "invalid escape sequence; backreferences are not supported at byte 3 of `(a)\\1`",
+  )
+  check(
+    "unicode class",
+    error_of(`\pL`),
+    "Unicode classes such as \\p{{L}} are not supported at byte 0 of `\\pL`",
+  )
+  check(
+    "too large",
+    error_of(`((a{{100}}){{100}}){{100}}`),
+    "expression too large: `((a{{100}}){{100}}){{100}}`",
+  )
+  check("brace alone", found(compile(`a{{,2}}`).find("a{{,2}}")), "0-5 a{{,2}}")
+  check("to_str", compile(`a+`).to_str(), "a+")
+
+  fmt::Println("every pattern behaved as Go's regexp")
+}

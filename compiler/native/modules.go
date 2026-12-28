@@ -36,7 +36,7 @@ func Modules() *checker.TargetModules {
 // sharedOwned are the modules of the standard library every target shares
 // that are written to the ownership rules. The target takes them as its
 // own, so that a program built without the collector frees what they own.
-var sharedOwned = []string{"ard/sync", "ard/json", "ard/decode"}
+var sharedOwned = []string{"ard/sync", "ard/json", "ard/decode", "ard/regex"}
 
 // moduleSources returns the source of each module in a directory by its
 // import path.

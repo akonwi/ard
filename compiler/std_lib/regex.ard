@@ -1,0 +1,1772 @@
+// Regular expressions: patterns to search text with.
+//
+// The syntax is RE2's, as Go's `regexp` has it:
+//
+//   x  xy  x|y               a character, one after another, either
+//   .  [abc]  [^a-z]  [[:alpha:]]
+//   \d \D \w \W \s \S        digits, word characters, space, in ASCII
+//   x*  x+  x?  x{n}  x{n,}  x{n,m}   and with ? after, as few as can be
+//   (x)  (?P<name>x)  (?<name>x)  (?:x)
+//   ^  $  \A  \z  \b  \B
+//   (?i) (?m) (?s) (?U)      no case, lines, . takes \n, few by default
+//   \n \t \r \f \v \a  \x7F  \x{263a}  \Q...\E  \. and other punctuation
+//
+// There are no backreferences and nothing that looks ahead or behind, so a
+// search takes time in step with the text, whatever the pattern. A search
+// gives the match that starts first, and of those the one an alternation
+// or repetition prefers, as Go, Rust and Perl do; POSIX tools give the
+// longest instead.
+//
+// `.` and classes take a whole character. \d, \w, \s and \b are ASCII, as
+// in Go. (?i) folds case as `Str.to_lower` and `Str.to_upper` do.
+//
+// Positions are counts of bytes. The `_bytes` methods search bytes that
+// need not be UTF-8; a byte that is not part of a character is taken as
+// one character that only `.` and negated classes match.
+
+// A match in a Str: where it starts and ends, and the text there.
+struct Match {
+  start: Int,
+  end: Int,
+  text: Str,
+}
+
+// A match in bytes: where it starts and ends.
+struct Span {
+  start: Int,
+  end: Int,
+}
+
+// A compiled pattern. Its other fields are its program, which only this
+// module reads.
+struct Regex {
+  pattern: Str,
+  // The name of each group, "" for one without; group 0 is the whole match.
+  names: [Str],
+  ops: [Int],
+  arg: [Int],
+  arg2: [Int],
+  ranges: [[Int]],
+  ascii: [[Bool]],
+  negated: [Bool],
+  folded: [Bool],
+  prefix: [Byte],
+  anchored: Bool,
+}
+
+// The groups of a match. Group 0 is the whole match.
+struct Captures {
+  text: Str,
+  spans: [Int],
+  names: [Str],
+}
+
+impl Captures {
+  // How many groups the pattern has, with group 0.
+  fn size() Int {
+    self.names.size()
+  }
+
+  // A group, or nothing when the match did not go through it.
+  fn get(index: Int) Match? {
+    match index >= 0 and index < self.names.size() and self.spans[2 * index] >= 0 {
+      true => {
+        let start = self.spans[2 * index]
+        let end = self.spans[2 * index + 1]
+        Maybe::new(
+          Match{
+            start: start,
+            end: end,
+            text: self.text.slice(start: start, end: end).or(""),
+          },
+        )
+      },
+      false => Maybe::new(),
+    }
+  }
+
+  // The group with a name, or nothing. Of groups with one name it is the
+  // first, as in Go.
+  fn named(name: Str) Match? {
+    self.get(group_named(self.names, name))
+  }
+}
+
+// --- What instructions and tree nodes do ----------------------------------
+
+let op_match = 0
+let op_rune = 1
+let op_class = 2
+let op_any_but_newline = 3
+let op_any = 4
+let op_split = 5
+let op_jump = 6
+let op_save = 7
+let op_assert = 8
+let op_fail = 9
+
+let node_empty = 0
+let node_rune = 1
+let node_class = 2
+let node_any_but_newline = 3
+let node_any = 4
+let node_concat = 5
+let node_alternate = 6
+let node_repeat = 7
+let node_group = 8
+let node_assert = 9
+let node_fail = 10
+
+let assert_begin_text = 1
+let assert_end_text = 2
+let assert_begin_line = 3
+let assert_end_line = 4
+let assert_word = 5
+let assert_not_word = 6
+
+let max_rune = 1114111
+let bad_rune = 65533
+let repeat_limit = 1000
+let program_limit = 100000
+
+// --- Characters ------------------------------------------------------------
+
+// The character at `pos` and how many bytes it takes, as `rune * 8 +
+// width`. A byte that does not start a character in UTF-8 is `bad_rune`,
+// one byte wide.
+private fn decode(data: Slice<Byte>, pos: Int) Int {
+  let size = data.size()
+  let b0 = Int::from(data[pos])
+  mut out = bad_rune * 8 + 1
+  if b0 < 128 {
+    out = b0 * 8 + 1
+  } else if b0 >= 194 and b0 < 224 {
+    if pos + 1 < size {
+      let b1 = Int::from(data[pos + 1])
+      if b1 >= 128 and b1 < 192 {
+        out = ((b0 - 192) * 64 + b1 - 128) * 8 + 2
+      }
+    }
+  } else if b0 >= 224 and b0 < 240 {
+    if pos + 2 < size {
+      let b1 = Int::from(data[pos + 1])
+      let b2 = Int::from(data[pos + 2])
+      mut low = 128
+      mut high = 192
+      if b0 == 224 {
+        low = 160
+      }
+      if b0 == 237 {
+        high = 160
+      }
+      if b1 >= low and b1 < high and b2 >= 128 and b2 < 192 {
+        out = (((b0 - 224) * 64 + b1 - 128) * 64 + b2 - 128) * 8 + 3
+      }
+    }
+  } else if b0 >= 240 and b0 < 245 {
+    if pos + 3 < size {
+      let b1 = Int::from(data[pos + 1])
+      let b2 = Int::from(data[pos + 2])
+      let b3 = Int::from(data[pos + 3])
+      mut low = 128
+      mut high = 192
+      if b0 == 240 {
+        low = 144
+      }
+      if b0 == 244 {
+        high = 144
+      }
+      if b1 >= low and b1 < high and b2 >= 128 and b2 < 192 and b3 >= 128 and b3 < 192 {
+        out = ((((b0 - 240) * 64 + b1 - 128) * 64 + b2 - 128) * 64 + b3 - 128) * 8 + 4
+      }
+    }
+  }
+  out
+}
+
+// How many bytes the character at `pos` takes.
+private fn width_at(data: Slice<Byte>, pos: Int) Int {
+  decode(data, pos) % 8
+}
+
+private fn is_word_byte(b: Byte) Bool {
+  b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_'
+}
+
+// The one character `text` is, or -1 when it is not one.
+private fn only_rune(text: Str) Int {
+  let data = text.bytes()
+  let view = data.slice().expect("the whole list")
+  mut out = -1
+  if data.size() > 0 {
+    let packed = decode(view, 0)
+    if packed % 8 == data.size() {
+      out = packed / 8
+    }
+  }
+  out
+}
+
+// The character `r`, whose text is `text`, in upper or lower case. Past
+// ASCII it needs the text, and without it (`""`) gives `r` back.
+private fn change_case(r: Int, text: Str, upper: Bool) Int {
+  mut out = r
+  if r < 128 {
+    if upper and r >= 97 and r <= 122 {
+      out = r - 32
+    } else if (not upper) and r >= 65 and r <= 90 {
+      out = r + 32
+    }
+  } else if text != "" {
+    let changed = match upper {
+      true => only_rune(text.to_upper()),
+      false => only_rune(text.to_lower()),
+    }
+    if changed >= 0 {
+      out = changed
+    }
+  }
+  out
+}
+
+// Whether `r` is in sorted, separate ranges, given as low and high pairs.
+private fn in_ranges(ranges: [Int], r: Int) Bool {
+  mut low = 0
+  mut high = ranges.size() / 2
+  mut found = false
+  while low < high {
+    let mid = (low + high) / 2
+    if r < ranges[2 * mid] {
+      high = mid
+    } else if r > ranges[2 * mid + 1] {
+      low = mid + 1
+    } else {
+      found = true
+      break
+    }
+  }
+  found
+}
+
+// Whether a class has `r`, whose text is `text`.
+private fn class_has(ranges: [Int], negated: Bool, folded: Bool, r: Int, text: Str) Bool {
+  mut hit = in_ranges(ranges, r)
+  if (not hit) and folded {
+    hit = in_ranges(ranges, change_case(r, text, false)) or in_ranges(ranges, change_case(r, text, true))
+  }
+  hit != negated
+}
+
+// The ranges in order, with those that touch or overlap made one.
+private fn normalize(ranges: [Int]) [Int] {
+  let pairs: &mut [Span] = &mut []
+  mut i = 0
+  while i < ranges.size() {
+    pairs.push(Span{start: ranges[i], end: ranges[i + 1]})
+    i =+ 2
+  }
+  pairs.sort(fn(a: Span, b: Span) Bool {
+    a.start < b.start
+  })
+  let out: &mut [Int] = &mut []
+  for pair in pairs.* {
+    let last = out.size() - 1
+    if last > 0 and pair.start <= out[last] + 1 {
+      if pair.end > out[last] {
+        out[last] = pair.end
+      }
+    } else {
+      out.push(pair.start)
+      out.push(pair.end)
+    }
+  }
+  out.*
+}
+
+// Every character not in the ranges, which must be normalized.
+private fn complement(ranges: [Int]) [Int] {
+  let out: &mut [Int] = &mut []
+  mut next = 0
+  mut i = 0
+  while i < ranges.size() {
+    if ranges[i] > next {
+      out.push(next)
+      out.push(ranges[i] - 1)
+    }
+    next = ranges[i + 1] + 1
+    i =+ 2
+  }
+  if next <= max_rune {
+    out.push(next)
+    out.push(max_rune)
+  }
+  out.*
+}
+
+private fn perl_class(letter: Rune) [Int] {
+  match letter {
+    'd' => [48, 57],
+    's' => [9, 10, 12, 13, 32, 32],
+    'w' => [48, 57, 65, 90, 95, 95, 97, 122],
+    _ => [],
+  }
+}
+
+private fn posix_class(name: Str) [Int]? {
+  match name {
+    "alnum" => Maybe::new([48, 57, 65, 90, 97, 122]),
+    "alpha" => Maybe::new([65, 90, 97, 122]),
+    "ascii" => Maybe::new([0, 127]),
+    "blank" => Maybe::new([9, 9, 32, 32]),
+    "cntrl" => Maybe::new([0, 31, 127, 127]),
+    "digit" => Maybe::new([48, 57]),
+    "graph" => Maybe::new([33, 126]),
+    "lower" => Maybe::new([97, 122]),
+    "print" => Maybe::new([32, 126]),
+    "punct" => Maybe::new([33, 47, 58, 64, 91, 96, 123, 126]),
+    "space" => Maybe::new([9, 13, 32, 32]),
+    "upper" => Maybe::new([65, 90]),
+    "word" => Maybe::new([48, 57, 65, 90, 95, 95, 97, 122]),
+    "xdigit" => Maybe::new([48, 57, 65, 70, 97, 102]),
+    _ => Maybe::new(),
+  }
+}
+
+// --- Parsing ---------------------------------------------------------------
+
+private struct Node {
+  kind: Int,
+  // A node_rune's character, a node_assert's kind, or a node_group's
+  // number (-1 for a group that does not capture).
+  value: Int,
+  // A node_rune's character as text, or "" for one given by its number.
+  text: Str,
+  ranges: [Int],
+  negated: Bool,
+  folded: Bool,
+  min: Int,
+  // -1 for no limit.
+  max: Int,
+  greedy: Bool,
+  kids: [Node],
+}
+
+private fn leaf(kind: Int, value: Int) Node {
+  Node{
+    kind: kind,
+    value: value,
+    text: "",
+    ranges: [],
+    negated: false,
+    folded: false,
+    min: 0,
+    max: 0,
+    greedy: true,
+    kids: [],
+  }
+}
+
+private fn branch(kind: Int, own kids: [Node]) Node {
+  Node{
+    kind: kind,
+    value: -1,
+    text: "",
+    ranges: [],
+    negated: false,
+    folded: false,
+    min: 0,
+    max: 0,
+    greedy: true,
+    kids: kids,
+  }
+}
+
+private fn class_node(own ranges: [Int], negated: Bool, folded: Bool) Node {
+  Node{
+    kind: node_class,
+    value: 0,
+    text: "",
+    ranges: normalize(ranges),
+    negated: negated,
+    folded: folded,
+    min: 0,
+    max: 0,
+    greedy: true,
+    kids: [],
+  }
+}
+
+private fn is_name_rune(r: Rune) Bool {
+  r >= 'a' and r <= 'z' or r >= 'A' and r <= 'Z' or r >= '0' and r <= '9' or r == '_'
+}
+
+// The value of a hexadecimal digit, or -1.
+private fn hex_value(c: Int) Int {
+  mut out = -1
+  if c >= 48 and c <= 57 {
+    out = c - 48
+  } else if c >= 97 and c <= 102 {
+    out = c - 87
+  } else if c >= 65 and c <= 70 {
+    out = c - 55
+  }
+  out
+}
+
+// The number of the group with a name, or -1.
+private fn group_named(names: [Str], name: Str) Int {
+  mut found = -1
+  for each, i in names {
+    if found < 0 and name != "" and each == name {
+      found = i
+    }
+  }
+  found
+}
+
+private struct Parser {
+  pattern: Str,
+  runes: [Rune],
+  // The number of each character.
+  codes: [Int],
+  // The byte each character starts at, and the size of the pattern last.
+  offsets: [Int],
+  pos: Int,
+  fold: Bool,
+  multiline: Bool,
+  dot_all: Bool,
+  ungreedy: Bool,
+  names: [Str],
+}
+
+impl Parser {
+  fn mut more() Bool {
+    self.pos < self.runes.size()
+  }
+
+  fn mut peek() Rune {
+    self.runes.at(self.pos).or(' ')
+  }
+
+  fn mut peek_is(r: Rune) Bool {
+    self.pos < self.runes.size() and self.runes[self.pos] == r
+  }
+
+  fn mut ahead_is(distance: Int, r: Rune) Bool {
+    self.pos + distance < self.runes.size() and self.runes[self.pos + distance] == r
+  }
+
+  // Fails with `message`, naming the byte that character `at` starts at.
+  fn mut fail(at: Int, message: Str) Str {
+    "{message} at byte {self.offsets[at]} of `{self.pattern}`"
+  }
+
+  // Stops the parse with `message` unless `ok`. A function that returns a
+  // Result has `try` for this.
+  fn mut check(ok: Bool, at: Int, message: Str) Void!Str {
+    match ok {
+      true => Result::ok(()),
+      false => Result::err(self.fail(at, message)),
+    }
+  }
+
+  // A character of the pattern: its number and, where the pattern has it
+  // as it is, its text.
+  fn mut literal(r: Int, text: Str) Node {
+    mut node = leaf(node_rune, r)
+    node.text = text
+    let lower = change_case(r, text, false)
+    let upper = change_case(r, text, true)
+    if self.fold and (lower != r or upper != r) {
+      // A title-case letter such as ǅ has both a lower and an upper case
+      // that neither of the others' cases leads back to.
+      node = class_node([r, r, lower, lower, upper, upper], false, true)
+    }
+    node
+  }
+
+  // alternation := concatenation ("|" concatenation)*
+  fn mut alternation() Node!Str {
+    let choices: &mut [Node] = &mut []
+    choices.push(try self.concatenation())
+    while self.peek_is('|') {
+      self.pos =+ 1
+      choices.push(try self.concatenation())
+    }
+    match choices.size() == 1 {
+      true => Result::ok(choices.pop().expect("one choice")),
+      false => Result::ok(branch(node_alternate, choices.*)),
+    }
+  }
+
+  fn mut concatenation() Node!Str {
+    let parts: &mut [Node] = &mut []
+    mut going = true
+    while going and self.more() {
+      let r = self.peek()
+      if r == '|' or r == ')' {
+        going = false
+      } else if r == '(' and self.flags_only() {
+        self.pos =+ 2
+        try self.flags()
+        self.pos =+ 1
+      } else {
+        let atom = try self.atom()
+        parts.push(try self.repeats(move atom))
+      }
+    }
+    match parts.size() {
+      0 => Result::ok(leaf(node_empty, 0)),
+      1 => Result::ok(parts.pop().expect("one part")),
+      _ => Result::ok(branch(node_concat, parts.*)),
+    }
+  }
+
+  // Whether the parenthesis here is `(?flags)`, which sets flags for the
+  // rest of the group it is in.
+  fn mut flags_only() Bool {
+    mut i = self.pos + 2
+    if self.ahead_is(1, '?') {
+      while i < self.runes.size() and (self.runes[i] == 'i' or self.runes[i] == 'm' or self.runes[i] == 's' or self.runes[i] == 'U' or self.runes[i] == '-') {
+        i =+ 1
+      }
+    }
+    i > self.pos + 2 and i < self.runes.size() and self.runes[i] == ')'
+  }
+
+  // Reads flags up to `)` or `:` and sets them: `i`, `m`, `s` and `U`, and
+  // after `-` the ones to clear.
+  fn mut flags() Void!Str {
+    let start = self.pos
+    mut on = true
+    mut any = false
+    mut going = self.more()
+    while going {
+      let r = self.peek()
+      if r == '-' {
+        try self.check(on, start, "invalid or unsupported Perl syntax")
+        on = false
+        any = false
+      } else if r == 'i' {
+        self.fold = on
+        any = true
+      } else if r == 'm' {
+        self.multiline = on
+        any = true
+      } else if r == 's' {
+        self.dot_all = on
+        any = true
+      } else if r == 'U' {
+        self.ungreedy = on
+        any = true
+      } else {
+        going = false
+      }
+      if going {
+        self.pos =+ 1
+        going = self.more()
+      }
+    }
+    // A `-` must have flags after it.
+    self.check(on or any, start, "invalid or unsupported Perl syntax")
+  }
+
+  fn mut atom() Node!Str {
+    let start = self.pos
+    let r = self.peek()
+    if r == '(' {
+      self.group()
+    } else if r == '[' {
+      self.class()
+    } else if r == '\\' {
+      self.escape()
+    } else if r == '.' {
+      self.pos =+ 1
+      match self.dot_all {
+        true => Result::ok(leaf(node_any, 0)),
+        false => Result::ok(leaf(node_any_but_newline, 0)),
+      }
+    } else if r == '^' {
+      self.pos =+ 1
+      match self.multiline {
+        true => Result::ok(leaf(node_assert, assert_begin_line)),
+        false => Result::ok(leaf(node_assert, assert_begin_text)),
+      }
+    } else if r == '$' {
+      self.pos =+ 1
+      match self.multiline {
+        true => Result::ok(leaf(node_assert, assert_end_line)),
+        false => Result::ok(leaf(node_assert, assert_end_text)),
+      }
+    } else if r == '*' or r == '+' or r == '?' or r == '{' and self.bounds().is_some() {
+      Result::err(self.fail(start, "missing argument to repetition operator"))
+    } else {
+      self.pos =+ 1
+      Result::ok(self.literal(self.codes[start], r.to_str()))
+    }
+  }
+
+  fn mut group() Node!Str {
+    let start = self.pos
+    self.pos =+ 1
+    mut number = -1
+    let fold = self.fold
+    let multiline = self.multiline
+    let dot_all = self.dot_all
+    let ungreedy = self.ungreedy
+    if self.peek_is('?') {
+      self.pos =+ 1
+      if self.peek_is('P') or self.peek_is('<') {
+        if self.peek_is('P') {
+          self.pos =+ 1
+        }
+        try self.check(self.peek_is('<'), start, "invalid named capture")
+        self.pos =+ 1
+        let name_start = self.pos
+        while self.more() and is_name_rune(self.peek()) {
+          self.pos =+ 1
+        }
+        try self.check(self.peek_is('>') and self.pos > name_start, start, "invalid named capture")
+        let name = self.pattern.slice(
+          start: self.offsets[name_start],
+          end: self.offsets[self.pos],
+        ).or("")
+        self.pos =+ 1
+        number = self.names.size()
+        self.names.push(name)
+      } else {
+        try self.flags()
+        try self.check(self.peek_is(':'), start, "invalid or unsupported Perl syntax")
+        self.pos =+ 1
+      }
+    } else {
+      number = self.names.size()
+      self.names.push("")
+    }
+    let inner = try self.alternation()
+    self.fold = fold
+    self.multiline = multiline
+    self.dot_all = dot_all
+    self.ungreedy = ungreedy
+    try self.check(self.peek_is(')'), start, "missing closing )")
+    self.pos =+ 1
+    mut node = branch(node_group, [inner])
+    node.value = number
+    Result::ok(node)
+  }
+
+  // A `{n}`, `{n,}` or `{n,m}` here, as `Span{start: n, end: m}` with -1
+  // for no `m`. It moves past it only when `take`.
+  fn mut bounds() Span? {
+    mut i = self.pos + 1
+    mut low = 0
+    mut high = -1
+    mut digits = 0
+    while i < self.runes.size() and self.runes[i] >= '0' and self.runes[i] <= '9' and digits < 8 {
+      low = low * 10 + self.codes[i] - 48
+      digits =+ 1
+      i =+ 1
+    }
+    mut ok = digits > 0
+    if ok and i < self.runes.size() and self.runes[i] == ',' {
+      i =+ 1
+      mut high_digits = 0
+      mut value = 0
+      while i < self.runes.size() and self.runes[i] >= '0' and self.runes[i] <= '9' and high_digits < 8 {
+        value = value * 10 + self.codes[i] - 48
+        high_digits =+ 1
+        i =+ 1
+      }
+      if high_digits > 0 {
+        high = value
+      }
+    } else {
+      high = low
+    }
+    ok = ok and i < self.runes.size() and self.runes[i] == '}'
+    match ok {
+      true => Maybe::new(Span{start: low, end: high}),
+      false => Maybe::new(),
+    }
+  }
+
+  // The characters past a `{n,m}` that `bounds` read.
+  fn mut skip_bounds() {
+    while not self.peek_is('}') {
+      self.pos =+ 1
+    }
+    self.pos =+ 1
+  }
+
+  fn mut repeats(own atom: Node) Node!Str {
+    // The characters of `\Q...\E` are one atom here, but a repeat after
+    // them takes only the last.
+    if atom.kind == node_concat and atom.kids.size() > 1 and self.repeat_next() {
+      let kids: &mut [Node] = &mut []
+      let last = atom.kids.size() - 1
+      for mut i = 0; i < last; i =+ 1 {
+        kids.push(atom.kids[i].copy())
+      }
+      kids.push(try self.repeats(atom.kids[last].copy()))
+      Result::ok(branch(node_concat, kids.*))
+    } else {
+      self.repeats_of(move atom)
+    }
+  }
+
+  fn mut repeat_next() Bool {
+    self.peek_is('*') or self.peek_is('+') or self.peek_is('?') or self.peek_is('{') and self.bounds().is_some()
+  }
+
+  fn mut repeats_of(own atom: Node) Node!Str {
+    mut node = atom
+    mut repeated = false
+    mut going = true
+    while going and self.more() {
+      let start = self.pos
+      let r = self.peek()
+      mut low = 0
+      mut high = -1
+      if r == '*' {
+        self.pos =+ 1
+      } else if r == '+' {
+        low = 1
+        self.pos =+ 1
+      } else if r == '?' {
+        high = 1
+        self.pos =+ 1
+      } else if r == '{' {
+        match self.bounds() {
+          found => {
+            low = found.start
+            high = found.end
+            self.skip_bounds()
+          },
+          _ => { going = false },
+        }
+      } else {
+        going = false
+      }
+      if going {
+        try self.check(not repeated, start, "invalid nested repetition operator")
+        try self.check(
+          low <= repeat_limit and high <= repeat_limit and (high < 0 or low <= high),
+          start,
+          "invalid repeat count",
+        )
+        mut greedy = true
+        if self.peek_is('?') {
+          greedy = false
+          self.pos =+ 1
+        }
+        if self.ungreedy {
+          greedy = not greedy
+        }
+        mut repeat = branch(node_repeat, [node])
+        repeat.min = low
+        repeat.max = high
+        repeat.greedy = greedy
+        node = repeat
+        repeated = true
+      }
+    }
+    Result::ok(node)
+  }
+
+  // A character after `\` in a class or out of one, as ranges, which are
+  // one character's for most. `\b` and the like are not read here.
+  fn mut escaped(in_class: Bool) [Int]!Str {
+    let start = self.pos
+    self.pos =+ 1
+    try self.check(self.more(), start, "trailing backslash at end of expression")
+    let r = self.peek()
+    self.pos =+ 1
+    mut out: [Int] = []
+    if r == 'd' or r == 's' or r == 'w' {
+      out = perl_class(r)
+    } else if r == 'D' or r == 'S' or r == 'W' {
+      let lower = match r {
+        'D' => 'd',
+        'S' => 's',
+        _ => 'w',
+      }
+      out = complement(perl_class(lower))
+    } else if r == 'n' {
+      out = [10, 10]
+    } else if r == 't' {
+      out = [9, 9]
+    } else if r == 'r' {
+      out = [13, 13]
+    } else if r == 'f' {
+      out = [12, 12]
+    } else if r == 'v' {
+      out = [11, 11]
+    } else if r == 'a' {
+      out = [7, 7]
+    } else if r == 'x' {
+      let value = try self.hex(start)
+      out = [value, value]
+    } else if r == 'p' or r == 'P' {
+      try self.check(false, start, "Unicode classes such as \\p{{L}} are not supported")
+    } else if r >= '0' and r <= '9' {
+      try self.check(false, start, "invalid escape sequence; backreferences are not supported")
+    } else if self.codes[start + 1] < 128 and (r == '_' or (not is_name_rune(r))) {
+      out = [self.codes[start + 1], self.codes[start + 1]]
+    } else {
+      try self.check(false, start, "invalid escape sequence")
+    }
+    Result::ok(out)
+  }
+
+  // The character of `\xHH` or `\x\{H...}`, after the `x`.
+  fn mut hex(start: Int) Int!Str {
+    mut value = 0
+    if self.peek_is('{') {
+      self.pos =+ 1
+      mut digits = 0
+      while self.more() and hex_value(self.codes[self.pos]) >= 0 and digits < 7 {
+        value = value * 16 + hex_value(self.codes[self.pos])
+        digits =+ 1
+        self.pos =+ 1
+      }
+      try self.check(digits > 0 and self.peek_is('}') and value <= max_rune, start, "invalid escape sequence")
+      self.pos =+ 1
+    } else {
+      mut digits = 0
+      while digits < 2 {
+        try self.check(self.more() and hex_value(self.codes[self.pos]) >= 0, start, "invalid escape sequence")
+        value = value * 16 + hex_value(self.codes[self.pos])
+        digits =+ 1
+        self.pos =+ 1
+      }
+    }
+    Result::ok(value)
+  }
+
+  fn mut escape() Node!Str {
+    let start = self.pos
+    let r = self.runes.at(self.pos + 1).or(' ')
+    if self.pos + 1 >= self.runes.size() {
+      Result::err(self.fail(start, "trailing backslash at end of expression"))
+    } else if r == 'b' or r == 'B' or r == 'A' or r == 'z' {
+      self.pos =+ 2
+      let kind = match r {
+        'b' => assert_word,
+        'B' => assert_not_word,
+        'A' => assert_begin_text,
+        _ => assert_end_text,
+      }
+      Result::ok(leaf(node_assert, kind))
+    } else if r == 'Q' {
+      self.pos =+ 2
+      let parts: &mut [Node] = &mut []
+      while self.more() and not self.peek_is('\\') and self.ahead_is(1, 'E') {
+        parts.push(self.literal(self.codes[self.pos], self.peek().to_str()))
+        self.pos =+ 1
+      }
+      if self.more() {
+        self.pos =+ 2
+      }
+      Result::ok(branch(node_concat, parts.*))
+    } else {
+      // An escaped mark such as `\.` is the mark itself.
+      mut text = ""
+      if self.codes[start + 1] < 128 and (r == '_' or (not is_name_rune(r))) {
+        text = r.to_str()
+      }
+      let ranges = try self.escaped(false)
+      match ranges.size() == 2 and ranges[0] == ranges[1] {
+        true => Result::ok(self.literal(ranges[0], text)),
+        false => Result::ok(class_node(move ranges, false, false)),
+      }
+    }
+  }
+
+  // One character of a class, or the ranges of an escape such as `\d`.
+  fn mut class_part() [Int]!Str {
+    match self.peek_is('\\') {
+      true => self.escaped(true),
+      false => {
+        let r = self.codes[self.pos]
+        self.pos =+ 1
+        Result::ok([r, r])
+      },
+    }
+  }
+
+  fn mut class() Node!Str {
+    let start = self.pos
+    self.pos =+ 1
+    mut negated = false
+    if self.peek_is('^') {
+      negated = true
+      self.pos =+ 1
+    }
+    let ranges: &mut [Int] = &mut []
+    mut first = true
+    while self.more() and (first or (not self.peek_is(']'))) {
+      let part_start = self.pos
+      first = false
+      if self.peek_is('[') and self.ahead_is(1, ':') {
+        self.pos =+ 2
+        mut inverted = false
+        if self.peek_is('^') {
+          inverted = true
+          self.pos =+ 1
+        }
+        let name_start = self.pos
+        while self.more() and self.peek() >= 'a' and self.peek() <= 'z' {
+          self.pos =+ 1
+        }
+        let name = self.pattern.slice(
+          start: self.offsets[name_start],
+          end: self.offsets[self.pos],
+        ).or("")
+        try self.check(self.peek_is(':') and self.ahead_is(1, ']'), part_start, "invalid character class range")
+        self.pos =+ 2
+        match posix_class(name) {
+          found => {
+            let chosen = match inverted {
+              true => complement(found),
+              false => found,
+            }
+            for value in chosen {
+              ranges.push(value)
+            }
+          },
+          _ => try self.check(false, part_start, "invalid character class range"),
+        }
+      } else {
+        let low = try self.class_part()
+        let single = low.size() == 2 and low[0] == low[1]
+        if single and self.peek_is('-') and self.pos + 1 < self.runes.size() and (not self.ahead_is(1, ']')) {
+          self.pos =+ 1
+          let high = try self.class_part()
+          try self.check(
+            high.size() == 2 and high[0] == high[1] and high[0] >= low[0],
+            part_start,
+            "invalid character class range",
+          )
+          ranges.push(low[0])
+          ranges.push(high[0])
+        } else {
+          for value in low {
+            ranges.push(value)
+          }
+        }
+      }
+    }
+    try self.check(self.peek_is(']'), start, "missing closing ]")
+    self.pos =+ 1
+    Result::ok(class_node(ranges.*, negated, self.fold))
+  }
+}
+
+// --- Compiling -------------------------------------------------------------
+
+private struct Compiler {
+  ops: [Int],
+  arg: [Int],
+  arg2: [Int],
+  ranges: [[Int]],
+  ascii: [[Bool]],
+  negated: [Bool],
+  folded: [Bool],
+}
+
+impl Compiler {
+  fn mut emit(op: Int, arg: Int) Int {
+    let at = self.ops.size()
+    self.ops.push(op)
+    self.arg.push(arg)
+    self.arg2.push(0)
+    at
+  }
+
+  // The two ways a split goes: the preferred first.
+  fn mut split(at: Int, preferred: Int, other: Int) {
+    self.arg[at] = preferred
+    self.arg2[at] = other
+  }
+
+  fn mut too_large() Bool {
+    self.ops.size() > program_limit
+  }
+
+  fn mut node(n: Node) {
+    if self.too_large() {
+      ()
+    } else if n.kind == node_rune {
+      self.emit(op_rune, n.value)
+    } else if n.kind == node_class {
+      let table: &mut [Bool] = &mut []
+      for mut r = 0; r < 128; r =+ 1 {
+        table.push(class_has(n.ranges, n.negated, n.folded, r, ""))
+      }
+      self.emit(op_class, self.ranges.size())
+      self.ranges.push(n.ranges.copy())
+      self.ascii.push(table.*)
+      self.negated.push(n.negated)
+      self.folded.push(n.folded)
+    } else if n.kind == node_any_but_newline {
+      self.emit(op_any_but_newline, 0)
+    } else if n.kind == node_any {
+      self.emit(op_any, 0)
+    } else if n.kind == node_assert {
+      self.emit(op_assert, n.value)
+    } else if n.kind == node_fail {
+      self.emit(op_fail, 0)
+    } else if n.kind == node_concat {
+      for kid in n.kids {
+        self.node(kid)
+      }
+    } else if n.kind == node_group {
+      if n.value >= 0 {
+        self.emit(op_save, 2 * n.value)
+      }
+      self.node(n.kids[0])
+      if n.value >= 0 {
+        self.emit(op_save, 2 * n.value + 1)
+      }
+    } else if n.kind == node_alternate {
+      let jumps: &mut [Int] = &mut []
+      let last = n.kids.size() - 1
+      for kid, i in n.kids {
+        if i < last {
+          let at = self.emit(op_split, 0)
+          self.node(kid)
+          jumps.push(self.emit(op_jump, 0))
+          self.split(at, at + 1, self.ops.size())
+        } else {
+          self.node(kid)
+        }
+      }
+      for at in jumps.* {
+        self.arg[at] = self.ops.size()
+      }
+    } else if n.kind == node_repeat {
+      self.repeat(n)
+    }
+  }
+
+  fn mut repeat(n: Node) {
+    let kid = n.kids[0]
+    if n.max < 0 and n.min == 0 and nullable(kid) {
+      // x* as (x+)?, as Go does, so that a group in x keeps what its one
+      // empty pass took rather than the loop throwing that pass away.
+      mut plus = branch(node_repeat, [kid.copy()])
+      plus.min = 1
+      plus.max = -1
+      plus.greedy = n.greedy
+      mut optional = branch(node_repeat, [plus])
+      optional.min = 0
+      optional.max = 1
+      optional.greedy = n.greedy
+      self.repeat(optional)
+    } else if n.max < 0 and n.min == 0 {
+      // loop: split body, out; body; jump loop
+      let at = self.emit(op_split, 0)
+      self.node(kid)
+      self.emit(op_jump, at)
+      match n.greedy {
+        true => self.split(at, at + 1, self.ops.size()),
+        false => self.split(at, self.ops.size(), at + 1),
+      }
+    } else if n.max < 0 {
+      // n copies, the last of them looping: body; split body, out
+      for mut i = 1; i < n.min; i =+ 1 {
+        self.node(kid)
+      }
+      let body = self.ops.size()
+      self.node(kid)
+      let at = self.emit(op_split, 0)
+      match n.greedy {
+        true => self.split(at, body, at + 1),
+        false => self.split(at, at + 1, body),
+      }
+    } else {
+      for mut i = 0; i < n.min; i =+ 1 {
+        self.node(kid)
+      }
+      // Each optional copy may be skipped, and skipping one skips the rest.
+      let splits: &mut [Int] = &mut []
+      for mut i = n.min; i < n.max; i =+ 1 {
+        splits.push(self.emit(op_split, 0))
+        self.node(kid)
+      }
+      let out = self.ops.size()
+      for at in splits.* {
+        match n.greedy {
+          true => self.split(at, at + 1, out),
+          false => self.split(at, out, at + 1),
+        }
+      }
+    }
+  }
+}
+
+// Whether `n` can match without taking a character.
+private fn nullable(n: Node) Bool {
+  mut out = false
+  if n.kind == node_empty or n.kind == node_assert {
+    out = true
+  } else if n.kind == node_group {
+    out = nullable(n.kids[0])
+  } else if n.kind == node_repeat {
+    out = n.min == 0 or nullable(n.kids[0])
+  } else if n.kind == node_concat {
+    out = true
+    for kid in n.kids {
+      out = out and nullable(kid)
+    }
+  } else if n.kind == node_alternate {
+    for kid in n.kids {
+      out = out or nullable(kid)
+    }
+  }
+  out
+}
+
+// Adds to `out` the bytes every match starts with, and says whether all of
+// `n` was such bytes, so that what follows it may start a match too. A
+// character given by its number, such as `\x41`, ends the prefix.
+private fn literal_prefix(n: Node, out: &mut [Byte]) Bool {
+  mut whole = false
+  if n.kind == node_rune and n.text != "" {
+    out.write(n.text)
+    whole = true
+  } else if n.kind == node_empty or n.kind == node_assert {
+    whole = true
+  } else if n.kind == node_group {
+    whole = literal_prefix(n.kids[0], out)
+  } else if n.kind == node_concat {
+    whole = true
+    for kid in n.kids {
+      if whole {
+        whole = literal_prefix(kid, out)
+      }
+    }
+  } else if n.kind == node_repeat and n.min > 0 {
+    literal_prefix(n.kids[0], out)
+  }
+  whole
+}
+
+// Whether every match of `n` must start at the start of the text.
+private fn anchored(n: Node) Bool {
+  mut out = false
+  if n.kind == node_assert {
+    out = n.value == assert_begin_text
+  } else if n.kind == node_group or n.kind == node_repeat and n.min > 0 {
+    out = anchored(n.kids[0])
+  } else if n.kind == node_concat {
+    out = n.kids.size() > 0 and anchored(n.kids[0])
+  } else if n.kind == node_alternate {
+    out = true
+    for kid in n.kids {
+      out = out and anchored(kid)
+    }
+  }
+  out
+}
+
+// Compiles a pattern, or says what is wrong with it and where.
+fn compile(pattern: Str) Regex!Str {
+  let bytes = pattern.bytes()
+  let view = bytes.slice().expect("the whole list")
+  let offsets: &mut [Int] = &mut []
+  let codes: &mut [Int] = &mut []
+  mut at = 0
+  while at < bytes.size() {
+    let packed = decode(view, at)
+    offsets.push(at)
+    codes.push(packed / 8)
+    at =+ packed % 8
+  }
+  offsets.push(bytes.size())
+  let parser = &mut Parser{
+    pattern: pattern,
+    runes: pattern.runes(),
+    codes: codes.*,
+    offsets: offsets.*,
+    pos: 0,
+    fold: false,
+    multiline: false,
+    dot_all: false,
+    ungreedy: false,
+    names: [""],
+  }
+  let body = try parser.alternation()
+  try parser.check(not parser.more(), parser.pos, "unexpected )")
+  mut root = branch(node_group, [body])
+  root.value = 0
+  let compiler = &mut Compiler{
+    ops: [],
+    arg: [],
+    arg2: [],
+    ranges: [],
+    ascii: [],
+    negated: [],
+    folded: [],
+  }
+  compiler.node(root)
+  compiler.emit(op_match, 0)
+  match compiler.too_large() {
+    true => Result::err("expression too large: `{pattern}`"),
+    false => {
+      let prefix: &mut [Byte] = &mut []
+      literal_prefix(root, prefix)
+      Result::ok(
+        Regex{
+          pattern: pattern,
+          names: parser.names.copy(),
+          ops: compiler.ops.copy(),
+          arg: compiler.arg.copy(),
+          arg2: compiler.arg2.copy(),
+          ranges: compiler.ranges.copy(),
+          ascii: compiler.ascii.copy(),
+          negated: compiler.negated.copy(),
+          folded: compiler.folded.copy(),
+          prefix: prefix.*,
+          anchored: anchored(root),
+        },
+      )
+    },
+  }
+}
+
+// `text` with every character that means something in a pattern escaped,
+// so that the pattern matches the text as it is.
+fn escape(text: Str) Str {
+  let out: &mut [Byte] = &mut []
+  for b in text.bytes() {
+    if b == '\\' or b == '.' or b == '+' or b == '*' or b == '?' or b == '(' or b == ')' or b == '|' or b == '[' or b == ']' or b == '{' or b == '}' or b == '^' or b == '$' {
+      out.push('\\')
+    }
+    out.push(b)
+  }
+  Str::from(out.slice().expect("the whole list"))
+}
+
+// --- Matching --------------------------------------------------------------
+
+// Where `needle` is in `data` at or after `from`, or -1.
+private fn index_from(data: Slice<Byte>, needle: [Byte], from: Int) Int {
+  let first = needle[0]
+  let size = needle.size()
+  let last = data.size() - size
+  mut i = from
+  mut found = -1
+  while i <= last {
+    if data[i] == first {
+      mut k = 1
+      while k < size and data[i + k] == needle[k] {
+        k =+ 1
+      }
+      if k == size {
+        found = i
+        break
+      }
+    }
+    i =+ 1
+  }
+  found
+}
+
+private fn filled(size: Int, value: Int) [Int] {
+  let out: &mut [Int] = &mut []
+  for mut i = 0; i < size; i =+ 1 {
+    out.push(value)
+  }
+  out.*
+}
+
+// A search in progress: two lists of threads, the one at this character
+// and the one at the next, each thread an instruction and its slots.
+private struct Vm {
+  size: Int,
+  slots: Int,
+  pcs: [Int],
+  counts: [Int],
+  caps: [Int],
+  // The list an instruction was last added to, by its stamp.
+  seen: [Int],
+  stamps: [Int],
+  stamp: Int,
+  scratch: [Int],
+  best: [Int],
+}
+
+private fn new_vm(re: Regex, slots: Int) Vm {
+  let size = re.ops.size()
+  Vm{
+    size: size,
+    slots: slots,
+    pcs: filled(2 * size, 0),
+    counts: [0, 0],
+    caps: filled(2 * size * slots, -1),
+    seen: filled(size, 0),
+    stamps: [0, 0],
+    stamp: 0,
+    scratch: filled(slots, -1),
+    best: filled(slots, -1),
+  }
+}
+
+impl Vm {
+  fn mut holds(data: Slice<Byte>, kind: Int, pos: Int) Bool {
+    let size = data.size()
+    mut out = false
+    if kind == assert_begin_text {
+      out = pos == 0
+    } else if kind == assert_end_text {
+      out = pos == size
+    } else if kind == assert_begin_line {
+      out = pos == 0 or data[pos - 1] == '\n'
+    } else if kind == assert_end_line {
+      out = pos == size or data[pos] == '\n'
+    } else {
+      let before = pos > 0 and is_word_byte(data[pos - 1])
+      let after = pos < size and is_word_byte(data[pos])
+      out = (before != after) == (kind == assert_word)
+    }
+    out
+  }
+
+  // Adds the thread at `pc` to list `list`, following jumps, splits, slots
+  // and assertions to the instructions that take a character or match.
+  fn mut add(re: &Regex, data: Slice<Byte>, list: Int, pc: Int, pos: Int) {
+    if self.seen[pc] != self.stamps[list] {
+      self.seen[pc] = self.stamps[list]
+      let op = re.ops[pc]
+      if op == op_jump {
+        self.add(re, data, list, re.arg[pc], pos)
+      } else if op == op_split {
+        self.add(re, data, list, re.arg[pc], pos)
+        self.add(re, data, list, re.arg2[pc], pos)
+      } else if op == op_save {
+        let slot = re.arg[pc]
+        if slot < self.slots {
+          let old = self.scratch[slot]
+          self.scratch[slot] = pos
+          self.add(re, data, list, pc + 1, pos)
+          self.scratch[slot] = old
+        } else {
+          self.add(re, data, list, pc + 1, pos)
+        }
+      } else if op == op_assert {
+        if self.holds(data, re.arg[pc], pos) {
+          self.add(re, data, list, pc + 1, pos)
+        }
+      } else if op != op_fail {
+        let index = list * self.size + self.counts[list]
+        self.pcs[index] = pc
+        let base = index * self.slots
+        for mut k = 0; k < self.slots; k =+ 1 {
+          self.caps[base + k] = self.scratch[k]
+        }
+        self.counts[list] = self.counts[list] + 1
+      }
+    }
+  }
+
+  fn mut load(index: Int) {
+    let base = index * self.slots
+    for mut k = 0; k < self.slots; k =+ 1 {
+      self.scratch[k] = self.caps[base + k]
+    }
+  }
+
+  fn mut keep(index: Int) {
+    let base = index * self.slots
+    for mut k = 0; k < self.slots; k =+ 1 {
+      self.best[k] = self.caps[base + k]
+    }
+  }
+
+  fn mut clear_scratch() {
+    for mut k = 0; k < self.slots; k =+ 1 {
+      self.scratch[k] = -1
+    }
+  }
+}
+
+// The slots of the first match at or after `from` in the VM's data:
+// where each group starts and ends, -1 for one the match did not go
+// through. With no slots it only finds whether there is a match, and stops
+// at the first. A VM is used for one search after another.
+private fn run(re: Regex, data: Slice<Byte>, vm: &mut Vm, from: Int) [Int]? {
+  // The VM is handed the program by reference: it is read on every step.
+  let program = &re
+  let slots = vm.slots
+  let size = vm.size
+  vm.stamp =+ 1
+  vm.stamps[0] = vm.stamp
+  vm.counts[0] = 0
+  let end = data.size()
+  let searching = re.prefix.size() > 0
+  mut current = 0
+  mut pos = from
+  mut matched = false
+  mut done = false
+  while not done {
+    if (not matched) and ((not re.anchored) or pos == 0) {
+      if searching and vm.counts[current] == 0 {
+        let found = index_from(data, re.prefix, pos)
+        if found < 0 {
+          done = true
+        } else {
+          pos = found
+        }
+      }
+      if not done {
+        vm.clear_scratch()
+        vm.add(program, data, current, 0, pos)
+      }
+    }
+    // With no thread left, a match can only start further on.
+    if done or vm.counts[current] == 0 and (matched or pos >= end or re.anchored) {
+      done = true
+    } else {
+      let next = 1 - current
+      vm.stamp =+ 1
+      vm.stamps[next] = vm.stamp
+      vm.counts[next] = 0
+      mut r = -1
+      mut width = 0
+      if pos < end {
+        let b = Int::from(data[pos])
+        if b < 128 {
+          r = b
+          width = 1
+        } else {
+          let packed = decode(data, pos)
+          r = packed / 8
+          width = packed % 8
+        }
+      }
+      let count = vm.counts[current]
+      mut i = 0
+      while i < count {
+        let index = current * size + i
+        let pc = vm.pcs[index]
+        let op = re.ops[pc]
+        if op == op_match {
+          vm.keep(index)
+          matched = true
+          if slots == 0 {
+            done = true
+          }
+          // The threads after this one are less preferred.
+          break
+        }
+        mut takes = false
+        if r >= 0 {
+          if op == op_rune {
+            takes = r == re.arg[pc]
+          } else if op == op_class {
+            let class = re.arg[pc]
+            if r < 128 {
+              takes = re.ascii[class][r]
+            } else {
+              mut text = ""
+              if re.folded[class] {
+                text = Str::from(data.slice(start: pos, end: pos + width).expect("a character"))
+              }
+              takes = class_has(re.ranges[class], re.negated[class], re.folded[class], r, text)
+            }
+          } else if op == op_any_but_newline {
+            takes = r != 10
+          } else if op == op_any {
+            takes = true
+          }
+        }
+        if takes {
+          vm.load(index)
+          vm.add(program, data, next, pc + 1, pos + width)
+        }
+        i =+ 1
+      }
+      if pos >= end {
+        done = true
+      }
+      pos =+ width
+      current = next
+    }
+  }
+  match matched {
+    true => Maybe::new(vm.best.copy()),
+    false => Maybe::new(),
+  }
+}
+
+// The first match in `data`, with `slots` slots.
+private fn first(re: Regex, data: Slice<Byte>, slots: Int) [Int]? {
+  let vm = &mut new_vm(re, slots)
+  run(re, data, vm, 0)
+}
+
+// The slots of every match that does not overlap the one before, as Go
+// finds them: an empty match right after another match is passed over.
+private fn run_all(re: Regex, data: Slice<Byte>, slots: Int) [[Int]] {
+  let found: &mut [[Int]] = &mut []
+  let vm = &mut new_vm(re, slots)
+  let end = data.size()
+  mut pos = 0
+  mut previous_end = -1
+  mut going = true
+  while going and pos <= end {
+    match run(re, data, vm, pos) {
+      m => {
+        mut accept = true
+        if m[1] == pos {
+          if m[0] == previous_end {
+            accept = false
+          }
+          if pos < end {
+            pos =+ width_at(data, pos)
+          } else {
+            pos = end + 1
+          }
+        } else {
+          pos = m[1]
+        }
+        previous_end = m[1]
+        if accept {
+          found.push(m)
+        }
+      },
+      _ => { going = false },
+    }
+  }
+  found.*
+}
+
+private fn view(data: [Byte]) Slice<Byte> {
+  data.slice().expect("the whole list")
+}
+
+private fn match_of(text: Str, start: Int, end: Int) Match {
+  Match{
+    start: start,
+    end: end,
+    text: text.slice(start: start, end: end).or(""),
+  }
+}
+
+// Writes the replacement for one match: `template` with `$1`, `${1}`,
+// `$name` and `${name}` made the group's text and `$$` a `$`. A group that
+// is not there, or took no part, is written as nothing.
+private fn expand(out: &mut [Byte], template: [Byte], text: [Byte], slots: [Int], names: [Str]) {
+  let size = template.size()
+  mut i = 0
+  while i < size {
+    let b = template[i]
+    if b != '$' {
+      out.push(b)
+      i =+ 1
+    } else if i + 1 < size and template[i + 1] == '$' {
+      out.push('$')
+      i =+ 2
+    } else {
+      mut j = i + 1
+      let braced = j < size and template[j] == '{'
+      if braced {
+        j =+ 1
+      }
+      let name_start = j
+      while j < size and is_word_byte(template[j]) {
+        j =+ 1
+      }
+      let name_end = j
+      mut ok = name_end > name_start
+      if braced {
+        ok = ok and j < size and template[j] == '}'
+        j =+ 1
+      }
+      if not ok {
+        out.push('$')
+        i =+ 1
+      } else {
+        mut number = 0
+        mut numeric = true
+        for mut k = name_start; k < name_end; k =+ 1 {
+          let digit = template[k]
+          if digit >= '0' and digit <= '9' and number < 100000000 {
+            number = number * 10 + Int::from(digit) - 48
+          } else {
+            numeric = false
+          }
+        }
+        if not numeric {
+          let name = Str::from(template.slice(start: name_start, end: name_end).expect("a name"))
+          number = group_named(names, name)
+        }
+        if number >= 0 and 2 * number + 1 < slots.size() and slots[2 * number] >= 0 {
+          for mut k = slots[2 * number]; k < slots[2 * number + 1]; k =+ 1 {
+            out.push(text[k])
+          }
+        }
+        i = j
+      }
+    }
+  }
+}
+
+impl Regex {
+  // Whether the pattern matches anywhere in `text`.
+  fn matches(text: Str) Bool {
+    let data = text.bytes()
+    first(self, view(data), 0).is_some()
+  }
+
+  // The first match.
+  fn find(text: Str) Match? {
+    let data = text.bytes()
+    match first(self, view(data), 2) {
+      slots => Maybe::new(match_of(text, slots[0], slots[1])),
+      _ => Maybe::new(),
+    }
+  }
+
+  // Every match, none overlapping another.
+  fn find_all(text: Str) [Match] {
+    let found: &mut [Match] = &mut []
+    let data = text.bytes()
+    for slots in run_all(self, view(data), 2) {
+      found.push(match_of(text, slots[0], slots[1]))
+    }
+    found.*
+  }
+
+  // The groups of the first match.
+  fn captures(text: Str) Captures? {
+    let data = text.bytes()
+    match first(self, view(data), 2 * self.names.size()) {
+      slots => {
+        Maybe::new(
+          Captures{
+            text: text,
+            spans: slots,
+            names: self.names.copy(),
+          },
+        )
+      },
+      _ => Maybe::new(),
+    }
+  }
+
+  // The groups of every match.
+  fn captures_all(text: Str) [Captures] {
+    let found: &mut [Captures] = &mut []
+    let data = text.bytes()
+    mut all = run_all(self, view(data), 2 * self.names.size())
+    for own slots in all {
+      found.push(
+        Captures{
+          text: text,
+          spans: slots,
+          names: self.names.copy(),
+        },
+      )
+    }
+    found.*
+  }
+
+  // `text` with every match replaced by `with`, in which `$1` or `${1}`
+  // is the text of a group, `$name` or `${name}` that of a named group,
+  // and `$$` is a `$`. A name runs as far as letters, digits and `_` go:
+  // `${1}x`, not `$1x`, puts an x after group 1.
+  fn replace_all(text: Str, with: Str) Str {
+    let data = text.bytes()
+    let template = with.bytes()
+    let expands = with.contains("$")
+    mut slots = 2
+    if expands {
+      slots = 2 * self.names.size()
+    }
+    let out: &mut [Byte] = &mut []
+    mut last = 0
+    for found in run_all(self, view(data), slots) {
+      for mut k = last; k < found[0]; k =+ 1 {
+        out.push(data[k])
+      }
+      match expands {
+        true => expand(out, template, data, found, self.names),
+        false => out.write(with),
+      }
+      last = found[1]
+    }
+    for mut k = last; k < data.size(); k =+ 1 {
+      out.push(data[k])
+    }
+    Str::from(view(out.*))
+  }
+
+  // The text between the matches.
+  fn split(text: Str) [Str] {
+    let parts: &mut [Str] = &mut []
+    if text.size() == 0 and self.pattern.size() > 0 {
+      parts.push("")
+    } else {
+      mut start = 0
+      mut end = 0
+      let data = text.bytes()
+      for found in run_all(self, view(data), 2) {
+        end = found[0]
+        if found[1] != 0 {
+          parts.push(text.slice(start: start, end: end).or(""))
+        }
+        start = found[1]
+      }
+      if end != text.size() {
+        parts.push(text.slice(start: start, end: text.size()).or(""))
+      }
+    }
+    parts.*
+  }
+
+  // Whether the pattern matches anywhere in `data`.
+  fn matches_bytes(data: Slice<Byte>) Bool {
+    first(self, data, 0).is_some()
+  }
+
+  // The first match in `data`.
+  fn find_bytes(data: Slice<Byte>) Span? {
+    match first(self, data, 2) {
+      slots => Maybe::new(Span{start: slots[0], end: slots[1]}),
+      _ => Maybe::new(),
+    }
+  }
+
+  // Every match in `data`, none overlapping another.
+  fn find_all_bytes(data: Slice<Byte>) [Span] {
+    let found: &mut [Span] = &mut []
+    for slots in run_all(self, data, 2) {
+      found.push(Span{start: slots[0], end: slots[1]})
+    }
+    found.*
+  }
+
+  // Where each group of the first match in `data` is, by number: nothing
+  // for one the match did not go through. `names` names them.
+  fn captures_bytes(data: Slice<Byte>) [Span?]? {
+    match first(self, data, 2 * self.names.size()) {
+      slots => {
+        let groups: &mut [Span?] = &mut []
+        for mut i = 0; i < self.names.size(); i =+ 1 {
+          match slots[2 * i] >= 0 {
+            true => groups.push(Maybe::new(Span{start: slots[2 * i], end: slots[2 * i + 1]})),
+            false => groups.push(Maybe::new()),
+          }
+        }
+        Maybe::new(groups.*)
+      },
+      _ => Maybe::new(),
+    }
+  }
+
+  fn to_str() Str {
+    self.pattern
+  }
+}

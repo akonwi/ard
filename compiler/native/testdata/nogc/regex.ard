@@ -1,0 +1,54 @@
+use ard/io
+use ard/regex
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got [{got}], want [{want}]")
+  }
+}
+
+fn spans(found: [regex::Span]) Str {
+  mut out = ""
+  for span in found {
+    out = "{out}[{span.start} {span.end}]"
+  }
+  out
+}
+
+fn main() {
+  mut rounds = 0
+  while rounds < 300 {
+    let re = regex::compile(`(?P<key>\w+)=(\d+)`).expect("pattern")
+    let text = "a=1, bb=22 and c=x d=4"
+    check("matches", "{re.matches(text)}", "true")
+    match re.find(text) {
+      m => check("find", "{m.start} {m.end} {m.text}", "0 3 a=1"),
+      _ => panic("no match"),
+    }
+    mut keys = ""
+    for found in re.captures_all(text) {
+      match found.named("key") {
+        key => { keys = "{keys}{key.text};" },
+        _ => (),
+      }
+    }
+    check("captures", keys, "a;bb;d;")
+    check("replace", re.replace_all(text, `${{key}}:$2`), "a:1, bb:22 and c=x d:4")
+    let parts = regex::compile(",? +").expect("pattern").split(text)
+    check("split", "{parts.size()}", "5")
+    let data = text.bytes()
+    let view = data.slice().expect("all")
+    check("find_all_bytes", spans(re.find_all_bytes(view)), "[0 3][5 10][19 22]")
+    match re.captures_bytes(view) {
+      groups => check("captures_bytes", "{groups.size()}", "3"),
+      _ => panic("no groups"),
+    }
+    match regex::compile("(a") {
+      ok(bad) => panic("compiled (a"),
+      err(e) => check("error", e, "missing closing ) at byte 0 of `(a`"),
+    }
+    check("escape", regex::escape("1+1=2?"), "1\\+1=2\\?")
+    rounds =+ 1
+  }
+  io::print("{rounds} rounds")
+}

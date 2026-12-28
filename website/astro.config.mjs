@@ -245,6 +245,7 @@ export default defineConfig({
                 { label: "ard/list", slug: "stdlib/list" },
                 { label: "ard/map", slug: "stdlib/map" },
                 { label: "ard/math", slug: "stdlib/math" },
+                { label: "ard/regex", slug: "stdlib/regex" },
                 { label: "ard/sync", slug: "stdlib/sync" },
                 { label: "ard/testing", slug: "stdlib/testing" },
                 { label: "ard/unsafe", slug: "stdlib/unsafe" },
