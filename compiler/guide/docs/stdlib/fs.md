@@ -160,6 +160,9 @@ fn main() {
 | `create(path: Str) File!Str` | Opens a file to write and read it. The file is made if it is not there and emptied if it is |
 | `open_append(path: Str) File!Str` | Opens a file to add to its end, making it if it is not there |
 
+A `File` is an [`io::Reader` and an `io::Writer`](/stdlib/io/#readers-and-writers),
+so it can be given to whatever reads or writes one: `io::read_all(&mut file)`.
+
 ### Reading
 
 A file reads more than it is asked for and keeps the rest for the next call,

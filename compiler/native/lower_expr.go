@@ -985,6 +985,14 @@ func (c *fnCtx) unionWrap(e *air.Expr) (Temp, error) {
 
 func (c *fnCtx) reference(e *air.Expr) (Temp, error) {
 	p := e.Payload.(*air.ReferenceExprPayload)
+	if t, err := c.ty(e.Type); err == nil && t == c.l.traitT {
+		// A reference to a trait value is the trait value (ADR 0061): it
+		// already names where its value is kept, so what a method changes
+		// through the reference is changed for the place that holds it.
+		if held, err := c.ty(e.Target.Type); err == nil && held == c.l.traitT {
+			return c.expr(e.Target)
+		}
+	}
 	switch p.Mode {
 	case air.ExistingReference:
 		return c.expr(e.Target)

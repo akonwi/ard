@@ -1,0 +1,242 @@
+use ard/async
+use ard/fs
+use ard/io
+use ard/net
+use ard/time
+
+// Gives its text a few bytes at a time, as a connection might.
+struct Trickle {
+  data: [Byte],
+  at: Int,
+  step: Int,
+  calls: Int,
+}
+
+fn trickle(text: Str, step: Int) Trickle {
+  Trickle{
+    data: text.bytes(),
+    at: 0,
+    step: step,
+    calls: 0,
+  }
+}
+
+impl io::Reader for Trickle {
+  fn mut read(max: Int) [Byte]!Str {
+    mut end = self.at + self.step
+    if end > self.at + max {
+      end = self.at + max
+    }
+    if end > self.data.size() {
+      end = self.data.size()
+    }
+    let out: &mut [Byte] = &mut []
+    out.append(self.data, self.at, end)
+    self.at = end
+    self.calls =+ 1
+    Result::ok(out.*)
+  }
+}
+
+// Fails once it has given what it has.
+struct Broken {
+  given: Bool,
+}
+
+impl io::Reader for Broken {
+  fn mut read(max: Int) [Byte]!Str {
+    match self.given {
+      true => Result::err("the disk is on fire"),
+      false => {
+        self.given = true
+        Result::ok("some\nand".bytes())
+      },
+    }
+  }
+}
+
+// Counts what is written to it, and takes no more than it has room for.
+struct Counted {
+  room: Int,
+  bytes: Int,
+  writes: Int,
+}
+
+impl io::Writer for Counted {
+  fn mut write(data: [Byte]) Void!Str {
+    match self.bytes + data.size() > self.room {
+      true => Result::err("no room"),
+      false => {
+        self.bytes =+ data.size()
+        self.writes =+ 1
+        Result::ok(())
+      },
+    }
+  }
+}
+
+fn show(lines: &mut io::Buffered) {
+  mut more = true
+  while more {
+    match lines.read_line() {
+      ok(found) => {
+        match found {
+          line => io::print("  [{line}]"),
+          _ => { more = false },
+        }
+      },
+      err(e) => io::print("  failed: {e}"),
+    }
+  }
+}
+
+fn main() {
+  io::print("lines, whatever a read gives:")
+  show(&mut io::Buffered::new(trickle("one\r\ntwo\n\nthree and more\nlast", 4)))
+  io::print("no lines:")
+  show(&mut io::Buffered::new(trickle("", 4)))
+  io::print("only endings:")
+  show(&mut io::Buffered::new(trickle("\n\r\n", 1)))
+
+  // A line longer than is asked of the reader at once.
+  mut long = "0123456789"
+  for i in 14 {
+    long = "{long}{long}"
+  }
+  let big = &mut io::Buffered::new(io::Buffer::from("{long}\nshort\n".bytes()))
+  let first = big.read_line().expect("line").or("")
+  io::print("a line of {first.size()} bytes, then [{big.read_line().expect("line").or("none")}]")
+
+  io::print("a line that is not text:")
+  let bad: &mut [Byte] = &mut []
+  bad.write("fine\n")
+  bad.push(255)
+  bad.push(254)
+  bad.write("\nfine again")
+  show(&mut io::Buffered::new(io::Buffer::from(bad.*)))
+
+  io::print("a reader that fails:")
+  let broken = &mut io::Buffered::new(Broken{given: false})
+  io::print("  [{broken.read_line().expect("line").or("none")}]")
+  match broken.read_line() {
+    ok(_) => io::print("  read past a failure"),
+    err(e) => io::print("  {e}"),
+  }
+
+  // Counts of bytes, and lines and counts together.
+  let mixed = &mut io::Buffered::new(trickle("5\nhelloand the rest", 3))
+  let count = Int::parse(mixed.read_line().expect("line").or("")).or(0)
+  io::print("{count} bytes: {Str::from(mixed.read_exact(count).expect("exact"))}")
+  io::print("none: {mixed.read_exact(0).expect("exact").size()}")
+  match mixed.read_exact(100) {
+    ok(_) => io::print("read more than there was"),
+    err(e) => io::print("too many: {e}"),
+  }
+  io::print(
+    "still there: {Str::from(mixed.read(3).expect("read"))}, {Str::from(io::read_all(mixed).expect("rest"))}",
+  )
+  io::print("then nothing: {mixed.read(3).expect("read").size()}")
+  match mixed.read(0) {
+    ok(_) => io::print("read no bytes"),
+    err(e) => io::print("room for none: {e}"),
+  }
+
+  // All of a reader.
+  let slow = &mut trickle("all of it, in pieces", 3)
+  io::print("{Str::from(io::read_all(slow).expect("all"))}, in {slow.calls} reads")
+  io::print("nothing on the input: {io::read_all(&mut io::input()).expect("input").size()}")
+
+  // Bytes in memory.
+  let memory = &mut io::Buffer::new()
+  memory.write_text("hello, ")
+  memory.write("world".bytes()).expect("write")
+  io::print("{memory.size()} bytes: {memory.text()}")
+  io::print("read {Str::from(memory.read(5).expect("read"))}, left {memory.text()}")
+  memory.write_text("!")
+  io::print("read {Str::from(memory.read(100).expect("read"))}, left {memory.size()}")
+  io::print("at its end: {memory.read(100).expect("read").size()}")
+  match memory.read(0) {
+    ok(_) => io::print("read no bytes"),
+    err(e) => io::print("room for none: {e}"),
+  }
+
+  // From one to another.
+  let counted = &mut Counted{
+    room: 1000,
+    bytes: 0,
+    writes: 0,
+  }
+  let moved = io::copy(&mut trickle("0123456789", 3), counted).expect("copy")
+  io::print("copied {moved}: {counted.bytes} bytes in {counted.writes} writes")
+  let full = &mut Counted{
+    room: 5,
+    bytes: 0,
+    writes: 0,
+  }
+  match io::copy(&mut trickle("0123456789", 3), full) {
+    ok(_) => io::print("wrote where there was no room"),
+    err(e) => io::print("stopped by the writer: {e}, after {full.bytes}"),
+  }
+  match io::copy(&mut Broken{given: true}, counted) {
+    ok(_) => io::print("copied from a failure"),
+    err(e) => io::print("stopped by the reader: {e}"),
+  }
+  mut out = io::output()
+  memory.write_text("to the output\n")
+  io::copy(memory, &mut out).expect("copy out")
+
+  // Files.
+  fs::write("in.txt", "a file\nof three lines\nand no last ending").expect("write")
+  mut file = fs::open("in.txt").expect("open")
+  io::print("{io::read_all(&mut file).expect("all").size()} bytes in the file")
+  file.seek(0).expect("seek")
+  mut copy = fs::create("out.txt").expect("create")
+  io::print("copied {io::copy(&mut file, &mut copy).expect("copy")}")
+  copy.close().expect("close")
+  io::print("the same: {fs::read("out.txt").or("") == fs::read("in.txt").or("")}")
+  file.seek(0).expect("seek")
+  show(&mut io::Buffered::new(move file))
+  file.close().expect("close")
+  fs::delete("in.txt").expect("delete")
+  fs::delete("out.txt").expect("delete")
+
+  // A connection, a line at a time.
+  let listener = net::listen("127.0.0.1:0").expect("listen")
+  let done = Chan::new<Int>()
+  async::start(fn() {
+    let conn = listener.accept().expect("accept")
+    let requests = &mut io::Buffered::new(conn.stream())
+    mut answer = conn.stream()
+    mut count = 0
+    mut open = true
+    while open {
+      match requests.read_line() {
+        ok(got) => {
+          match got {
+            line => {
+              count =+ 1
+              answer.write("you said {line}\n".bytes()).expect("write")
+            },
+            _ => { open = false },
+          }
+        },
+        err(e) => { open = false },
+      }
+    }
+    conn.close()
+    done.send(count)
+  })
+  let conn = net::dial(listener.address()).expect("dial")
+  let replies = &mut io::Buffered::new(conn.stream(timeout: 50 * time::millisecond))
+  for word in ["a", "b", "c"] {
+    conn.write("{word}\n".bytes()).expect("write")
+    io::print(replies.read_line().expect("reply").or("nothing"))
+  }
+  match replies.read_line() {
+    ok(_) => io::print("a reply to nothing"),
+    err(e) => io::print("no more replies: {e}"),
+  }
+  conn.close()
+  io::print("answered {done.recv().or(-1)}")
+  listener.close()
+}

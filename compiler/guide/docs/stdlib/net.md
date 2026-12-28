@@ -94,6 +94,11 @@ Connects to whatever is listening at `address`.
   fails with `the socket is closed`, as does any call made on it afterwards.
 - `local_address() Str` and `remote_address() Str` are the addresses of this
   end and the other.
+- `stream(timeout: Int?) Stream` is the connection as an
+  [`io::Reader` and an `io::Writer`](/stdlib/io/#readers-and-writers), for
+  what is written for those, such as `io::Buffered` to read it a line at a
+  time. Each read and each write through it waits no longer than `timeout`.
+  It is the same connection, and closing it is still `conn.close()`.
 
 An address of this machine that reached the program through a listener on
 both IPv4 and IPv6 reads as the IPv4 address it is: `127.0.0.1:52100`, not

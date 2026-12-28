@@ -77,3 +77,286 @@ fn read(max: Int) [Byte]!Str {
     false => Result::ok(data),
   }
 }
+
+// Somewhere bytes come from: a file, a connection, the program's input,
+// bytes in memory. What is written for a `Reader` reads any of them.
+trait Reader {
+  // Waits until some bytes have come and returns them, at most `max`. It
+  // returns as soon as there are any, so often fewer than `max`. An empty
+  // list means there are no more.
+  fn mut read(max: Int) [Byte]!Str
+}
+
+// Somewhere bytes go.
+trait Writer {
+  // Writes all of `data`.
+  fn mut write(data: [Byte]) Void!Str
+}
+
+// The program's input, as a `Reader`.
+struct Input {
+  stream: Int,
+}
+
+fn input() Input {
+  Input{stream: 0}
+}
+
+impl Reader for Input {
+  fn read(max: Int) [Byte]!Str {
+    let data = rt::io_read(max)
+    let status = rt::io_status()
+    match status < 0 {
+      true => Result::err(rt::io_error_text(status)),
+      false => Result::ok(data),
+    }
+  }
+}
+
+// The program's output or its error output, as a `Writer`.
+struct Output {
+  stream: Int,
+}
+
+fn output() Output {
+  Output{stream: 1}
+}
+
+fn error_output() Output {
+  Output{stream: 2}
+}
+
+impl Writer for Output {
+  fn write(data: [Byte]) Void!Str {
+    finish(rt::io_write_bytes(self.stream, data))
+  }
+}
+
+// The most asked of a reader at a time by the functions here.
+let piece = 65536
+
+// Reads until there is no more and returns all of it.
+fn read_all(from: mut Reader) [Byte]!Str {
+  let all: &mut [Byte] = &mut []
+  mut more = true
+  while more {
+    let data = try from.read(piece)
+    all.append(data)
+    more = data.size() > 0
+  }
+  Result::ok(all.*)
+}
+
+// Writes to `to` everything that comes from `from`, a piece at a time, and
+// returns how many bytes that was.
+fn copy(from: mut Reader, to: mut Writer) Int!Str {
+  mut count = 0
+  mut more = true
+  while more {
+    let data = try from.read(piece)
+    match data.size() == 0 {
+      true => { more = false },
+      false => {
+        try to.write(data)
+        count =+ data.size()
+      },
+    }
+  }
+  Result::ok(count)
+}
+
+// Bytes in memory. What is written to it is added at its end, and reading
+// takes from its start, so it is a `Writer` to collect what something
+// writes and a `Reader` over bytes that are already there.
+struct Buffer {
+  data: [Byte],
+  at: Int,
+}
+
+fn Buffer::new() Buffer {
+  Buffer{data: [], at: 0}
+}
+
+// A buffer that holds `data`, to be read.
+fn Buffer::from(own data: [Byte]) Buffer {
+  Buffer{data: data, at: 0}
+}
+
+impl Reader for Buffer {
+  fn mut read(max: Int) [Byte]!Str {
+    match max > 0 {
+      false => Result::err("Invalid argument"),
+      true => {
+        mut end = self.at + max
+        if end > self.data.size() {
+          end = self.data.size()
+        }
+        let out: &mut [Byte] = &mut []
+        out.append(self.data, self.at, end)
+        self.at = end
+        if self.at > 0 and self.at == self.data.size() {
+          self.data = []
+          self.at = 0
+        }
+        Result::ok(out.*)
+      },
+    }
+  }
+}
+
+impl Writer for Buffer {
+  fn mut write(data: [Byte]) Void!Str {
+    self.data.append(data)
+    Result::ok(())
+  }
+}
+
+impl Buffer {
+  fn mut write_text(text: Str) {
+    self.data.write(text)
+  }
+
+  // How many bytes there are to read.
+  fn size() Int {
+    self.data.size() - self.at
+  }
+
+  // What there is to read, which stays there.
+  fn bytes() [Byte] {
+    let out: &mut [Byte] = &mut []
+    out.append(self.data, self.at, self.data.size())
+    out.*
+  }
+
+  fn text() Str {
+    Str::from(self.bytes())
+  }
+}
+
+// Reads a line or an exact count of bytes at a time from a reader that
+// gives bytes as they come. It asks the reader for a good deal at once and
+// keeps what was not asked of it yet, so it has taken more from the reader
+// than it has given: read through it alone from then on.
+struct Buffered {
+  source: Reader,
+  held: [Byte],
+  at: Int,
+  ended: Bool,
+}
+
+fn Buffered::new(own source: Reader) Buffered {
+  Buffered{
+    source: source,
+    held: [],
+    at: 0,
+    ended: false,
+  }
+}
+
+impl Buffered {
+  // Asks the reader for more. False means it has no more.
+  fn mut fill() Bool!Str {
+    if self.at > 0 {
+      // What has been given out makes room for what comes.
+      match self.at >= self.held.size() {
+        true => { self.held = [] },
+        false => {
+          let rest: &mut [Byte] = &mut []
+          rest.append(self.held, self.at, self.held.size())
+          self.held = rest.*
+        },
+      }
+      self.at = 0
+    }
+    if not self.ended {
+      let data = try self.source.read(piece)
+      self.held.append(data)
+      self.ended = data.size() == 0
+    }
+    Result::ok(not self.ended)
+  }
+
+  // Reads on to the end of the line and returns it without its line
+  // ending. There is no value once there are no more lines; a last line
+  // need not have an ending. A line that is not text in UTF-8 fails, and
+  // the next call reads the line after it.
+  fn mut read_line() (Str?)!Str {
+    // Counted from `at`, since asking for more moves what is kept.
+    mut looked = 0
+    mut found = false
+    mut more = true
+    while more and not found {
+      while self.at + looked < self.held.size() and not found {
+        found = self.held[self.at + looked] == '\n'
+        looked =+ 1
+      }
+      if not found {
+        more = try self.fill()
+      }
+    }
+    let from = self.at
+    mut end = from + looked
+    self.at = end
+    match looked == 0 {
+      true => Result::ok(Maybe::new()),
+      false => {
+        if found {
+          end =- 1
+        }
+        if end > from and self.held[end - 1] == '\r' {
+          end =- 1
+        }
+        match rt::io_is_text(self.held, from, end) == 1 {
+          false => Result::err("the line is not text in UTF-8"),
+          true => {
+            let line: &mut [Byte] = &mut []
+            line.append(self.held, from, end)
+            Result::ok(Maybe::new(Str::from(line.*)))
+          },
+        }
+      },
+    }
+  }
+
+  // Reads exactly `count` bytes. It fails when there are fewer than that
+  // before the end, and those are then left to be read.
+  fn mut read_exact(count: Int) [Byte]!Str {
+    mut more = true
+    while more and self.held.size() - self.at < count {
+      more = try self.fill()
+    }
+    match self.held.size() - self.at < count {
+      true => Result::err("the input ended before {count} bytes had come"),
+      false => {
+        let out: &mut [Byte] = &mut []
+        if count > 0 {
+          out.append(self.held, self.at, self.at + count)
+          self.at =+ count
+        }
+        Result::ok(out.*)
+      },
+    }
+  }
+}
+
+impl Reader for Buffered {
+  // Returns what is kept before it asks the reader for more.
+  fn mut read(max: Int) [Byte]!Str {
+    match max > 0 {
+      false => Result::err("Invalid argument"),
+      true => {
+        if self.at >= self.held.size() {
+          try self.fill()
+        }
+        mut end = self.at + max
+        if end > self.held.size() {
+          end = self.held.size()
+        }
+        let out: &mut [Byte] = &mut []
+        out.append(self.held, self.at, end)
+        self.at = end
+        Result::ok(out.*)
+      },
+    }
+  }
+}

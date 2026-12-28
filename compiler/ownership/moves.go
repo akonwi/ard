@@ -607,6 +607,14 @@ func (m *mover) operand(e *air.Expr) bool {
 		m.operand(e.Target)
 		return true
 	}
+	if e.Kind == air.ExprTraitRefProject || e.Kind == air.ExprTraitUpcast {
+		// `&mut Reading{}` passed where a `mut Reader` is wanted: the trait
+		// value refers to the value the pointer is to, so the pointer is
+		// lent as it is on its own.
+		if payload, _ := e.Target.Payload.(*air.ReferenceExprPayload); e.Target.Kind == air.ExprMutRef && payload != nil && payload.Mode == air.FreshValue {
+			return m.operand(e.Target)
+		}
+	}
 	temporary := m.fresh(e) && (m.movable(e.Type) || m.implicit(e.Type))
 	if temporary {
 		m.temporaries[e] = true

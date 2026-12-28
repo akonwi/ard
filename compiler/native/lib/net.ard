@@ -1,3 +1,4 @@
+use ard/io
 use ard/rt
 
 // Connections over TCP and between programs on one machine, and datagrams
@@ -35,6 +36,26 @@ struct Listener {
 // One end of a connection.
 struct Conn {
   handle: Int,
+}
+
+// A connection as an `io::Reader` and an `io::Writer`. Each read and each
+// write through it waits no longer than `timeout`, and for as long as it
+// takes without one.
+struct Stream {
+  conn: Conn,
+  timeout: Int?,
+}
+
+impl io::Reader for Stream {
+  fn read(max: Int) [Byte]!Str {
+    self.conn.read(max, self.timeout)
+  }
+}
+
+impl io::Writer for Stream {
+  fn write(data: [Byte]) Void!Str {
+    self.conn.write(data, self.timeout)
+  }
 }
 
 // Starts listening at `address`. Without a host, ":8080", it listens on
@@ -180,6 +201,13 @@ impl Conn {
       true => Result::err(rt::io_error_text(status)),
       false => Result::ok(()),
     }
+  }
+
+  // The connection as an `io::Reader` and an `io::Writer`, for what is
+  // written for those. It is the same connection: closing either closes
+  // both.
+  fn stream(timeout: Int?) Stream {
+    Stream{conn: self, timeout: timeout}
   }
 
   // Ends the connection. A fiber waiting in `read` or `write` on it fails,

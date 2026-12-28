@@ -185,6 +185,7 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_io_write_bytes":         {"il", 'i', false},
 	"ard_io_read_line":           {"", 's', false},
 	"ard_io_read":                {"i", 'l', false},
+	"ard_io_is_text":             {"lii", 'i', false},
 	"ard_env_program":            {"", 's', false},
 	"ard_env_args":               {"", 'L', false},
 	"ard_env_get":                {"s", 's', false},

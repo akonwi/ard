@@ -345,6 +345,9 @@ int64_t ard_io_write_bytes(int64_t stream, ard_list data);
 // an empty list there.
 ard_str ard_io_read_line(void);
 ard_list ard_io_read(int64_t max);
+// Whether the bytes of a list from one place up to another are text in
+// UTF-8.
+int64_t ard_io_is_text(ard_list data, int64_t from, int64_t to);
 
 // ---- arguments, environment and signals ----
 ard_str ard_env_program(void);

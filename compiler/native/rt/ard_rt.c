@@ -5396,6 +5396,11 @@ ard_str ard_fs_file_read_line(int64_t handle) {
   return line;
 }
 
+int64_t ard_io_is_text(ard_list data, int64_t from, int64_t to) {
+  if (from < 0 || to > data.len || from > to) return 0;
+  return utf8_valid((const uint8_t *)data.ptr + from, (size_t)(to - from));
+}
+
 static void handle_write_run(void *arg) {
   file_call *c = arg;
   file_state *s = c->s;

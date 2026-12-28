@@ -1,3 +1,4 @@
+use ard/io
 use ard/rt
 use ard/time
 
@@ -338,7 +339,8 @@ fn open_append(path: Str) File!Str {
   opened(path, rt::fs_open(path, 2))
 }
 
-impl File {
+// A file is an `io::Reader` and an `io::Writer`.
+impl io::Reader for File {
   // Reads on from where the file is at and returns the bytes, at most
   // `max`. An empty list means the end of the file.
   fn read(max: Int) [Byte]!Str {
@@ -349,7 +351,16 @@ impl File {
       false => Result::ok(data),
     }
   }
+}
 
+impl io::Writer for File {
+  // Writes all of `data` where the file is at, over what is there.
+  fn write(data: [Byte]) Void!Str {
+    status_of(rt::fs_file_write(self.handle, data))
+  }
+}
+
+impl File {
   // Reads on to the end of the line and returns it without its line
   // ending. There is no value at the end of the file. A line that is not
   // text in UTF-8 fails, and the next call reads the line after it.
@@ -365,11 +376,6 @@ impl File {
         }
       },
     }
-  }
-
-  // Writes all of `data` where the file is at, over what is there.
-  fn write(data: [Byte]) Void!Str {
-    status_of(rt::fs_file_write(self.handle, data))
   }
 
   fn write_text(text: Str) Void!Str {

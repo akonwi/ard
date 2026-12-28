@@ -1,0 +1,217 @@
+use ard/async
+use ard/fs
+use ard/io
+use ard/net
+use ard/time
+
+use go:fmt
+
+// Gives its text a few bytes at a time, as a connection might.
+struct Trickle {
+  data: [Byte],
+  at: Int,
+  step: Int,
+}
+
+fn trickle(text: Str, step: Int) Trickle {
+  Trickle{
+    data: text.bytes(),
+    at: 0,
+    step: step,
+  }
+}
+
+impl io::Reader for Trickle {
+  fn mut read(max: Int) [Byte]!Str {
+    mut end = self.at + self.step
+    if end > self.data.size() {
+      end = self.data.size()
+    }
+    let out: &mut [Byte] = &mut []
+    out.append(self.data, self.at, end)
+    self.at = end
+    Result::ok(out.*)
+  }
+}
+
+// Fails once it has given what it has.
+struct Broken {
+  given: Bool,
+}
+
+impl io::Reader for Broken {
+  fn mut read(max: Int) [Byte]!Str {
+    match self.given {
+      true => Result::err("the disk is on fire"),
+      false => {
+        self.given = true
+        Result::ok("some\nand".bytes())
+      },
+    }
+  }
+}
+
+struct Counted {
+  bytes: Int,
+}
+
+impl io::Writer for Counted {
+  fn mut write(data: [Byte]) Void!Str {
+    self.bytes =+ data.size()
+    Result::ok(())
+  }
+}
+
+// The sizes of the lines and of the failures, up to the second failure.
+fn measure(lines: &mut io::Buffered) Int {
+  mut total = 0
+  mut failures = 0
+  mut more = true
+  while more and failures < 2 {
+    match lines.read_line() {
+      ok(found) => {
+        match found {
+          line => { total =+ line.size() + 1 },
+          _ => { more = false },
+        }
+      },
+      err(e) => {
+        total =+ e.size()
+        failures =+ 1
+      },
+    }
+  }
+  total
+}
+
+fn sizes(from: mut io::Reader) Int!Str {
+  let all = try io::read_all(from)
+  Result::ok(all.size())
+}
+
+fn serve(listener: net::Listener, done: Chan<Int>) {
+  mut count = 0
+  match listener.accept() {
+    ok(conn) => {
+      let requests = &mut io::Buffered::new(conn.stream())
+      mut open = true
+      while open {
+        match requests.read_line() {
+          ok(got) => {
+            match got {
+              line => {
+                count =+ 1
+                let _ = conn.write("you said {line}\n".bytes())
+              },
+              _ => { open = false },
+            }
+          },
+          err(e) => { open = false },
+        }
+      }
+      conn.close()
+    },
+    err(e) => (),
+  }
+  done.send(count)
+}
+
+fn main() {
+  mut total = 0
+  for round in 300 {
+    total =+ measure(&mut io::Buffered::new(trickle("one\r\ntwo\n\nround {round}\nlast", 4)))
+    total =+ measure(&mut io::Buffered::new(trickle("", 4)))
+
+    let bad: &mut [Byte] = &mut []
+    bad.write("fine\n")
+    bad.push(255)
+    bad.write("\nfine again")
+    total =+ measure(&mut io::Buffered::new(io::Buffer::from(bad.*)))
+    total =+ measure(&mut io::Buffered::new(Broken{given: round % 2 == 0}))
+
+    let mixed = &mut io::Buffered::new(trickle("5\nhelloand the rest", 3))
+    match mixed.read_line() {
+      ok(found) => { total =+ found.or("").size() },
+      err(e) => (),
+    }
+    match mixed.read_exact(5) {
+      ok(data) => { total =+ data.size() },
+      err(e) => (),
+    }
+    match mixed.read_exact(100) {
+      ok(data) => { total =+ data.size() },
+      err(e) => { total =+ e.size() },
+    }
+    match mixed.read(3) {
+      ok(data) => { total =+ data.size() },
+      err(e) => (),
+    }
+    total =+ sizes(mixed).or(-1000)
+    total =+ sizes(&mut Broken{given: false}).or(7)
+
+    let memory = &mut io::Buffer::new()
+    memory.write_text("hello, ")
+    let _ = memory.write("round {round}".bytes())
+    total =+ memory.size() + memory.text().size() + memory.bytes().size()
+    match memory.read(5) {
+      ok(data) => { total =+ data.size() },
+      err(e) => (),
+    }
+    let counted = &mut Counted{bytes: 0}
+    total =+ io::copy(memory, counted).or(-1000) + counted.bytes
+    total =+ io::copy(&mut Broken{given: false}, counted).or(3)
+
+    if round % 10 == 0 {
+      let _ = fs::write("in.txt", "a file\nof three lines\nround {round}")
+      match fs::open("in.txt") {
+        ok(opened) => {
+          mut file = opened
+          total =+ sizes(&mut file).or(-1000)
+          let _ = file.seek(0)
+          match fs::create("out.txt") {
+            ok(made) => {
+              mut copy = made
+              total =+ io::copy(&mut file, &mut copy).or(-1000)
+              let _ = copy.close()
+            },
+            err(e) => (),
+          }
+          let _ = file.seek(0)
+          total =+ measure(&mut io::Buffered::new(move file))
+          let _ = file.close()
+        },
+        err(e) => (),
+      }
+
+      let listener = net::listen("127.0.0.1:0").expect("listen")
+      let done = Chan::new<Int>()
+      async::start(fn() {
+        serve(listener, done)
+      })
+      match net::dial(listener.address(), timeout: 5 * time::second) {
+        ok(conn) => {
+          let replies = &mut io::Buffered::new(conn.stream(timeout: 5 * time::second))
+          for word in ["a", "b", "c"] {
+            let _ = conn.write("{word}\n".bytes())
+            match replies.read_line() {
+              ok(found) => { total =+ found.or("").size() },
+              err(e) => { total =- 1000 },
+            }
+          }
+          conn.close()
+        },
+        err(e) => { total =- 1000 },
+      }
+      match done.recv() {
+        n => { total =+ n },
+        _ => (),
+      }
+      listener.close()
+    }
+  }
+  let _ = fs::delete("in.txt")
+  let _ = fs::delete("out.txt")
+  // The fibers above may still be returning; let them.
+  time::sleep(20 * time::millisecond)
+  fmt::Println(total)
+}

@@ -1,0 +1,46 @@
+lines, whatever a read gives:
+  [one]
+  [two]
+  []
+  [three and more]
+  [last]
+no lines:
+only endings:
+  []
+  []
+a line of 327680 bytes, then [short]
+a line that is not text:
+  [fine]
+  failed: the line is not text in UTF-8
+  [fine again]
+a reader that fails:
+  [some]
+  the disk is on fire
+5 bytes: hello
+none: 0
+too many: the input ended before 100 bytes had come
+still there: and,  the rest
+then nothing: 0
+room for none: Invalid argument
+all of it, in pieces, in 8 reads
+nothing on the input: 0
+12 bytes: hello, world
+read hello, left , world
+read , world!, left 0
+at its end: 0
+room for none: Invalid argument
+copied 10: 10 bytes in 4 writes
+stopped by the writer: no room, after 3
+stopped by the reader: the disk is on fire
+to the output
+40 bytes in the file
+copied 40
+the same: true
+  [a file]
+  [of three lines]
+  [and no last ending]
+you said a
+you said b
+you said c
+no more replies: timed out
+answered 3

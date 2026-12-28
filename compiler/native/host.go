@@ -163,6 +163,7 @@ var runtimeModuleFuncs = map[string]string{
 	"io_write_bytes":      "ard_io_write_bytes",
 	"io_read_line":        "ard_io_read_line",
 	"io_read":             "ard_io_read",
+	"io_is_text":          "ard_io_is_text",
 	"env_program":         "ard_env_program",
 	"env_args":            "ard_env_args",
 	"env_get":             "ard_env_get",
