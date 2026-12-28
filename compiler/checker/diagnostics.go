@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -3076,6 +3077,9 @@ type moduleLoadDiagnostic struct {
 	TargetFile string
 	Cause      string
 	ImportSpan SourceSpan
+	// Faults are the places in the module's own file that kept it from
+	// loading, when the cause has any: where its source does not parse.
+	Faults []DiagnosticLabel
 }
 
 func (d moduleLoadDiagnostic) build() Diagnostic {
@@ -3085,6 +3089,7 @@ func (d moduleLoadDiagnostic) build() Diagnostic {
 		"Failed to load module",
 		fmt.Sprintf("%s: %s", d.TargetFile, d.Cause),
 		DiagnosticLabel{Span: d.ImportSpan, Message: fmt.Sprintf("module `%s` could not be loaded", d.ImportPath)},
+		d.Faults...,
 	)
 	diagnostic.Code = DiagnosticCodeModuleLoadFailure
 	return diagnostic
@@ -3422,4 +3427,22 @@ func removedConversionMethod(receiver string, member string) string {
 		}
 	}
 	return ""
+}
+
+// parseFaults points at each place a module's source did not parse, when
+// that is why it could not be loaded.
+func parseFaults(err error) []DiagnosticLabel {
+	var failed *ModuleParseError
+	if !errors.As(err, &failed) {
+		return nil
+	}
+	faults := make([]DiagnosticLabel, len(failed.Errors))
+	for i, fault := range failed.Errors {
+		location := fault.Location
+		// The parser leaves a position it does not know as zero.
+		location.Start.Row, location.Start.Col = max(location.Start.Row, 1), max(location.Start.Col, 1)
+		location.End.Row, location.End.Col = max(location.End.Row, location.Start.Row), max(location.End.Col, location.Start.Col)
+		faults[i] = DiagnosticLabel{Span: SourceSpan{FilePath: failed.FilePath, Location: location}, Message: fault.Message}
+	}
+	return faults
 }

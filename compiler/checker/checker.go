@@ -1468,6 +1468,7 @@ func (c *Checker) Check() {
 					TargetFile: filePath,
 					Cause:      err.Error(),
 					ImportSpan: c.sourceSpan(imp.PathLocation),
+					Faults:     parseFaults(err),
 				}.build())
 				continue
 			}

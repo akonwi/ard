@@ -2308,6 +2308,18 @@ func (mr *ModuleResolver) LoadModule(importPath string) (*parse.Program, error) 
 	return mr.LoadModuleFile(filePath)
 }
 
+// ModuleParseError is why a module's file could not be loaded when its
+// source does not parse. It keeps where in the file each fault is.
+type ModuleParseError struct {
+	FilePath string
+	Errors   []parse.ParseError
+}
+
+func (e *ModuleParseError) Error() string {
+	first := e.Errors[0]
+	return fmt.Sprintf("failed to parse module %s: %s at line %d", e.FilePath, first.Message, max(first.Location.Start.Row, 1))
+}
+
 func (mr *ModuleResolver) LoadModuleFile(filePath string) (*parse.Program, error) {
 	filePath = filepath.Clean(filePath)
 	if cachedAST, exists := mr.astCache[filePath]; exists {
@@ -2325,7 +2337,7 @@ func (mr *ModuleResolver) LoadModuleFile(filePath string) (*parse.Program, error
 	}
 	result := parse.Parse(sourceCode, filePath)
 	if len(result.Errors) > 0 {
-		return nil, fmt.Errorf("failed to parse module %s: %s", filePath, result.Errors[0].Message)
+		return nil, &ModuleParseError{FilePath: filePath, Errors: result.Errors}
 	}
 	program := result.Program
 	mr.astCache[filePath] = program

@@ -2443,6 +2443,48 @@ func TestModuleLoadFailureHasStructuredDiagnostic(t *testing.T) {
 	}
 }
 
+// A module that does not parse is reported where it is imported, with the
+// place in its own file that is at fault.
+func TestModuleLoadFailurePointsIntoTheModuleThatDoesNotParse(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "ard.toml"), []byte("name = \"app\"\nard = \">= 0.1.0\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(root, "broken.ard")
+	if err := os.WriteFile(broken, []byte("fn double(n: Int) Int {\n  return n * 2\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := checker.NewModuleResolver(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(root, "main.ard")
+	result := parse.Parse([]byte("use app/broken\n"), filePath)
+	if len(result.Errors) > 0 {
+		t.Fatalf("parse errors: %v", result.Errors)
+	}
+
+	c := checker.New(filePath, checker.WrapStatementRuns(result.Program), resolver, checker.CheckOptions{ModulePath: "app/main"})
+	c.Check()
+	if len(c.Diagnostics()) != 1 {
+		t.Fatalf("diagnostics = %#v, want one", c.Diagnostics())
+	}
+	diagnostic := c.Diagnostics()[0]
+	if diagnostic.Primary.Span.FilePath != filePath {
+		t.Fatalf("primary = %#v, want the import", diagnostic.Primary)
+	}
+	if len(diagnostic.Secondary) != 1 {
+		t.Fatalf("secondary = %#v, want the place that does not parse", diagnostic.Secondary)
+	}
+	fault := diagnostic.Secondary[0]
+	if fault.Span.FilePath != broken || fault.Span.Location.Start.Row != 2 || fault.Message != "Expected new line after statement" {
+		t.Fatalf("fault = %#v", fault)
+	}
+	if !strings.Contains(diagnostic.Text, "line 2") {
+		t.Fatalf("text = %q, want the line", diagnostic.Text)
+	}
+}
+
 func TestImportFailuresLeaveResolverReadyForLaterChecks(t *testing.T) {
 	root := t.TempDir()
 	write := func(name, contents string) {
