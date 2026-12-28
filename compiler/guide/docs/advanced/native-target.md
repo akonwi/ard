@@ -213,6 +213,6 @@ asks.
 
 ## What is missing
 
-- Windows.
+- Building on Windows. A program is built for Windows from another system.
 - `unsafe::is_nil`, which asks about a state only Go's values have.
 - TLS, and so `https://`.
