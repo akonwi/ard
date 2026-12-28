@@ -58,15 +58,22 @@ func CChars[T Chars](v T) (unsafe.Pointer, func()) {
 }
 
 // C_string copies the NUL-terminated string at p, or length bytes from it,
-// and is None for NULL.
+// and is None for NULL. Ard sees the length as optional; it panics on more
+// than one, or a negative one.
 func C_string(p C_Pointer, length ...int) (string, bool) {
 	if p == nil {
 		return "", false
 	}
-	if len(length) > 0 {
-		return C.GoStringN((*C.char)(p), C.int(length[0])), true
+	switch len(length) {
+	case 0:
+		return C.GoString((*C.char)(p)), true
+	case 1:
+		if length[0] < 0 {
+			panic("ard/c: c::string with a negative length")
+		}
+		return string(unsafe.Slice((*byte)(p), length[0])), true
 	}
-	return C.GoString((*C.char)(p)), true
+	panic("ard/c: c::string takes at most one length")
 }
 
 // C_free calls C's free.

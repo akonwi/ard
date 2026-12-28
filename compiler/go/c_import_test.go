@@ -103,7 +103,7 @@ fn main() {
   fmt::Println(m.x, m.y)
   fmt::Println(point::length("four"))
   let greeting = point::greet("ard")
-  fmt::Println(c::string(greeting).or("NULL"), point::length(greeting))
+  fmt::Println(c::string(greeting).or("NULL"), c::string(greeting, 2).or("NULL"), point::length(greeting))
   c::free(greeting)
   mut p = point::pt{x: 2.0, y: 3.0}
   point::scale(&mut p, 2.0)
@@ -116,7 +116,7 @@ fn main() {
 `,
 	})
 	got := runCProject(t, mainPath)
-	want := "2 4\n4\nhi ard 6\n4 6\n42 true true\nNULL true false\n"
+	want := "2 4\n4\nhi ard hi 6\n4 6\n42 true true\nNULL true false\n"
 	if got != want {
 		t.Fatalf("output =\n%s\nwant\n%s", got, want)
 	}
