@@ -69,11 +69,11 @@ use c:sqlite3
 
 ```toml
 [c.sqlite3]
-pkg-config = "sqlite3"
+pkg_config = "sqlite3"
 ```
 
-`pkg-config` supplies the compiler and linker flags, as cgo's
-`#cgo pkg-config:` does. A library without a `.pc` file names its headers
+`pkg_config` names the pkg-config package that supplies the compiler and
+linker flags, as cgo's `#cgo pkg-config:` does. A library without a `.pc` file names its headers
 and flags instead:
 
 ```toml
@@ -82,7 +82,7 @@ headers = ["sqlite3.h"]
 ldflags = ["-lsqlite3"]
 ```
 
-With `pkg-config`, the headers default to `<name>.h`; `headers` overrides
+With `pkg_config`, the headers default to `<name>.h`; `headers` overrides
 them. Headers are included in the order listed, with `#include <...>`, so
 they are found on the compiler's include path, extended by `cflags` such as
 `-I/opt/homebrew/include`.
