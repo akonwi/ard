@@ -1,0 +1,180 @@
+use ard/async
+use ard/http
+use ard/io
+
+// A server that sends its clients on to other addresses.
+fn handle(request: http::Request, response: &mut http::Response) {
+  let host = request.headers.get("Host").or("")
+  if request.path == "/hello" {
+    response.write_text("hello {request.query}")
+  } else if request.path == "/start" {
+    response.status = 302
+    response.headers.set("Location", "/hello?moved")
+  } else if request.path == "/full" {
+    response.status = 301
+    response.headers.set("Location", "http://{host}/hello?in+full")
+  } else if request.path == "/no-scheme" {
+    response.status = 302
+    response.headers.set("Location", "//{host}/hello?no+scheme")
+  } else if request.path == "/dir/a" {
+    response.status = 302
+    response.headers.set("Location", "b?beside")
+  } else if request.path == "/dir/b" {
+    response.write_text("at b with {request.query}")
+  } else if request.path == "/again" {
+    match request.query == "" {
+      true => {
+        response.status = 302
+        response.headers.set("Location", "?second")
+      },
+      false => response.write_text("again with {request.query}"),
+    }
+  } else if request.path == "/part" {
+    response.status = 302
+    response.headers.set("Location", "/hello?before#after")
+  } else if request.path == "/chain" {
+    let n = Int::parse(request.query).or(0)
+    match n > 0 {
+      true => {
+        response.status = 302
+        response.headers.set("Location", "/chain?{n - 1}")
+      },
+      false => response.write_text("the end of the chain"),
+    }
+  } else if request.path == "/see-other" {
+    response.status = 303
+    response.headers.set("Location", "/method")
+  } else if request.path == "/same-again" {
+    response.status = 307
+    response.headers.set("Location", "/method")
+  } else if request.path == "/method" {
+    response.write_text(
+      "{request.method} with {request.body.size()} bytes as {request.headers.get("Content-Type").or("nothing")}",
+    )
+  } else if request.path == "/nowhere" {
+    response.status = 302
+    response.write_text("moved, and not saying where")
+  } else if request.path == "/secure" {
+    response.status = 302
+    response.headers.set("Location", "https://{host}/hello")
+  } else if request.path == "/elsewhere" {
+    response.status = 302
+    response.headers.set("Location", "http://{host.replace("127.0.0.1", "localhost")}/secret")
+  } else if request.path == "/here" {
+    response.status = 302
+    response.headers.set("Location", "/secret")
+  } else if request.path == "/secret" {
+    response.write_text(
+      "{request.headers.get("Authorization").or("no secret")}, {request.headers.get("X-Kept").or("not kept")}",
+    )
+  } else if request.path == "/params" {
+    for each in http::parse_query(request.query) {
+      response.write_text("[{each.name}={each.value}]")
+    }
+    response.write_text(
+      " q is {request.param("q").or("absent")}, tag is {request.param("tag").or("absent")}, z is {request.param("z").or("absent")}",
+    )
+  } else if request.path == "/form" {
+    for each in http::parse_query(Str::from(request.body)) {
+      response.write_text("[{each.name}={each.value}]")
+    }
+  } else {
+    response.status = 404
+  }
+}
+
+fn show(label: Str, result: http::Response!Str) {
+  match result {
+    ok(response) => io::print("{label}: {response.status} {response.text()}"),
+    err(e) => io::print("{label}: failed, {e.replace_all("https://127.0.0.1", "https://host")}"),
+  }
+}
+
+fn undo(text: Str) {
+  match http::unescape(text) {
+    ok(plain) => io::print("{text} is [{plain}]"),
+    err(e) => io::print("{text}: {e}"),
+  }
+}
+
+fn main() {
+  let server = http::listen("127.0.0.1:0").expect("listening")
+  let base = "http://{server.address()}"
+  let done = Chan::new<Bool>(1)
+  async::start(fn() {
+    server.serve(handle)
+    let _ = done.send(true)
+  })
+
+  show("sent on", http::get("{base}/start"))
+  show("to an address in full", http::get("{base}/full"))
+  show("to one with no scheme", http::get("{base}/no-scheme"))
+  show("to one beside it", http::get("{base}/dir/a"))
+  show("to a query alone", http::get("{base}/again"))
+  show("with a part of the page named", http::get("{base}/part"))
+  show("ten times", http::get("{base}/chain?10"))
+  show("eleven times", http::get("{base}/chain?11"))
+  show(
+    "as many as asked for",
+    http::send(http::Request::new("GET", "{base}/chain?3"), redirects: 3),
+  )
+  show(
+    "one more than asked for",
+    http::send(http::Request::new("GET", "{base}/chain?3"), redirects: 2),
+  )
+  show("not followed", http::send(http::Request::new("GET", "{base}/start")))
+  show("nowhere to go", http::get("{base}/nowhere"))
+  show(
+    "to https",
+    http::get(
+      "{base}/secure",
+    ).map_err(fn(e: Str) Str {
+      e
+    }),
+  )
+
+  // A POST that is sent on becomes a GET, unless it is told to send the
+  // same again.
+  show("a POST", http::post("{base}/method", "some body".bytes(), "text/x-test"))
+  show("a POST sent on", http::post("{base}/see-other", "some body".bytes(), "text/x-test"))
+  show("a POST to send again", http::post("{base}/same-again", "some body".bytes(), "text/x-test"))
+
+  // What is for one host is not given to another.
+  let private = &mut http::Request::new("GET", "{base}/here")
+  private.headers.set("Authorization", "a secret")
+  private.headers.set("X-Kept", "kept")
+  show("the same host", http::send(private.*, redirects: 5))
+  private.target = "{base}/elsewhere"
+  show("another host", http::send(private.*, redirects: 5))
+
+  // Queries and forms.
+  show("a query", http::get("{base}/params?q=ard+lang&tag=a%2Fb&tag=c&flag&e=%C3%A9&bad=%zz&=x&"))
+  show("no query", http::get("{base}/params"))
+  show(
+    "a form",
+    http::post(
+      "{base}/form",
+      "name=Ada+Lovelace&born=1815&note=a%26b".bytes(),
+      "application/x-www-form-urlencoded",
+    ),
+  )
+  let asked = "{http::escape("ard & co/é")}"
+  io::print("escaped: {asked}")
+  show("escaped and back", http::get("{base}/params?q={asked}"))
+  io::print("left as it is: {http::escape("AZaz09-_.~")}")
+  io::print("every byte: {http::escape(" !\"#$%&'()*+,/:;=?@[]")}")
+  undo("a%20b%2Fc")
+  undo("a+b")
+  undo("%e2%82%ac and %E2%82%AC")
+  undo("nothing to do")
+  undo("")
+  undo("100%")
+  undo("%4")
+  undo("%zz")
+  undo("%ff")
+  let back = http::unescape(http::escape("ard & co/é\n")).or("?")
+  io::print("there and back: {back == "ard & co/é\n"}")
+
+  server.close()
+  let _ = done.recv()
+}

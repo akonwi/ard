@@ -1,0 +1,35 @@
+sent on: 200 hello moved
+to an address in full: 200 hello in+full
+to one with no scheme: 200 hello no+scheme
+to one beside it: 200 at b with beside
+to a query alone: 200 again with second
+with a part of the page named: 200 hello before
+ten times: 200 the end of the chain
+eleven times: failed, sent on to another address more than 10 times
+as many as asked for: 200 the end of the chain
+one more than asked for: failed, sent on to another address more than 2 times
+not followed: 302 
+nowhere to go: 302 moved, and not saying where
+to https: failed, https is not supported yet: ard/http has no TLS
+a POST: 200 POST with 9 bytes as text/x-test
+a POST sent on: 200 GET with 0 bytes as nothing
+a POST to send again: 200 POST with 9 bytes as text/x-test
+the same host: 200 a secret, kept
+another host: 200 no secret, kept
+a query: 200 [q=ard lang][tag=a/b][tag=c][flag=][e=é][bad=%zz][=x] q is ard lang, tag is a/b, z is absent
+no query: 200  q is absent, tag is absent, z is absent
+a form: 200 [name=Ada Lovelace][born=1815][note=a&b]
+escaped: ard%20%26%20co%2F%C3%A9
+escaped and back: 200 [q=ard & co/é] q is ard & co/é, tag is absent, z is absent
+left as it is: AZaz09-_.~
+every byte: %20%21%22%23%24%25%26%27%28%29%2A%2B%2C%2F%3A%3B%3D%3F%40%5B%5D
+a%20b%2Fc is [a b/c]
+a+b is [a+b]
+%e2%82%ac and %E2%82%AC is [€ and €]
+nothing to do is [nothing to do]
+ is []
+100%: a % that two digits of base sixteen do not follow
+%4: a % that two digits of base sixteen do not follow
+%zz: a % that two digits of base sixteen do not follow
+%ff: what is encoded is not text in UTF-8
+there and back: true

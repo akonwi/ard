@@ -155,5 +155,5 @@ asks.
 - Windows.
 - Building for another system than the one doing the build (`--platform`).
 - `unsafe::is_nil`, which asks about a state only Go's values have.
-- TLS.
+- TLS, and so `https://`.
 - Stopping a fiber that never waits.

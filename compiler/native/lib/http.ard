@@ -1,5 +1,6 @@
 use ard/async
 use ard/net
+use ard/rt
 
 // HTTP/1.1, as a server and as a client, over `ard/net`.
 //
@@ -77,6 +78,138 @@ impl Headers {
     kept.push(Header{name: name, value: value})
     self.entries = kept.*
   }
+
+  // Takes away every value under a name.
+  fn mut remove(name: Str) {
+    let wanted = name.to_lower()
+    let kept: &mut [Header] = &mut []
+    for entry in self.entries {
+      if entry.name.to_lower() != wanted {
+        kept.push(Header{name: entry.name, value: entry.value})
+      }
+    }
+    self.entries = kept.*
+  }
+}
+
+// What a digit of base sixteen counts for, or -1 for a byte that is none.
+private fn hex(b: Byte) Int {
+  match b >= '0' and b <= '9' {
+    true => Int::from(b - '0'),
+    false => {
+      match b >= 'a' and b <= 'f' {
+        true => Int::from(b - 'a') + 10,
+        false => {
+          match b >= 'A' and b <= 'F' {
+            true => Int::from(b - 'A') + 10,
+            false => -1,
+          }
+        },
+      }
+    },
+  }
+}
+
+// Decodes text in which a byte may be written as a `%` and two digits of
+// base sixteen, the way a path or a query writes what it cannot hold as
+// it is: "a%20b%2Fc" is "a b/c". With `plus`, a `+` is a space, as a form
+// writes one.
+private fn decoded(text: Str, plus: Bool) Str!Str {
+  match text.contains("%") or plus and text.contains("+") {
+    false => Result::ok(text),
+    true => {
+      let bytes = text.bytes()
+      let out: &mut [Byte] = &mut []
+      mut problem = ""
+      mut i = 0
+      while i < bytes.size() and problem == "" {
+        let b = bytes[i]
+        if b == '%' {
+          mut value = -1
+          if i + 2 < bytes.size() and hex(bytes[i + 1]) >= 0 and hex(bytes[i + 2]) >= 0 {
+            value = hex(bytes[i + 1]) * 16 + hex(bytes[i + 2])
+          }
+          match value < 0 {
+            true => { problem = "a % that two digits of base sixteen do not follow" },
+            false => {
+              out.push(Byte::fit(value))
+              i =+ 2
+            },
+          }
+        } else if b == '+' and plus {
+          out.push(' ')
+        } else {
+          out.push(b)
+        }
+        i =+ 1
+      }
+      match problem == "" {
+        false => Result::err(problem),
+        true => {
+          match rt::io_is_text(out.*, 0, out.size()) == 1 {
+            true => Result::ok(Str::from(out.*)),
+            false => Result::err("what is encoded is not text in UTF-8"),
+          }
+        },
+      }
+    },
+  }
+}
+
+// Text with every `%` and two digits read as the byte they stand for:
+// "a%20b%2Fc" is "a b/c". It fails for a `%` that is not followed by two
+// digits, and for bytes that are not text.
+fn unescape(text: Str) Str!Str {
+  decoded(text, false)
+}
+
+// Text written so that it can be one part of a path or a query: letters,
+// digits and `-`, `_`, `.`, `~` as they are, and every other byte as a
+// `%` and two digits. "a b/c" is "a%20b%2Fc".
+fn escape(text: Str) Str {
+  let digits = "0123456789ABCDEF".bytes()
+  let out: &mut [Byte] = &mut []
+  for b in text.bytes() {
+    let plain = b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '-' or b == '_' or b == '.' or b == '~'
+    match plain {
+      true => out.push(b),
+      false => {
+        out.push('%')
+        out.push(digits[Int::from(b) / 16])
+        out.push(digits[Int::from(b) % 16])
+      },
+    }
+  }
+  Str::from(out.*)
+}
+
+// One named value of a query or a form.
+struct Param {
+  name: Str,
+  value: Str,
+}
+
+// The named values of a query, "q=ard+lang&page=2", or of a form sent as
+// a body in the same writing, decoded and in the order they were written.
+// A name with no `=` has an empty value. A part that cannot be decoded is
+// kept as it was written.
+fn parse_query(query: Str) [Param] {
+  let found: &mut [Param] = &mut []
+  for part in Str::split(query, "&") {
+    if part != "" {
+      mut name = part
+      mut value = ""
+      match part.index_of("=") {
+        equals => {
+          name = part.slice(0, equals).or("")
+          value = part.slice(equals + 1, part.size()).or("")
+        },
+        _ => (),
+      }
+      found.push(Param{name: decoded(name, true).or(name), value: decoded(value, true).or(value)})
+    }
+  }
+  found.*
 }
 
 // A request: what a server is given, and what a client sends.
@@ -93,6 +226,19 @@ struct Request {
   body: [Byte],
   // The address of the client, for a server.
   remote: Str,
+}
+
+impl Request {
+  // The first value the query has under a name, decoded, or nothing.
+  fn param(name: Str) Str? {
+    mut found: Str? = Maybe::new()
+    for each in parse_query(self.query) {
+      if found.is_none() and each.name == name {
+        found = Maybe::new(each.value)
+      }
+    }
+    found
+  }
 }
 
 // A request to send.
@@ -751,10 +897,108 @@ private fn place(url: Str) Place!Str {
   }
 }
 
+// Where a response sends a client on to, from where the client asked: an
+// address in full, or one that leaves out the host or all but the last
+// part of the path.
+private fn onward(from: Str, location: Str) Str!Str {
+  let to = try place(from)
+  mut next = location
+  match location.index_of("#") {
+    mark => { next = location.slice(0, mark).or("") },
+    _ => (),
+  }
+  let origin = "http://{to.host}"
+  mut path = to.target
+  match path.index_of("?") {
+    mark => { path = path.slice(0, mark).or("/") },
+    _ => (),
+  }
+  match next.starts_with("http://") or next.starts_with("https://") {
+    true => Result::ok(next),
+    false => {
+      match next.starts_with("//") {
+        true => Result::ok("http:{next}"),
+        false => {
+          match next.starts_with("/") {
+            true => Result::ok("{origin}{next}"),
+            false => {
+              match next == "" or next.starts_with("?") {
+                true => Result::ok("{origin}{path}{next}"),
+                false => {
+                  let folder = path.slice(0, path.last_index_of("/").or(0) + 1).or("/")
+                  Result::ok("{origin}{folder}{next}")
+                },
+              }
+            },
+          }
+        },
+      }
+    },
+  }
+}
+
 // Sends a request and waits for the response. `request.target` is the
 // address to ask, `http://host:port/path`. `timeout` is the longest to
 // wait to connect, and then for each part of the response to arrive.
-fn send(request: Request, timeout: Int?) Response!Str {
+//
+// A response that sends the client on to another address is returned as
+// it is, unless `redirects` says how many such to follow: then the
+// request is sent on, and the response is the last one's. `get` and
+// `post` follow ten.
+fn send(request: Request, timeout: Int?, redirects: Int?) Response!Str {
+  mut response = try send_once(request, timeout)
+  mut left = redirects.or(0)
+  mut asked = request.target
+  mut method = request.method
+  mut body = request.body.copy()
+  let headers = &mut request.headers.copy()
+  mut going = true
+  while going {
+    let moved = response.status == 301 or response.status == 302 or response.status == 303 or response.status == 307 or response.status == 308
+    match moved and redirects.or(0) > 0 and response.headers.has("Location") {
+      false => { going = false },
+      true => {
+        if left == 0 {
+          try Result::err("sent on to another address more than {redirects.or(0)} times")
+        }
+        let next = try onward(asked, response.headers.get("Location").or(""))
+        // Only 307 and 308 say to send the same again. After the others
+        // a client asks for what is at the new address.
+        if response.status < 307 and method != "GET" and method != "HEAD" {
+          method = "GET"
+          body = []
+          headers.remove("Content-Type")
+          headers.remove("Content-Length")
+        }
+        // What was meant for one host is not handed to another.
+        let before = try place(asked)
+        let after = try place(next)
+        headers.remove("Host")
+        if before.host != after.host {
+          headers.remove("Authorization")
+          headers.remove("Cookie")
+        }
+        asked = next
+        left =- 1
+        response = try send_once(
+          Request{
+            method: method,
+            target: next,
+            path: "",
+            query: "",
+            headers: headers.*.copy(),
+            body: body.copy(),
+            remote: "",
+          },
+          timeout,
+        )
+      },
+    }
+  }
+  Result::ok(response)
+}
+
+private fn send_once(request: Request, timeout: Int?) Response!Str {
   let to = try place(request.target)
   let conn = try net::dial(to.address, timeout)
   let out: &mut [Byte] = &mut []
@@ -815,9 +1059,9 @@ private fn read_response(conn: net::Conn, bodiless: Bool, timeout: Int?) Respons
   )
 }
 
-// Asks for what is at an address.
+// Asks for what is at an address, following where it is sent on to.
 fn get(url: Str, timeout: Int?) Response!Str {
-  send(Request::new("GET", url), timeout)
+  send(Request::new("GET", url), timeout, 10)
 }
 
 // Sends a body to an address, saying what kind of thing it is.
@@ -835,5 +1079,6 @@ fn post(url: Str, own body: [Byte], content_type: Str, timeout: Int?) Response!S
       remote: "",
     },
     timeout,
+    10,
   )
 }

@@ -94,7 +94,7 @@ let created = try http::post("http://example.com/items", json::encode(item).byte
 |---|---|
 | `http::get(url, timeout:)` | asks for what is at an address |
 | `http::post(url, body, content_type, timeout:)` | sends a body to one |
-| `http::send(request, timeout:)` | sends any request |
+| `http::send(request, timeout:, redirects:)` | sends any request |
 | `http::Request::new(method, url)` | a request to fill in and send |
 
 A response has a `status`, `headers`, a `body` of bytes, and `text()` for
@@ -102,7 +102,43 @@ the body as text. `timeout` is the longest to wait to connect and then for
 each part of the response, in nanoseconds as [`ard/time`](/stdlib/time)
 counts them.
 
-A client does not follow redirects, and does not speak `https://` yet.
+`get` and `post` follow a response that sends them on to another address
+(301, 302, 303, 307 or 308 with a `Location`), up to ten times, and fail
+when sent on once more. `send` returns such a response as it is, unless
+`redirects` says how many to follow. A request that is sent on is sent as a
+`GET` with no body, except after 307 and 308, which ask for the same
+request again. Its `Authorization` and `Cookie` headers are left out when
+the new address is at another host.
+
+A client does not speak `https://` yet.
+
+## Queries and forms
+
+A query, and a form sent as a body, write their values so that they hold no
+`&`, `=` or space: `q=ard+lang&tag=a%2Fb`.
+
+```ard
+fn handle(request: http::Request, response: &mut http::Response) {
+  let wanted = request.param("q").or("")        // "ard lang"
+  for each in http::parse_query(request.query) {
+    response.write_text("{each.name} is {each.value}\n")
+  }
+}
+
+let found = try http::get("http://example.com/search?q={http::escape("ard & co")}")
+```
+
+| | |
+|---|---|
+| `request.param(name)` | the first value the query has under a name, decoded, or nothing |
+| `http::parse_query(text)` | every `Param`, a `name` and a `value`, decoded and in order. For a form: `http::parse_query(Str::from(request.body))` |
+| `http::escape(text)` | text written to be one part of a path or query: `a b/c` is `a%20b%2Fc` |
+| `http::unescape(text)` | the other way. It fails for a `%` that two digits do not follow, and for bytes that are not UTF-8 |
+
+`parse_query` reads a `+` as a space, as forms write one, and keeps a part
+it cannot decode as it was written. `unescape` leaves a `+` alone, as is
+right for a path. A request's `path` and `query` are as they were sent:
+decode a part of the path with `unescape`.
 
 ## Headers
 
@@ -115,6 +151,7 @@ Names are the same whatever their case.
 | `headers.has(name)` | whether there is one |
 | `headers.set(name, value)` | puts a value in place of any there |
 | `headers.add(name, value)` | adds a value beside any there |
+| `headers.remove(name)` | takes away every value under a name |
 
 ## Underneath
 
