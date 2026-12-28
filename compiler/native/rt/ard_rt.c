@@ -2688,17 +2688,27 @@ static void park(void (*after)(void *), void *arg) {
 // How long a fiber may keep a thread others are waiting for.
 #define GIVE_WAY_NS 10000000
 
-// How many workers have been told to give way and have not yet.
-static _Atomic int giving_way;
+// How many workers have been told to give way and have not yet. The flag
+// every loop reads is raised exactly while this is not zero, which holds
+// only if the two change together: a request is made and ended a few times
+// a second at most, so both are done under a lock.
+static int giving_way;
+static pthread_mutex_t giving_way_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t monitor_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t monitor_wake = PTHREAD_COND_INITIALIZER;
 
+// asked_for counts a request to give way that is about to be made.
+static void asked_for(void) {
+  pthread_mutex_lock(&giving_way_lock);
+  if (giving_way++ == 0) atomic_fetch_or(&ard_poll, POLL_GIVE_WAY);
+  pthread_mutex_unlock(&giving_way_lock);
+}
+
 // taken_back ends a request to give way, however it ended.
 static void taken_back(void) {
-  if (atomic_fetch_sub(&giving_way, 1) != 1) return;
-  atomic_fetch_and(&ard_poll, ~POLL_GIVE_WAY);
-  // A request made in between raised the flag before it was lowered here.
-  if (atomic_load(&giving_way) > 0) atomic_fetch_or(&ard_poll, POLL_GIVE_WAY);
+  pthread_mutex_lock(&giving_way_lock);
+  if (--giving_way == 0) atomic_fetch_and(&ard_poll, ~POLL_GIVE_WAY);
+  pthread_mutex_unlock(&giving_way_lock);
 }
 
 static void requeue(void *arg) {
@@ -2749,9 +2759,11 @@ static void *monitor_main(void *arg) {
         // program runs slower for as long as one stands.
         taken_back();
       } else if (stuck) {
+        // Counted before the worker can see that it is asked: once it
+        // can, it may take the request back at any moment, and that has
+        // to find the count it lowers.
+        asked_for();
         atomic_store(&w->give_way, 1);
-        atomic_fetch_add(&giving_way, 1);
-        atomic_fetch_or(&ard_poll, POLL_GIVE_WAY);
       }
     }
   }
@@ -3311,6 +3323,10 @@ typedef struct sock {
   // Set by the call that opened the socket, before it gives out the handle.
   int family; // of a socket for datagrams, which is sent addresses to send to
   char *path; // of a listener at a path, which is removed when it closes
+  // The file the path named when the listener was made. Something else
+  // put at the path since is not the listener's to remove.
+  dev_t path_device;
+  ino_t path_inode;
   struct sock *next_free;
 } sock;
 
@@ -3482,7 +3498,8 @@ static int sock_shut(sock *s) {
   }
   if (s->path) {
     // Left there, the path could not be listened at again.
-    unlink(s->path);
+    struct stat there;
+    if (lstat(s->path, &there) == 0 && there.st_dev == s->path_device && there.st_ino == s->path_inode) unlink(s->path);
     free(s->path);
     s->path = NULL;
   }
@@ -3714,7 +3731,14 @@ static int64_t listen_on(struct addrinfo *ai, int both_families) {
     return handle;
   }
   s->family = ai->ai_family;
-  s->path = path;
+  struct stat made;
+  if (path && lstat(path, &made) == 0) {
+    s->path_device = made.st_dev;
+    s->path_inode = made.st_ino;
+    s->path = path;
+  } else {
+    free(path);
+  }
   sock_put(s);
   return handle;
 }

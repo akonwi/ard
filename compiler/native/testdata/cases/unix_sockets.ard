@@ -96,7 +96,16 @@ fn main() {
 
   // The path can be listened at again.
   let again = net::listen_unix(path).expect("listen again")
+
+  // A listener closes what it made at the path, not what is there now.
+  fs::rename(path, "moved.sock").expect("rename")
+  let newer = net::listen_unix(path).expect("listen at the path once more")
   again.close()
+  io::print("the newer listener's is still there: {fs::exists(path)}")
+  io::print("the moved one is left alone: {fs::exists("moved.sock")}")
+  newer.close()
+  io::print("and goes with its own listener: {not fs::exists(path)}")
+  fs::delete("moved.sock").expect("delete the moved socket")
 
   // A file that is not a socket.
   fs::write("plain.txt", "text").expect("write")

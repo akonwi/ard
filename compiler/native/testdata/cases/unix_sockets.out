@@ -7,6 +7,9 @@ nothing to read: timed out
 served 5
 gone with the listener: true
 nothing listening: No such file or directory
+the newer listener's is still there: true
+the moved one is left alone: true
+and goes with its own listener: true
 a plain file cannot be connected to
 at a plain file: Address already in use
 left alone: text
