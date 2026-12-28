@@ -129,7 +129,11 @@ min_version = "16.4"
   the `-target` triple. The `go` command uses `CC` for compiling and linking,
   so the version reaches the link step. Go places a package's `#cgo` flags
   after the environment's, and clang keeps the last version flag, so a package
-  that asks for a newer minimum on its own compiles with it.
+  that asks for a newer minimum on its own compiles with it. Its `#cgo
+  CFLAGS` do not reach the link step, which uses the `ard.toml` version, and
+  Apple's linker warns that the package's objects were built for a newer
+  version. nanotech's `-mmacosx-version-min=14.0` is such a case; the fix is
+  `min_version = "14.0"` in its `ard.toml`.
 
 Pure Go programs keep the minimum Go writes. Go's internal linker has no
 setting for it.
