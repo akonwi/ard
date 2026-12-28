@@ -111,6 +111,8 @@ var runtimeModuleFuncs = map[string]string{
 	"test_virtual_time":   "ard_test_virtual_time",
 	"clock_monotonic":     "ard_clock_monotonic",
 	"clock_wall":          "ard_clock_wall",
+	"clock_local_offset":  "ard_clock_local_offset",
+	"clock_local_zone":    "ard_clock_local_zone",
 	"net_listen":          "ard_net_listen",
 	"net_dial":            "ard_net_dial",
 	"net_accept":          "ard_net_accept",

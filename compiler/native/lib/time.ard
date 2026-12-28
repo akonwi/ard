@@ -9,6 +9,7 @@ let millisecond = 1000000
 let second = 1000000000
 let minute = 60000000000
 let hour = 3600000000000
+let day = 86400000000000
 
 // A point in time.
 struct Time {
@@ -66,6 +67,373 @@ impl Time {
 
   fn after(other: Time) Bool {
     self.sub(other) > 0
+  }
+
+  // The date and the time of day it is in UTC.
+  fn utc() DateTime {
+    shown(self.unix_nanos, 0, "UTC")
+  }
+
+  // The date and the time of day it is where the machine is.
+  fn local() DateTime {
+    let seconds = floor_div(self.unix_nanos, second)
+    shown(self.unix_nanos, rt::clock_local_offset(seconds), rt::clock_local_zone(seconds))
+  }
+
+  // The date and the time of day it is so many seconds east of UTC, or
+  // west of it with a number below 0.
+  fn at_offset(seconds: Int) DateTime {
+    shown(self.unix_nanos, seconds, "")
+  }
+
+  // As text, in UTC: "2026-03-09T14:05:07Z".
+  fn to_str() Str {
+    self.utc().to_str()
+  }
+}
+
+// Division that rounds down, where `/` rounds towards 0.
+private fn floor_div(a: Int, b: Int) Int {
+  let q = a / b
+  match a % b != 0 and (a < 0) != (b < 0) {
+    true => q - 1,
+    false => q,
+  }
+}
+
+// Days from the start of 1970 to a date of the calendar.
+private fn days_to(year: Int, month: Int, day_of_month: Int) Int {
+  // Years are counted from March, so that the day a leap year adds is the
+  // last of its year.
+  let y = match month <= 2 {
+    true => year - 1,
+    false => year,
+  }
+  let era = floor_div(y, 400)
+  let year_of_era = y - era * 400
+  let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day_of_month - 1
+  let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+  era * 146097 + day_of_era - 719468
+}
+
+private fn shown(unix_nanos: Int, offset: Int, zone: Str) DateTime {
+  let there = unix_nanos + offset * second
+  let days = floor_div(there, day)
+  let rest = there - days * day
+  let z = days + 719468
+  let era = floor_div(z, 146097)
+  let day_of_era = z - era * 146097
+  let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+  let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+  let m = (5 * day_of_year + 2) / 153
+  let month = match m < 10 {
+    true => m + 3,
+    false => m - 9,
+  }
+  let year = match month <= 2 {
+    true => year_of_era + era * 400 + 1,
+    false => year_of_era + era * 400,
+  }
+  DateTime{
+    year: year,
+    month: month,
+    day: day_of_year - (153 * m + 2) / 5 + 1,
+    hour: rest / hour,
+    minute: rest % hour / minute,
+    second: rest % minute / second,
+    nanosecond: rest % second,
+    offset: offset,
+    zone: zone,
+  }
+}
+
+// A date and a time of day, as a calendar and a clock on the wall show a
+// time somewhere.
+struct DateTime {
+  year: Int,
+  // 1 for January to 12 for December.
+  month: Int,
+  // The day of the month, from 1.
+  day: Int,
+  // 0 to 23.
+  hour: Int,
+  minute: Int,
+  second: Int,
+  nanosecond: Int,
+  // How many seconds east of UTC the clock is.
+  offset: Int,
+  // The short name of the zone, "UTC" or "CEST". Empty when only the
+  // offset is known.
+  zone: Str,
+}
+
+let month_names = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+]
+let weekday_names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+// A date in UTC, at midnight unless a time of day is given.
+fn date(year: Int, month: Int, day_of_month: Int, hour: Int?, minute: Int?, second: Int?) DateTime {
+  DateTime{
+    year: year,
+    month: month,
+    day: day_of_month,
+    hour: hour.or(0),
+    minute: minute.or(0),
+    second: second.or(0),
+    nanosecond: 0,
+    offset: 0,
+    zone: "UTC",
+  }
+}
+
+private fn digits(n: Int, width: Int) Str {
+  match n < 0 {
+    true => "-{(0 - n).to_str().pad_start(width, "0")}",
+    false => n.to_str().pad_start(width, "0"),
+  }
+}
+
+// An offset as "+01:00", or as "+0100" with nothing between.
+private fn offset_text(offset: Int, between: Str) Str {
+  mut sign = "+"
+  mut left = offset
+  if offset < 0 {
+    sign = "-"
+    left = 0 - offset
+  }
+  "{sign}{digits(left / 3600, 2)}{between}{digits(left % 3600 / 60, 2)}"
+}
+
+impl DateTime {
+  // The time this is. A field may be out of its range and is carried
+  // over: the 32nd of January is the 1st of February, and month 13 is
+  // January of the year after.
+  fn time() Time {
+    let months = self.year * 12 + self.month - 1
+    let year = floor_div(months, 12)
+    let days = days_to(year, months - year * 12 + 1, 1) + self.day - 1
+    let of_day = self.hour * hour + self.minute * minute + self.second * second + self.nanosecond
+    Time{unix_nanos: days * day + of_day - self.offset * second, elapsed: Maybe::new()}
+  }
+
+  // The day of the week, 0 for Sunday to 6 for Saturday.
+  fn weekday() Int {
+    let days = days_to(self.year, self.month, self.day)
+    let w = (days + 4) % 7
+    match w < 0 {
+      true => w + 7,
+      false => w,
+    }
+  }
+
+  // The day of the year, 1 for the 1st of January.
+  fn year_day() Int {
+    days_to(self.year, self.month, self.day) - days_to(self.year, 1, 1) + 1
+  }
+
+  // As text, the way it is written to be read by programs (RFC 3339):
+  // "2026-03-09T14:05:07Z", "2026-03-09T15:05:07.25+01:00". A fraction of
+  // a second is written only when there is one.
+  fn to_str() Str {
+    mut fraction = ""
+    if self.nanosecond != 0 {
+      fraction = ".{digits(self.nanosecond, 9)}"
+      while fraction.ends_with("0") {
+        fraction = fraction.trim_suffix("0")
+      }
+    }
+    let zone = match self.offset == 0 {
+      true => "Z",
+      false => offset_text(self.offset, ":"),
+    }
+    "{digits(self.year, 4)}-{digits(self.month, 2)}-{digits(self.day, 2)}T{digits(self.hour, 2)}:{digits(self.minute, 2)}:{digits(self.second, 2)}{fraction}{zone}"
+  }
+
+  // As text laid out by `layout`, in which a `%` and a letter stand for a
+  // part of the date: `%Y-%m-%d %H:%M` is "2026-03-09 14:05". Anything
+  // else in the layout is written as it is.
+  //
+  // %Y year            %m month, 01-12       %d day, 01-31
+  // %y year, 00-99     %B January            %e day, " 1"-"31"
+  // %H hour, 00-23     %b Jan                %j day of the year, 001-366
+  // %I hour, 01-12     %A Monday             %a Mon
+  // %M minute          %S second             %p AM or PM
+  // %L milliseconds    %f microseconds       %N nanoseconds
+  // %z +0100           %:z +01:00            %Z the zone's name
+  // %F %Y-%m-%d        %T %H:%M:%S           %s seconds since 1970
+  // %% a percent sign
+  fn format(layout: Str) Str {
+    let out: &mut [Byte] = &mut []
+    let bytes = layout.bytes()
+    mut i = 0
+    while i < bytes.size() {
+      let b = bytes[i]
+      match b == '%' and i + 1 < bytes.size() {
+        false => {
+          out.push(b)
+          i =+ 1
+        },
+        true => {
+          mut letter = bytes[i + 1]
+          mut colon = false
+          if letter == ':' and i + 2 < bytes.size() and bytes[i + 2] == 'z' {
+            colon = true
+            letter = 'z'
+            i =+ 1
+          }
+          i =+ 2
+          out.write(self.part(letter, colon))
+        },
+      }
+    }
+    Str::from(out.*)
+  }
+
+  // What one letter of a layout stands for.
+  private fn part(letter: Byte, colon: Bool) Str {
+    match letter {
+      'Y' => digits(self.year, 4),
+      'y' => digits((self.year % 100 + 100) % 100, 2),
+      'm' => digits(self.month, 2),
+      'd' => digits(self.day, 2),
+      'e' => self.day.to_str().pad_start(2, " "),
+      'H' => digits(self.hour, 2),
+      'I' => digits((self.hour + 11) % 12 + 1, 2),
+      'M' => digits(self.minute, 2),
+      'S' => digits(self.second, 2),
+      'L' => digits(self.nanosecond / 1000000, 3),
+      'f' => digits(self.nanosecond / 1000, 6),
+      'N' => digits(self.nanosecond, 9),
+      'j' => digits(self.year_day(), 3),
+      'p' => {
+        match self.hour < 12 {
+          true => "AM",
+          false => "PM",
+        }
+      },
+      'A' => weekday_names.at(self.weekday()).or(""),
+      'a' => weekday_names.at(self.weekday()).or("").slice(0, 3).or(""),
+      'B' => month_names.at(self.month - 1).or(""),
+      'b' => month_names.at(self.month - 1).or("").slice(0, 3).or(""),
+      'z' => {
+        match colon {
+          true => offset_text(self.offset, ":"),
+          false => offset_text(self.offset, ""),
+        }
+      },
+      'Z' => {
+        match self.zone == "" {
+          true => offset_text(self.offset, ":"),
+          false => self.zone,
+        }
+      },
+      'F' => "{digits(self.year, 4)}-{digits(self.month, 2)}-{digits(self.day, 2)}",
+      'T' => "{digits(self.hour, 2)}:{digits(self.minute, 2)}:{digits(self.second, 2)}",
+      's' => self.time().unix().to_str(),
+      '%' => "%",
+      _ => "%{Str::from([letter])}",
+    }
+  }
+}
+
+// Reads a run of digits. It gives -1 when there is none at `from`.
+private fn number(text: [Byte], from: Int, count: Int) Int {
+  mut n = 0
+  mut ok = from + count <= text.size()
+  mut i = from
+  while ok and i < from + count {
+    let b = text[i]
+    match b >= '0' and b <= '9' {
+      true => { n = n * 10 + Int::from(b - '0') },
+      false => { ok = false },
+    }
+    i =+ 1
+  }
+  match ok {
+    true => n,
+    false => -1,
+  }
+}
+
+private fn is(text: [Byte], at: Int, wanted: Byte) Bool {
+  at < text.size() and text[at] == wanted
+}
+
+// Reads a time written the way `to_str` writes one (RFC 3339):
+// "2026-03-09T14:05:07Z", with a fraction of a second or not, and with
+// "Z" or an offset such as "+01:00". A date alone, "2026-03-09", is
+// midnight in UTC.
+fn parse(text: Str) Time!Str {
+  let b = text.bytes()
+  let problem = "not a time: {text}"
+  let year = number(b, 0, 4)
+  let month = number(b, 5, 2)
+  let day_of_month = number(b, 8, 2)
+  mut good = year >= 0 and month >= 1 and month <= 12 and day_of_month >= 1 and is(b, 4, '-') and is(b, 7, '-')
+  mut of_day = 0
+  mut offset = 0
+  mut at = 10
+  if good and b.size() > 10 {
+    let h = number(b, 11, 2)
+    let m = number(b, 14, 2)
+    let s = number(b, 17, 2)
+    good = (is(b, 10, 'T') or is(b, 10, 't') or is(b, 10, ' ')) and is(b, 13, ':') and is(b, 16, ':') and h >= 0 and h <= 23 and m >= 0 and m <= 59 and s >= 0 and s <= 60
+    of_day = h * hour + m * minute + s * second
+    at = 19
+    if good and is(b, at, '.') {
+      at =+ 1
+      mut unit = second / 10
+      mut any = false
+      while at < b.size() and b[at] >= '0' and b[at] <= '9' {
+        of_day =+ Int::from(b[at] - '0') * unit
+        unit = unit / 10
+        any = true
+        at =+ 1
+      }
+      good = any
+    }
+    if good {
+      match is(b, at, 'Z') or is(b, at, 'z') {
+        true => { at =+ 1 },
+        false => {
+          let oh = number(b, at + 1, 2)
+          let om = number(b, at + 4, 2)
+          good = (is(b, at, '+') or is(b, at, '-')) and is(b, at + 3, ':') and oh >= 0 and oh <= 23 and om >= 0 and om <= 59
+          offset = oh * 3600 + om * 60
+          if is(b, at, '-') {
+            offset = 0 - offset
+          }
+          at =+ 6
+        },
+      }
+    }
+  }
+  match good and at == b.size() {
+    false => Result::err(problem),
+    true => {
+      let whole = date(year, month, day_of_month)
+      // A day the month does not have comes back as another day.
+      match whole.time().utc().day == day_of_month {
+        false => Result::err(problem),
+        true => {
+          Result::ok(
+            Time{unix_nanos: whole.time().unix_nanos + of_day - offset * second, elapsed: Maybe::new()},
+          )
+        },
+      }
+    },
   }
 }
 

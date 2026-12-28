@@ -209,6 +209,10 @@ void ard_test_virtual_time(void);
 // start of 1970 in UTC by the system's clock.
 int64_t ard_clock_monotonic(void);
 int64_t ard_clock_wall(void);
+// The machine's zone at a time given in seconds since 1970: the seconds it
+// is east of UTC, and its short name.
+int64_t ard_clock_local_offset(int64_t unix_seconds);
+ard_str ard_clock_local_zone(int64_t unix_seconds);
 void *ard_chan_new(int64_t capacity, size_t elem_size, uint8_t leaf);
 // A program that frees its values counts the handles to each channel.
 // ard_chan_retain adds one and returns the channel; ard_chan_release takes

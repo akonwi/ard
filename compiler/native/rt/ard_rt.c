@@ -2944,6 +2944,23 @@ int64_t ard_clock_wall(void) {
   return (int64_t)t.tv_sec * 1000000000 + (int64_t)t.tv_nsec + (int64_t)atomic_load(&time_skew);
 }
 
+// What the machine's zone is at a time: how far east of UTC, and its name.
+static int local_zone(int64_t unix_seconds, struct tm *out) {
+  time_t at = (time_t)unix_seconds;
+  return localtime_r(&at, out) != NULL;
+}
+
+int64_t ard_clock_local_offset(int64_t unix_seconds) {
+  struct tm tm;
+  return local_zone(unix_seconds, &tm) ? (int64_t)tm.tm_gmtoff : 0;
+}
+
+ard_str ard_clock_local_zone(int64_t unix_seconds) {
+  struct tm tm;
+  if (!local_zone(unix_seconds, &tm) || !tm.tm_zone) return (ard_str){(const uint8_t *)"", 0};
+  return str_new(tm.tm_zone, (int64_t)strlen(tm.tm_zone));
+}
+
 static void unlock_timers(void *arg) {
   (void)arg;
   pthread_mutex_unlock(&timers_lock);

@@ -781,6 +781,50 @@ fn main() {
 	}
 }
 
+// The local time is the time in the zone the machine is set to, which a
+// program is told by TZ. The zones here are spelled out, so that the test
+// needs no table of zones installed.
+func TestLocalTimeFollowsTheZone(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	program, err := frontendForTest("main.ard", `use ard/io
+use ard/time
+
+fn main() {
+  let winter = time::date(2026, 1, 15, hour: 12).time()
+  let summer = time::date(2026, 7, 15, hour: 12).time()
+  io::print(winter.local().format("%F %T %z %Z"))
+  io::print(summer.local().format("%F %T %z %Z"))
+  io::print(summer.local().to_str())
+  io::print("{summer.local().time().unix() == summer.unix()}")
+}
+`)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	binary := filepath.Join(t.TempDir(), "program")
+	if err := Build(program, BuildOptions{Output: binary}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	for _, test := range []struct{ zone, want string }{
+		{"UTC0", "2026-01-15 12:00:00 +0000 UTC\n2026-07-15 12:00:00 +0000 UTC\n2026-07-15T12:00:00Z\ntrue\n"},
+		{"EST5EDT,M3.2.0,M11.1.0", "2026-01-15 07:00:00 -0500 EST\n2026-07-15 08:00:00 -0400 EDT\n2026-07-15T08:00:00-04:00\ntrue\n"},
+		{"IST-5:30", "2026-01-15 17:30:00 +0530 IST\n2026-07-15 17:30:00 +0530 IST\n2026-07-15T17:30:00+05:30\ntrue\n"},
+	} {
+		cmd := exec.Command(binary)
+		cmd.Env = append(os.Environ(), "TZ="+test.zone)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("TZ=%s: %v", test.zone, err)
+		}
+		if string(out) != test.want {
+			t.Errorf("TZ=%s: stdout = %q, want %q", test.zone, out, test.want)
+		}
+	}
+}
+
 // A program that is started is a value: it is written to and read from
 // while it runs, waited for, and stopped.
 func TestStartedPrograms(t *testing.T) {
@@ -1269,7 +1313,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// exits: a channel, a string that was being printed, a table the module
 	// keeps for as long as it runs, and the like.
 	const liveAtExit = 32
-	programs := 43
+	programs := 44
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

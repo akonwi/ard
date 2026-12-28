@@ -1,0 +1,119 @@
+use ard/io
+use ard/time
+
+fn show(label: Str, text: Str) {
+  io::print("{label}: {text}")
+}
+
+fn read(text: Str) {
+  match time::parse(text) {
+    ok(t) => io::print("{text} is {t.to_str()}, {t.unix_nano()}"),
+    err(e) => io::print(e),
+  }
+}
+
+fn main() {
+  let t = time::date(2026, 3, 9, hour: 14, minute: 5, second: 7).time()
+  show("as text", t.to_str())
+  show("seconds", t.unix().to_str())
+  let utc = t.utc()
+  show(
+    "fields",
+    "{utc.year} {utc.month} {utc.day} {utc.hour} {utc.minute} {utc.second} {utc.nanosecond} {utc.offset} {utc.zone}",
+  )
+  show("weekday", "{utc.weekday()}, day {utc.year_day()} of the year")
+  show("layout", utc.format("%A %e %B %Y, %I:%M %p"))
+  show("short names", utc.format("%a %b %d %y"))
+  show("numbers", utc.format("%F %T day %j, %s"))
+  show("zone", utc.format("%z %:z %Z"))
+  show("not parts", utc.format("100%% %q %"))
+  show("for HTTP", utc.format("%a, %d %b %Y %H:%M:%S GMT"))
+
+  // The same time on other clocks.
+  let east = t.at_offset(3600)
+  show("an hour east", "{east.to_str()}, {east.format("%H:%M %z %:z %Z")}")
+  let west = t.at_offset(-5 * 3600 - 1800)
+  show("west", "{west.to_str()}, {west.format("%F %T %Z")}")
+  show("the same time", "{east.time().unix() == t.unix() and west.time().unix() == t.unix()}")
+  let late = t.at_offset(10 * 3600)
+  show("the day after", "{late.format("%A %F %T")}")
+
+  // Parts of a second.
+  let fine = t.add(250 * time::millisecond + 3 * time::microsecond + 9)
+  show("a fraction", fine.to_str())
+  show("its parts", fine.utc().format("%L %f %N"))
+  show("a quarter", t.add(250 * time::millisecond).to_str())
+
+  // Noon and midnight on a clock of twelve hours.
+  for h in [0, 1, 11, 12, 13, 23] {
+    show("hour {h}", time::date(2026, 1, 1, hour: h).format("%I %p"))
+  }
+
+  // Leap years, and the ends of years and months.
+  show("leap day", time::date(2024, 2, 29).time().add(time::day).to_str())
+  show("no leap day", time::date(2023, 2, 28).time().add(time::day).to_str())
+  show("a century", time::date(1900, 2, 28).time().add(time::day).to_str())
+  show("four centuries", time::date(2000, 2, 28).time().add(time::day).to_str())
+  show(
+    "new year",
+    time::date(2025, 12, 31, hour: 23, minute: 59, second: 59).time().add(time::second).to_str(),
+  )
+  show("last day of a leap year", time::date(2024, 12, 31).year_day().to_str())
+  show("the start", time::date(1970, 1, 1).time().unix().to_str())
+  show("its weekday", time::date(1970, 1, 1).format("%A"))
+
+  // Before 1970.
+  let old = time::date(1969, 7, 20, hour: 20, minute: 17, second: 40)
+  show("before 1970", "{old.time().unix()}, {old.time().to_str()}, a {old.format("%A")}")
+  show("long before", time::date(1700, 3, 1).time().add(0 - time::day).utc().format("%F %A"))
+  show("a second before", time::date(1970, 1, 1).time().add(0 - 1).utc().format("%F %T.%N"))
+
+  // Fields out of their range carry over.
+  show("the 32nd of January", time::date(2026, 1, 32).time().to_str())
+  show("month 13", time::date(2026, 13, 1).time().to_str())
+  show("month 0", time::date(2026, 0, 1).time().to_str())
+  show("hour 25", time::date(2026, 1, 1, hour: 25).time().to_str())
+  show("day 0", time::date(2026, 3, 0).time().to_str())
+
+  // Every day for some centuries comes back as itself, a day after the
+  // one before.
+  mut wrong = 0
+  mut days = 0
+  mut at = time::date(1750, 1, 1).time()
+  mut last = time::date(1749, 12, 31)
+  while at.unix() < time::date(2250, 1, 1).time().unix() {
+    let d = at.utc()
+    let next = (last.weekday() + 1) % 7
+    let follows = d.day == last.day + 1 or d.day == 1
+    if d.time().unix() != at.unix() or d.weekday() != next or follows == false {
+      wrong =+ 1
+    }
+    last = d
+    at = at.add(time::day)
+    days =+ 1
+  }
+  show("days", "{days}, {wrong} wrong")
+
+  // Reading.
+  read("2026-03-09T14:05:07Z")
+  read("2026-03-09T14:05:07.25Z")
+  read("2026-03-09T14:05:07.123456789+01:00")
+  read("2026-03-09T14:05:07-05:30")
+  read("2026-03-09 14:05:07z")
+  read("2026-03-09")
+  read("1969-12-31T23:59:59Z")
+  read("2024-02-29T00:00:00Z")
+  read("2023-02-29T00:00:00Z")
+  read("2026-13-01T00:00:00Z")
+  read("2026-03-09T24:00:00Z")
+  read("2026-03-09T14:05:07")
+  read("2026-03-09T14:05:07.Z")
+  read("2026-03-09T14:05:07+0100")
+  read("2026-03-09T14:05:07Z and more")
+  read("9 March 2026")
+  read("")
+  let back = time::parse(fine.to_str()).expect("parse")
+  show("there and back", "{back.unix_nano() == fine.unix_nano()}")
+  let there = time::parse(west.to_str()).expect("parse")
+  show("from another clock", "{there.unix() == t.unix()}")
+}

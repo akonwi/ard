@@ -1,0 +1,59 @@
+as text: 2026-03-09T14:05:07Z
+seconds: 1773065107
+fields: 2026 3 9 14 5 7 0 0 UTC
+weekday: 1, day 68 of the year
+layout: Monday  9 March 2026, 02:05 PM
+short names: Mon Mar 09 26
+numbers: 2026-03-09 14:05:07 day 068, 1773065107
+zone: +0000 +00:00 UTC
+not parts: 100% %q %
+for HTTP: Mon, 09 Mar 2026 14:05:07 GMT
+an hour east: 2026-03-09T15:05:07+01:00, 15:05 +0100 +01:00 +01:00
+west: 2026-03-09T08:35:07-05:30, 2026-03-09 08:35:07 -05:30
+the same time: true
+the day after: Tuesday 2026-03-10 00:05:07
+a fraction: 2026-03-09T14:05:07.250003009Z
+its parts: 250 250003 250003009
+a quarter: 2026-03-09T14:05:07.25Z
+hour 0: 12 AM
+hour 1: 01 AM
+hour 11: 11 AM
+hour 12: 12 PM
+hour 13: 01 PM
+hour 23: 11 PM
+leap day: 2024-03-01T00:00:00Z
+no leap day: 2023-03-01T00:00:00Z
+a century: 1900-03-01T00:00:00Z
+four centuries: 2000-02-29T00:00:00Z
+new year: 2026-01-01T00:00:00Z
+last day of a leap year: 366
+the start: 0
+its weekday: Thursday
+before 1970: -14182940, 1969-07-20T20:17:40Z, a Sunday
+long before: 1700-02-28 Sunday
+a second before: 1969-12-31 23:59:59.999999999
+the 32nd of January: 2026-02-01T00:00:00Z
+month 13: 2027-01-01T00:00:00Z
+month 0: 2025-12-01T00:00:00Z
+hour 25: 2026-01-02T01:00:00Z
+day 0: 2026-02-28T00:00:00Z
+days: 182621, 0 wrong
+2026-03-09T14:05:07Z is 2026-03-09T14:05:07Z, 1773065107000000000
+2026-03-09T14:05:07.25Z is 2026-03-09T14:05:07.25Z, 1773065107250000000
+2026-03-09T14:05:07.123456789+01:00 is 2026-03-09T13:05:07.123456789Z, 1773061507123456789
+2026-03-09T14:05:07-05:30 is 2026-03-09T19:35:07Z, 1773084907000000000
+2026-03-09 14:05:07z is 2026-03-09T14:05:07Z, 1773065107000000000
+2026-03-09 is 2026-03-09T00:00:00Z, 1773014400000000000
+1969-12-31T23:59:59Z is 1969-12-31T23:59:59Z, -1000000000
+2024-02-29T00:00:00Z is 2024-02-29T00:00:00Z, 1709164800000000000
+not a time: 2023-02-29T00:00:00Z
+not a time: 2026-13-01T00:00:00Z
+not a time: 2026-03-09T24:00:00Z
+not a time: 2026-03-09T14:05:07
+not a time: 2026-03-09T14:05:07.Z
+not a time: 2026-03-09T14:05:07+0100
+not a time: 2026-03-09T14:05:07Z and more
+not a time: 9 March 2026
+not a time: 
+there and back: true
+from another clock: true

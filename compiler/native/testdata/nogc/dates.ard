@@ -1,0 +1,29 @@
+use ard/time
+
+use go:fmt
+
+fn main() {
+  mut total = 0
+  mut at = time::date(1999, 12, 25, hour: 7, minute: 30).time()
+  for round in 2000 {
+    let utc = at.utc()
+    let text = at.to_str()
+    total =+ text.size() + utc.format("%A %e %B %Y, %I:%M %p %j %z %:z %Z %s %F %T %L").size()
+    total =+ at.at_offset(round * 60).to_str().size() + at.local().time().unix() % 3
+    total =+ utc.weekday() + utc.year_day() + utc.time().unix() % 7
+    match time::parse(text) {
+      ok(back) => {
+        if back.unix() != at.unix() {
+          total =- 1000000
+        }
+      },
+      err(e) => { total =- 1000000 },
+    }
+    match time::parse("{text} or so") {
+      ok(_) => { total =- 1000000 },
+      err(e) => { total =+ e.size() },
+    }
+    at = at.add(7 * time::day + 11 * time::hour + 250 * time::millisecond)
+  }
+  fmt::Println(total)
+}

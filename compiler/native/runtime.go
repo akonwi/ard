@@ -131,6 +131,8 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_test_virtual_time":      {"", 'v', false},
 	"ard_clock_monotonic":        {"", 'i', false},
 	"ard_clock_wall":             {"", 'i', false},
+	"ard_clock_local_offset":     {"i", 'i', false},
+	"ard_clock_local_zone":       {"i", 's', false},
 	"ard_net_listen":             {"s", 'i', false},
 	"ard_net_dial":               {"si", 'i', false},
 	"ard_net_accept":             {"ii", 'i', false},
