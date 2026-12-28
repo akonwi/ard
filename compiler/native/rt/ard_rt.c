@@ -3487,6 +3487,16 @@ static int sock_prepare(int fd) {
 // sock_event for a socket whose event was set, which makes the fibers
 // ready as the poller's thread does elsewhere. So there is no poller here
 // to make or to wait on, and a report is what the system says happened.
+//
+// The event belongs to the socket's slot, and so does the system's wait
+// for it: both are made when the slot first holds a socket and kept for
+// every socket it holds after. A socket then costs nothing to watch but
+// being told which event is its own. It also means no event is ever
+// closed. Wine's waiting thread may go on to wait on an event that it was
+// just told to forget, and what it is then waiting on is whatever was
+// given the closed event's number since, which it takes: a report meant
+// for a new socket, or the end of a call the system is in the middle of,
+// which then fails.
 typedef struct poll_event {
   struct sock *s;
   long happened;
@@ -3561,9 +3571,10 @@ typedef struct sock {
   // put at the path since is not the listener's to remove.
   uint64_t path_device, path_inode;
 #ifdef _WIN32
-  // What the system sets when something happens to the socket, and its
-  // wait for that.
-  HANDLE event, wait;
+  // What the system sets when something happens to the socket the slot
+  // holds, and its wait for that. Both outlive the socket.
+  _Atomic(HANDLE) event;
+  HANDLE wait;
   // The system's error for a connection that could not be made, which it
   // says once, when it reports that the attempt is over.
   _Atomic int refused;
@@ -3582,13 +3593,26 @@ static sock *sock_free;
 static pthread_mutex_t socks_lock = PTHREAD_MUTEX_INITIALIZER;
 static int poller_fd = -1;
 
+#ifdef _WIN32
+// How many reports sock_event is in the middle of making.
+static _Atomic int64_t reports_in_hand;
+#endif
+
 // poller_pending reports whether the system has something to tell the
 // poller that it has not read yet: a socket that became ready a moment ago,
 // whose fiber is as good as awake.
 static int poller_pending(void) {
 #ifdef _WIN32
-  // Nothing says whether an event is set that has not been waited on yet.
-  return 0;
+  // An event stays set until sock_event is called for it, which counts
+  // itself in before it unsets the event. So the events are looked at
+  // first: one found unset by a report that is being made is counted by
+  // the time the count is read.
+  uint32_t slots = atomic_load(&sock_slots);
+  for (uint32_t i = 0; i < slots; i++) {
+    HANDLE event = atomic_load(&atomic_load(&sock_chunks[i / SOCK_CHUNK])[i % SOCK_CHUNK].event);
+    if (event && WaitForSingleObject(event, 0) == WAIT_OBJECT_0) return 1;
+  }
+  return atomic_load(&reports_in_hand) > 0;
 #else
   int fd = poller_fd;
   if (fd < 0) return 0;
@@ -3640,56 +3664,66 @@ static void poller_report(const poll_event *events, int n) {
 
 #ifdef _WIN32
 
-// sock_event is called by a thread of the system's when a socket's event
-// was set. Reading what happened also has the system forget it and unset
-// the event, as one step, so nothing that happens meanwhile is lost.
+static void sock_put(sock *s);
+
+// sock_event is called by a thread of the system's when a slot's event is
+// set, and until it is unset. The slot may hold no socket by now, or
+// another than the one the event was set for, so the slot's socket is held
+// while it is asked what happened to it. Asking also has the system forget
+// what it tells and unset the event, as one step, so nothing that happens
+// meanwhile is lost. The event is unset before the slot is looked at: a
+// socket put in the slot after that sets it again.
 static void CALLBACK sock_event(void *arg, BOOLEAN timed_out) {
   (void)timed_out;
   sock *s = arg;
-  poll_event report = {s, FD_CLOSE};
-  WSANETWORKEVENTS happened;
-  if (WSAEnumNetworkEvents((SOCKET)s->fd, s->event, &happened) == 0) {
-    report.happened = happened.lNetworkEvents;
-    // Kept for the fiber that is connecting, before it is made ready.
-    if (happened.lNetworkEvents & FD_CONNECT && happened.iErrorCode[FD_CONNECT_BIT])
-      atomic_store(&s->refused, happened.iErrorCode[FD_CONNECT_BIT]);
+  HANDLE event = atomic_load(&s->event);
+  atomic_fetch_add(&reports_in_hand, 1);
+  ResetEvent(event);
+  int32_t refs = atomic_load(&s->refs);
+  while (refs > 0 && !atomic_compare_exchange_weak(&s->refs, &refs, refs + 1)) {
   }
-  if (report.happened) poller_report(&report, 1);
+  if (refs > 0) {
+    // A socket that cannot be asked has its fibers find out why.
+    poll_event report = {s, FD_CLOSE};
+    WSANETWORKEVENTS happened;
+    if (WSAEnumNetworkEvents((SOCKET)s->fd, event, &happened) == 0) {
+      report.happened = happened.lNetworkEvents;
+      // Kept for the fiber that is connecting, before it is made ready.
+      if (happened.lNetworkEvents & FD_CONNECT && happened.iErrorCode[FD_CONNECT_BIT])
+        atomic_store(&s->refused, happened.iErrorCode[FD_CONNECT_BIT]);
+    }
+    if (report.happened) poller_report(&report, 1);
+    sock_put(s);
+  }
+  atomic_fetch_sub(&reports_in_hand, 1);
 }
 
 static int poller_watch(int poller, int fd, sock *s) {
   (void)poller;
-  s->event = CreateEventW(NULL, FALSE, FALSE, NULL);
-  if (!s->event) return win_failed();
-  // This also makes the socket non-blocking.
-  if (WSAEventSelect((SOCKET)fd, s->event, FD_READ | FD_WRITE | FD_ACCEPT | FD_CONNECT | FD_CLOSE) != 0) return win_sock_failed();
+  HANDLE event = atomic_load(&s->event);
+  if (!event) {
+    // Unset only by sock_event, so that one that is set can be seen to be:
+    // see poller_pending.
+    event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!event) return win_failed();
+    atomic_store(&s->event, event);
+  }
   // The call is made on the thread that waits, which has nothing else to
   // do and is not kept long.
-  if (!RegisterWaitForSingleObject(&s->wait, s->event, sock_event, s, INFINITE, WT_EXECUTEINWAITTHREAD)) {
+  if (!s->wait && !RegisterWaitForSingleObject(&s->wait, event, sock_event, s, INFINITE, WT_EXECUTEINWAITTHREAD)) {
     s->wait = NULL;
     return win_failed();
   }
+  // This also makes the socket non-blocking. Closing the socket ends it.
+  if (WSAEventSelect((SOCKET)fd, event, FD_READ | FD_WRITE | FD_ACCEPT | FD_CONNECT | FD_CLOSE) != 0) return win_sock_failed();
   return 0;
-}
-
-// sock_unwatch ends the system's wait for a socket, and returns once no
-// call of sock_event for it is still being made.
-static void sock_unwatch(sock *s) {
-  if (s->wait) UnregisterWaitEx(s->wait, INVALID_HANDLE_VALUE);
-  if (s->event) CloseHandle(s->event);
-  s->wait = s->event = NULL;
 }
 
 // The system's sockets are asked for when the program starts: see
 // ard_rt_init.
-static int poller_start(void) {
-  poller_fd = 0;
-  return 0;
-}
+static int poller_start(void) { return 0; }
 
 #else
-
-static void sock_unwatch(sock *s) { (void)s; }
 
 static void *poller_main(void *arg) {
   (void)arg;
@@ -3734,7 +3768,6 @@ static int poller_start(void) {
 static void sock_put(sock *s) {
   if (atomic_fetch_sub(&s->refs, 1) != 1) return;
   // Closing the descriptor also ends the poller's interest in it.
-  sock_unwatch(s);
   sock_close(s->fd);
   net_sent();
   uint32_t generation = (atomic_load(&s->generation) + 1) & 0x7fffffff;
@@ -3836,7 +3869,6 @@ static sock *sock_open(int fd, int64_t *handle) {
     return NULL;
   }
 #ifdef _WIN32
-  s->event = s->wait = NULL;
   atomic_store(&s->refused, 0);
 #endif
   s->fd = fd;
@@ -4212,6 +4244,20 @@ int64_t ard_net_accept(int64_t handle, int64_t timeout) {
       result = NET_CLOSED;
       break;
     }
+#ifdef _WIN32
+    // A connection is taken only once the system has said that there is
+    // one, and it says so again after each one taken while more wait. Wine
+    // goes on to report a connection that was taken before it got round to
+    // reporting it, and after a report says no more until a connection is
+    // taken: a listener that was then asked and had none was never heard
+    // from again. So a listener asked with no time to wait has only the
+    // connections it has been told of.
+    if (io_wait(s, IO_READ, until)) {
+      result = NET_TIMED_OUT;
+      break;
+    }
+    if (atomic_load(&s->closing)) continue;
+#endif
     int fd = accept(s->fd, NULL, NULL);
     if (fd >= 0) {
       sock *conn = sock_open(fd, &result);
@@ -4225,9 +4271,16 @@ int64_t ard_net_accept(int64_t handle, int64_t timeout) {
     // failure.
     if (errno == EINTR || errno == ECONNABORTED) continue;
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
+#ifdef _WIN32
+      // The report was of nothing. The next is waited for above, and once:
+      // waited for here as well, it would be used up before anything was
+      // taken for it, and the system makes no other until something is.
+      continue;
+#else
       if (!io_wait(s, IO_READ, until)) continue;
       result = NET_TIMED_OUT;
       break;
+#endif
     }
     result = io_error(errno);
     break;

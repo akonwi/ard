@@ -71,7 +71,11 @@ altogether, the runtime has a few lines of its own between `#ifdef`s.
   to be so, which is what the poller is told by kqueue and epoll. A
   thread of the system's waits on the events and makes the fibers ready.
   The rest of the socket code is shared, over calls that leave their
-  error in `errno`.
+  error in `errno`. An event, and the system's wait for it, belong to
+  the place a socket is kept in and are used by every socket kept there
+  after, so a socket costs nothing to watch but being told which event
+  is its own, and no event is ever closed. A listener's connection is
+  taken only once the system has reported one.
 - **A program is started with `CreateProcessW`,** from a line on which
   each argument is quoted so that the program reads back what it was
   given. It is handed its three pipes and no other handle of the program
@@ -111,13 +115,28 @@ the stack's bounds are run on both. Wine 10.0 for arm64 needed one of its
 own instructions put right before a program with several threads could
 exit under it; `scripts/wine-run.sh` says which.
 
+Two things the runtime does are there because of Wine 10.0, and cost
+little on Windows. Wine reports a connection that was taken before it got
+round to reporting it, and after a report it says nothing more of a
+listener until a connection is taken, so a listener that was asked for a
+connection and had none was never heard from again: one run in a hundred
+of a test of a server never ended. That is in Wine's source, and was made
+to happen with a program in C that used nothing of the runtime. And
+Wine's waiting thread can go on to wait on an event it was just told to
+forget, taking whatever has been given the closed event's number since.
+That is in Wine's source too, and is the likeliest reason that making a
+socket failed in one run in seven hundred of the same test while each
+socket still had an event of its own: it was not made to happen apart
+from the runtime, and has not happened in nine thousand runs since.
+
 ## Consequences
 
 - A native program is built for Windows from any machine with zig.
 - The compiler itself does not yet build native programs when it runs on
   Windows without `CC` naming a compiler: it looks for `cc`.
 - The system waits on at most 63 events with one thread, so a program
-  with thousands of sockets open has dozens of threads waiting. Waiting
+  that has had thousands of sockets open at once has dozens of threads
+  waiting, and keeps them. Waiting
   on a completion port, as the system's own servers do, would take one.
   It needs calls that are not documented, and is left for when it is
   wanted.
