@@ -41,12 +41,26 @@ func captureFileOutput(t *testing.T, target **os.File, fn func()) string {
 		*target = old
 	}()
 
+	// The output is read while it is written. A pipe holds only so much,
+	// as little as 512 bytes on a Mac with many pipes open, and a write of
+	// more than that waits for a reader.
+	type read struct {
+		out []byte
+		err error
+	}
+	done := make(chan read, 1)
+	go func() {
+		out, err := io.ReadAll(r)
+		done <- read{out, err}
+	}()
+
 	fn()
 
 	if err := w.Close(); err != nil {
 		t.Fatalf("failed to close output writer: %v", err)
 	}
-	out, err := io.ReadAll(r)
+	got := <-done
+	out, err := got.out, got.err
 	if err != nil {
 		t.Fatalf("failed to read captured output: %v", err)
 	}
