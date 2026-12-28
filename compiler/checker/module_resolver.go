@@ -38,6 +38,10 @@ type ProjectInfo struct {
 	// Platform is the explicit target platform for this invocation, as from
 	// `--target`. When unset, Go tooling uses its default platform.
 	Platform platform.Platform
+	// Platforms holds the root project's `[platforms.<os>]` settings from
+	// ard.toml, such as minimum OS versions (ADR 0091). Dependencies'
+	// settings are not read.
+	Platforms map[string]manifest.PlatformConfig
 }
 
 type GoProjectConfig struct {
@@ -189,6 +193,7 @@ func FindProjectRoot(startPath string) (*ProjectInfo, error) {
 				Dependencies:  dependencies,
 				Go:            goConfig,
 				Build:         document.Build,
+				Platforms:     document.Platforms,
 				RootPackageID: rootPackageID,
 				Packages:      packages,
 			}, nil

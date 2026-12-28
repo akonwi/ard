@@ -27,7 +27,23 @@ type Document struct {
 	Go           GoConfig
 	Dependencies map[string]Dependency
 	Build        BuildConfig
+	// Platforms holds per-platform settings from `[platforms.<os>]`, keyed
+	// by Go operating system name (ADR 0091).
+	Platforms map[string]PlatformConfig
 }
+
+// PlatformConfig is a `[platforms.<os>]` table.
+type PlatformConfig struct {
+	// MinVersion is the oldest OS version the program runs on, such as
+	// "14.0". Empty means the release's default.
+	MinVersion string
+}
+
+// minVersionOS lists the operating systems `min_version` applies to.
+// `ios` covers devices and the Simulator.
+var minVersionOS = map[string]bool{"darwin": true, "ios": true}
+
+var validMinVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,2}$`)
 
 type GoConfig struct {
 	BuildTags []string
@@ -94,7 +110,46 @@ func Parse(data []byte) (*Document, error) {
 			return nil, err
 		}
 	}
+	if raw, ok := root["platforms"]; ok {
+		if doc.Platforms, err = parsePlatforms(raw); err != nil {
+			return nil, err
+		}
+	}
 	return doc, nil
+}
+
+func parsePlatforms(raw any) (map[string]PlatformConfig, error) {
+	table, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("platforms must be a table")
+	}
+	platforms := make(map[string]PlatformConfig, len(table))
+	for _, osName := range sortedKeys(table) {
+		label := "[platforms." + osName + "]"
+		settings, ok := table[osName].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%s must be a table", label)
+		}
+		if !minVersionOS[osName] {
+			return nil, fmt.Errorf("%s is not supported: minimum versions are set only for darwin and ios", label)
+		}
+		if err := rejectUnknown(settings, label, "min_version"); err != nil {
+			return nil, err
+		}
+		var config PlatformConfig
+		if value, ok := settings["min_version"]; ok {
+			text, ok := value.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s.min_version must be a quoted version, such as \"14.0\"", label)
+			}
+			if !validMinVersion.MatchString(text) {
+				return nil, fmt.Errorf("invalid %s.min_version %q: expected a version such as \"14.0\"", label, text)
+			}
+			config.MinVersion = text
+		}
+		platforms[osName] = config
+	}
+	return platforms, nil
 }
 
 func parseGo(raw any) (GoConfig, error) {

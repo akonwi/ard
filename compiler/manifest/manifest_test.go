@@ -117,3 +117,45 @@ func TestParseToleratesUnknownTopLevelFields(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 }
+
+func TestParseReadsPlatformMinimumVersions(t *testing.T) {
+	input := []byte(`name = "demo"
+
+[platforms.darwin]
+min_version = "14.0"
+
+[platforms.ios]
+min_version = "16.4"
+`)
+	got, err := Parse(input)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got.Platforms["darwin"].MinVersion != "14.0" || got.Platforms["ios"].MinVersion != "16.4" {
+		t.Fatalf("platforms = %#v", got.Platforms)
+	}
+}
+
+func TestParseRejectsInvalidPlatformSettings(t *testing.T) {
+	tests := []struct {
+		name    string
+		decl    string
+		wantErr string
+	}{
+		{name: "platforms must be a table", decl: `platforms = "darwin"`, wantErr: "platforms must be a table"},
+		{name: "platform must be a table", decl: "[platforms]\ndarwin = \"14.0\"", wantErr: "[platforms.darwin] must be a table"},
+		{name: "only Apple platforms", decl: "[platforms.linux]\nmin_version = \"5.0\"", wantErr: `[platforms.linux] is not supported: minimum versions are set only for darwin and ios`},
+		{name: "version must be a string", decl: "[platforms.ios]\nmin_version = 16.4", wantErr: "[platforms.ios].min_version must be a quoted version"},
+		{name: "version must be numeric", decl: "[platforms.ios]\nmin_version = \"sixteen\"", wantErr: `invalid [platforms.ios].min_version "sixteen"`},
+		{name: "version has at most three parts", decl: "[platforms.darwin]\nmin_version = \"14.0.1.2\"", wantErr: `invalid [platforms.darwin].min_version "14.0.1.2"`},
+		{name: "unknown field", decl: "[platforms.darwin]\nsdk = \"macosx\"", wantErr: `[platforms.darwin] has unknown field "sdk"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte("name = \"demo\"\n" + tt.decl + "\n"))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Parse error = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
