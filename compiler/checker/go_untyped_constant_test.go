@@ -34,5 +34,15 @@ fn main() {
 let small: Int8 = math::MaxInt16`,
 			diagnostics: []checker.Diagnostic{{Kind: checker.Error, Message: "Type mismatch: Expected Int8, got Int"}},
 		},
+		{
+			// A parameter that is not an integer type leaves the constant Int, which
+			// nullable argument sugar wraps.
+			name: "Int argument to a Maybe parameter",
+			input: `use go:math
+fn take(n: Int?) {}
+fn main() {
+  take(math::MaxInt)
+}`,
+		},
 	})
 }

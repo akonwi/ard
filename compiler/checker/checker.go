@@ -13797,9 +13797,13 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 			case *parse.Identifier, *parse.StaticProperty:
 				// A generic function reference is instantiated from the
 				// parameter's function type (issue #593). An untyped Go
-				// constant takes the parameter's integer type.
-				if c.isGenericFunctionReference(resolvedExprs[i]) || c.isUntypedGoConstant(resolvedExprs[i]) {
+				// constant takes the parameter's integer type when it can;
+				// otherwise it is checked as before, so nullable argument
+				// sugar still applies.
+				if c.isGenericFunctionReference(resolvedExprs[i]) {
 					checkedArg = c.checkExprAsArgument(resolvedExprs[i], expectedType, fnDefCopy.Parameters[i])
+				} else if constant := c.checkUntypedGoConstantAs(resolvedExprs[i], expectedType); constant != nil {
+					checkedArg = constant
 				} else {
 					checkedArg = c.checkExpr(resolvedExprs[i])
 				}
