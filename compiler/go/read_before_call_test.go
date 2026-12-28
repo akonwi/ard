@@ -210,6 +210,12 @@ func TestGoTargetReadsNoCallCanChangeStayInline(t *testing.T) {
 			inline: "[]int{Limit, strconv.IntSize, Noop()}",
 		},
 		{
+			name: "a let module global bound to a number is the number",
+			body: `
+  fmt::Println([three, noop()])`,
+			inline: "[]int{3, Noop()}",
+		},
+		{
 			name: "an operand that is itself a call",
 			body: `
   let box = &mut Box{value: 1}
@@ -291,7 +297,8 @@ struct Callbacks {
 
 mut counter = 1
 
-let limit = 3
+let limit = 1 + 2
+let three = 3
 
 fn take(a: Int, b: Int) Int {
   a * 10 + b

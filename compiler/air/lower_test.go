@@ -493,6 +493,74 @@ func TestLowerFunctionCanReadModuleLevelLet(t *testing.T) {
 		t.Fatalf("event_name loads global %d, want %d", eventName.Body.Result.GlobalPayload().Global, program.Globals[0].ID)
 	}
 }
+func TestLowerModuleLevelNumberIsItsValue(t *testing.T) {
+	program := lowerSource(t, `
+		let mask = 4294967295
+		let half = 0.5
+		let on = true
+		let small: Byte = 7
+		mut count = 3
+
+		fn masked(x: Int) Int {
+			x & mask
+		}
+		fn scaled(x: Float64) Float64 {
+			x * half
+		}
+		fn flag() Bool {
+			on
+		}
+		fn byte() Byte {
+			small
+		}
+		fn counted() Int {
+			count
+		}
+	`)
+	for _, tt := range []struct {
+		fn   string
+		kind ExprKind
+	}{
+		{"masked", ExprConstInt},
+		{"scaled", ExprConstFloat},
+		{"flag", ExprConstBool},
+		{"byte", ExprConstInt},
+	} {
+		result := findFunction(t, program, tt.fn).Body.Result
+		if result == nil {
+			t.Fatalf("%s has no result", tt.fn)
+		}
+		if result.Kind == ExprLoadGlobal {
+			t.Fatalf("%s loads its global, want its value", tt.fn)
+		}
+		var found *Expr
+		walk := []*Expr{result}
+		for len(walk) > 0 {
+			e := walk[0]
+			walk = walk[1:]
+			if e.Kind == ExprLoadGlobal {
+				t.Fatalf("%s loads a global, want its value", tt.fn)
+			}
+			if e.Kind == tt.kind {
+				found = e
+			}
+			if p, ok := e.Payload.(*BinaryExprPayload); ok {
+				walk = append(walk, p.Left, p.Right)
+			}
+		}
+		if found == nil {
+			t.Fatalf("%s result = %#v, want a constant of kind %v", tt.fn, result, tt.kind)
+		}
+	}
+	if got := testTypeInfo(t, program, findFunction(t, program, "byte").Body.Result.Type).Kind; got != TypeByte {
+		t.Fatalf("byte's constant is %v, want Byte", got)
+	}
+	// A mut binding can change, so it is read where it is held.
+	if result := findFunction(t, program, "counted").Body.Result; result == nil || result.Kind != ExprLoadGlobal {
+		t.Fatalf("counted result = %#v, want ExprLoadGlobal", result)
+	}
+}
+
 func TestLowerMutableModuleGlobalAssignment(t *testing.T) {
 	program := lowerSource(t, `
 		mut counter = 0

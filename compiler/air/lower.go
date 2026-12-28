@@ -76,15 +76,20 @@ type lowerer struct {
 	// program's entry. An imported module's main is an ordinary function.
 	roots map[string]bool
 
-	moduleByPath  map[string]ModuleID
-	moduleByName  map[string]checker.Module
-	typeInterner  *typeInterner
-	traits        map[string]TraitID
-	impls         map[string]ImplID
-	functions     map[string]FunctionID
-	globals       map[string]GlobalID
-	embeddedBlobs map[string]EmbeddedBlobID
-	embeddedSets  map[string]EmbeddedSetID
+	moduleByPath map[string]ModuleID
+	moduleByName map[string]checker.Module
+	typeInterner *typeInterner
+	traits       map[string]TraitID
+	impls        map[string]ImplID
+	functions    map[string]FunctionID
+	globals      map[string]GlobalID
+	// constantGlobals holds the immutable module-level bindings whose value
+	// is a number, a character or a boolean written out. A use of one is
+	// lowered to that value, so a target compiles it as a constant rather
+	// than reading it from memory each time.
+	constantGlobals map[GlobalID]checker.Expression
+	embeddedBlobs   map[string]EmbeddedBlobID
+	embeddedSets    map[string]EmbeddedSetID
 
 	cacheMethodLookups       bool
 	structMethodsByOwner     map[checker.MethodOwner]map[string]*checker.FunctionDef
@@ -136,15 +141,16 @@ func newLowerer(options LowerOptions, rootCount int) *lowerer {
 		program: Program{
 			Entry: NoFunction,
 		},
-		roots:         map[string]bool{},
-		moduleByPath:  map[string]ModuleID{},
-		moduleByName:  map[string]checker.Module{},
-		traits:        map[string]TraitID{},
-		impls:         map[string]ImplID{},
-		functions:     map[string]FunctionID{},
-		globals:       map[string]GlobalID{},
-		embeddedBlobs: map[string]EmbeddedBlobID{},
-		embeddedSets:  map[string]EmbeddedSetID{},
+		roots:           map[string]bool{},
+		moduleByPath:    map[string]ModuleID{},
+		moduleByName:    map[string]checker.Module{},
+		traits:          map[string]TraitID{},
+		impls:           map[string]ImplID{},
+		functions:       map[string]FunctionID{},
+		globals:         map[string]GlobalID{},
+		constantGlobals: map[GlobalID]checker.Expression{},
+		embeddedBlobs:   map[string]EmbeddedBlobID{},
+		embeddedSets:    map[string]EmbeddedSetID{},
 
 		cacheMethodLookups:      rootCount == 1,
 		unresolvedTypeVarByType: map[checker.Type]bool{},
@@ -612,7 +618,37 @@ func (l *lowerer) declareGlobal(module ModuleID, def *checker.VariableDef) (Glob
 		Private: !def.IsPublic(),
 	})
 	l.program.Modules[module].Globals = appendUniqueGlobal(l.program.Modules[module].Globals, id)
+	if !def.Mutable && isScalarLiteral(def.Value) {
+		l.constantGlobals[id] = def.Value
+	}
 	return id, nil
+}
+
+// isScalarLiteral reports whether value is a number, a character or a
+// boolean written out.
+func isScalarLiteral(value checker.Expression) bool {
+	switch value.(type) {
+	case *checker.IntLiteral, *checker.TypedIntLiteral, *checker.FloatLiteral,
+		*checker.TypedFloatLiteral, *checker.RuneLiteral, *checker.BoolLiteral:
+		return true
+	}
+	return false
+}
+
+// loadGlobal reads a module-level binding: its value, for a constant one
+// (see constantGlobals), and otherwise the storage that holds it.
+func (fl *functionLowerer) loadGlobal(global GlobalID) (*Expr, error) {
+	typeID := fl.l.program.Globals[global].Type
+	if value, ok := fl.l.constantGlobals[global]; ok {
+		constant, err := fl.lowerExprWithExpected(value, typeID)
+		if err != nil {
+			return nil, err
+		}
+		if constant.Type == typeID {
+			return constant, nil
+		}
+	}
+	return &Expr{Kind: ExprLoadGlobal, Type: typeID, Payload: &GlobalExprPayload{Global: global}}, nil
 }
 
 func (l *lowerer) lowerGlobal(module ModuleID, def *checker.VariableDef) error {
@@ -4157,7 +4193,7 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 		}
 		if !ok {
 			if global, ok := fl.l.lookupGlobalInModule(fl.fn.Module, e.Name); ok {
-				return &Expr{Kind: ExprLoadGlobal, Type: fl.l.program.Globals[global].Type, Payload: &GlobalExprPayload{Global: global}}, nil
+				return fl.loadGlobal(global)
 			}
 			return nil, fmt.Errorf("unknown local %s", e.Name)
 		}
@@ -4170,7 +4206,7 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 		}
 		if !ok {
 			if global, ok := fl.l.lookupGlobalInModule(fl.fn.Module, e.Name()); ok {
-				return &Expr{Kind: ExprLoadGlobal, Type: fl.l.program.Globals[global].Type, Payload: &GlobalExprPayload{Global: global}}, nil
+				return fl.loadGlobal(global)
 			}
 			if declaration := e.Declaration(); declaration != nil {
 				if declaration.LocalNamed {
@@ -5993,7 +6029,7 @@ func (fl *functionLowerer) lowerModuleSymbol(typeID TypeID, symbol *checker.Modu
 	if global, ok, err := fl.l.resolveModuleGlobal(symbol.Module, symbol.Symbol.Name); err != nil {
 		return nil, err
 	} else if ok {
-		return &Expr{Kind: ExprLoadGlobal, Type: fl.l.program.Globals[global].Type, Payload: &GlobalExprPayload{Global: global}}, nil
+		return fl.loadGlobal(global)
 	}
 
 	if err := fl.l.ensureModuleGlobalsDeclared(symbol.Module); err != nil {
