@@ -675,7 +675,8 @@ func (l *lowerer) lowerGlobals() error {
 	l.out.Funcs = append(l.out.Funcs, init)
 	l.out.Init = init.Name
 	all := newFnCtx(l, &instance{fn: &air.Function{}}, init)
-	for i := range l.air.Globals {
+	for _, id := range l.globalsInOrder() {
+		i := int(id)
 		global := &l.air.Globals[i]
 		synthetic := &air.Function{
 			ID:     air.NoFunction,
@@ -700,6 +701,69 @@ func (l *lowerer) lowerGlobals() error {
 		all.call(one.Name, nil)
 	}
 	return nil
+}
+
+// globalsInOrder lists the module-level bindings in the order they are
+// set: each after every binding its value is worked out from, whether that
+// is read where the value is written or by a function called from there,
+// in any module. A binding is otherwise set after those of the modules its
+// own imports, and after those written above it.
+//
+// What a function may read is taken from what it names, so a function
+// reached only through a trait or a value is not followed. The order of
+// the modules covers what that leaves.
+func (l *lowerer) globalsInOrder() []air.GlobalID {
+	order := make([]air.GlobalID, 0, len(l.air.Globals))
+	placed := make([]bool, len(l.air.Globals))
+	followed := make([]bool, len(l.air.Functions))
+	var place func(id air.GlobalID)
+	var read func(e *air.Expr)
+	read = func(e *air.Expr) {
+		switch p := e.Payload.(type) {
+		case *air.GlobalExprPayload:
+			if p != nil {
+				place(p.Global)
+			}
+		case *air.CallExprPayload:
+			if p == nil || p.Function < 0 || int(p.Function) >= len(followed) || followed[p.Function] {
+				return
+			}
+			followed[p.Function] = true
+			walkBlock(&l.air.Functions[p.Function].Body, func(*air.Stmt) {}, read)
+		}
+	}
+	place = func(id air.GlobalID) {
+		// Marked before its value is read, so that a binding read by a
+		// function its own value calls is not gone round for good.
+		if id < 0 || int(id) >= len(placed) || placed[id] {
+			return
+		}
+		placed[id] = true
+		walkExpr(&l.air.Globals[id].Initializer.Value, func(*air.Stmt) {}, read)
+		order = append(order, id)
+	}
+	visited := make([]bool, len(l.air.Modules))
+	var module func(id air.ModuleID)
+	module = func(id air.ModuleID) {
+		if id < 0 || int(id) >= len(visited) || visited[id] {
+			return
+		}
+		visited[id] = true
+		for _, imported := range l.air.Modules[id].Imports {
+			module(imported)
+		}
+		for _, global := range l.air.Modules[id].Globals {
+			place(global)
+		}
+	}
+	for i := range l.air.Modules {
+		module(air.ModuleID(i))
+	}
+	// One that no module lists is still set.
+	for i := range l.air.Globals {
+		place(air.GlobalID(i))
+	}
+	return order
 }
 
 func (l *lowerer) lowerInstance(inst *instance) error {

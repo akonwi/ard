@@ -1,0 +1,39 @@
+// What a module holds is set before anything that reads it, whichever
+// module that is in and wherever in the file it is written.
+use ard/io
+use ard/math
+use ard/time
+
+// Read here before the module it comes from would have set it, were the
+// modules taken in the order they are named in.
+let biggest = math::inf
+let halved = math::pi / 2.0
+
+// Set by a function of another module, which reads a list its module
+// holds.
+let month = time::date(2024, 3, 9).format("%B")
+let day = named(time::date(2024, 3, 9))
+
+// Set by a function that reads what is written further down.
+mut counted = total([1, 2, 3]) + 1
+
+let bases = [100, 200]
+
+fn named(date: time::DateTime) Str {
+  date.format("%A")
+}
+
+fn total(numbers: [Int]) Int {
+  mut sum = bases.at(0).or(0)
+  for n in numbers {
+    sum =+ n
+  }
+  sum
+}
+
+fn main() {
+  io::print("biggest: {biggest > 1.0} {halved > 1.5}")
+  io::print("month: {month} {day}")
+  counted =+ 1
+  io::print("counted: {counted}")
+}
