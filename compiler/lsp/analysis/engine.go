@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -210,6 +211,11 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, moduleResolver 
 		if covered && (imports.CRuntime && !session.cRuntime) {
 			covered = false
 		}
+		// ard_export.h declares exactly the program's exports, as a build's
+		// does, so C that calls a removed export fails here too.
+		if len(session.cExports) != len(imports.CExports) {
+			covered = false
+		}
 		for _, export := range imports.CExports {
 			if declared, ok := session.cExports[export.Name]; !ok || declared.Declaration() != export.Declaration() {
 				covered = false
@@ -277,9 +283,6 @@ func (e *Engine) goResolverFor(projectInfo *checker.ProjectInfo, moduleResolver 
 		}
 	}
 	cExports := map[string]checker.CExport{}
-	if session != nil {
-		maps.Copy(cExports, session.cExports)
-	}
 	for _, export := range imports.CExports {
 		cExports[export.Name] = export
 	}
@@ -342,14 +345,35 @@ func (e *Engine) manifestSignature() string {
 
 func (e *Engine) goModSignature() string {
 	h := sha256.New()
-	for _, name := range []string{"go.mod", "go.sum"} {
+	// ard.toml holds the [c] tables that configure C imports (ADR 0092).
+	for _, name := range []string{"go.mod", "go.sum", "ard.toml"} {
 		data, err := os.ReadFile(filepath.Join(e.projectRoot, name))
 		if err == nil {
 			h.Write(data)
 		}
 		h.Write([]byte{0})
 	}
+	// The project's C, whose headers declare what C imports bind. Sizes and
+	// times stand for contents, so a check reads no more than it lists.
+	ffi := filepath.Join(e.projectRoot, "ffi")
+	_ = filepath.WalkDir(ffi, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !cInputExtensions[filepath.Ext(path)] {
+			return nil
+		}
+		info, err := entry.Info()
+		if err == nil {
+			fmt.Fprintf(h, "%s\x00%d\x00%d\x00", path, info.Size(), info.ModTime().UnixNano())
+		}
+		return nil
+	})
 	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// cInputExtensions are the files of a project C directory whose changes
+// change what a C import binds.
+var cInputExtensions = map[string]bool{
+	".h": true, ".hh": true, ".hpp": true, ".hxx": true,
+	".c": true, ".cc": true, ".cpp": true, ".cxx": true, ".m": true, ".s": true, ".S": true,
 }
 
 // --- memoized parsing ---
