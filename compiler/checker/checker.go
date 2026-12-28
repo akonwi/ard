@@ -2420,8 +2420,8 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 								}
 							}
 							baseType = application
-						} else {
-							baseType = c.instantiateForeignStructForLiteral(foreign, ty.TypeArgs, nil, ty.GetLocation())
+						} else if instance := c.instantiateForeignStructForLiteral(foreign, ty.TypeArgs, nil, ty.GetLocation()); instance != nil {
+							baseType = instance
 						}
 					} else {
 						baseType = goType
@@ -7037,6 +7037,26 @@ func checkerTypeToGoTypeWithContext(t Type, context *checkerGoTypeContext) (goty
 		return gotypes.NewPointer(opaque), true
 	case *Trait:
 		return checkerTraitInterfaceGoType(typ, context)
+	case *FunctionDef:
+		// A function type argument, as in c::Handle<fn(Int32)>. Parts with no
+		// Go representation of their own stand in as an opaque named type,
+		// enough for Go to check constraints; Ard maps the bound parameter
+		// back to the function type itself.
+		goPart := func(t Type) gotypes.Type {
+			if converted, ok := checkerTypeToGoTypeWithContext(t, context); ok {
+				return converted
+			}
+			return gotypes.NewNamed(gotypes.NewTypeName(0, nil, "ArdValue", nil), gotypes.NewStruct(nil, nil), nil)
+		}
+		params := make([]*gotypes.Var, 0, len(typ.Parameters))
+		for _, param := range typ.Parameters {
+			params = append(params, gotypes.NewVar(0, nil, "", goPart(param.Type)))
+		}
+		var results []*gotypes.Var
+		if typ.ReturnType != nil && typ.ReturnType != Void {
+			results = append(results, gotypes.NewVar(0, nil, "", goPart(typ.ReturnType)))
+		}
+		return gotypes.NewSignatureType(nil, nil, nil, gotypes.NewTuple(params...), gotypes.NewTuple(results...), false), true
 	case *ForeignType:
 		if typ.GoType != nil {
 			if len(typ.TypeArgs) > 0 {
