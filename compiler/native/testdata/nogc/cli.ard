@@ -1,0 +1,46 @@
+use ard/cli
+
+use go:fmt
+
+fn wc() cli::Command {
+  let command = &mut cli::Command::new("wc", "count lines, words and bytes")
+  command.operands("[file ...]")
+  command.flag("l", "lines", "count lines")
+  command.flag("w", "words", "count words")
+  command.option("", "files-from", "file", "read the names of files from a file")
+  command.option("n", "", "count", "stop after this many")
+  command.*
+}
+
+// Sorts out arguments and adds up what it finds.
+fn sorted(command: cli::Command, raw: [Str]) Int {
+  match command.parse(raw) {
+    ok(given) => {
+      mut total = given.rest.size() + given.values("files-from").size()
+      if given.has("lines") {
+        total =+ 1
+      }
+      total + given.value("n").or("").size()
+    },
+    err(problem) => problem.size(),
+  }
+}
+
+fn main() {
+  mut total = 0
+  for round in 500 {
+    let command = wc()
+    total =+ sorted(
+      command,
+      ["-lw", "a{round}.txt", "--files-from", "names", "--files-from=more", "-n{round}"],
+    )
+    total =+ sorted(command, ["-l", "--", "-w", "b{round}.txt"])
+    // Each of these leaves part way through the arguments.
+    total =+ sorted(command, ["a{round}.txt", "-lx", "b.txt"])
+    total =+ sorted(command, ["--files-from", "names", "--nope{round}"])
+    total =+ sorted(command, ["a.txt", "--lines=yes"])
+    total =+ sorted(command, ["a{round}.txt", "-n"])
+    total =+ command.usage().size()
+  }
+  fmt::Println(total)
+}

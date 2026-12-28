@@ -1,0 +1,136 @@
+use ard/cli
+
+use go:fmt
+
+fn check(what: Str, got: Str, want: Str) {
+  if got != want {
+    panic("{what}: got [{got}], want [{want}]")
+  }
+}
+
+fn grep() cli::Command {
+  let command = &mut cli::Command::new("grep", "print the lines a pattern matches")
+  command.operands("pattern [file ...]")
+  command.flag("i", "ignore-case", "letters match in either case")
+  command.flag("n", "line-number", "number each line")
+  command.flag("", "color", "mark what matched")
+  command.flag("q", "", "print nothing")
+  command.option("e", "regexp", "pattern", "a pattern, which may begin with a dash")
+  command.option("m", "max-count", "count", "stop after this many lines")
+  command.*
+}
+
+// What a command made of its arguments, or what was wrong with them.
+fn outcome(command: cli::Command, raw: [Str]) Str {
+  match command.parse(raw) {
+    ok(given) => {
+      let pattern = given.value("regexp").or("none")
+      let patterns = Str::join(given.values("e"), "+")
+      let rest = Str::join(given.rest, " ")
+      "i={given.has("ignore-case")} n={given.has("n")} color={given.has("color")} q={given.has("q")} e={pattern} all={patterns} m={given.value("m").or("none")} rest=[{rest}]"
+    },
+    err(problem) => "problem: {problem}",
+  }
+}
+
+fn main() {
+  let command = grep()
+  check(
+    "nothing given",
+    outcome(command, []),
+    "i=false n=false color=false q=false e=none all= m=none rest=[]",
+  )
+  check(
+    "operands only",
+    outcome(command, ["needle", "a.txt", "b.txt"]),
+    "i=false n=false color=false q=false e=none all= m=none rest=[needle a.txt b.txt]",
+  )
+  check(
+    "short flags",
+    outcome(command, ["-i", "-n", "x"]),
+    "i=true n=true color=false q=false e=none all= m=none rest=[x]",
+  )
+  check(
+    "short flags together",
+    outcome(command, ["-inq", "x"]),
+    "i=true n=true color=false q=true e=none all= m=none rest=[x]",
+  )
+  check(
+    "long flags",
+    outcome(command, ["--ignore-case", "--color", "x"]),
+    "i=true n=false color=true q=false e=none all= m=none rest=[x]",
+  )
+  check(
+    "an option and its value",
+    outcome(command, ["-e", "needle", "a.txt"]),
+    "i=false n=false color=false q=false e=needle all=needle m=none rest=[a.txt]",
+  )
+  check(
+    "a value against its option",
+    outcome(command, ["-eneedle", "-m5"]),
+    "i=false n=false color=false q=false e=needle all=needle m=5 rest=[]",
+  )
+  check(
+    "a value after flags",
+    outcome(command, ["-ine", "needle"]),
+    "i=true n=true color=false q=false e=needle all=needle m=none rest=[]",
+  )
+  check(
+    "a long option",
+    outcome(command, ["--regexp", "needle", "--max-count=3"]),
+    "i=false n=false color=false q=false e=needle all=needle m=3 rest=[]",
+  )
+  check(
+    "a value that begins with a dash",
+    outcome(command, ["-e", "-x", "--regexp=--y"]),
+    "i=false n=false color=false q=false e=--y all=-x+--y m=none rest=[]",
+  )
+  check(
+    "an empty value",
+    outcome(command, ["--regexp=", "x"]),
+    "i=false n=false color=false q=false e= all= m=none rest=[x]",
+  )
+  check(
+    "flags among operands",
+    outcome(command, ["x", "-i", "a.txt"]),
+    "i=true n=false color=false q=false e=none all= m=none rest=[x a.txt]",
+  )
+  check(
+    "after two dashes",
+    outcome(command, ["-i", "--", "-n", "--color"]),
+    "i=true n=false color=false q=false e=none all= m=none rest=[-n --color]",
+  )
+  check(
+    "a lone dash",
+    outcome(command, ["x", "-"]),
+    "i=false n=false color=false q=false e=none all= m=none rest=[x -]",
+  )
+
+  check("an unknown short flag", outcome(command, ["-z"]), "problem: unknown option -z")
+  check("an unknown flag among known", outcome(command, ["-iz"]), "problem: unknown option -z")
+  check("an unknown long flag", outcome(command, ["--nope"]), "problem: unknown option --nope")
+  check("a value missing", outcome(command, ["-e"]), "problem: option -e needs a value")
+  check(
+    "a long value missing",
+    outcome(command, ["x", "--max-count"]),
+    "problem: option --max-count needs a value",
+  )
+  check(
+    "a value given to a flag",
+    outcome(command, ["--color=red"]),
+    "problem: option --color takes no value",
+  )
+  check("the first problem", outcome(command, ["--nope", "-z"]), "problem: unknown option --nope")
+
+  let usage = "usage: grep [options] pattern [file ...]\n\nprint the lines a pattern matches\n\n  -i, --ignore-case         letters match in either case\n  -n, --line-number         number each line\n      --color               mark what matched\n  -q                        print nothing\n  -e, --regexp <pattern>    a pattern, which may begin with a dash\n  -m, --max-count <count>   stop after this many lines\n"
+  check("usage", command.usage(), usage)
+
+  let bare = cli::Command::new("true", "")
+  check("a command with nothing to say", bare.usage(), "usage: true\n")
+  check(
+    "a command with no options",
+    outcome(bare, ["a"]),
+    "i=false n=false color=false q=false e=none all= m=none rest=[a]",
+  )
+  fmt::Println("ok")
+}
