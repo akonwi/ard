@@ -131,6 +131,10 @@ from the runtime, and has not happened in nine thousand runs since.
 
 ## Consequences
 
+- Windows is supported in hope and not in fact. Nobody working on Ard
+  has a Windows machine, so what is here is what Wine let through, and
+  the guide says not to rely on it. What breaks on a real Windows is to
+  be put right when someone who has one says so.
 - A native program is built for Windows from any machine with zig.
 - The compiler itself does not yet build native programs when it runs on
   Windows without `CC` naming a compiler: it looks for `cc`.

@@ -6,8 +6,9 @@ description: Build an Ard program to a native executable without the Go toolchai
 The native target compiles an Ard program to a native executable by way of C.
 It needs a C compiler on the machine that builds, and nothing from Go.
 
-The native target is experimental. It runs on macOS, Linux and Windows, on
-arm64 and x86-64.
+The native target is experimental. It runs on macOS and Linux, on arm64 and
+x86-64. Programs can also be built for Windows, which has never been run on
+a real one: see [On Windows](#on-windows).
 
 ## Choosing the target
 
@@ -56,8 +57,15 @@ the machine doing the build, so they have to be the same for both systems.
 
 ## On Windows
 
-A program for Windows is built on another system, with `--platform`. It
-behaves as it does everywhere else, apart from what Windows does not have.
+A program for Windows is built on another system, with `--platform`. It is
+meant to behave as it does everywhere else, apart from what Windows does not
+have.
+
+Do not rely on it. Nothing built for Windows has been run on Windows: the
+tests are run under [Wine](https://www.winehq.org/), which is not the same
+system and has faults of its own, and links, sockets at a path, and what a
+console does could not be run even there. Expect to find what the tests
+could not.
 
 - **Paths.** A path is written with `/` or `\`, and may start at a drive:
   `C:/Users/me/notes.txt`. The paths a program is given back, by `fs::cwd`,
@@ -81,10 +89,6 @@ behaves as it does everywhere else, apart from what Windows does not have.
   and `terminate` when the console closes or the machine shuts down.
 - **Sleeping.** A sleep shorter than the tick of the system's clock, about
   16 milliseconds, may take that long.
-
-The tests of the native target are run for Windows under
-[Wine](https://www.winehq.org/). Links, sockets at a path, and what a
-console does could not be run there.
 
 ## What is different
 
