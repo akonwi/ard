@@ -117,7 +117,7 @@ fn main() {
   board.draw()
 
   mut finished = false
-  while not board.is_full() or finished {
+  while not finished {
     for player in players {
       fmt::Println("Player {player}: Your move")
       mut move = read_move(scanner)
@@ -145,10 +145,13 @@ fn main() {
         },
         _ => (),
       }
-    }
 
-    if board.is_full() {
-      fmt::Println("Game Over! It's a draw")
+      // The first player moves last, so the board fills between the two.
+      if board.is_full() {
+        fmt::Println("Game Over! It's a draw")
+        finished = true
+        break
+      }
     }
   }
 }
