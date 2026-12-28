@@ -259,6 +259,13 @@ func (c *fnCtx) pinLocals() {
 			}
 		})
 	}
+	for _, st := range c.defers {
+		walkBlock(&st.Body, func(inner *air.Stmt) {
+			if inner.Kind == air.StmtDefer {
+				c.deferNests = true
+			}
+		}, func(*air.Expr) {})
+	}
 	c.retired = map[air.LocalID]Temp{}
 	for i := range c.locals {
 		if id := air.LocalID(i); c.pinned[i] && c.ownsCell(id) {

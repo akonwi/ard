@@ -34,11 +34,33 @@ fn work(log: &mut [Int], n: Int) Int!Str {
   Result::ok(parsed.size() + replaced.size())
 }
 
+// Deferred work that defers work of its own, which reads what the first
+// made after the first is done.
+fn nested(log: &mut [Int], n: Int) {
+  defer note(log, n)
+  defer {
+    let made = build(n % 4)
+    defer note(log, made.size())
+    for mut i = 0; i < 2; i =+ 1 {
+      let label = "pass {i}"
+      let parts = [label, "x"]
+      defer {
+        defer note(log, label.size() + parts.size())
+        note(log, i)
+      }
+    }
+    note(log, 0)
+  }
+  note(log, 1)
+}
+
 fn main() {
   mut total = 0
   for round in 2000 {
     mut log: [Int] = []
     total =+ work(&mut log, round).or(0 - 1)
+    total =+ log.size()
+    nested(&mut log, round)
     total =+ log.size()
   }
   fmt::Println(total)

@@ -1,3 +1,19 @@
+body 1
+outer 1
+nested pass 1
+deepest pass 1
+nested pass 0
+deepest pass 0
+after outer 2 inner
+last 1
+body 2
+outer 2
+nested pass 1
+deepest pass 1
+nested pass 0
+deepest pass 0
+after outer 2 inner
+last 2
 body
 log second
 log first

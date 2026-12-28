@@ -48,7 +48,28 @@ fn conditional(run: Bool) {
   fmt::Println("conditional", run)
 }
 
+// Deferred work that defers work of its own, which runs as soon as the
+// work that deferred it is done.
+fn nested(n: Int) {
+  defer fmt::Println("last", n)
+  defer {
+    let made = ["inner", "{n}"]
+    defer fmt::Println("after outer", made.size(), made.at(0).or(""))
+    for mut i = 0; i < 2; i =+ 1 {
+      let note = "pass {i}"
+      defer {
+        defer fmt::Println("deepest", note)
+        fmt::Println("nested", note)
+      }
+    }
+    fmt::Println("outer", n)
+  }
+  fmt::Println("body", n)
+}
+
 fn main() {
+  nested(1)
+  nested(2)
   fmt::Println(ordered())
   looped()
   late()

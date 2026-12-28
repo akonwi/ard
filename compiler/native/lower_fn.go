@@ -32,6 +32,9 @@ type fnCtx struct {
 	defers    []*air.Stmt
 	deferList Temp
 	inDefer   bool
+	// deferNests is set when deferred work of the function defers work of
+	// its own, which may read what the first made after that is done.
+	deferNests bool
 	// pinned marks the bindings deferred work mentions, and retired holds
 	// the list of cells each has left behind; see pinLocals.
 	pinned  []bool
@@ -390,10 +393,12 @@ func (c *fnCtx) declareLocals() error {
 // local of a function with defers lives in its own heap cell, so the closure
 // is the set of current cells: the record pushed here holds the statement's
 // site ID followed by each local's cell pointer.
+//
+// A defer inside deferred work is registered the same way, while the
+// function is running what it deferred. That work runs last in, first out,
+// so what is registered there runs as soon as the work that registered it
+// is done, which is when a deferred block's own defers run.
 func (c *fnCtx) registerDefer(st *air.Stmt) error {
-	if c.inDefer {
-		return fmt.Errorf("native: defer inside deferred work is not supported yet")
-	}
 	site := -1
 	for i, candidate := range c.defers {
 		if candidate == st {
@@ -464,6 +469,10 @@ func (c *fnCtx) leave(value Temp) error {
 				for i := range c.locals {
 					cell := c.load(c.elemAddr(record, c.l.ptr, c.constInt(c.l.i64, int64(i+1))), c.l.ptr)
 					if err := c.ifThen(c.cmp(CmpNe, c.locals[i].temp, cell), func() error {
+						if c.deferNests {
+							// Work it deferred in turn may read the cell.
+							return c.retire(air.LocalID(i))
+						}
 						return c.dropLocal(air.LocalID(i))
 					}); err != nil {
 						return err
@@ -532,7 +541,7 @@ func (c *fnCtx) bindLocal(id air.LocalID, value Temp) error {
 	// In a loop, the binding still holds the value of the previous pass. It
 	// is freed here, unless deferred work may read that pass's cell when
 	// the function returns: see pinLocals.
-	if len(c.defers) > 0 && !c.inDefer && c.pinned[id] {
+	if len(c.defers) > 0 && (!c.inDefer || c.deferNests) && c.pinned[id] {
 		err = c.retire(id)
 	} else {
 		err = c.dropLocal(id)
