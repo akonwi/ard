@@ -173,8 +173,10 @@ type Type struct {
 	// Elem is a Pointer's or Array's element.
 	Elem *Type
 	Len  int64
-	// Fields are a Struct's.
-	Fields []Field
+	// Fields are a Struct's. Size and Align are its layout in Go, which
+	// the binding asserts is C's.
+	Fields      []Field
+	Size, Align int64
 }
 
 // Field is a struct field, by its C name.
@@ -183,6 +185,8 @@ type Field struct {
 	// Cgo is the field's name in Go, which cgo changes for Go keywords.
 	Cgo  string
 	Type *Type
+	// Offset is the field's offset in Go.
+	Offset int64
 }
 
 // Resolve finds the declarations of req.Names. Names the headers do not
@@ -266,7 +270,7 @@ func Resolve(ctx context.Context, req Request) (*Decls, error) {
 		}
 	}
 
-	conv := converter{seen: map[types.Type]*Type{}}
+	conv := converter{seen: map[types.Type]*Type{}, sizes: pkg.TypesSizes}
 	scope := pkg.Types.Scope()
 	for _, name := range names {
 		switch {
@@ -358,7 +362,7 @@ func load(ctx context.Context, dir string, env []string, p probe) (*packages.Pac
 	}
 	cfg := &packages.Config{
 		Context: ctx,
-		Mode:    packages.NeedName | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedCompiledGoFiles,
+		Mode:    packages.NeedName | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedCompiledGoFiles | packages.NeedTypesSizes,
 		Dir:     dir,
 		Env:     tc.EnvIn(dir, append(base, "CGO_ENABLED=1")),
 	}
@@ -438,7 +442,8 @@ func errorText(pkg *packages.Package) string {
 
 // converter turns cgo's Go types into C types.
 type converter struct {
-	seen map[types.Type]*Type
+	seen  map[types.Type]*Type
+	sizes types.Sizes
 }
 
 func (c *converter) convert(t types.Type) *Type {
@@ -494,12 +499,31 @@ func (c *converter) convert(t types.Type) *Type {
 				break
 			}
 			result.Kind = Struct
-			for i := 0; i < u.NumFields(); i++ {
-				field := u.Field(i)
-				result.Fields = append(result.Fields, Field{Name: cFieldName(field.Name()), Cgo: field.Name(), Type: c.convert(field.Type())})
+			vars := make([]*types.Var, u.NumFields())
+			for i := range vars {
+				vars[i] = u.Field(i)
+			}
+			var offsets []int64
+			if c.sizes != nil {
+				offsets = c.sizes.Offsetsof(vars)
+				result.Size, result.Align = c.sizes.Sizeof(u), c.sizes.Alignof(u)
+			}
+			for i, field := range vars {
+				converted := Field{Name: cFieldName(field.Name()), Cgo: field.Name(), Type: c.convert(field.Type())}
+				if offsets != nil {
+					converted.Offset = offsets[i]
+				}
+				result.Fields = append(result.Fields, converted)
 			}
 		case *types.Pointer:
-			result.Kind = FuncPointer
+			// A typedef of a pointer, such as `typedef int *intp`; cgo
+			// spells a function pointer *[0]byte.
+			if array, ok := u.Elem().(*types.Array); ok && array.Len() == 0 {
+				result.Kind = FuncPointer
+			} else {
+				result.Kind = Pointer
+				result.Elem = c.convert(u.Elem())
+			}
 		default:
 			result.Kind = Opaque
 		}

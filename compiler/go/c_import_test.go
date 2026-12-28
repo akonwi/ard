@@ -466,3 +466,34 @@ fn main() {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
+
+func TestOverAlignedStructsAreRejected(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/layout/layout.h": "typedef struct { double x; } __attribute__((aligned(32))) wide;\nvoid use(wide w);\n",
+		"main.ard":            "use c:ffi/layout\n\nfn main() {\n  layout::use(layout::wide{x: 1.0})\n}\n",
+	})
+	if got := checkCProject(t, mainPath); !strings.Contains(got, "Ard cannot lay out C's wide") {
+		t.Fatalf("diagnostics do not explain the layout:\n%s", got)
+	}
+}
+
+func TestPointerTypedefsAreDataPointers(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"ffi/ptr/ptr.h": "typedef int *intp;\nvoid set(intp p);\n",
+		"ffi/ptr/ptr.c": "#include \"ptr.h\"\nvoid set(intp p) { *p = 9; }\n",
+		"main.ard": `use c:ffi/ptr
+use go:fmt
+
+fn main() {
+  mut n: Int32 = 0
+  ptr::set(&mut n)
+  fmt::Println(n)
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "9\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
