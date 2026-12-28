@@ -889,6 +889,90 @@ fn main() {
 }`,
 			want: []string{"6: the call returns a borrow, and one of its arguments is a value that is gone after this statement"},
 		},
+		{
+			name: "a result that is kept takes what map was called on",
+			body: `fn parse(n: Int) [Int]![Int] {
+  Result::err([n])
+}
+
+fn main() {
+  let outcome = parse(1)
+  let sized = outcome.map(fn(xs: [Int]) Int { xs.size() })
+  sized.is_ok()
+  outcome.is_ok()
+}`,
+			want: []string{"9: `outcome` is used after it was moved [7: moved here: bound to `sized`]"},
+		},
+		{
+			name: "a result read where it is made leaves what map was called on",
+			body: `fn parse(n: Int) [Int]![Int] {
+  Result::err([n])
+}
+
+fn main() {
+  let outcome = parse(1)
+  outcome.map(fn(xs: [Int]) Int { xs.size() }).is_ok()
+  outcome.and_then(fn(xs: [Int]) [Int]![Int] { Result::ok([xs.size()]) }).is_ok()
+  outcome.map_err(fn(xs: [Int]) Int { xs.size() }).is_ok()
+  outcome.is_ok()
+}`,
+		},
+		{
+			name: "matching what map made takes what map was called on",
+			body: `fn parse(n: Int) [Int]![Int] {
+  Result::err([n])
+}
+
+fn main() {
+  let outcome = parse(1)
+  match outcome.map(fn(xs: [Int]) [Int] { [xs.size()] }) {
+    ok(sizes) => sizes.size(),
+    err(codes) => codes.size(),
+  }
+  outcome.is_ok()
+}`,
+			want: []string{"11: `outcome` is used after it was moved [7: moved here: matched]"},
+		},
+		{
+			name: "a parameter cannot be given to a result that is kept",
+			body: `fn sizes(outcome: [Int]![Int]) Int![Int] {
+  outcome.map(fn(xs: [Int]) Int { xs.size() })
+}`,
+			want: []string{"2: `outcome` cannot be moved: it belongs to the caller"},
+		},
+		{
+			name: "map of a Maybe makes a new one and leaves the one it was called on",
+			body: `fn find(n: Int) [Int]? {
+  Maybe::new([n])
+}
+
+fn sizes(found: [Int]?) [Int]? {
+  found.map(fn(xs: [Int]) [Int] { [xs.size()] })
+}
+
+fn main() {
+  let found = find(1)
+  let made = found.map(fn(xs: [Int]) [Int] { [xs.size()] })
+  let next = found.and_then(fn(xs: [Int]) [Int]? { Maybe::new([xs.size()]) })
+  made.is_some() and next.is_some() and found.is_some() and sizes(found).is_some()
+}`,
+		},
+		{
+			name: "so does map of a Result whose other side is a message",
+			body: `fn parse(n: Int) [Int]!Str {
+  Result::ok([n])
+}
+
+fn sizes(outcome: [Int]!Str) Int!Str {
+  outcome.map(fn(xs: [Int]) Int { xs.size() })
+}
+
+fn main() {
+  let outcome = parse(1)
+  let made = outcome.map(fn(xs: [Int]) [Int] { [xs.size()] })
+  made.is_ok() and outcome.is_ok() and sizes(outcome).is_ok()
+}`,
+		},
 	}
 	offset := strings.Count(bagDecl, "\n")
 	for _, tt := range tests {

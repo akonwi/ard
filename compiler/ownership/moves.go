@@ -88,12 +88,17 @@ type FunctionPlan struct {
 	// dynamically typed value made from a value that is new or taken. Any
 	// other such value only borrows what it holds. `Maybe::new(x)` is here
 	// too when `x` is new or taken: a Maybe that keeps its value in storage
-	// of its own owns that storage then, and otherwise refers to `x`.
+	// of its own owns that storage then, and otherwise refers to `x`. So
+	// are `map`, `and_then` and `map_err` when nothing that owns storage
+	// carries over from what they are called on: their result is new.
 	Owning map[*air.Expr]bool
 	// Unwrapped holds the `expect`, `or` and `try` that take a value out of
 	// a Maybe and leave nothing holding the Maybe: the value is taken, or
 	// the Maybe was new. A Maybe that kept the value in storage of its own
-	// has that storage freed there.
+	// has that storage freed there. It also holds the `map`, `and_then` and
+	// `map_err` of a Result whose other side owns storage, when their
+	// result is kept: they take the Result they are called on, so that side
+	// moves into the result, and the value the function read is freed.
 	Unwrapped map[*air.Expr]bool
 	// Lent holds the `&value` and `&mut value` made of a new value where it
 	// is read: an argument to a parameter that is not `own`, a receiver, or
@@ -419,6 +424,9 @@ func (m *mover) fresh(e *air.Expr) bool {
 			from = m.a.types.info(e.Target.Type)
 		}
 		return to != nil && from != nil && to.Kind == air.TypeStr && (from.Kind == air.TypeList || from.Kind == air.TypeSlice)
+	case air.ExprMaybeMap, air.ExprMaybeAndThen, air.ExprResultMap, air.ExprResultAndThen, air.ExprResultMapErr:
+		// New, unless part of what it was called on carries over into it.
+		return !m.carries(e)
 	case air.ExprTryResult, air.ExprTryMaybe:
 		// What `try` hands out is as new as what it unwraps, and it takes a
 		// result whose error it may have to return.
@@ -445,7 +453,7 @@ func (m *mover) subject(e *air.Expr) {
 		return
 	}
 	switch {
-	case m.unwrapsNew(e):
+	case m.unwrapsNew(e), adapts(e.Kind) && m.carries(e):
 		// Taken, so that what it came out of is not left to free it too.
 		m.matched[e] = true
 		m.expr(e, "matched")
@@ -454,6 +462,70 @@ func (m *mover) subject(e *air.Expr) {
 		m.expr(e, "")
 	default:
 		m.expr(e, "")
+	}
+}
+
+// adapts reports whether the expression is `map`, `and_then` or `map_err`:
+// it runs a function on one side of a Maybe or Result and makes another
+// around what the function returns.
+func adapts(kind air.ExprKind) bool {
+	switch kind {
+	case air.ExprMaybeMap, air.ExprMaybeAndThen, air.ExprResultMap, air.ExprResultAndThen, air.ExprResultMapErr:
+		return true
+	}
+	return false
+}
+
+// carries reports whether `map`, `and_then` or `map_err` can put part of
+// what it is called on into its result. A Result's does: the side the
+// function is not run on carries over, and when that side owns storage the
+// result and what it was made from cannot both own it. A Maybe has no other
+// side, and a side that is copied where it is taken gets a copy.
+func (m *mover) carries(e *air.Expr) bool {
+	if e.Target == nil {
+		return false
+	}
+	types := m.a.types
+	info := types.info(e.Target.Type)
+	if info != nil && info.Kind == air.TypeReference {
+		info = types.info(info.Elem)
+	}
+	if info == nil || info.Kind != air.TypeResult {
+		return false
+	}
+	if e.Kind == air.ExprResultMapErr {
+		return m.movable(info.Value)
+	}
+	return m.movable(info.Error)
+}
+
+// adapted walks `map`, `and_then` and `map_err`. What the function returns
+// is new. When nothing carries over from what the call is made on, the
+// result is new altogether and what it was made from is only read.
+//
+// Otherwise a result that is kept takes what it was made from: the side
+// carried over moves, and the value the function only read is freed. A
+// result read where it is made leaves what it was made from alone, and only
+// what the function returned is freed when the statement is done.
+func (m *mover) adapted(e *air.Expr, how string) {
+	types := m.a.types
+	switch {
+	case e.Target == nil:
+	case !m.carries(e):
+		m.owning[e] = true
+		m.operand(e.Target)
+	case how == "":
+		m.operand(e.Target)
+	case types.isPointer(e.Target.Type):
+		m.report("the value behind a pointer cannot be taken, and this takes the value it is called on",
+			"write `.*.copy()` before the call, or use the result where it is made", air.SourcePos{}, "")
+		m.expr(e.Target, "")
+	default:
+		m.unwrapped[e] = true
+		m.expr(e.Target, how)
+	}
+	for i := range e.Args {
+		m.operand(&e.Args[i])
 	}
 }
 
@@ -980,6 +1052,9 @@ func (m *mover) expr(e *air.Expr, how string) {
 				m.block(&payload.Catch, "returned")
 			})
 		}
+		return
+	case air.ExprMaybeMap, air.ExprMaybeAndThen, air.ExprResultMap, air.ExprResultAndThen, air.ExprResultMapErr:
+		m.adapted(e, how)
 		return
 	case air.ExprAnd, air.ExprOr:
 		if payload, _ := e.Payload.(*air.BinaryExprPayload); payload != nil {

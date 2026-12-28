@@ -185,6 +185,32 @@ points at, a module-level binding, the item a plain `for` loop is on, or
 what a closure captured. Those need `.copy()`. A list or a map in a field
 can be taken whole by a `for own` loop, as above.
 
+## `map`, `and_then` and `map_err`
+
+The function given to `map`, `and_then` or `map_err` reads the value and
+returns a new one. On a `Maybe` the result is new altogether, and the
+`Maybe` it was made from is still there afterwards:
+
+```ard
+let found: [Int]? = find(id)
+let sizes = found.map(fn(xs: [Int]) Int { xs.size() })
+found.is_some()    // found is still here
+```
+
+A `Result` has another side, which carries over into the result as it is.
+A message (`Str`) that carries over is copied. A side that owns storage,
+such as a list of problems, cannot be in both, so a result that is kept
+takes the `Result` it was made from:
+
+```ard
+let parsed: [Int]![Str] = parse(text)
+let count = parsed.map(fn(xs: [Int]) Int { xs.size() })
+// parsed has been moved into count
+```
+
+A result that is only read where it is made takes nothing:
+`parsed.map(count).is_ok()` leaves `parsed` in place.
+
 ## Generic code
 
 Generic code may copy a value of one of its type parameters. Whether that is

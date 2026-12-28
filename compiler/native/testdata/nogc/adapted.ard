@@ -1,0 +1,180 @@
+use ard/io
+
+struct Node {
+  label: Str,
+  next: Node?,
+}
+
+fn chain(n: Int) Node? {
+  mut list: Node? = Maybe::new()
+  for mut i = 0; i < n; i =+ 1 {
+    list = Maybe::new(Node{label: "n{i}", next: list})
+  }
+  list
+}
+
+fn length(node: Node?) Int {
+  match node {
+    found => 1 + length(found.next),
+    _ => 0,
+  }
+}
+
+fn find(n: Int) [Int]? {
+  match n % 3 == 0 {
+    true => Maybe::new(),
+    false => Maybe::new([n, n, n]),
+  }
+}
+
+fn parse(n: Int) [Int]![Str] {
+  match n % 2 == 0 {
+    true => Result::ok([n, n]),
+    false => Result::err(["odd", "{n}"]),
+  }
+}
+
+fn named(n: Int) Int!Str {
+  match n % 2 == 0 {
+    true => Result::ok(n),
+    false => Result::err("odd {n}"),
+  }
+}
+
+// Called on a value that is only lent.
+fn sizes_of(found: [Int]?) [Int]? {
+  found.map(fn(xs: [Int]) [Int] {
+    [xs.size()]
+  })
+}
+
+fn twice(outcome: Int!Str) Int!Str {
+  outcome.map(fn(n: Int) Int {
+    n * 2
+  })
+}
+
+fn main() {
+  mut total = 0
+  for mut round = 0; round < 300; round =+ 1 {
+    // Read where it is made: what the function returned goes when the
+    // statement is done, and what it was called on stays.
+    let found = find(round)
+    if found.map(fn(xs: [Int]) [Int] {
+      [xs.size()]
+    }).is_some() {
+      total =+ 1
+    }
+    total =+ found.and_then(fn(xs: [Int]) [Int]? {
+      Maybe::new([xs.size(), 1])
+    }).or([]).size()
+    total =+ found.or([]).size()
+    let parsed = parse(round)
+    if parsed.map(fn(xs: [Int]) [Int] {
+      [xs.size()]
+    }).is_ok() {
+      total =+ 1
+    }
+    if parsed.map_err(fn(parts: [Str]) [Str] {
+      [parts.at(0).or("")]
+    }).is_err() {
+      total =+ 2
+    }
+    if parsed.and_then(fn(xs: [Int]) [Int]![Str] {
+      Result::ok([xs.size()])
+    }).is_ok() {
+      total =+ 3
+    }
+    match parsed {
+      ok(xs) => { total =+ xs.size() },
+      err(parts) => { total =+ parts.size() },
+    }
+
+    // Kept. A Maybe's is new. A Result's, whose other side owns storage,
+    // takes what it was called on: that side moves, and the value the
+    // function read is freed.
+    let sizes = find(
+      round,
+    ).map(fn(xs: [Int]) [Int] {
+      [xs.size(), 0]
+    })
+    total =+ sizes.or([]).size()
+    let counted = parse(
+      round,
+    ).map(fn(xs: [Int]) Int {
+      xs.size()
+    })
+    match counted {
+      ok(n) => { total =+ n },
+      err(parts) => { total =+ parts.size() },
+    }
+    let joined = parse(
+      round,
+    ).map_err(fn(parts: [Str]) Str {
+      "{parts.size()}"
+    })
+    match joined {
+      ok(xs) => { total =+ xs.size() },
+      err(message) => { total =+ message.size() },
+    }
+    let again = parse(round)
+    let next = again.and_then(fn(xs: [Int]) [Int]![Str] {
+      Result::ok([xs.size()])
+    })
+    match next {
+      ok(xs) => { total =+ xs.size() },
+      err(parts) => { total =+ parts.size() },
+    }
+
+    // A message that carries over is copied, so both stay.
+    let outcome = named(round)
+    let doubled = outcome.map(fn(n: Int) Int {
+      n * 2
+    })
+    match doubled {
+      ok(n) => { total =+ n },
+      err(message) => { total =+ message.size() },
+    }
+    match outcome {
+      ok(n) => { total =+ n },
+      err(message) => { total =+ message.size() },
+    }
+
+    total =+ sizes_of(found).or([]).size()
+    match twice(outcome) {
+      ok(n) => { total =+ n },
+      err(message) => { total =+ message.size() },
+    }
+
+    // Matched as it is made.
+    match find(
+      round,
+    ).map(fn(xs: [Int]) Str {
+      "{xs.size()}"
+    }) {
+      text => { total =+ text.size() },
+      _ => { total =+ 1 },
+    }
+
+    // A Maybe that keeps its value elsewhere, made and taken apart.
+    let list = chain(3)
+    if list.map(fn(node: Node) Node {
+      Node{label: "m", next: Maybe::new()}
+    }).is_some() {
+      total =+ length(list)
+    }
+    let relabelled = chain(
+      2,
+    ).map(fn(node: Node) Node {
+      Node{label: "r", next: chain(1)}
+    })
+    total =+ length(relabelled)
+    let labels = chain(
+      4,
+    ).map(fn(node: Node) Int {
+      length(node.next)
+    })
+    total =+ labels.or(0)
+  }
+  io::print("{total}")
+}

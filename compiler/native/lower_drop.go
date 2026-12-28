@@ -77,7 +77,8 @@ type FunctionDrops struct {
 	Owning map[*air.Expr]bool
 	// Unwrapped holds the `expect`, `or` and `try` that take a Maybe along
 	// with the value they take out of it. Storage the Maybe kept the value
-	// in is freed there.
+	// in is freed there. It also holds the `map`, `and_then` and `map_err`
+	// that take what they are called on.
 	Unwrapped map[*air.Expr]bool
 	// Lent holds the pointers made to a new value only to be read where
 	// they are made. Each points at the value where the statement keeps
@@ -331,6 +332,13 @@ func (c *fnCtx) holdTemporary(e *air.Expr, v Temp) error {
 	if err != nil {
 		return err
 	}
+	return c.holdAs(e, id, v)
+}
+
+// holdAs keeps v, a value of the type id that the expression e made along
+// the way and that nothing takes, to be freed when the current statement is
+// done.
+func (c *fnCtx) holdAs(e *air.Expr, id air.TypeID, v Temp) error {
 	if owns, err := c.l.ownsStorage(id); err != nil || !owns {
 		return err
 	}

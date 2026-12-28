@@ -1298,23 +1298,53 @@ func (c *fnCtx) adapt(e *air.Expr) (Temp, error) {
 	if onError {
 		cond = c.not(present)
 	}
-	err = c.ifElse(cond, func() error {
-		input := resultValue
-		if onError {
-			input = resultError
+	input := resultValue
+	if onError {
+		input = resultError
+	}
+	// In a program that frees its values, the result is new altogether,
+	// or takes what it was called on, or is only read where it is made.
+	owns := c.drops != nil && c.drops.Owning[e]
+	takes := c.drops != nil && c.drops.Unwrapped[e]
+	reads := c.drops != nil && !owns && !takes
+	var given, made air.TypeID
+	if c.drops != nil {
+		if given, made, err = c.adaptedTypes(e, input); err != nil {
+			return NoTemp, err
 		}
-		out, err := c.invoke(callback, sig, []Temp{c.getField(subject, input)})
+	}
+	err = c.ifElse(cond, func() error {
+		read := c.getField(subject, input)
+		out, err := c.invoke(callback, sig, []Temp{read})
 		if err != nil {
 			return err
+		}
+		if takes {
+			// The function only read the value, and nothing else holds it.
+			if err := c.dropAt(given, c.addrOf(c.copyOf(read))); err != nil {
+				return err
+			}
+		}
+		if reads {
+			// Nothing takes what the function returned. The result refers
+			// to it where the statement keeps it.
+			if err := c.holdAs(e, made, out); err != nil {
+				return err
+			}
 		}
 		switch e.Kind {
 		case air.ExprMaybeAndThen, air.ExprResultAndThen:
 			return c.assign(result, out)
 		case air.ExprResultMapErr:
 			c.setField(result, resultError, out)
+		case air.ExprMaybeMap:
+			if reads {
+				return c.assign(result, c.lent(t, out))
+			}
+			return c.assign(result, c.some(t, out))
 		default:
-			c.setField(result, 0, c.constInt(c.l.u8, 1))
-			c.setField(result, 1, out)
+			c.setField(result, resultOk, c.constInt(c.l.u8, 1))
+			c.setField(result, resultValue, out)
 		}
 		return nil
 	}, func() error {
@@ -1322,15 +1352,67 @@ func (c *fnCtx) adapt(e *air.Expr) (Temp, error) {
 		if !isResult {
 			return nil
 		}
+		side := resultError
 		if onError {
+			side = resultValue
 			c.setField(result, resultOk, c.constInt(c.l.u8, 1))
-			c.setField(result, resultValue, c.getField(subject, resultValue))
-			return nil
 		}
-		c.setField(result, resultError, c.getField(subject, resultError))
+		carried := c.getField(subject, side)
+		if owns {
+			// What it was called on keeps its own, so a message or a
+			// channel that carries over is a copy.
+			kept, _, err := c.adaptedTypes(e, side)
+			if err != nil {
+				return err
+			}
+			if carried, err = c.deepCopy(kept, carried); err != nil {
+				return err
+			}
+		}
+		c.setField(result, side, carried)
 		return nil
 	})
+	if takes && !isResult {
+		c.unbox(subject)
+	}
 	return result, err
+}
+
+// adaptedTypes returns the type of the value `map`, `and_then` or `map_err`
+// hands its function, which is the side input of what it is called on, and
+// the type of what that function returns.
+func (c *fnCtx) adaptedTypes(e *air.Expr, input int) (given, made air.TypeID, err error) {
+	side := func(id air.TypeID, field int) (air.TypeID, error) {
+		info, err := c.l.tt.info(id)
+		if err != nil {
+			return air.NoType, err
+		}
+		switch {
+		case info.Kind == air.TypeMaybe:
+			return info.Elem, nil
+		case info.Kind == air.TypeResult && field == resultError:
+			return info.Error, nil
+		case info.Kind == air.TypeResult:
+			return info.Value, nil
+		}
+		return air.NoType, fmt.Errorf("native: %s is neither a Maybe nor a Result", info.Name)
+	}
+	subject, _, err := c.referent(e.Target.Type)
+	if err != nil {
+		return air.NoType, air.NoType, err
+	}
+	if given, err = side(subject, input); err != nil {
+		return air.NoType, air.NoType, err
+	}
+	if made, err = c.cty(e.Type); err != nil {
+		return air.NoType, air.NoType, err
+	}
+	if e.Kind == air.ExprMaybeAndThen || e.Kind == air.ExprResultAndThen {
+		// The function returns the whole result.
+		return given, made, nil
+	}
+	made, err = side(made, input)
+	return given, made, err
 }
 
 // strFromList lowers `Str::from` of a list of bytes or of runes. The string
