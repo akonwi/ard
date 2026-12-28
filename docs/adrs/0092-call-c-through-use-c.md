@@ -25,7 +25,8 @@ Objective-C for macOS and iOS (about 2,300 lines of `.m`). The Go side:
   handler and a clipboard fallback.
 
 opus (tree-sitter and its grammars) and kit (tree-sitter, libghostty) have
-the same layer for C libraries.
+the same layer for C libraries. A project that only wants to call an
+installed library, such as sqlite3, has to write it too.
 
 ADR 0091 gave Ard a C compiler for each platform it builds for and turns cgo
 on when a program needs it. That is what `use c:` builds on: the go command
@@ -55,31 +56,57 @@ header does not declare fails the whole package, with an error naming it.
 
 ## Decision (proposed)
 
-### Importing a C directory
+### Importing C
 
-`use c:<dir>` imports C from a directory under the project's `ffi/`, the same
-boundary ADR 0035 sets for Go:
+`use c:` imports C in one of two forms.
+
+**A library**, by a name the project declares in `ard.toml`. Ard calls the
+library's functions directly; no wrapper code or directory is needed:
+
+```ard
+use c:sqlite3
+```
+
+```toml
+[c.sqlite3]
+pkg-config = "sqlite3"
+```
+
+`pkg-config` supplies the compiler and linker flags, as cgo's
+`#cgo pkg-config:` does. A library without a `.pc` file names its headers
+and flags instead:
+
+```toml
+[c.sqlite3]
+headers = ["sqlite3.h"]
+ldflags = ["-lsqlite3"]
+```
+
+With `pkg-config`, the headers default to `<name>.h`; `headers` overrides
+them. Headers are included in the order listed, with `#include <...>`, so
+they are found on the compiler's include path, extended by `cflags` such as
+`-I/opt/homebrew/include`.
+
+**Project C**, by a directory under the project's `ffi/`, the same boundary
+ADR 0035 sets for Go:
 
 ```ard
 use c:ffi/host
-use c:ffi/sqlite as sqlite
 ```
 
 The directory holds headers and, optionally, C and Objective-C sources.
-Every header directly in it is included, in name order; its `.c`, `.m` and
-`.cc` files are compiled into the program, as cgo compiles files beside a Go
-package. The default name is the directory's last element (`host`).
+Every header directly in it is included, in name order, and its `.c`, `.m`
+and `.cc` files are compiled into the program, as cgo compiles the files
+beside a Go package. It needs no entry in `ard.toml` unless it needs flags.
 
-> **Open question 1.** A directory, or a header (`use c:"ffi/host/host.h"`)?
-> A directory matches `use go:` and keeps sources with their header. A
-> header is closer to C and allows several imports from one directory. System
-> headers and libraries (`<sqlite3.h>`, `-lsqlite3`) need one of these forms
-> plus link flags either way.
+A name with a `/` is a directory; a name without one is a library declared in
+`ard.toml`. Either takes `as` to rename it, and the default name is the
+library's name or the directory's last element (`sqlite3`, `host`).
 
 ### Flags
 
-Compiler and linker flags for a C directory are declared in `ard.toml`,
-selectable by platform with the names ADR 0082 uses:
+Each import's flags live in the same `ard.toml` table, keyed by the name in
+the `use` line, and can be selected by platform with the names ADR 0082 uses:
 
 ```toml
 [c."ffi/host"]
@@ -91,18 +118,33 @@ ldflags = ["-framework AppKit"]
 
 [c."ffi/host".platforms.ios]
 ldflags = ["-framework UIKit"]
+
+[c.sqlite3.platforms.darwin]
+cflags = ["-I/opt/homebrew/opt/sqlite/include"]
+ldflags = ["-L/opt/homebrew/opt/sqlite/lib"]
 ```
 
-Minimum OS versions stay in `[platforms]` (ADR 0091), not here.
+A platform table adds to the import's own flags. Minimum OS versions stay in
+`[platforms]` (ADR 0091), not here.
 
-> **Open question 2.** Flags in `ard.toml`, or in a small file in the C
-> directory (closer to the code, and it travels with the directory when a
-> dependency provides it)?
+A dependency's `[c]` table configures that dependency's own imports, unlike
+its `[platforms]` table (ADR 0091): an Ard library that wraps sqlite3
+declares the library once, and projects that use the wrapper don't repeat it.
+
+> **Open question 1.** Is `use c:sqlite3` the right spelling for a library?
+> The alternative names the header in the import (`use c:"sqlite3.h"` or
+> `use c:<sqlite3.h>`) and keeps only the link flags in `ard.toml`. A
+> declared name is shorter, covers libraries with several headers, and puts
+> everything about the library in one place.
+
+> **Open question 2.** Flags for project C in `ard.toml`, as above, or in a
+> small file in the C directory? `ard.toml` matches how libraries are
+> declared; a file in the directory sits beside the code it configures.
 
 ### Names and types
 
 C declarations are used by their C names under the import's name:
-`host::nt_run("nanotech", 800.0, 600.0)`. The checker resolves only the
+`host::nt_run("nanotech", 800.0, 600.0)`, `sqlite3::sqlite3_open(path, db)`. The checker resolves only the
 names a program uses, through the generated package above, so it needs no C
 parser.
 
@@ -166,7 +208,8 @@ use c:ffi/host
 ### How it builds
 
 For each C import Ard generates a Go package in the build workspace: a cgo
-preamble with the flags and `#include`s, the directory's sources, a Go
+preamble with the flags (including `#cgo pkg-config:`) and `#include`s, a
+project directory's sources, a Go
 function per C function the program calls, converting values as above, and
 Go `//export` functions for Ard's exports. Everything else is the Go build of
 ADRs 0090 and 0091, which turns cgo on for the package and chooses its C
@@ -180,7 +223,8 @@ check and the build agree.
   Go, with its Objective-C still behind a C header.
 - **Go 1.28's `cgobindings`.** It binds prebuilt C libraries without a C
   compiler, but not C or Objective-C sources, and Ard pins Go 1.27. It may
-  later let pure-library imports skip the C compiler.
+  later let library imports (`use c:sqlite3`) skip the C compiler, since they
+  have no sources to compile.
 - **Listing a header's declarations,** for completions in the language
   server. Resolving through cgo needs the names first; listing them needs a
   C parser or clang. Completions can come later.
@@ -189,9 +233,9 @@ check and the build agree.
 
 ## Consequences
 
-- Projects call C without writing Go. nanotech's `ffi/host` Go package
-  becomes Ard code over `use c:ffi/host`, and its callbacks become `#export`
-  functions.
+- Projects call C without writing Go. A C library is one `ard.toml` entry and
+  a `use` line. nanotech's `ffi/host` Go package becomes Ard code over
+  `use c:ffi/host`, and its callbacks become `#export` functions.
 - C reached through `use c:` needs a C compiler for the platform, as ADR
   0091 already requires of cgo.
 - Checking a program with C imports runs cgo, which runs the C compiler; this
