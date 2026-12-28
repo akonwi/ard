@@ -859,6 +859,24 @@ func (c *fnCtx) place(e *air.Expr) (addr Temp, ok bool, err error) {
 			return NoTemp, false, err
 		}
 		return c.fieldAddr(base, t, e.Payload.(*air.FieldExprPayload).Field), true, nil
+	case air.ExprListAt:
+		// An element, `xs[i]`, lies in the list's storage, or in place in
+		// an array, which elements finds the place of.
+		ptr, length, elemT, err := c.elements(e.Target)
+		if err != nil {
+			return NoTemp, false, err
+		}
+		index, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, false, err
+		}
+		if err := c.ifThen(c.not(c.inBounds(index, length)), func() error {
+			c.rt("ard_index_panic", index, length)
+			return nil
+		}); err != nil {
+			return NoTemp, false, err
+		}
+		return c.elemAddr(ptr, elemT, index), true, nil
 	}
 	return NoTemp, false, nil
 }

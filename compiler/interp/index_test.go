@@ -17,6 +17,8 @@ func TestIndexAccess(t *testing.T) {
 		{name: "a read", body: "let xs = [10, 20, 30]\n  \"{xs[0]} {xs[2]}\"", want: "10 30"},
 		{name: "an element of an element", body: "let grid = [[1, 2], [3, 4]]\n  \"{grid[1][0]}\"", want: "3"},
 		{name: "a write through a pointer", body: "let xs = &mut [1, 2, 3]\n  xs[1] = 7\n  xs[2] =+ 10\n  \"{xs[1]} {xs[2]}\"", want: "7 13"},
+		{name: "an element of an element written", body: "let grid = &mut [[1, 2], [3, 4]]\n  grid[1][0] = 30\n  grid[0].push(9)\n  \"{grid[1][0]} {grid[0].size()}\"", want: "30 3"},
+		{name: "an array of arrays written, its copy not", body: "mut cells: [[Int; 2]; 2] = [[1, 2], [3, 4]]\n  let before = cells\n  cells[1][1] = 40\n  \"{cells[1][1]} {before[1][1]}\"", want: "40 4"},
 		{name: "an array written, its copy not", body: "mut a: [Int; 2] = [1, 2]\n  let b = a\n  a[0] = 9\n  \"{a[0]} {b[0]}\"", want: "9 1"},
 	}
 	for _, tt := range tests {
@@ -56,5 +58,33 @@ func TestIndexOutOfRangeStops(t *testing.T) {
 				t.Fatalf("error = %v, want one mentioning %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestIndexFieldOfElement(t *testing.T) {
+	source := `struct Point {
+  x: Int,
+}
+
+fn run() Str {
+  let points = &mut [Point{x: 1}, Point{x: 2}]
+  points[1].x = 10
+  points[0].x =+ 4
+  mut corners: [Point; 1] = [Point{x: 0}]
+  let before = corners
+  corners[0].x = 7
+  "{points[0].x} {points[1].x} {corners[0].x} {before[0].x}"
+}
+`
+	p, err := interp.NewEngine().Compile("index.ard", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Call0[string](context.Background(), "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "5 10 7 0"; got != want {
+		t.Fatalf("run() = %q, want %q", got, want)
 	}
 }

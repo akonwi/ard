@@ -61,10 +61,15 @@ There is no index on `Str`, where `at` gives a character and an index into
 the bytes would read as one. There is none on a map, which keeps `get` and
 `set` (ADR 0031). There is no form without the check.
 
-Not in this decision: writing an element of an element (`grid[i][j] = v`)
-or a field of an element (`points[i].x = v`). Both are refused, as
-`grid.at(i).expect("").set(j, v)` is. They go with the question of
-changing a field of a field.
+An element is a place, as a field is: what can be written into a field of
+`xs` can be written into `xs[i]`. So `grid[i][j] = v`, `points[i].x = v`,
+`points[i].shift()` (a method that changes its receiver) and
+`grid[i].push(v)` change the element where it is held, when `grid` or
+`points` is behind a `&mut` pointer, or is an array in a writable place.
+
+`&mut xs[i]` is still a pointer to a copy of the element, as it was for
+`&mut xs.at(i).expect("")`. A pointer into a list's storage, which growing
+the list can move, is a question of its own.
 
 ## Implementation
 
@@ -75,6 +80,9 @@ write lowers to a new `ExprListStore`. On Go it is Go's own element
 assignment; native and the interpreter check the index and then store.
 Under the ownership rules (ADR 0090) a read borrows the element and a write
 stores the value it is given, as `set` does.
+
+An element is a place to the checker's rules for writing, to native, which
+finds its address, and to Go, whose `xs[i]` is one.
 
 The interpreter now copies a fixed-size array's elements when it copies the
 array. Until arrays could be written, sharing them was not visible.

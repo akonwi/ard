@@ -710,6 +710,17 @@ func (c *Checker) isWritablePlace(expr Expression) bool {
 		return c.containerPermitsWrite(e.Subject)
 	case *DerefExpr:
 		return e.Place && isReferenceValued(e.Operand) && !isReadOnlyPointer(e.Operand.Type())
+	case *ListMethod:
+		// An element, `xs[i]`, is written where a field of xs could be: in
+		// place for an array, and in a list's or slice's storage where that
+		// storage may be changed.
+		if e.Kind != ListIndex {
+			return false
+		}
+		if _, array := indexedElement(e.Subject.Type()); array {
+			return c.containerPermitsWrite(e.Subject)
+		}
+		return c.permitsInteriorMutation(e.Subject)
 	}
 	return false
 }
@@ -729,6 +740,11 @@ func readOnlyPointerInChain(expr Expression) Type {
 		case *InstanceProperty:
 			expr = e.Subject
 		case *ForeignFieldAccess:
+			expr = e.Subject
+		case *ListMethod:
+			if e.Kind != ListIndex {
+				return nil
+			}
 			expr = e.Subject
 		default:
 			return nil
@@ -766,6 +782,10 @@ func (c *Checker) permitsInteriorMutation(expr Expression) bool {
 		return c.permitsInteriorMutation(e.Subject)
 	case *ForeignFieldAccess:
 		return c.permitsInteriorMutation(e.Subject)
+	case *ListMethod:
+		if e.Kind == ListIndex {
+			return c.permitsInteriorMutation(e.Subject)
+		}
 	}
 	return false
 }
@@ -927,6 +947,10 @@ func expressionBindingSpan(expr Expression) *SourceSpan {
 		return expressionBindingSpan(e.Subject)
 	case *MutableRefExpr:
 		return expressionBindingSpan(e.Operand)
+	case *ListMethod:
+		if e.Kind == ListIndex {
+			return expressionBindingSpan(e.Subject)
+		}
 	}
 	if span.FilePath == "" {
 		return nil

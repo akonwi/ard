@@ -15,6 +15,21 @@ struct Pixel {
   rgb: [Byte; 3],
 }
 
+struct Point {
+  x: Int,
+  y: Int,
+}
+
+impl Point {
+  fn mut shift(by: Int) {
+    self.x =+ by
+  }
+}
+
+struct Board {
+  cells: [[Int; 3]; 3],
+}
+
 struct Hash {
   words: [Int],
 }
@@ -84,6 +99,36 @@ fn main() {
   mut p = Pixel{rgb: [1, 2, 3]}
   p.rgb[1] = 200
   check("an array in a field", Int::from(p.rgb[1]), 200)
+
+  let grid = &mut [[1, 2], [3, 4]]
+  grid[1][0] = 30
+  grid[0][1] =+ 5
+  grid[0].push(9)
+  check("an element of an element written", grid[1][0], 30)
+  check("an element of an element added to", grid[0][1], 7)
+  check("an element list grown", grid[0].size(), 3)
+  check("the grown element", grid[0][2], 9)
+
+  let points = &mut [Point{x: 1, y: 2}, Point{x: 3, y: 4}]
+  points[1].x = 10
+  points[0].y =+ 1
+  points[1].shift(5)
+  check("a field of an element written", points[1].x, 15)
+  check("a field of an element added to", points[0].y, 3)
+
+  mut cells: [[Int; 2]; 2] = [[1, 2], [3, 4]]
+  let cells_before = cells
+  cells[1][1] = 40
+  check("an element of an array of arrays", cells[1][1], 40)
+  check("its copy is not written", cells_before[1][1], 4)
+
+  mut corners: [Point; 2] = [Point{x: 0, y: 0}, Point{x: 1, y: 1}]
+  corners[1].x = 7
+  check("a field of an element of an array", corners[1].x, 7)
+
+  mut board = Board{cells: [[0, 0, 0], [0, 0, 0], [0, 0, 0]]}
+  board.cells[1][2] = 8
+  check("an element of an array in a field", board.cells[1][2], 8)
 
   let maybes: &mut [Int?] = &mut [Maybe::new(), Maybe::new()]
   maybes[1] = 5

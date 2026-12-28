@@ -8403,10 +8403,10 @@ func (l *lowerer) lowerListTruncate(fn air.Function, expr air.Expr) (loweredExpr
 // from a call (#600, #601).
 func (l *lowerer) lowerMutationTarget(fn air.Function, target *air.Expr, method string) (operand, error) {
 	switch target.Kind {
-	case air.ExprLoadLocal, air.ExprLoadGlobal, air.ExprGetField, air.ExprForeignFieldAccess:
+	case air.ExprLoadLocal, air.ExprLoadGlobal, air.ExprGetField, air.ExprForeignFieldAccess, air.ExprListAt:
 	default:
 		if !l.isReferenceType(target.Type) {
-			return operand{}, fmt.Errorf("%s requires a variable, field, or mutable reference target", method)
+			return operand{}, fmt.Errorf("%s requires a variable, field, element, or mutable reference target", method)
 		}
 	}
 	lowered, err := l.lowerExpr(fn, *target)

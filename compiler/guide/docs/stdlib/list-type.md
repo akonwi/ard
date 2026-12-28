@@ -27,6 +27,17 @@ let last = values[values.size() - 1]   // 30
 to the list, or, in a project with the collector off, through a `mut`
 binding. `xs[i] =+ 1` and `xs[i] =- 1` change one in place.
 
+An element is changed where it is held, as a field is, so the same goes for
+what is inside it:
+
+```ard
+fn update(grid: &mut [[Int]], points: &mut [Point]) {
+  grid[0][1] = 5        // an element of an element
+  grid[1].push(7)       // a list inside the list grows
+  points[2].x = 10      // a field of an element
+}
+```
+
 ```ard
 fn double(values: &mut [Int]) {
   for i in 0..(values.size() - 1) {
