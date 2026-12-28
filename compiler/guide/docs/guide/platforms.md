@@ -112,7 +112,8 @@ go-to-definition work inside them.
 ## C code and Apple platforms
 
 Go packages that use C through cgo, in a project's `ffi/` directory or in a
-dependency, need a C compiler for the platform being built. Ard turns cgo on
+dependency, and [C imports](/advanced/c-interop/) need a C compiler for the
+platform being built. Ard turns cgo on
 only when the program needs it: when a package outside Go's standard library
 uses cgo or has files built only with or without it, or the platform
 requires it. Programs that do not need cgo build

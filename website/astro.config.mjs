@@ -216,6 +216,7 @@ export default defineConfig({
             { label: "Generics", slug: "advanced/generics" },
             { label: "Async Programming", slug: "advanced/async" },
             { label: "Go Interop", slug: "advanced/go-interop" },
+            { label: "C Interop", slug: "advanced/c-interop" },
           ],
         },
         {
