@@ -84,21 +84,24 @@ sources, but it may reduce what needs one.
 
 ## Decision
 
-Ard chooses the C compiler for the target platform, the way the `go` command
-chooses one for the host. On Apple platforms that is Xcode's clang, set up for
-the platform and minimum OS version. Ard does not fetch a C toolchain.
+Ard decides whether a build uses cgo, from what the program imports, and
+chooses the C compiler for the target platform. On Apple platforms that is
+Xcode's clang, set up for the platform and minimum OS version. Elsewhere it is
+the host's own compiler or one named with `--cc`. `CGO_ENABLED` is no longer
+something a user has to set. Ard does not fetch a C toolchain.
 
 ### The iOS Simulator gets its own platform names
 
-`--platform` accepts `ios-simulator/arm64` and `ios-simulator/amd64`.
-`ios/arm64` means a device.
+`--platform` accepts `ios-sim/arm64` and `ios-sim/amd64`.
+`ios/arm64` means a device. The name follows Rust's target
+(`aarch64-apple-ios-sim`).
 
 - Underneath, the Simulator is `GOOS=ios`. `#platform(ios)`, `#platform(unix)`
   and `#platform(ios_arm64)` match it, as they match the device.
 - `#platform` cannot select the Simulator apart from a device. Go's build
   constraints cannot either, so a Go package in `ffi/` could not follow such a
   selection.
-- `--platform ios/amd64` is an error suggesting `ios-simulator/amd64`, because
+- `--platform ios/amd64` is an error suggesting `ios-sim/amd64`, because
   there is no amd64 iPhone. Go's own name for it remains a valid
   `#platform(ios_amd64)` name.
 
@@ -117,8 +120,10 @@ min_version = "16.4"
   ignored.
 - When unset, macOS defaults to 13.0, the minimum Go 1.27 writes for pure Go
   programs, so a program's minimum does not depend on whether it uses cgo.
-  The defaults are part of each Ard release, next to the Go version, and
-  change only when Go's do. The iOS default is an open question (below).
+  iOS defaults to 15.0, the oldest deployment target Xcode 27.3's SDKs accept
+  for devices and the Simulator; Go does not define one. The defaults are part
+  of each Ard release, next to the Go version. They change when Go raises its
+  macOS minimum or Xcode raises its iOS floor.
 - The setting reaches the C compiler as `-mmacosx-version-min=`,
   `-mios-version-min=` or `-mios-simulator-version-min=` inside `CC`, not in
   the `-target` triple. The `go` command uses `CC` for compiling and linking,
@@ -129,54 +134,78 @@ min_version = "16.4"
 Pure Go programs keep the minimum Go writes. Go's internal linker has no
 setting for it.
 
-### How Ard chooses the C compiler
+### cgo is on when the program needs it
 
-In order:
+The `go` command turns cgo on whenever it finds a C compiler for the host, and
+off for every other platform. Ard instead turns it on when the build needs it,
+on any platform:
 
-1. **The user's `CC`.** If `CC` is set, in the environment or with
-   `go env -w`, Ard uses it unchanged, along with `CXX` and the `CGO_*` flags.
-   Unlike the `go` command, Ard then turns cgo on for a foreign target too,
-   unless `CGO_ENABLED` is set. This is how a user brings another compiler,
-   such as `CC="zig cc -target x86_64-linux-gnu"`.
-2. **Apple platforms on a macOS host.** For `darwin`, `ios` and
-   `ios-simulator`, host or not, Ard sets:
-   - `CC` to `xcrun --sdk <sdk> clang -target <arch>-apple-<os>[-simulator]`
-     followed by the version flag, and `CXX` to the same with `clang++`. The
-     SDK is `macosx`, `iphoneos` or `iphonesimulator`.
-   - `CGO_ENABLED=1`.
+- a package the program imports, outside Go's standard library, has cgo files
+  (`import "C"`),
+- the platform links only through a C compiler, as iOS does, or
+- the build uses `--race` on a platform where Go's race detector needs cgo
+  (everywhere but macOS).
 
-   macOS targets need only the Command Line Tools. iOS needs Xcode. When
-   `xcrun` cannot find the SDK, Ard says which to install.
-3. **The host platform otherwise.** Ard leaves the choice to the `go` command,
-   as today.
-4. **Anything else.** Ard has no C compiler for the target, and cgo stays off.
+Otherwise cgo is off, on the host too. The standard library's packages that
+use cgo when it is on (`net`, `os/user`) have pure Go versions, so a program
+that does not need cgo builds the same way from every host, and on Linux it
+builds as a static binary with no C compiler installed. Today, turning cgo off
+for that is the main reason to set `CGO_ENABLED=0`.
 
-So cgo is on for exactly the platforms Ard has a C compiler for, as the `go`
-command decides for the host.
+Ard decides from the program's Go import graph before resolving Go packages,
+so `ard check` and the build agree, and caches the answer with the build graph
+(ADR 0090). `CGO_ENABLED` from the environment still overrides the decision,
+as the environment does for other Go settings, but no build needs it.
 
-When cgo is off and a package the program imports needs it, Ard reports that
-instead of the errors Go would produce, in `ard build`, `ard check` and the
-language server:
+### Choosing the C compiler
+
+When a build needs cgo, the C compiler is, in order:
+
+1. **`--cc`.** `ard build`, `ard run`, `ard test` and `ard check` take
+   `--cc <command>`, such as `--cc "zig cc -target x86_64-linux-gnu"`, and
+   `--cxx <command>` for C++. Ard uses the command unchanged, adding no
+   target, SDK or version flags. Which compiler works for a platform depends
+   on the machine (whether Zig is installed, and where), so it is given per
+   build, not recorded in `ard.toml`. `--cc` cannot be combined with
+   `--all-platforms`, because one command cannot build for every platform.
+2. **`CC` from the environment** (or `go env -w`), with `CXX`, used
+   unchanged, as today. CI setups that already set `CC` keep working.
+3. **Apple platforms on a macOS host.** For `darwin`, `ios` and `ios-sim`,
+   host or not, Ard sets `CC` to
+   `xcrun --sdk <sdk> clang -target <arch>-apple-<os>[-simulator]` followed
+   by the version flag, and `CXX` to the same with `clang++`. The SDK is
+   `macosx`, `iphoneos` or `iphonesimulator`. macOS targets need only the
+   Command Line Tools. iOS needs Xcode. When `xcrun` cannot find the SDK, Ard
+   says which to install.
+4. **The host platform otherwise.** The `go` command's default compiler for
+   the host (`gcc`, or `clang` on macOS and the BSDs), as today.
+5. **Anything else.** Ard has no C compiler for the target.
+
+When a build needs cgo and Ard has no C compiler, Ard reports that instead of
+the errors Go would produce, in `ard build`, `ard check` and the language
+server:
 
 ```
 error: nanotech/ffi/host uses cgo, and Ard has no C compiler for linux/amd64
-  = hint: set CC to a C compiler for linux/amd64, such as CC="zig cc -target x86_64-linux-gnu"
+  = hint: pass --cc with a C compiler for linux/amd64, such as --cc "zig cc -target x86_64-linux-gnu"
 ```
 
-For an Apple platform on a host that is not macOS, the message says that the
-build needs Xcode on a Mac.
+The same happens when the host has no C compiler. For an Apple platform on a
+host that is not macOS, the message says that the build needs Xcode on a Mac.
+The language server takes no flags, so for it the order starts at `CC`.
 
 ### Every command uses the same environment
 
-The C compiler settings are part of the environment `platform.Platform.Env`
-builds for the toolchain. The checker's `go list -export`, Ard's own build
-(ADR 0090), `go build`, `--race`, the run cache and `--all-platforms` all use
-it. Ard's build cache and the run cache already include `CC`, `CXX`,
-`CGO_ENABLED` and the `CGO_*` flags in their keys.
+The cgo decision and the C compiler, from `--cc` or Ard's own choice, are part
+of the environment `platform.Platform.Env` builds for the toolchain. The
+checker's `go list -export`, Ard's own build (ADR 0090), `go build`, `--race`,
+the run cache and `--all-platforms` all use it. Ard's build cache and the run
+cache already include `CC`, `CXX`, `CGO_ENABLED` and the `CGO_*` flags in
+their keys.
 
 ### Not in this decision
 
-- **Fetching Zig or another C toolchain.** Users can set `CC` to one. This
+- **Fetching Zig or another C toolchain.** Users can pass one with `--cc`. This
   should be revisited if Ard programs with C sources need to cross-compile to
   Linux or Windows often enough, or to provide a C compiler on hosts that have
   none.
@@ -184,39 +213,36 @@ it. Ard's build cache and the run cache already include `CC`, `CXX`,
   binary in an `.app`, signs it and runs it in the Simulator. Building is the
   part this ADR covers.
 - **Android.** Its C compiler comes from the NDK, which Ard does not locate.
-- **A per-platform C compiler in `ard.toml`.** `CC` covers it for now.
 - **`use c:` and `use objc:`** (Go 1.28's `cgobindings` bears on their
   design).
 
 ## Consequences
 
-- `ard build --platform ios-simulator/arm64` builds nanotech without its
+- `ard build --platform ios-sim/arm64` builds nanotech without its
   `CC` script or the `GOOS`, `GOARCH` and `CGO_ENABLED` settings. Its
   self-built wgpu library still needs `CGO_LDFLAGS=-L…`, because the Go
   binding does not ship one for the Simulator.
-- Pure Ard programs build for `ios/arm64` and `ios-simulator/arm64`.
+- Pure Ard programs build for `ios/arm64` and `ios-sim/arm64`.
 - `--platform darwin/amd64` on an arm64 Mac, and the reverse, builds cgo
   programs.
 - `ard check --platform` and the language server check cgo packages for Apple
   platforms with their cgo files, instead of reporting their functions as
-  undefined. For other platforms they report that a C compiler is missing.
+  undefined. For other platforms they report that a C compiler is missing,
+  unless `--cc` names one.
 - macOS binaries with cgo stop requiring the macOS version they were built on.
   Their minimum becomes 13.0, or what `ard.toml` sets.
 - macOS host builds now pass Ard's `CC` instead of Go's default `clang`, so Go
   rebuilds its cached cgo packages once after the change.
-- Users who already set `CC` for cross-compiling no longer need
-  `CGO_ENABLED=1`. A user who set `CC` for the host and builds for another
-  platform gets cgo errors from that compiler instead of a build with cgo
-  silently off. Setting `CGO_ENABLED=0` restores the old behavior.
+- Programs that do not need cgo build without it on the host too. On Linux
+  they become static binaries, and Go's own DNS resolver and user lookup
+  replace glibc's, which ignore some system configuration (for example NSS
+  modules such as LDAP users or mDNS). `CGO_ENABLED=1` restores the old
+  behavior. On macOS nothing changes: Go reaches the system's libraries
+  without cgo there.
+- Cross-compiling a cgo program to Linux or Windows takes a `--cc` instead of
+  `GOOS`, `GOARCH`, `CGO_ENABLED` and `CC` in the environment.
 - macOS and iOS builds depend on Xcode or the Command Line Tools being
   installed, as they already did in practice for cgo.
-
-## Open questions
-
-- The iOS default minimum version. Go does not define one. Xcode 27.3's clang
-  uses 14.0 for the Simulator when none is given.
-- The name `ios-simulator`. Alternatives: `ios-sim` (shorter; Rust's target
-  is `aarch64-apple-ios-sim`) and `iossimulator` (`xcrun`'s SDK name).
 
 ## Related
 
