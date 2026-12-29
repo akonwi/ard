@@ -3880,9 +3880,13 @@ func TestLowerProgramUsesRuntimeMaybeForRecursiveNullableFields(t *testing.T) {
 func TestLowerProgramUsesExpectedLocalTypeForMaybeNone(t *testing.T) {
 	program := lowerSource(t, `
 
+		fn keep(x: Int?) Bool {
+			x.is_none()
+		}
+
 		fn main() Bool {
 			let found: Int? = Maybe::new()
-			found.is_none()
+			keep(found)
 		}
 	`)
 
