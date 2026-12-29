@@ -1,0 +1,1082 @@
+use ard/crypto/aead
+use ard/crypto/hkdf
+use ard/crypto/hmac
+use ard/crypto/rand
+use ard/crypto/sha2
+use ard/crypto/x25519
+use ard/crypto/x509
+use ard/io
+use ard/net
+use ard/time
+
+// TLS 1.3 (RFC 8446), as a client: a connection that no one between the
+// two ends can read or change, to a server that has shown it is the one
+// that was asked for.
+//
+//   let conn = &mut (try tls::dial("example.com:443"))
+//   try conn.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n".bytes())
+//   let page = try io::read_all(conn)
+//   conn.close()
+//
+// The connection is an `io::Reader` and an `io::Writer`. It is written in
+// Ard from the bottom up, on `ard/crypto` and `ard/net`, with nothing of
+// the system's but its random bytes and the certificates it trusts.
+//
+// What it does: TLS 1.3 only, with a key agreed over X25519, and what is
+// sent sealed with ChaCha20-Poly1305 or AES-GCM. The server's certificate
+// has to be for the host asked and vouched for by a certificate the
+// machine trusts; there is no way to turn that off, and a test trusts a
+// certificate of its own with `roots`.
+//
+// What it does not: an older TLS, which a server that has no newer is
+// refused for; picking up an earlier session; a certificate for the
+// client. See `ard/crypto/x509` for what is not checked of a certificate,
+// and `ard/crypto/aes` for what timing can tell of an AES key.
+
+// The kinds of record, and of message in a handshake.
+private let record_change = 20
+private let record_alert = 21
+private let record_handshake = 22
+private let record_data = 23
+private let hello_client = 1
+private let hello_server = 2
+private let new_ticket = 4
+private let encrypted_extensions = 8
+private let certificate = 11
+private let certificate_request = 13
+private let certificate_verify = 15
+private let finished = 20
+private let key_update = 24
+
+// The most a record holds once opened, and the most it may be sealed.
+private let record_limit = 16384
+private let sealed_limit = 16640
+
+// Why a handshake is given up, as the other side is told.
+private let alert_unexpected = 10
+private let alert_bad_seal = 20
+private let alert_overflow = 22
+private let alert_handshake = 40
+private let alert_bad_certificate = 42
+private let alert_illegal = 47
+private let alert_decode = 50
+private let alert_decrypt = 51
+private let alert_version = 70
+
+// What a server answers with, in place of its random bytes, to ask for
+// another key exchange than the one offered.
+private let retry = "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
+
+// What an alert's number means.
+private fn alert_name(code: Int) Str {
+  match code {
+    0 => "it has finished",
+    10 => "a message it did not expect",
+    20 => "a record that was not sealed right",
+    22 => "a record too long",
+    40 => "no way of talking that both sides have",
+    42 => "a bad certificate",
+    43 => "a certificate of a kind it does not take",
+    45 => "a certificate out of date",
+    46 => "a certificate it could not accept",
+    47 => "something in the handshake that cannot be",
+    48 => "a certificate signed by no one it knows",
+    49 => "access denied",
+    50 => "a message it could not read",
+    51 => "a signature or a check that was wrong",
+    70 => "a version of TLS it does not speak",
+    71 => "security below what it asks",
+    80 => "a fault of its own",
+    86 => "a fallback it does not allow",
+    90 => "the user gave up",
+    109 => "something missing from the handshake",
+    110 => "something in the handshake it does not take",
+    112 => "a name it does not serve",
+    116 => "that a certificate is required of the client",
+    120 => "none of the protocols asked for",
+    _ => "alert {code}",
+  }
+}
+
+// One record as it is once opened, or one message of a handshake: what
+// kind it is and what it holds. A record of kind -1 is the end of the
+// connection.
+private struct Part {
+  kind: Int,
+  body: [Byte],
+}
+
+// Bytes being read a field at a time.
+private struct Fields {
+  data: [Byte],
+  at: Int,
+}
+
+private fn fields(data: [Byte]) Fields {
+  Fields{data: data.copy(), at: 0}
+}
+
+impl Fields {
+  fn done() Bool {
+    self.at >= self.data.size()
+  }
+
+  // A number of one, two or three bytes, the greatest first.
+  fn mut number(size: Int) Int!Str {
+    if self.at + size > self.data.size() {
+      Result::err("tls: a message that ends part of the way through")
+    } else {
+      mut value = 0
+      for i in 0..size - 1 {
+        value = value << 8 | Int::from(self.data[self.at + i])
+      }
+      self.at =+ size
+      Result::ok(value)
+    }
+  }
+
+  // The next `count` bytes.
+  fn mut take(count: Int) [Byte]!Str {
+    if count < 0 or self.at + count > self.data.size() {
+      Result::err("tls: a message that ends part of the way through")
+    } else {
+      let out: &mut [Byte] = &mut []
+      out.append(self.data, start: self.at, end: self.at + count)
+      self.at =+ count
+      Result::ok(out.*)
+    }
+  }
+
+  // Bytes with their length before them, in `size` bytes.
+  fn mut sized(size: Int) [Byte]!Str {
+    let count = try self.number(size)
+    self.take(count)
+  }
+}
+
+private fn push16(out: &mut [Byte], n: Int) {
+  out.push(Byte::fit(n >> 8))
+  out.push(Byte::fit(n))
+}
+
+// Bytes with their length before them, in `size` bytes.
+private fn push_sized(out: &mut [Byte], size: Int, body: [Byte]) {
+  for mut shift = (size - 1) * 8; shift >= 0; shift =- 8 {
+    out.push(Byte::fit(body.size() >> shift))
+  }
+  out.append(body)
+}
+
+// An extension of a hello: its number, and its contents with their length.
+private fn push_extension(out: &mut [Byte], kind: Int, body: [Byte]) {
+  push16(out, kind)
+  push_sized(out, 2, body)
+}
+
+// A message of a handshake: its kind, its length in three bytes, its body.
+private fn framed(kind: Int, body: [Byte]) [Byte] {
+  let out: &mut [Byte] = &mut [Byte::fit(kind)]
+  push_sized(out, 3, body)
+  out.*
+}
+
+// A secret made from another for a named purpose (HKDF-Expand-Label).
+private fn expand_label(hash: sha2::Hash, secret: [Byte], label: Str, context: [Byte], size: Int) [Byte] {
+  let info: &mut [Byte] = &mut []
+  push16(info, size)
+  let full = "tls13 {label}"
+  info.push(Byte::fit(full.size()))
+  info.write(full)
+  info.push(Byte::fit(context.size()))
+  info.append(context)
+  hkdf::expand(hash, secret, info.*, size)
+}
+
+private fn zeros(count: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for i in 1..count {
+    out.push(0)
+  }
+  out.*
+}
+
+// The nonce a record is sealed with: the count of records so far, added
+// into the end of what the keys were made with.
+private fn nonce_of(iv: [Byte], count: Int) [Byte] {
+  let out: &mut [Byte] = &mut iv.copy()
+  for i in 0..7 {
+    out[11 - i] = out[11 - i] ^ Byte::fit(count >> (8 * i))
+  }
+  out.*
+}
+
+// The number TLS 1.3 gives a cipher, with the hash that goes with it.
+private fn suite_of(cipher: aead::Cipher) Int {
+  match cipher {
+    aead::Cipher::aes_128_gcm => 0x1301,
+    aead::Cipher::aes_256_gcm => 0x1302,
+    aead::Cipher::chacha20_poly1305 => 0x1303,
+  }
+}
+
+// The host of an address, "example.com:443" or "[::1]:443".
+private fn host_of(address: Str) Str {
+  let host = match address.last_index_of(":") {
+    colon => {
+      match colon > address.last_index_of("]").or(-1) {
+        true => address.slice(0, colon).or(address),
+        false => address,
+      }
+    },
+    _ => address,
+  }
+  host.trim_prefix("[").trim_suffix("]")
+}
+
+// Whether a host is a name rather than an address in numbers.
+private fn is_name(host: Str) Bool {
+  mut letters = false
+  for b in host.bytes() {
+    if b == ':' {
+      letters = false
+    } else if b < '0' or b > '9' {
+      if b != '.' {
+        letters = true
+      }
+    }
+  }
+  letters and host.contains(":") == false
+}
+
+// A connection over TLS.
+struct Conn {
+  conn: net::Conn,
+  // The longest to wait for the other side at any one step.
+  timeout: Int?,
+  // The protocol the two sides settled on, of those asked for: "h2",
+  // "http/1.1". Empty when none was asked for or the server chose none.
+  protocol: Str,
+  cipher: aead::Cipher,
+  hash: sha2::Hash,
+  // What is read with and written with: the secret the keys came from,
+  // the key, what nonces are made from, and how many records so far.
+  opening: Bool,
+  read_secret: [Byte],
+  read_key: aead::Key,
+  read_iv: [Byte],
+  read_count: Int,
+  sealing: Bool,
+  write_secret: [Byte],
+  write_key: aead::Key,
+  write_iv: [Byte],
+  write_count: Int,
+  // Bytes off the network not yet made into records, bytes of the
+  // handshake not yet made into messages, and bytes of the other side's
+  // not yet read by the program.
+  raw: [Byte],
+  raw_at: Int,
+  messages: [Byte],
+  messages_at: Int,
+  plain: [Byte],
+  plain_at: Int,
+  // Whether the handshake is done, whether the other side has said it has
+  // finished, and whether this side has closed.
+  ready: Bool,
+  ended: Bool,
+  closed: Bool,
+  // The first record says it is of an older TLS, for what stands between
+  // and would drop anything else.
+  greeted: Bool,
+  // Every message of the handshake so far, hashed.
+  transcript: sha2::Hasher,
+  // What to tell the other side when the handshake is given up.
+  alert: Int,
+}
+
+impl Conn {
+  // Makes sure `count` bytes off the network are waiting, and says whether
+  // they are: false when the other side stopped sending first.
+  private fn mut need(count: Int) Bool!Str {
+    mut open = true
+    while open and self.raw.size() - self.raw_at < count {
+      if self.raw_at > 32768 or self.raw_at == self.raw.size() {
+        // What has been used is dropped, so the bytes kept do not grow
+        // with all that was ever read.
+        let rest: &mut [Byte] = &mut []
+        rest.append(self.raw, start: self.raw_at)
+        self.raw = rest.*
+        self.raw_at = 0
+      }
+      let data = try self.conn.read(65536, self.timeout)
+      if data.size() == 0 {
+        open = false
+      } else {
+        self.raw.append(data)
+      }
+    }
+    Result::ok(self.raw.size() - self.raw_at >= count)
+  }
+
+  // Gives up: remembers what to tell the other side, and fails.
+  private fn mut fail(alert: Int, why: Str) Part!Str {
+    self.alert = alert
+    Result::err(why)
+  }
+
+  // The next record, opened if records are sealed by now. A record that
+  // says only that keys are changing is passed over, as it means nothing
+  // in this TLS. An alert that the other side has finished is the end of
+  // the connection, and any other alert is a failure.
+  private fn mut record() Part!Str {
+    mut kind = record_change
+    mut body: [Byte] = []
+    while kind == record_change {
+      if (try self.need(5)) == false {
+        if self.raw.size() > self.raw_at {
+          try self.fail(alert_decode, "tls: the connection ended part of the way through a record")
+        }
+        kind = -1
+      } else {
+        let start = self.raw_at
+        kind = Int::from(self.raw[start])
+        let length = Int::from(self.raw[start + 3]) << 8 | Int::from(self.raw[start + 4])
+        if kind < record_change or kind > record_data or self.raw[start + 1] != 3 {
+          // A server that does not speak TLS answers in something else,
+          // as one that speaks plain HTTP does.
+          try self.fail(alert_unexpected, "tls: what the server sent is not TLS")
+        }
+        if length > sealed_limit {
+          try self.fail(alert_overflow, "tls: a record too long, of {length} bytes")
+        }
+        if (try self.need(5 + length)) == false {
+          try self.fail(alert_decode, "tls: the connection ended part of the way through a record")
+        }
+        // Waiting for more may have moved the bytes that are kept.
+        let from = self.raw_at
+        let header: &mut [Byte] = &mut []
+        header.append(self.raw, start: from, end: from + 5)
+        let contents: &mut [Byte] = &mut []
+        contents.append(self.raw, start: from + 5, end: from + 5 + length)
+        self.raw_at = from + 5 + length
+
+        if kind == record_change {
+          if self.ready or contents.size() != 1 or contents[0] != 1 {
+            try self.fail(alert_unexpected, "tls: a record that says keys are changing, where there can be none")
+          }
+        } else if self.opening {
+          if kind != record_data {
+            try self.fail(alert_unexpected, "tls: a record in the open after the keys were agreed")
+          }
+          match self.read_key.open(nonce_of(self.read_iv, self.read_count), contents.*, header.*) {
+            ok(opened) => {
+              self.read_count =+ 1
+              // What was sealed is the contents, their kind, and zeros
+              // to hide how long they are.
+              mut end = opened.size() - 1
+              while end >= 0 and opened[end] == 0 {
+                end =- 1
+              }
+              if end < 0 {
+                try self.fail(alert_unexpected, "tls: a record with nothing in it")
+              }
+              if end > record_limit {
+                try self.fail(alert_overflow, "tls: a record too long once opened")
+              }
+              kind = Int::from(opened[end])
+              let inner: &mut [Byte] = &mut []
+              inner.append(opened, end: end)
+              body = inner.*
+              if kind == record_change {
+                try self.fail(alert_unexpected, "tls: a sealed record that says keys are changing")
+              }
+            },
+            err(_) => try self.fail(alert_bad_seal, "tls: a record that is not what the other side sealed"),
+          }
+        } else {
+          if contents.size() > record_limit {
+            try self.fail(alert_overflow, "tls: a record too long")
+          }
+          body = contents.*
+        }
+      }
+    }
+    if kind == record_alert {
+      if body.size() != 2 {
+        try self.fail(alert_decode, "tls: an alert that is not two bytes")
+      }
+      if body[1] == 0 {
+        self.ended = true
+        kind = -1
+        body = []
+      } else {
+        // Nothing is said back to an alert.
+        self.alert = -1
+        // A server that gives up on the first thing it is sent, with no
+        // more said than this, is most often one with only an older TLS.
+        let older = match self.opening == false and (body[1] == 40 or body[1] == 70) {
+          true => "; it may speak only a TLS older than 1.3, which is not spoken here",
+          false => "",
+        }
+        try Result::err("tls: the server gave up, saying: {alert_name(Int::from(body[1]))}{older}")
+      }
+    }
+    Result::ok(Part{kind: kind, body: body})
+  }
+
+  // The next message of the handshake, whole: its kind and length and then
+  // its body. A message may be spread over records, and a record may hold
+  // several.
+  private fn mut message() [Byte]!Str {
+    mut whole: [Byte] = []
+    mut found = false
+    while found == false {
+      let have = self.messages.size() - self.messages_at
+      mut length = -1
+      if have >= 4 {
+        let at = self.messages_at
+        length = Int::from(self.messages[at + 1]) << 16 | Int::from(self.messages[at + 2]) << 8 | Int::from(self.messages[at + 3])
+        if length > 1048576 {
+          try self.fail(alert_decode, "tls: a message of the handshake too long, of {length} bytes")
+        }
+      }
+      if length >= 0 and have >= 4 + length {
+        let out: &mut [Byte] = &mut []
+        out.append(self.messages, start: self.messages_at, end: self.messages_at + 4 + length)
+        self.messages_at =+ 4 + length
+        if self.messages_at == self.messages.size() {
+          self.messages = []
+          self.messages_at = 0
+        }
+        whole = out.*
+        found = true
+      } else {
+        let next = try self.record()
+        if next.kind == -1 {
+          try self.fail(alert_decode, "tls: the connection ended in the middle of the handshake")
+        }
+        if next.kind != record_handshake {
+          try self.fail(alert_unexpected, "tls: a record of kind {next.kind} in the middle of the handshake")
+        }
+        self.messages.append(next.body)
+      }
+    }
+    Result::ok(whole)
+  }
+
+  // The next message of the handshake, which has to be of this kind: its
+  // body. The message is added to those hashed.
+  private fn mut expect(kind: Int, what: Str) [Byte]!Str {
+    let whole = try self.message()
+    if Int::from(whole[0]) != kind {
+      try self.fail(alert_unexpected, "tls: {what} was to come next, and a message of kind {whole[0]} did")
+    }
+    self.transcript.write(whole)
+    let body: &mut [Byte] = &mut []
+    body.append(whole, start: 4)
+    Result::ok(body.*)
+  }
+
+  // Sends bytes as records of a kind, sealed if records are by now.
+  private fn mut send(kind: Int, data: [Byte]) Void!Str {
+    let out: &mut [Byte] = &mut []
+    mut at = 0
+    while at < data.size() {
+      let end = match at + record_limit > data.size() {
+        true => data.size(),
+        false => at + record_limit,
+      }
+      if self.sealing {
+        let inner: &mut [Byte] = &mut []
+        inner.append(data, start: at, end: end)
+        inner.push(Byte::fit(kind))
+        let length = inner.size() + aead::overhead
+        let header: [Byte] = [
+          Byte::fit(record_data),
+          3,
+          3,
+          Byte::fit(length >> 8),
+          Byte::fit(length),
+        ]
+        let sealed = self.write_key.seal(nonce_of(self.write_iv, self.write_count), inner.*, header)
+        self.write_count =+ 1
+        out.append(header)
+        out.append(sealed)
+      } else {
+        let minor: Byte = match self.greeted {
+          true => 3,
+          false => 1,
+        }
+        out.push(Byte::fit(kind))
+        out.push(3)
+        out.push(minor)
+        push16(out, end - at)
+        out.append(data, start: at, end: end)
+      }
+      at = end
+    }
+    self.greeted = true
+    self.conn.write(out.*, self.timeout)
+  }
+
+  // Reads with keys made from a secret, from the next record on.
+  private fn mut read_with(secret: [Byte]) {
+    self.read_key = self.cipher.key(
+      expand_label(self.hash, secret, "key", [], self.cipher.key_size()),
+    )
+    self.read_iv = expand_label(self.hash, secret, "iv", [], aead::nonce_size)
+    self.read_secret = secret.copy()
+    self.read_count = 0
+    self.opening = true
+  }
+
+  // Writes with keys made from a secret, from the next record on.
+  private fn mut write_with(secret: [Byte]) {
+    self.write_key = self.cipher.key(
+      expand_label(self.hash, secret, "key", [], self.cipher.key_size()),
+    )
+    self.write_iv = expand_label(self.hash, secret, "iv", [], aead::nonce_size)
+    self.write_secret = secret.copy()
+    self.write_count = 0
+    self.sealing = true
+  }
+
+  // A secret made from another and from all the handshake so far.
+  private fn derived(secret: [Byte], label: Str) [Byte] {
+    expand_label(self.hash, secret, label, self.transcript.sum(), self.hash.size())
+  }
+
+  // What proves the handshake was not changed on the way: a tag over all
+  // of it so far, under a key made from one side's secret.
+  private fn proof(secret: [Byte]) [Byte] {
+    let key = expand_label(self.hash, secret, "finished", [], self.hash.size())
+    hmac::sum(self.hash, key, self.transcript.sum())
+  }
+
+  // The handshake: the two sides agree on keys, and the server shows that
+  // it is the host asked for.
+  private fn mut handshake(host: Str, roots: x509::Roots?, protocols: [Str], ciphers: [aead::Cipher]) Void!Str {
+    let key = rand::bytes(32)
+    let session = rand::bytes(32)
+
+    // What this side can do, and the public half of its key.
+    let hello: &mut [Byte] = &mut [3, 3]
+    hello.append(rand::bytes(32))
+    push_sized(hello, 1, session)
+    // The ciphers, in the order they are wanted.
+    let suites: &mut [Byte] = &mut []
+    for cipher in ciphers {
+      push16(suites, suite_of(cipher))
+    }
+    push_sized(hello, 2, suites.*)
+    push_sized(hello, 1, [0])
+    let extensions: &mut [Byte] = &mut []
+    if is_name(host) {
+      // The name asked for, so that a server of many names shows the
+      // right certificate.
+      let name: &mut [Byte] = &mut [0]
+      push_sized(name, 2, host.bytes())
+      let names: &mut [Byte] = &mut []
+      push_sized(names, 2, name.*)
+      push_extension(extensions, 0, names.*)
+    }
+    // The key exchange: X25519.
+    push_extension(extensions, 10, [0, 2, 0, 0x1d])
+    // The signatures taken, of a handshake and of a certificate.
+    push_extension(
+      extensions,
+      13,
+      [
+        0,
+        16,
+        0x04,
+        0x03,
+        0x05,
+        0x03,
+        0x08,
+        0x04,
+        0x08,
+        0x05,
+        0x08,
+        0x06,
+        0x04,
+        0x01,
+        0x05,
+        0x01,
+        0x06,
+        0x01,
+      ],
+    )
+    if protocols.size() > 0 {
+      let listed: &mut [Byte] = &mut []
+      for protocol in protocols {
+        push_sized(listed, 1, protocol.bytes())
+      }
+      let list: &mut [Byte] = &mut []
+      push_sized(list, 2, listed.*)
+      push_extension(extensions, 16, list.*)
+    }
+    // TLS 1.3 and nothing older.
+    push_extension(extensions, 43, [2, 3, 4])
+    let share: &mut [Byte] = &mut [0, 0x1d]
+    push_sized(share, 2, x25519::public_key(key))
+    let shares: &mut [Byte] = &mut []
+    push_sized(shares, 2, share.*)
+    push_extension(extensions, 51, shares.*)
+    push_sized(hello, 2, extensions.*)
+    let first = framed(hello_client, hello.*)
+    try self.send(record_handshake, first)
+
+    // What the server chose, and the public half of its key. Which hash
+    // the handshake is hashed with is not known until this says.
+    let answer = try self.message()
+    if Int::from(answer[0]) != hello_server {
+      try self.fail(
+        alert_unexpected,
+        "tls: the server's hello was to come first, and a message of kind {answer[0]} did",
+      )
+    }
+    let reply = &mut fields(answer)
+    reply.at = 4
+    let version = try reply.number(2)
+    let random = try reply.take(32)
+    let echoed = try reply.sized(1)
+    let suite = try reply.number(2)
+    let compression = try reply.number(1)
+    if hmac::equal(random, hex_of(retry)) {
+      try self.fail(
+        alert_handshake,
+        "tls: the server asks for a key exchange other than X25519, which is all this has",
+      )
+    }
+    if version != 0x0303 or compression != 0 or hmac::equal(echoed, session) == false {
+      try self.fail(alert_illegal, "tls: a hello from the server that is not one of TLS 1.3")
+    }
+    mut offered = false
+    for cipher in ciphers {
+      if suite_of(cipher) == suite {
+        offered = true
+        self.cipher = cipher
+        // AES-256-GCM is the one that comes with the longer hash.
+        self.hash = match cipher {
+          aead::Cipher::aes_256_gcm => sha2::Hash::sha384,
+          _ => sha2::Hash::sha256,
+        }
+      }
+    }
+    if offered == false {
+      try self.fail(alert_illegal, "tls: the server chose a cipher that was not offered")
+    }
+    mut chosen = 0
+    mut theirs: [Byte] = []
+    let extras = &mut fields(try reply.sized(2))
+    while extras.done() == false {
+      let kind = try extras.number(2)
+      let extra = &mut fields(try extras.sized(2))
+      if kind == 43 {
+        chosen = try extra.number(2)
+      } else if kind == 51 {
+        let group = try extra.number(2)
+        if group != 0x1d {
+          try self.fail(alert_illegal, "tls: the server chose a key exchange that was not offered")
+        }
+        theirs = try extra.sized(2)
+      }
+    }
+    if chosen != 0x0304 {
+      try self.fail(alert_version, "tls: the server does not speak TLS 1.3, and nothing older is spoken here")
+    }
+    if theirs.size() != 32 or reply.done() == false {
+      try self.fail(alert_illegal, "tls: a hello from the server with no key in it")
+    }
+    self.transcript = self.hash.new()
+    self.transcript.write(first)
+    self.transcript.write(answer)
+
+    // The secret both sides now have, and the keys for the rest of the
+    // handshake made from it.
+    let shared = try x25519::shared(key, theirs) -> _ {
+      self.alert = alert_illegal
+      Result::err("tls: the server's key gives a secret that is no secret")
+    }
+    let size = self.hash.size()
+    let empty = self.hash.sum([])
+    let early = hkdf::extract(self.hash, [], zeros(size))
+    let handshake = hkdf::extract(
+      self.hash,
+      expand_label(self.hash, early, "derived", empty, size),
+      shared,
+    )
+    let client_secret = self.derived(handshake, "c hs traffic")
+    let server_secret = self.derived(handshake, "s hs traffic")
+    if self.messages.size() > 0 {
+      try self.fail(alert_unexpected, "tls: more of the handshake came in the open than was to")
+    }
+    self.read_with(server_secret)
+    // From here on this side seals what it sends too, an alert that it
+    // gives up included. A record saying keys are changing goes first, for
+    // what stands between the two and expects one.
+    try self.send(record_change, [1])
+    self.write_with(client_secret)
+
+    // What else the server has to say of the connection: of this, only
+    // which protocol it chose.
+    let said = &mut fields(
+      try self.expect(encrypted_extensions, "what the server says of the connection"),
+    )
+    let saying = &mut fields(try said.sized(2))
+    while saying.done() == false {
+      let kind = try saying.number(2)
+      let extra = &mut fields(try saying.sized(2))
+      if kind == 16 {
+        let list = &mut fields(try extra.sized(2))
+        self.protocol = Str::from(try list.sized(1))
+        mut asked = false
+        for protocol in protocols {
+          if protocol == self.protocol {
+            asked = true
+          }
+        }
+        if asked == false or list.done() == false {
+          try self.fail(alert_illegal, "tls: the server chose a protocol that was not asked for")
+        }
+      }
+    }
+
+    // The server's certificate, and those that vouch for it. A server may
+    // first ask for one of the client's, which has none to show.
+    mut next = try self.message()
+    mut asked_for: [Byte] = []
+    mut wants_ours = false
+    if Int::from(next[0]) == certificate_request {
+      self.transcript.write(next)
+      let request = &mut fields(next)
+      request.at = 4
+      asked_for = try request.sized(1)
+      wants_ours = true
+      next = try self.message()
+    }
+    if Int::from(next[0]) != certificate {
+      try self.fail(
+        alert_unexpected,
+        "tls: the server's certificate was to come next, and a message of kind {next[0]} did",
+      )
+    }
+    self.transcript.write(next)
+    let shown = &mut fields(next)
+    shown.at = 4
+    let context = try shown.sized(1)
+    let entries = &mut fields(try shown.sized(3))
+    let chain: &mut [x509::Certificate] = &mut []
+    while entries.done() == false {
+      let der = try entries.sized(3)
+      let _ = try entries.sized(2)
+      match x509::parse(der) {
+        ok(read) => chain.push(read),
+        err(problem) => {
+          // The first has to be read; one further up that cannot be is
+          // one that will not vouch for anything.
+          if chain.size() == 0 {
+            try self.fail(alert_bad_certificate, "tls: the server's certificate cannot be read: {problem}")
+          }
+        },
+      }
+    }
+    if chain.size() == 0 or context.size() != 0 {
+      try self.fail(alert_decode, "tls: the server showed no certificate")
+    }
+
+    // The server signs all of the handshake so far with its certificate's
+    // key, which shows that it holds the private half.
+    let signed_hash = self.transcript.sum()
+    let verify = &mut fields(
+      try self.expect(certificate_verify, "the server's signature of the handshake"),
+    )
+    let scheme = try verify.number(2)
+    let signature = try verify.sized(2)
+    let covered: &mut [Byte] = &mut []
+    for i in 1..64 {
+      covered.push(' ')
+    }
+    covered.write("TLS 1.3, server CertificateVerify")
+    covered.push(0)
+    covered.append(signed_hash)
+    let leaf = chain[0]
+    mut signed = false
+    if scheme == 0x0403 {
+      signed = leaf.key_curve == "1.2.840.10045.3.1.7" and leaf.check(x509::Signing::ecdsa, sha2::Hash::sha256, covered.*, signature)
+    } else if scheme == 0x0503 {
+      signed = leaf.key_curve == "1.3.132.0.34" and leaf.check(x509::Signing::ecdsa, sha2::Hash::sha384, covered.*, signature)
+    } else if scheme == 0x0804 {
+      signed = leaf.check(x509::Signing::rsa_pss, sha2::Hash::sha256, covered.*, signature)
+    } else if scheme == 0x0805 {
+      signed = leaf.check(x509::Signing::rsa_pss, sha2::Hash::sha384, covered.*, signature)
+    } else if scheme == 0x0806 {
+      signed = leaf.check(x509::Signing::rsa_pss, sha2::Hash::sha512, covered.*, signature)
+    }
+    if signed == false {
+      try self.fail(alert_decrypt, "tls: the server did not sign the handshake with its certificate's key")
+    }
+    // The certificates the machine trusts are read only now, when there
+    // is a certificate to check against them.
+    let now = time::now().unix()
+    let vouched = match roots {
+      given => x509::verify(chain.*, given, host, now),
+      _ => {
+        match x509::system_roots() {
+          ok(trusted) => x509::verify(chain.*, trusted, host, now),
+          err(problem) => Result::err(problem),
+        }
+      },
+    }
+    try vouched -> problem {
+      self.alert = alert_bad_certificate
+      Result::err("tls: {problem}")
+    }
+
+    // The server's proof that the handshake it saw is the one this side
+    // saw.
+    let wanted = self.proof(server_secret)
+    let given = try self.expect(finished, "the server's proof of the handshake")
+    if hmac::equal(given, wanted) == false {
+      try self.fail(alert_decrypt, "tls: the handshake was changed on the way")
+    }
+    if self.messages.size() > 0 {
+      try self.fail(alert_unexpected, "tls: more came after the server's proof than was to")
+    }
+
+    // The keys for what the program sends and reads, made from all of the
+    // handshake up to here.
+    let master = hkdf::extract(
+      self.hash,
+      expand_label(self.hash, handshake, "derived", empty, size),
+      zeros(size),
+    )
+    let client_traffic = self.derived(master, "c ap traffic")
+    let server_traffic = self.derived(master, "s ap traffic")
+
+    // This side's part: no certificate if one was asked for, and its own
+    // proof.
+    if wants_ours {
+      let none: &mut [Byte] = &mut []
+      push_sized(none, 1, asked_for)
+      push_sized(none, 3, [])
+      let ours = framed(certificate, none.*)
+      self.transcript.write(ours)
+      try self.send(record_handshake, ours)
+    }
+    try self.send(record_handshake, framed(finished, self.proof(client_secret)))
+    self.read_with(server_traffic)
+    self.write_with(client_traffic)
+    self.ready = true
+    Result::ok(())
+  }
+
+  // What comes after the handshake that is not the program's: tickets to
+  // pick the session up with later, which are not kept, and a change of
+  // the keys the server writes with.
+  private fn mut after() Void!Str {
+    while self.messages.size() - self.messages_at >= 4 {
+      let at = self.messages_at
+      let length = Int::from(self.messages[at + 1]) << 16 | Int::from(self.messages[at + 2]) << 8 | Int::from(self.messages[at + 3])
+      if length > 1048576 {
+        try self.fail(alert_decode, "tls: a message too long, of {length} bytes")
+      }
+      if self.messages.size() - at < 4 + length {
+        // The rest of it is in a record still to come.
+        let more = try self.record()
+        if more.kind != record_handshake {
+          try self.fail(alert_unexpected, "tls: a message cut off by a record of another kind")
+        }
+        self.messages.append(more.body)
+      } else {
+        let kind = Int::from(self.messages[at])
+        if kind == key_update {
+          if length != 1 or self.messages.size() - at != 5 {
+            try self.fail(alert_unexpected, "tls: a change of keys that is not one")
+          }
+          let answer = self.messages[at + 4]
+          self.read_with(
+            expand_label(self.hash, self.read_secret, "traffic upd", [], self.hash.size()),
+          )
+          if answer == 1 {
+            // The server asks this side to change its keys too.
+            try self.send(record_handshake, framed(key_update, [0]))
+            self.write_with(
+              expand_label(self.hash, self.write_secret, "traffic upd", [], self.hash.size()),
+            )
+          }
+        } else if kind != new_ticket {
+          try self.fail(alert_unexpected, "tls: a message of kind {kind} after the handshake")
+        }
+        self.messages_at = at + 4 + length
+      }
+    }
+    self.messages = []
+    self.messages_at = 0
+    Result::ok(())
+  }
+
+  // Tells the other side something has gone wrong or is over. Whether it
+  // gets there is not waited on.
+  private fn mut say(level: Byte, code: Int) {
+    if code >= 0 and self.closed == false {
+      let _ = self.send(record_alert, [level, Byte::fit(code)])
+    }
+  }
+
+  // Tells the server this side has finished and ends the connection.
+  // What the server had still to send is not waited for.
+  fn mut close() {
+    if self.closed == false {
+      self.say(1, 0)
+      self.closed = true
+      self.conn.close()
+    }
+  }
+}
+
+impl io::Reader for Conn {
+  // Waits until the other side has sent something and returns it, at most
+  // `max` bytes. An empty list means the server said it had finished. A
+  // connection that ends without the server saying so fails: someone
+  // between could have cut it short.
+  fn mut read(max: Int) [Byte]!Str {
+    while self.plain_at >= self.plain.size() and self.ended == false {
+      let next = try self.record()
+      if next.kind == record_data {
+        self.plain = next.body.copy()
+        self.plain_at = 0
+      } else if next.kind == record_handshake {
+        self.messages.append(next.body)
+        try self.after()
+      } else if next.kind == -1 {
+        if self.ended == false {
+          try Result::err("tls: the connection ended without the server saying it had finished")
+        }
+      } else {
+        self.say(2, alert_unexpected)
+        try Result::err("tls: a record of kind {next.kind} that there is no use for")
+      }
+    }
+    let out: &mut [Byte] = &mut []
+    let left = self.plain.size() - self.plain_at
+    if left > 0 and max > 0 {
+      let count = match left > max {
+        true => max,
+        false => left,
+      }
+      out.append(self.plain, start: self.plain_at, end: self.plain_at + count)
+      self.plain_at =+ count
+    }
+    Result::ok(out.*)
+  }
+}
+
+impl io::Writer for Conn {
+  // Sends all of `data`, sealed.
+  fn mut write(data: [Byte]) Void!Str {
+    match self.closed {
+      true => Result::err("tls: the connection is closed"),
+      false => self.send(record_data, data),
+    }
+  }
+}
+
+// The bytes that digits of base sixteen written in this file stand for.
+private fn hex_of(text: Str) [Byte] {
+  let out: &mut [Byte] = &mut []
+  let digits = text.bytes()
+  for mut i = 0; i + 1 < digits.size(); i =+ 2 {
+    mut value = 0
+    for j in 0..1 {
+      let b = digits[i + j]
+      let digit = match b <= '9' {
+        true => Int::from(b - '0'),
+        false => Int::from(b - 'a') + 10,
+      }
+      value = value << 4 | digit
+    }
+    out.push(Byte::fit(value))
+  }
+  out.*
+}
+
+// TLS over a connection there already is, to a server that is to show it
+// is `host`. `timeout` is the longest to wait for the server at any one
+// step, of the handshake and after. `roots` are the certificates to trust
+// in place of the machine's, and `protocols` what may be spoken over the
+// connection, for the server to choose one: "http/1.1". `ciphers` are the
+// ciphers to offer, the most wanted first; left out, all three are, with
+// ChaCha20-Poly1305 first, which takes the same time whatever the key is.
+//
+// When the handshake fails the connection is closed.
+fn client(
+  conn: net::Conn,
+  host: Str,
+  timeout: Int?,
+  roots: x509::Roots?,
+  protocols: [Str]?,
+  ciphers: [aead::Cipher]?,
+) Conn!Str {
+  let none = aead::Cipher::chacha20_poly1305.key(zeros(32))
+  mut made = Conn{
+    conn: conn,
+    timeout: timeout,
+    protocol: "",
+    cipher: aead::Cipher::chacha20_poly1305,
+    hash: sha2::Hash::sha256,
+    opening: false,
+    read_secret: [],
+    read_key: none.copy(),
+    read_iv: [],
+    read_count: 0,
+    sealing: false,
+    write_secret: [],
+    write_key: none,
+    write_iv: [],
+    write_count: 0,
+    raw: [],
+    raw_at: 0,
+    messages: [],
+    messages_at: 0,
+    plain: [],
+    plain_at: 0,
+    ready: false,
+    ended: false,
+    closed: false,
+    greeted: false,
+    transcript: sha2::Hash::sha256.new(),
+    alert: alert_handshake,
+  }
+  let outcome = (&mut made).handshake(
+    host.to_lower().trim_suffix("."),
+    roots,
+    protocols.or([]),
+    ciphers.or(
+      [aead::Cipher::chacha20_poly1305, aead::Cipher::aes_128_gcm, aead::Cipher::aes_256_gcm],
+    ),
+  )
+  match outcome {
+    ok(_) => Result::ok(made),
+    err(problem) => {
+      (&mut made).say(2, made.alert)
+      conn.close()
+      Result::err(problem)
+    },
+  }
+}
+
+// Connects to an address, "example.com:443", and starts TLS with the host
+// it names. `timeout` is the longest to wait to connect, and then for the
+// server at any one step. See `client` for `roots`, `protocols` and
+// `ciphers`.
+fn dial(
+  address: Str,
+  timeout: Int?,
+  roots: x509::Roots?,
+  protocols: [Str]?,
+  ciphers: [aead::Cipher]?,
+) Conn!Str {
+  let conn = try net::dial(address, timeout)
+  client(conn, host_of(address), timeout, roots, protocols, ciphers)
+}

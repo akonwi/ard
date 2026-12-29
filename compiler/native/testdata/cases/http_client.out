@@ -10,7 +10,7 @@ as many as asked for: 200 the end of the chain
 one more than asked for: failed, sent on to another address more than 2 times
 not followed: 302 
 nowhere to go: 302 moved, and not saying where
-to https: failed, https is not supported yet: ard/http has no TLS
+to https: failed, tls: what the server sent is not TLS
 a POST: 200 POST with 9 bytes as text/x-test
 a POST sent on: 200 GET with 0 bytes as nothing
 a POST to send again: 200 POST with 9 bytes as text/x-test

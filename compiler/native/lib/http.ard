@@ -1,8 +1,11 @@
 use ard/async
+use ard/io
 use ard/net
 use ard/rt
+use ard/tls
 
-// HTTP/1.1, as a server and as a client, over `ard/net`.
+// HTTP/1.1, as a server and as a client, over `ard/net`, and as a client
+// over `ard/tls` for an address that begins `https://`.
 //
 // A server is a function that is given a request and fills in a response:
 //
@@ -390,22 +393,36 @@ private fn write_chunk(out: &mut [Byte], data: [Byte]) {
 
 // The bytes of a connection, kept until they are asked for.
 struct Stream {
-  conn: net::Conn,
+  // Where the bytes come from, and the address of the other end.
+  source: io::Reader,
+  remote: Str,
   pending: [Byte],
   at: Int,
-  timeout: Int?,
 }
 
 // The largest status line or header line read, and the most headers.
 let line_limit = 16384
 let header_limit = 200
 
+// The bytes of a connection. Each wait for more of them is no longer than
+// `timeout`.
 fn Stream::new(conn: net::Conn, timeout: Int?) Stream {
   Stream{
-    conn: conn,
+    source: conn.stream(timeout),
+    remote: conn.remote_address(),
     pending: [],
     at: 0,
-    timeout: timeout,
+  }
+}
+
+// The bytes of anything that can be read, as those of a connection over
+// TLS can.
+fn Stream::over(own source: io::Reader) Stream {
+  Stream{
+    source: source,
+    remote: "",
+    pending: [],
+    at: 0,
   }
 }
 
@@ -416,7 +433,7 @@ impl Stream {
       self.pending = []
       self.at = 0
     }
-    let data = try self.conn.read(65536, self.timeout)
+    let data = try self.source.read(65536)
     self.pending.append(data)
     Result::ok(data.size() > 0)
   }
@@ -655,7 +672,7 @@ fn read_request(stream: &mut Stream, limit: Int) (Request?)!Str {
                 query: query,
                 headers: headers,
                 body: body,
-                remote: stream.conn.remote_address(),
+                remote: stream.remote,
               },
             ),
           )
@@ -860,70 +877,82 @@ fn serve(address: Str, make: fn() fn(Request, &mut Response)) Void!Str {
 // Where a request is to be sent: the host and port to connect to, the
 // name to give as Host, and what to ask for.
 private struct Place {
+  // Whether the address is one to reach over TLS.
+  secure: Bool,
+  // The host and port to connect to, the host alone, and the two as they
+  // were written, which is what `Host` says.
   address: Str,
+  name: Str,
   host: Str,
   target: Str,
 }
 
+impl Place {
+  // "http" or "https".
+  fn scheme() Str {
+    match self.secure {
+      true => "https",
+      false => "http",
+    }
+  }
+}
+
 private fn place(url: Str) Place!Str {
-  match url.starts_with("https://") {
-    true => Result::err("https is not supported yet: ard/http has no TLS"),
-    false => {
-      match url.starts_with("http://") {
-        false => Result::err("an address has to begin with http://"),
-        true => {
-          let rest = url.trim_prefix("http://")
-          mut host = rest
-          mut target = "/"
-          match rest.index_of("/") {
-            slash => {
-              host = rest.slice(0, slash).or("")
-              target = rest.slice(slash, rest.size()).or("/")
-            },
-            _ => {
-              match rest.index_of("?") {
-                mark => {
-                  host = rest.slice(0, mark).or("")
-                  target = "/" + rest.slice(mark, rest.size()).or("")
-                },
-                _ => (),
-              }
-            },
-          }
-          // A port is what follows the last colon, unless that colon is
-          // inside the brackets of an IPv6 address.
-          let has_port = match host.last_index_of(":") {
-            colon => colon > host.last_index_of("]").or(-1),
-            _ => false,
-          }
-          match host == "" {
-            true => Result::err("an address with no host"),
-            false => {
-              match has_port {
-                true => {
-                  Result::ok(
-                    Place{
-                      address: host,
-                      host: host,
-                      target: target,
-                    },
-                  )
-                },
-                false => {
-                  Result::ok(
-                    Place{
-                      address: host + ":80",
-                      host: host,
-                      target: target,
-                    },
-                  )
-                },
-              }
-            },
-          }
-        },
-      }
-    },
+  let secure = url.starts_with("https://")
+  if secure == false and url.starts_with("http://") == false {
+    Result::err("an address has to begin with http:// or https://")
+  } else {
+    let rest = match secure {
+      true => url.trim_prefix("https://"),
+      false => url.trim_prefix("http://"),
+    }
+    mut host = rest
+    mut target = "/"
+    match rest.index_of("/") {
+      slash => {
+        host = rest.slice(0, slash).or("")
+        target = rest.slice(slash, rest.size()).or("/")
+      },
+      _ => {
+        match rest.index_of("?") {
+          mark => {
+            host = rest.slice(0, mark).or("")
+            target = "/" + rest.slice(mark, rest.size()).or("")
+          },
+          _ => (),
+        }
+      },
+    }
+    // A port is what follows the last colon, unless that colon is inside
+    // the brackets of an IPv6 address.
+    mut name = host
+    mut address = match secure {
+      true => host + ":443",
+      false => host + ":80",
+    }
+    match host.last_index_of(":") {
+      colon => {
+        if colon > host.last_index_of("]").or(-1) {
+          name = host.slice(0, colon).or(host)
+          address = host
+        }
+      },
+      _ => (),
+    }
+    match host == "" {
+      true => Result::err("an address with no host"),
+      false => {
+        Result::ok(
+          Place{
+            secure: secure,
+            address: address,
+            name: name.trim_prefix("[").trim_suffix("]"),
+            host: host,
+            target: target,
+          },
+        )
+      },
+    }
   }
 }
 
@@ -937,7 +966,7 @@ private fn onward(from: Str, location: Str) Str!Str {
     mark => { next = location.slice(0, mark).or("") },
     _ => (),
   }
-  let origin = "http://{to.host}"
+  let origin = "{to.scheme()}://{to.host}"
   mut path = to.target
   match path.index_of("?") {
     mark => { path = path.slice(0, mark).or("/") },
@@ -947,7 +976,7 @@ private fn onward(from: Str, location: Str) Str!Str {
     true => Result::ok(next),
     false => {
       match next.starts_with("//") {
-        true => Result::ok("http:{next}"),
+        true => Result::ok("{to.scheme()}:{next}"),
         false => {
           match next.starts_with("/") {
             true => Result::ok("{origin}{next}"),
@@ -968,7 +997,9 @@ private fn onward(from: Str, location: Str) Str!Str {
 }
 
 // Sends a request and waits for the response. `request.target` is the
-// address to ask, `http://host:port/path`. `timeout` is the longest to
+// address to ask, `http://host:port/path` or `https://host/path`. Over
+// `https://` the server has to show a certificate for the host that one
+// of the machine's trusted certificates vouches for; see `ard/tls`. `timeout` is the longest to
 // wait to connect, and then for each part of the response to arrive.
 //
 // A response that sends the client on to another address is returned as
@@ -1004,7 +1035,7 @@ fn send(request: Request, timeout: Int?, redirects: Int?) Response!Str {
         let before = try place(asked)
         let after = try place(next)
         headers.remove("Host")
-        if before.host != after.host {
+        if before.host != after.host or before.secure != after.secure {
           headers.remove("Authorization")
           headers.remove("Cookie")
         }
@@ -1030,7 +1061,6 @@ fn send(request: Request, timeout: Int?, redirects: Int?) Response!Str {
 
 private fn send_once(request: Request, timeout: Int?) Response!Str {
   let to = try place(request.target)
-  let conn = try net::dial(to.address, timeout)
   let out: &mut [Byte] = &mut []
   out.write("{request.method} {to.target} HTTP/1.1\r\n")
   if request.headers.has("Host") == false {
@@ -1044,16 +1074,32 @@ private fn send_once(request: Request, timeout: Int?) Response!Str {
   }
   write_headers(out, request.headers)
   out.append(request.body)
-  let answer = match conn.write(out.*, timeout) {
-    ok(_) => read_response(conn, request.method == "HEAD", timeout),
-    err(problem) => Result::err(problem),
+  let bodiless = request.method == "HEAD"
+  let conn = try net::dial(to.address, timeout)
+  match to.secure {
+    false => {
+      let answer = match conn.write(out.*, timeout) {
+        ok(_) => read_response(&mut Stream::new(conn, timeout), bodiless),
+        err(problem) => Result::err(problem),
+      }
+      conn.close()
+      answer
+    },
+    true => {
+      // The same request, over TLS: the server first shows that it is
+      // the host asked for. A handshake that fails closes the connection.
+      mut secure = try tls::client(conn, to.name, timeout, protocols: ["http/1.1"])
+      let answer = match (&mut secure).write(out.*) {
+        ok(_) => read_response(&mut Stream::over(move secure), bodiless),
+        err(problem) => Result::err(problem),
+      }
+      conn.close()
+      answer
+    },
   }
-  conn.close()
-  answer
 }
 
-private fn read_response(conn: net::Conn, bodiless: Bool, timeout: Int?) Response!Str {
-  let stream = &mut Stream::new(conn, timeout)
+private fn read_response(stream: &mut Stream, bodiless: Bool) Response!Str {
   mut status = 0
   mut headers = Headers::new()
   // A status in the hundreds says to go on waiting for the real one.

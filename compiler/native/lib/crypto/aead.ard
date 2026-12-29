@@ -42,6 +42,15 @@ impl Cipher {
     }
   }
 
+  // The cipher's name, as it is usually written.
+  fn to_str() Str {
+    match self {
+      Cipher::chacha20_poly1305 => "ChaCha20-Poly1305",
+      Cipher::aes_128_gcm => "AES-128-GCM",
+      Cipher::aes_256_gcm => "AES-256-GCM",
+    }
+  }
+
   // A key made ready to seal and open with. A key of the wrong length ends
   // the program.
   fn key(bytes: [Byte]) Key {

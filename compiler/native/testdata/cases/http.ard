@@ -179,13 +179,14 @@ fn main() {
     "1 c false",
   )
 
-  match http::get("https://example.com/") {
-    ok(_) => panic("https answered"),
-    err(e) => check("https", e, "https is not supported yet: ard/http has no TLS"),
-  }
   match http::get("example.com") {
     ok(_) => panic("an address with no scheme answered"),
-    err(e) => check("no scheme", e, "an address has to begin with http://"),
+    err(e) => check("no scheme", e, "an address has to begin with http:// or https://"),
+  }
+  // A server that speaks plain HTTP is not one to speak TLS with.
+  match http::get("https://{address}/hello") {
+    ok(_) => panic("https answered by a server with no TLS"),
+    err(e) => check("https to a server without it", e, "tls: what the server sent is not TLS"),
   }
 
   // A program that accepts the connections itself, and gives each a

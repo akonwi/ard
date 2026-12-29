@@ -1,0 +1,151 @@
+use ard/crypto/aead
+use ard/crypto/x509
+use ard/env
+use ard/fs
+use ard/http
+use ard/io
+use ard/net
+use ard/time
+use ard/tls
+
+// What TestTLS runs against servers it starts, which speak TLS as Go
+// does. The first argument says what to do, and the rest with what:
+//
+//   echo ADDRESS HOST ROOTS CIPHERS PROTOCOLS
+//   drain ADDRESS HOST ROOTS
+//   chat ADDRESS HOST ROOTS
+//   get URL
+//
+// ROOTS is a file of the certificates to trust. CIPHERS and PROTOCOLS are
+// lists with commas between, or `-` for what is offered unasked.
+
+fn list(text: Str) [Str] {
+  match text == "-" {
+    true => [],
+    false => Str::split(text, ","),
+  }
+}
+
+fn connect(args: [Str]) tls::Conn!Str {
+  let roots = x509::roots(try fs::read(args[3]))
+  let conn = try net::dial(args[1], timeout: 10 * time::second)
+  let ciphers: &mut [aead::Cipher] = &mut []
+  let protocols: &mut [Str] = &mut []
+  if args.size() > 4 {
+    for name in list(args[4]) {
+      match name {
+        "chacha" => ciphers.push(aead::Cipher::chacha20_poly1305),
+        "aes128" => ciphers.push(aead::Cipher::aes_128_gcm),
+        _ => ciphers.push(aead::Cipher::aes_256_gcm),
+      }
+    }
+    for name in list(args[5]) {
+      protocols.push(name)
+    }
+  }
+  match ciphers.size() == 0 {
+    true => tls::client(conn, args[2], timeout: 10 * time::second, roots: roots, protocols: protocols.*),
+    false => {
+      tls::client(
+        conn,
+        args[2],
+        timeout: 10 * time::second,
+        roots: roots,
+        protocols: protocols.*,
+        ciphers: ciphers.*,
+      )
+    },
+  }
+}
+
+// Sends messages of lengths on both sides of what a record holds, and
+// expects each back as it was sent.
+fn echo(args: [Str]) Str!Str {
+  let conn = &mut (try connect(args))
+  mut total = 0
+  for size in [1, 100, 16383, 16384, 16385, 70000] {
+    let sent: &mut [Byte] = &mut []
+    for i in 1..size {
+      sent.push(Byte::fit(i * 31 + size))
+    }
+    try conn.write(sent.*)
+    let back: &mut [Byte] = &mut []
+    while back.size() < size {
+      let more = try conn.read(size - back.size())
+      if more.size() == 0 {
+        try Result::err("the server finished after {back.size()} of {size} bytes")
+      }
+      back.append(more)
+    }
+    for b, i in back {
+      if b != sent[i] {
+        try Result::err("byte {i} of {size} came back changed")
+      }
+    }
+    total =+ size
+  }
+  conn.close()
+  Result::ok("echoed {total} bytes, sealed with {conn.cipher}, speaking [{conn.protocol}]")
+}
+
+// Reads until the server has finished, or something goes wrong.
+fn drain(args: [Str]) Str!Str {
+  let conn = &mut (try connect(args))
+  mut total = 0
+  mut outcome = ""
+  while outcome == "" {
+    match conn.read(65536) {
+      ok(data) => {
+        total =+ data.size()
+        if data.size() == 0 {
+          outcome = "the end"
+        }
+      },
+      err(problem) => { outcome = problem },
+    }
+  }
+  conn.close()
+  Result::ok("{total} bytes, then {outcome}")
+}
+
+// Answers each thing the server says until it says `three`.
+fn chat(args: [Str]) Str!Str {
+  let conn = &mut (try connect(args))
+  let heard: &mut [Byte] = &mut []
+  mut replies = 0
+  while Str::from(heard.*).contains("three") == false {
+    let data = try conn.read(100)
+    if data.size() == 0 {
+      try Result::err("the server finished early")
+    }
+    heard.append(data)
+    replies =+ 1
+    try conn.write("reply {replies} to {data.size()} bytes\n".bytes())
+  }
+  conn.close()
+  Result::ok("heard {Str::from(heard.*).replace_all("\n", " ").trim()}")
+}
+
+fn get(args: [Str]) Str!Str {
+  let response = try http::get(args[1], timeout: 10 * time::second)
+  let body = response.text()
+  let shown = match body.size() > 60 {
+    true => "{body.size()} bytes",
+    false => body,
+  }
+  Result::ok("{response.status} {shown}")
+}
+
+fn main() {
+  let args = env::args()
+  let outcome = match args[0] {
+    "echo" => echo(args),
+    "drain" => drain(args),
+    "chat" => chat(args),
+    _ => get(args),
+  }
+  match outcome {
+    ok(line) => io::print(line),
+    err(problem) => io::print("failed: {problem}"),
+  }
+}

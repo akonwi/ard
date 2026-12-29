@@ -207,6 +207,15 @@ enum Hash {
 }
 
 impl Hash {
+  // The hash's name, as it is usually written.
+  fn to_str() Str {
+    match self {
+      Hash::sha256 => "SHA-256",
+      Hash::sha384 => "SHA-384",
+      Hash::sha512 => "SHA-512",
+    }
+  }
+
   // The bytes in a digest.
   fn size() Int {
     match self {
