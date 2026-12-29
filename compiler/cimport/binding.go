@@ -318,14 +318,14 @@ func (g *generator) param(t *Type) (param, error) {
 				conversion: "(" + cgo + ")(%[2]s)",
 			}, nil
 		case elem.Kind == Bool || elem.Kind == Int || elem.Kind == Float:
-			return param{goType: "*" + scalarGoType(elem), conversion: "(" + cgo + ")(unsafe.Pointer(%[1]s))"}, nil
+			return arrayParam(scalarGoType(elem), cgo), nil
 		case elem.Kind == Struct && elem.Cgo != "":
 			goName, err := g.structType(elem)
 			if err == nil {
-				return param{goType: "*" + goName, conversion: "(" + cgo + ")(unsafe.Pointer(%[1]s))"}, nil
+				return arrayParam(goName, cgo), nil
 			}
 		case elem.Kind == Pointer || elem.Kind == FuncPointer:
-			return param{goType: "*ardc.C_Pointer", conversion: "(" + cgo + ")(unsafe.Pointer(%[1]s))"}, nil
+			return arrayParam("ardc.C_Pointer", cgo), nil
 		}
 		return param{goType: "ardc.C_Pointer", conversion: "(" + cgo + ")(ardc.Unwrap(%[1]s))"}, nil
 	case FuncPointer:
@@ -338,6 +338,16 @@ func (g *generator) param(t *Type) (param, error) {
 		return param{}, fmt.Errorf("C does not complete %s, so it cannot be passed by value", describeC(t))
 	}
 	return param{}, fmt.Errorf("unsupported C type %s", describeC(t))
+}
+
+// arrayParam is a T * parameter whose element, of Go type elem, C can hold:
+// it takes one value, a list as an array, or a pointer (ADR 0094).
+func arrayParam(elem string, cgo string) param {
+	return param{
+		goType:     "ardc.Array[" + elem + "]",
+		typeParam:  true,
+		conversion: "(" + cgo + ")(ardc.CArray[" + elem + "](%[1]s))",
+	}
 }
 
 // result is a C result's Go type and the Go value of the C value r.

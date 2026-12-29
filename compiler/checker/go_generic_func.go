@@ -74,6 +74,10 @@ func (c *Checker) instantiateGoFunctionCall(modName, name string, goFn *types.Fu
 			if !goTypeMentionsTypeParam(goParam, tparams) || (variadic && emptySpreadListLiteral(s.Function.Args[i])) {
 				continue
 			}
+			if literal := cArrayLiteralType(goParam, s.Function.Args[i].Value); literal != nil {
+				inferGoFuncTypeArgs(goParam, literal, tparams, inferred, inferenceSpans, c.sourceSpan(s.Function.Args[i].GetLocation()))
+				continue
+			}
 			value := c.checkExprForInference(s.Function.Args[i].Value)
 			if value == nil || IsInvalid(value.Type()) {
 				failedArguments = append(failedArguments, s.Function.Args[i].Value)
@@ -141,6 +145,14 @@ func (c *Checker) instantiateGoFunctionCall(modName, name string, goFn *types.Fu
 		}
 		return span
 	}
+	for i := 0; i < tparams.Len(); i++ {
+		constraint := tparams.At(i).Constraint()
+		if readOnlyCArrayArgument(constraint, args[i]) {
+			legacy := fmt.Sprintf("C may write through %s, which is read-only", args[i])
+			c.addDiagnostic(goConstraintDiagnostic{Argument: args[i], Span: constraintSpan(i), LegacyMessage: legacy, Expected: cConstraintExpectation(constraint)}.build())
+			return nil, nil, false
+		}
+	}
 	goArgs := make([]types.Type, tparams.Len())
 	goTypeContext := newCheckerGoTypeContext()
 	allRepresentable := true
@@ -171,7 +183,7 @@ func (c *Checker) instantiateGoFunctionCall(modName, name string, goFn *types.Fu
 			}
 			tparam := tparams.At(index)
 			legacy := fmt.Sprintf("Type argument %s does not satisfy Go constraint %s", args[index], tparam.Constraint())
-			c.addDiagnostic(goConstraintDiagnostic{Argument: args[index], Constraint: tparam.Constraint().String(), Span: constraintSpan(index), LegacyMessage: legacy}.build())
+			c.addDiagnostic(goConstraintDiagnostic{Argument: args[index], Constraint: tparam.Constraint().String(), Span: constraintSpan(index), LegacyMessage: legacy, Expected: cConstraintExpectation(tparam.Constraint())}.build())
 			return nil, nil, false
 		}
 	} else {
@@ -190,10 +202,17 @@ func (c *Checker) instantiateGoFunctionCall(modName, name string, goFn *types.Fu
 			}
 			if !types.Satisfies(goArgs[i], constraint) {
 				legacy := fmt.Sprintf("Type argument %s does not satisfy Go constraint %s", args[i], tparam.Constraint())
-				c.addDiagnostic(goConstraintDiagnostic{Argument: args[i], Constraint: tparam.Constraint().String(), Span: constraintSpan(i), LegacyMessage: legacy}.build())
+				c.addDiagnostic(goConstraintDiagnostic{Argument: args[i], Constraint: tparam.Constraint().String(), Span: constraintSpan(i), LegacyMessage: legacy, Expected: cConstraintExpectation(tparam.Constraint())}.build())
 				return nil, nil, false
 			}
 		}
+	}
+	// c::list reads C memory as its element type, so that type must be one
+	// C holds; Go's constraints cannot say so (ADR 0094).
+	if isCListFunction(goFn) && len(args) == 1 && !cArrayElement(args[0]) {
+		legacy := fmt.Sprintf("c::list cannot read %s from C", args[0])
+		c.addDiagnostic(goConstraintDiagnostic{Argument: args[0], Span: constraintSpan(0), LegacyMessage: legacy, Expected: cArrayElementExpectation}.build())
+		return nil, nil, false
 	}
 
 	fnDef, reason := functionDefFromGoSignatureBound(name, sig, bindings)

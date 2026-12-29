@@ -137,8 +137,7 @@ C types map to Ard types:
 | enums | their integer type |
 | structs, by value | a struct with the same fields, copied across |
 | `char *` parameter | `Str` or `c::Pointer` |
-| `T *` parameter, for a number or struct `T` | `&mut T` |
-| `T **` parameter | `&mut c::Pointer` |
+| `T *` parameter, for a number, struct or pointer `T` | `&mut T`, `[T]`, `&mut [T]` or `c::Pointer` (see [Arrays](#arrays)) |
 | `void *` and other pointers | `c::Pointer` |
 | any pointer result or struct field | `c::Pointer` |
 | integer and float macros, enum constants | constants |
@@ -160,7 +159,7 @@ point::scale(&mut p, 2.0)
 
 A constant from a macro has no C type, so, like an untyped constant in Go, it takes the integer type its context expects when its value fits: `rc == sqlite3::SQLITE_OK` compares with `rc`'s `Int32`.
 
-`const` is not kept: a `const T *` parameter is `&mut T`, and a `const char *` result is a `c::Pointer` like any other.
+`const` is not kept: a `const T *` parameter takes the same arguments as a `T *` one, and a `const char *` result is a `c::Pointer` like any other. A `T **` parameter takes `&mut c::Pointer` or a list of `c::Pointer`.
 
 ## Pointers and Strings
 
@@ -199,6 +198,39 @@ use go:my_app/ffi/gpu
 
 let surface = gpu::Surface(gpu::Descriptor{Layer: host::metal_layer()})
 ```
+
+## Arrays
+
+C passes an array as a pointer to its first element, usually with a count beside it. A `T *` parameter takes a list of `T` as that array, and the count is passed as an ordinary argument:
+
+```c
+double sum(const double *xs, int n);
+void squares(double *out, int n);
+```
+
+```ard
+let xs = [1.0, 2.0, 3.5]
+maths::sum(xs, 3)                     // 6.5
+
+mut out: [Float64] = [0.0, 0.0, 0.0, 0.0]
+maths::squares(&mut out, 4)           // out is [0.0, 1.0, 4.0, 9.0]
+```
+
+A list is copied for the call, as a `Str` is, so C never changes a list Ard holds as unchanged. An `&mut` list is shared instead: C reads and writes the list's own elements, which suits a buffer C fills. In both cases C must not keep the pointer, or a pointer into the list, after the call returns, and cannot change the list's length. An empty list passes a pointer C must not read, and `c::null()` passes NULL. A read-only `&x` or `&list` does not pass, because C may write through any `T *`.
+
+The list's element type must be the pointer's: a list literal takes it, so `[3, 1, 2]` passes where C takes `int *`, but a `[Int]` variable does not. Only types C can hold pass as arrays: numbers, `Bool`, `c::Pointer` and types from a C import. A `[Str]` for a `char **` parameter is not supported yet.
+
+A `c::Pointer` in a list, or in a struct in one, is passed as it is: it should be NULL or point to memory C owns, as when it is passed alone.
+
+`c::list<T>(p, count)` copies `count` elements of a C array into a new list. Like `c::string`, it frees nothing:
+
+```ard
+let range = maths::make_range(4)      // double *make_range(int n);
+let values = c::list<Float64>(range, 4)
+c::free(range)
+```
+
+`c::list` panics on a negative count, or on NULL with a count other than zero. Otherwise it trusts the pointer: it must point to at least `count` elements of the type given, so the type must match C's exactly. Use the type the [table](#names-and-types) gives for C's: `Int32` for `int`, not `Int`.
 
 ## Calling Ard from C
 
@@ -326,4 +358,5 @@ fn lock_main_thread() {
 C interop is incremental. Current limitations include:
 
 - C global variables, unions, bit fields and variadic functions (such as `printf`) are not supported;
+- a list of strings does not pass as a `char **`;
 - the language server does not complete C names.

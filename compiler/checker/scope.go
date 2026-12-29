@@ -1550,11 +1550,18 @@ func substituteTypeBindings(t Type, bindings map[string]Type) Type {
 // TypeVar instances. Declaration identity and bodies stay on the canonical
 // FunctionDef selected by name/type checking.
 func copyFunctionWithTypeVarMap(fnDef *FunctionDef, typeVarMap map[string]*TypeVar) *FunctionDef {
+	return copyFunctionWithTypeVarMapSeen(fnDef, typeVarMap, map[*StructDef]*StructDef{})
+}
+
+// copyFunctionWithTypeVarMapSeen copies a function type found inside another
+// type. It shares that copy's seen structs, so a struct whose function field
+// refers back to the struct reuses the struct's copy instead of recursing.
+func copyFunctionWithTypeVarMapSeen(fnDef *FunctionDef, typeVarMap map[string]*TypeVar, seen map[*StructDef]*StructDef) *FunctionDef {
 	newParams := make([]Parameter, len(fnDef.Parameters))
 	for i, param := range fnDef.Parameters {
 		newParams[i] = Parameter{
 			Name:       param.Name,
-			Type:       copyTypeWithTypeVarMap(param.Type, typeVarMap),
+			Type:       copyTypeWithTypeVarMapSeen(param.Type, typeVarMap, seen),
 			Mutable:    param.Mutable,
 			ForeignABI: param.ForeignABI,
 			Loc:        param.Loc,
@@ -1571,7 +1578,7 @@ func copyFunctionWithTypeVarMap(fnDef *FunctionDef, typeVarMap map[string]*TypeV
 		DefaultVoidGeneric:      fnDef.DefaultVoidGeneric,
 		DeferCallCompleteness:   fnDef.DeferCallCompleteness,
 		Parameters:              newParams,
-		ReturnType:              copyTypeWithTypeVarMap(fnDef.ReturnType, typeVarMap),
+		ReturnType:              copyTypeWithTypeVarMapSeen(fnDef.ReturnType, typeVarMap, seen),
 		ForeignResultShape:      fnDef.ForeignResultShape,
 		InferReturnTypeFromBody: fnDef.InferReturnTypeFromBody,
 		Mutates:                 fnDef.Mutates,
@@ -1776,7 +1783,7 @@ func copyTypeWithTypeVarMapSeen(t Type, typeVarMap map[string]*TypeVar, seenStru
 	case *StructDef:
 		return copyStructWithTypeVarMapSeen(typ, typeVarMap, seenStructs)
 	case *FunctionDef:
-		return copyFunctionWithTypeVarMap(typ, typeVarMap)
+		return copyFunctionWithTypeVarMapSeen(typ, typeVarMap, seenStructs)
 	default:
 		return t
 	}
