@@ -232,6 +232,9 @@ func (m *matchLowering) decision(d *air.Decision) ([]ast.Stmt, error) {
 		return nil, fmt.Errorf("unknown match decision kind %d", d.Kind)
 	}
 
+	if switched, ok, err := m.constantSwitch(d); ok || err != nil {
+		return switched, err
+	}
 	cases := d.Cases
 	var otherwise []ast.Stmt
 	if d.Fallback != nil {
@@ -261,6 +264,89 @@ func (m *matchLowering) decision(d *air.Decision) ([]ast.Stmt, error) {
 		otherwise = []ast.Stmt{&ast.IfStmt{Init: init, Cond: cond, Body: &ast.BlockStmt{List: body}, Else: elseOf(otherwise)}}
 	}
 	return otherwise, nil
+}
+
+// constantCaseValues returns the constant each case compares the value with,
+// when every case is an equality test against a distinct constant: a single
+// integer (including a rune or byte), a string, or an enum variant. Such a
+// decision lowers to a Go switch, which Go compiles to a binary search or a
+// jump table instead of a test per case.
+func constantCaseValues(cases []air.DecisionCase) ([]ast.Expr, bool) {
+	if len(cases) < 2 {
+		return nil, false
+	}
+	values := make([]ast.Expr, len(cases))
+	seen := map[string]bool{}
+	for i, c := range cases {
+		var lit *ast.BasicLit
+		switch c.Test.Kind {
+		case air.MatchTestIntRange:
+			if c.Test.Start != c.Test.End {
+				return nil, false
+			}
+			lit = &ast.BasicLit{Kind: token.INT, Value: strconv.Itoa(c.Test.Start)}
+		case air.MatchTestEnum:
+			lit = &ast.BasicLit{Kind: token.INT, Value: strconv.Itoa(c.Test.Discriminant)}
+		case air.MatchTestStr:
+			lit = &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(c.Test.Str)}
+		default:
+			return nil, false
+		}
+		// Go rejects a switch that repeats a constant.
+		if seen[lit.Value] {
+			return nil, false
+		}
+		seen[lit.Value] = true
+		values[i] = lit
+	}
+	return values, true
+}
+
+// constantSwitch lowers d to a Go switch when it, and the decisions it falls
+// back to on the same value, compare that value with distinct constants. The
+// decision tree tests one constant per node, so a match on a value is a
+// chain of such nodes, each falling back to the next.
+func (m *matchLowering) constantSwitch(d *air.Decision) ([]ast.Stmt, bool, error) {
+	cases := []air.DecisionCase{}
+	last := d
+	for {
+		cases = append(cases, last.Cases...)
+		next := last.Fallback
+		if next == nil || next.Kind != air.DecisionSwitch || next.Var != d.Var {
+			break
+		}
+		last = next
+	}
+	var otherwise *air.Decision
+	if last.Fallback != nil {
+		otherwise = last.Fallback
+	} else {
+		// The cases cover every value, so the last one needs no test.
+		otherwise = &cases[len(cases)-1].Then
+		cases = cases[:len(cases)-1]
+	}
+	values, ok := constantCaseValues(cases)
+	if !ok {
+		return nil, false, nil
+	}
+	tag, err := m.varExpr(d.Var)
+	if err != nil {
+		return nil, true, err
+	}
+	clauses := make([]ast.Stmt, 0, len(cases)+1)
+	for i := range cases {
+		body, err := m.decision(&cases[i].Then)
+		if err != nil {
+			return nil, true, err
+		}
+		clauses = append(clauses, &ast.CaseClause{List: []ast.Expr{values[i]}, Body: body})
+	}
+	body, err := m.decision(otherwise)
+	if err != nil {
+		return nil, true, err
+	}
+	clauses = append(clauses, &ast.CaseClause{Body: body})
+	return []ast.Stmt{&ast.SwitchStmt{Tag: tag, Body: &ast.BlockStmt{List: clauses}}}, true, nil
 }
 
 // arm binds an arm's pattern names and runs its body. All names bind in one
