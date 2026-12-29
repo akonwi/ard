@@ -154,7 +154,10 @@ fn collect(path: Str, fixtures: &mut [Fixture]) Void!Str {
   if info.IsDir() {
     let entries = try os::ReadDir(path) -> e { Result::err("{e}") }
     for entry in entries {
-      let _ = try collect(filepath::Join(path, entry.Name()), fixtures)
+      // Skip hidden files, such as the ._ files macOS tar adds.
+      if not entry.Name().starts_with(".") {
+        let _ = try collect(filepath::Join(path, entry.Name()), fixtures)
+      }
     }
   } else if path.ends_with(".ard") {
     let kind = try kind_of(path) -> _ { Result::err("{path} is not under a format, check or run directory") }
