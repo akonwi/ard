@@ -329,6 +329,14 @@ static size_t roots_count, roots_cap;
 // time, so that allocating does not write to memory every worker reads.
 #define ALLOC_FLUSH ((size_t)32 << 10)
 static _Atomic size_t bytes_since_gc, gc_threshold = GC_MIN_THRESHOLD;
+
+// With ARD_GC_STRESS set to a number in the environment, a program
+// collects at every that-many allocations, and what a collection frees is
+// overwritten. A test of the collector asks for it: something freed while
+// it was still in use is then read as plainly wrong, on every run, and not
+// as whatever happened to be left there on one run in a few.
+static long gc_stress;
+static _Atomic long gc_stress_count;
 static size_t live_bytes;
 static int64_t gc_cycles;
 
@@ -553,6 +561,7 @@ _Atomic int ard_poll;
 static void gc_maybe_collect(worker *w, size_t size) {
 #ifndef ARD_NO_COLLECTOR
   if (atomic_load_explicit(&ard_poll, memory_order_relaxed)) ard_safepoint_collect();
+  if (gc_stress && ++gc_stress_count % gc_stress == 0) ard_gc_collect();
   w->alloc_bytes += size;
   if (w->alloc_bytes < ALLOC_FLUSH) return;
   size_t total = atomic_fetch_add(&bytes_since_gc, w->alloc_bytes) + w->alloc_bytes;
@@ -746,8 +755,23 @@ static void mark_range(void *start, size_t size) {
   for (; p + sizeof(void *) <= end; p += sizeof(void *)) mark_word(*(uintptr_t *)p);
 }
 
+// mark_between marks from a stretch of a stack, or of registers saved on
+// one. A word there is looked at wherever it starts, not only where a
+// pointer would be aligned. An optimizing compiler keeps the parts of a
+// structure where it likes, and what follows a field of one byte, as a
+// list follows the flag of a result, it keeps as bytes that begin after
+// that field: the pointer among them then lies at an odd address, and is
+// the only one there is to what it points at.
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((no_sanitize("address")))
+#endif
 static void mark_between(void *low, void *high) {
-  if ((uintptr_t)low < (uintptr_t)high) mark_range(low, (uintptr_t)high - (uintptr_t)low);
+  uint8_t *p = low, *end = high;
+  for (; p + sizeof(uintptr_t) <= end; p++) {
+    uintptr_t word;
+    memcpy(&word, p, sizeof word);
+    mark_word(word);
+  }
 }
 
 static void mark_drain(void) {
@@ -780,6 +804,7 @@ static void sweep(void) {
         continue;
       }
       for (size_t u = 0; u < b->span; u++) unit_remove((uintptr_t)b->data + u * BLOCK_SIZE);
+      if (gc_stress) memset(b->data, 0xDD, b->span * BLOCK_SIZE);
       aligned_free(b->data);
       free(b->mark);
       free(b);
@@ -802,6 +827,7 @@ static void sweep(void) {
       if (allocated) freed++;
       atomic_store_explicit(&b->alloc[s], 0, memory_order_relaxed);
       void **slot = (void **)(b->data + s * b->obj_size);
+      if (allocated && gc_stress) memset(slot, 0xDD, b->obj_size);
       *slot = b->free_list;
       b->free_list = slot;
     }
@@ -943,7 +969,7 @@ static void collect(worker *w) {
   __builtin_unwind_init();
   volatile uintptr_t marker = 0;
   mark_between((void *)&marker, w->current->stack_base);
-  mark_range(&registers, sizeof registers);
+  mark_between(&registers, (uint8_t *)&registers + sizeof registers);
   for (size_t i = 0; i < roots_count; i++) mark_range(roots[i].start, roots[i].size);
   mark_stacks(w);
   mark_drain();
@@ -1006,6 +1032,8 @@ void ard_rt_init(void *base) {
   atomic_store(&virtual_time, virtual_always);
   workers_init(base);
   if (getenv("ARD_GC_TRACE")) atexit(gc_report);
+  const char *stress = getenv("ARD_GC_STRESS");
+  if (stress) gc_stress = atol(stress);
 }
 
 void ard_rt_add_roots(void *start, size_t size) {

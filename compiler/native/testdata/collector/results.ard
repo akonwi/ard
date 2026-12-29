@@ -1,0 +1,58 @@
+use ard/io
+
+// Lists that are held while more are made, each of them the value of a
+// result. A result is a flag of one byte and then its value, and a
+// compiler that keeps the two apart keeps the value from the byte after
+// the flag: the pointer to the list's items is then at an odd address on
+// the stack, where the collector has to look for it all the same.
+//
+// TestCollectorUnderStress runs this collecting at every allocation, with
+// what is freed overwritten: a list freed while it is held is not what it
+// was when it is added up.
+
+fn part(data: [Byte], from: Int) [Byte]!Str {
+  if from > data.size() {
+    Result::err("past the end")
+  } else {
+    let out: &mut [Byte] = &mut []
+    out.append(data, start: from)
+    Result::ok(out.*)
+  }
+}
+
+fn parts(data: [Byte]) [[Byte]]!Str {
+  let first = try part(data, 1)
+  let second = try part(data, 2)
+  let third = try part(data, 3)
+  match third.size() > 0 {
+    true => Result::ok([first, second, third]),
+    false => Result::err("nothing left"),
+  }
+}
+
+fn sum(data: [Byte]) Int {
+  mut total = 0
+  for b in data {
+    total =+ Int::from(b)
+  }
+  total
+}
+
+fn main() {
+  mut total = 0
+  for round in 1..200 {
+    let data: &mut [Byte] = &mut []
+    for i in 1..40 {
+      data.push(Byte::fit(i + round))
+    }
+    match parts(data.*) {
+      ok(found) => {
+        for one in found {
+          total =+ sum(one)
+        }
+      },
+      err(problem) => io::print(problem),
+    }
+  }
+  io::print("{total}")
+}

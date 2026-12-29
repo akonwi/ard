@@ -1508,6 +1508,46 @@ func TestCollectorCanBeTurnedOff(t *testing.T) {
 	}
 }
 
+// TestCollectorUnderStress runs programs with a collection at every
+// allocation, and with what each collection frees overwritten. Whatever
+// the collector does not find is then gone the moment after, on every
+// run, and the program's answer is wrong.
+func TestCollectorUnderStress(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	tests := []struct {
+		name   string
+		source string
+		want   string
+	}{
+		// A pointer kept at an odd address of the stack, as an optimizing
+		// compiler keeps the value of a result.
+		{name: "the values of results", source: "results.ard", want: "2781400\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			source, err := os.ReadFile(filepath.Join("testdata", "collector", tt.source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(buildForTest(t, string(source)))
+			cmd.Env = append(os.Environ(), "ARD_GC_STRESS=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("the program failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+			}
+			if got := stdout.String(); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // buildWithoutCollector builds a program that frees what it allocates
 // itself, with no collector, as the options say otherwise.
 func buildWithoutCollector(t *testing.T, source string, options BuildOptions) {
