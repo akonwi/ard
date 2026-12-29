@@ -198,6 +198,8 @@ var runtimeModuleFuncs = map[string]string{
 	"tls_protocol":        "ard_tls_protocol",
 	"tls_cipher":          "ard_tls_cipher",
 	"tls_version":         "ard_tls_version",
+	"aead_seal":           "ard_aead_seal",
+	"aead_open":           "ard_aead_open",
 }
 
 // runtimePackage declares `ard/rt`. Only the target's own modules can

@@ -7,14 +7,13 @@ use ard/list
 //   let block = cipher.encrypt(sixteen_bytes)
 //
 // A block cipher on its own is a part to build with, and keeps nothing
-// longer than a block secret. `ard/crypto/aead` builds AES-GCM from it,
-// and is what to use.
+// longer than a block secret. To keep a message secret, use AES-GCM from
+// `ard/crypto/aead`, which is not built on this.
 //
 // This looks bytes of the state up in tables, and how long a lookup takes
 // can depend on where in the table it lands. Someone who can time many
 // encryptions closely, on the same machine, can learn about the key from
-// that. A processor's own AES instructions do not have the fault, and Ard
-// has no way to reach them yet.
+// that. `ard/crypto/aead` is over Mbed TLS, which does not have the fault.
 
 // What each byte is replaced with, and that byte as a column of the
 // state once the columns have been mixed: the two steps of a round in one

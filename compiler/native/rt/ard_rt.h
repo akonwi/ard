@@ -430,7 +430,8 @@ uint8_t ard_embed_read_dir(const ard_embed_fs *fs, ard_str path, ard_list *out, 
 // ---- I/O ----
 void ard_write(int fd, ard_str s);
 
-// ---- TLS (ard_tls.c, built in only for a program that calls it) ----
+// ---- TLS and AEAD (ard_mbedtls.c, built in with Mbed TLS only for a
+// program that calls them) ----
 int64_t ard_tls_new(ard_str host, ard_list protocols, ard_list ciphers, int64_t versions);
 int64_t ard_tls_root(int64_t handle, ard_list der);
 int64_t ard_tls_feed(int64_t handle, ard_list data);
@@ -445,5 +446,7 @@ ard_str ard_tls_error(int64_t handle);
 ard_str ard_tls_protocol(int64_t handle);
 int64_t ard_tls_cipher(int64_t handle);
 ard_str ard_tls_version(int64_t handle);
+ard_list ard_aead_seal(int64_t cipher, ard_list key, ard_list nonce, ard_list message, ard_list extra);
+ard_list ard_aead_open(int64_t cipher, ard_list key, ard_list nonce, ard_list sealed, ard_list extra);
 
 #endif

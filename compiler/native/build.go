@@ -38,9 +38,9 @@ type BuildOptions struct {
 	// system doing the build.
 	Target platform.Platform
 
-	// tls is set for a program that calls the runtime's TLS, which is
-	// then built in with Mbed TLS.
-	tls bool
+	// mbedtls is set for a program that calls the runtime's functions
+	// over Mbed TLS, which is then built in.
+	mbedtls bool
 }
 
 // GenerateSources lowers a program and returns the files of its native
@@ -97,7 +97,7 @@ func Build(program *air.Program, options BuildOptions) error {
 	if err != nil {
 		return err
 	}
-	options.tls = lowered.TLS
+	options.mbedtls = lowered.MbedTLS
 	return compile(files, options)
 }
 
@@ -271,22 +271,22 @@ func compile(files map[string][]byte, options BuildOptions) error {
 	if err := cache.keepHeaders(files, names); err != nil {
 		return err
 	}
-	var tls *tlsBuild
-	if options.tls {
+	var mbed *mbedtlsBuild
+	if options.mbedtls {
 		runtimeHeaders := sha256.New()
 		for _, name := range names {
 			if filepath.Ext(name) == ".h" {
 				runtimeHeaders.Write(files[name])
 			}
 		}
-		if tls, err = prepareTLS(cc, forTarget, options, cache, runtimeHeaders.Sum(nil)); err != nil {
+		if mbed, err = prepareMbedTLS(cc, forTarget, options, cache, runtimeHeaders.Sum(nil)); err != nil {
 			return err
 		}
 	}
-	// Every unit the build compiles: the program's, then its TLS's.
+	// Every unit the build compiles: the program's, then Mbed TLS's.
 	compiled := len(units)
-	if tls != nil {
-		compiled += len(tls.tree.units)
+	if mbed != nil {
+		compiled += len(mbed.tree.units)
 	}
 	objects := make([]string, compiled)
 	failures := make([]error, compiled)
@@ -301,15 +301,15 @@ func compile(files map[string][]byte, options BuildOptions) error {
 			objects[i], failures[i] = cache.object(unit, files[unit])
 		}()
 	}
-	if tls != nil {
-		for j, unit := range tls.tree.units {
+	if mbed != nil {
+		for j, unit := range mbed.tree.units {
 			i := len(units) + j
 			wait.Add(1)
 			go func() {
 				defer wait.Done()
 				slots <- struct{}{}
 				defer func() { <-slots }()
-				objects[i], failures[i] = tls.object(unit)
+				objects[i], failures[i] = mbed.object(unit)
 			}()
 		}
 	}

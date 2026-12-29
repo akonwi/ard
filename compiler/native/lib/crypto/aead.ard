@@ -1,8 +1,4 @@
-use ard/crypto/aes
-use ard/crypto/chacha20
-use ard/crypto/hmac
-use ard/crypto/poly1305
-use ard/list
+use ard/rt
 
 // Ciphers that keep a message secret and tell whether it was changed:
 // ChaCha20-Poly1305 (RFC 8439) and AES-GCM (NIST SP 800-38D).
@@ -20,6 +16,10 @@ use ard/list
 // A nonce is 12 bytes and is used once with a key: a count of the messages
 // sealed serves. Two messages sealed with one key and one nonce give each
 // other away, and give away what makes the tags.
+//
+// Under both is Mbed TLS, built into the program from source, which uses
+// the processor's own AES instructions where there are any and takes the
+// same time whatever the key is where there are not.
 
 // One of the ciphers.
 enum Cipher {
@@ -59,225 +59,25 @@ impl Cipher {
         "aead: a key for this cipher is {self.key_size()} bytes, and this one is {bytes.size()}",
       )
     }
+    Key{cipher: self, bytes: bytes.copy()}
+  }
+
+  // The number the runtime knows the cipher by.
+  private fn number() Int {
     match self {
-      Cipher::chacha20_poly1305 => {
-        Key{
-          cipher: self,
-          bytes: bytes.copy(),
-          block: aes::Cipher{rounds: 0, keys: []},
-          low: [],
-          high: [],
-        }
-      },
-      _ => {
-        let block = aes::new(bytes)
-        // The tag of AES-GCM is worked out by multiplying by what the
-        // cipher makes of a block of zeros. Sixteen multiples of it are
-        // kept, one for each four bits there can be, in an order that has
-        // the bits of the index backwards, as the standard counts them.
-        let h = block.encrypt_words([0, 0, 0, 0])
-        let h_low = Uint64::from(h[0]) << 32 | Uint64::from(h[1])
-        let h_high = Uint64::from(h[2]) << 32 | Uint64::from(h[3])
-        let low: &mut [Uint64] = &mut [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        let high: &mut [Uint64] = &mut [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        low[backwards(1)] = h_low
-        high[backwards(1)] = h_high
-        for mut i = 2; i < 16; i =+ 2 {
-          // Twice a multiple: a shift, and the polynomial taken away when
-          // a bit went past the end.
-          let from = backwards(i / 2)
-          let carried = high[from] & 1
-          let to = backwards(i)
-          high[to] = high[from] >> 1 | low[from] << 63
-          low[to] = low[from] >> 1
-          if carried == 1 {
-            low[to] = low[to] ^ 0xe100000000000000
-          }
-          let next = backwards(i + 1)
-          low[next] = low[to] ^ h_low
-          high[next] = high[to] ^ h_high
-        }
-        Key{
-          cipher: self,
-          bytes: bytes.copy(),
-          block: block,
-          low: low.*,
-          high: high.*,
-        }
-      },
+      Cipher::chacha20_poly1305 => 0,
+      Cipher::aes_128_gcm => 1,
+      Cipher::aes_256_gcm => 2,
     }
   }
 }
 
-// The four bits of a number below sixteen in the other order.
-private fn backwards(i: Int) Int {
-  let swapped = i << 2 & 0xc | i >> 2 & 0x3
-  swapped << 1 & 0xa | swapped >> 1 & 0x5
-}
-
-// What a product in AES-GCM's field is brought back within it by, for
-// each four bits shifted past the end.
-private let reduction: [Uint64; 16] = [
-  0x0000,
-  0x1c20,
-  0x3840,
-  0x2460,
-  0x7080,
-  0x6ca0,
-  0x48c0,
-  0x54e0,
-  0xe100,
-  0xfd20,
-  0xd940,
-  0xc560,
-  0x9180,
-  0x8da0,
-  0xa9c0,
-  0xb5e0,
-]
-
-// A key made ready for one of the ciphers.
 struct Key {
   cipher: Cipher,
   bytes: [Byte],
-  // For AES-GCM: the block cipher, and the multiples the tag is made with.
-  block: aes::Cipher,
-  low: [Uint64],
-  high: [Uint64],
-}
-
-// A length as eight bytes, the least first.
-private fn push_le64(out: &mut [Byte], n: Int) {
-  let wide = Uint64::fit(n)
-  for mut shift = 0; shift < 64; shift =+ 8 {
-    out.push(Byte::fit(wide >> shift))
-  }
-}
-
-// Zeros up to the next multiple of sixteen.
-private fn pad16(out: &mut [Byte]) {
-  while out.size() % 16 != 0 {
-    out.push(0)
-  }
-}
-
-// The eight bytes of `data` at `at` as a number, the greatest first, with
-// zeros for those past the end.
-private fn be64(data: [Byte], at: Int, end: Int) Uint64 {
-  mut word: Uint64 = 0
-  for i in 0..7 {
-    word = word << 8
-    if at + i < end {
-      word = word | Uint64::from(data[at + i])
-    }
-  }
-  word
-}
-
-// A number in AES-GCM's field, in two halves.
-private struct Element {
-  low: Uint64,
-  high: Uint64,
 }
 
 impl Key {
-  // ChaCha20-Poly1305's tag: the extra and the secret, each filled out to
-  // sixteen bytes, and their lengths, under a key the cipher makes for
-  // this nonce alone.
-  private fn chacha_tag(nonce: [Byte], secret: [Byte], end: Int, extra: [Byte]) [Byte] {
-    let one_time: &mut [Byte] = &mut []
-    one_time.append(chacha20::block(self.bytes, nonce, 0), end: 32)
-    let covered = &mut list::new<Byte>(cap: extra.size() + end + 48)
-    covered.append(extra)
-    pad16(covered)
-    covered.append(secret, end: end)
-    pad16(covered)
-    push_le64(covered, extra.size())
-    push_le64(covered, end)
-    poly1305::tag(one_time.*, covered.*)
-  }
-
-  // One step of AES-GCM's tag: sixteen bytes taken in, and the whole
-  // multiplied by the key's own number, four bits at a time.
-  private fn gcm_step(y: Element, data: [Byte], at: Int, end: Int) Element {
-    let y_low = y.low ^ be64(data, at, end)
-    let y_high = y.high ^ be64(data, at + 8, end)
-    mut z_low: Uint64 = 0
-    mut z_high: Uint64 = 0
-    for half in 0..1 {
-      mut word = match half {
-        0 => y_high,
-        _ => y_low,
-      }
-      for nibble in 1..16 {
-        let past = Int::fit(z_high & 0xf)
-        z_high = z_high >> 4 | z_low << 60
-        z_low = z_low >> 4 ^ reduction[past] << 48
-        let multiple = Int::fit(word & 0xf)
-        z_low = z_low ^ self.low[multiple]
-        z_high = z_high ^ self.high[multiple]
-        word = word >> 4
-      }
-    }
-    Element{low: z_low, high: z_high}
-  }
-
-  // AES-GCM's tag: the extra and the secret, each filled out to sixteen
-  // bytes, and their lengths in bits, multiplied through, with what the
-  // cipher makes of the first count added.
-  private fn gcm_tag(nonce: [Byte], secret: [Byte], end: Int, extra: [Byte]) [Byte] {
-    mut y = Element{low: 0, high: 0}
-    mut at = 0
-    while at < extra.size() {
-      y = self.gcm_step(y, extra, at, extra.size())
-      at =+ 16
-    }
-    at = 0
-    while at < end {
-      y = self.gcm_step(y, secret, at, end)
-      at =+ 16
-    }
-    let lengths: &mut [Byte] = &mut []
-    let extra_bits = Uint64::fit(extra.size()) << 3
-    let secret_bits = Uint64::fit(end) << 3
-    for mut shift = 56; shift >= 0; shift =- 8 {
-      lengths.push(Byte::fit(extra_bits >> shift))
-    }
-    for mut shift = 56; shift >= 0; shift =- 8 {
-      lengths.push(Byte::fit(secret_bits >> shift))
-    }
-    y = self.gcm_step(y, lengths.*, 0, 16)
-    let mask = self.block.encrypt_words(gcm_count(nonce, 1))
-    let out: &mut [Byte] = &mut []
-    for mut shift = 56; shift >= 0; shift =- 8 {
-      out.push(Byte::fit(y.low >> shift))
-    }
-    for mut shift = 56; shift >= 0; shift =- 8 {
-      out.push(Byte::fit(y.high >> shift))
-    }
-    for i in 0..15 {
-      out[i] = out[i] ^ Byte::fit(mask[i / 4] >> (24 - i % 4 * 8))
-    }
-    out.*
-  }
-
-  // `data` up to `end` with AES's stream added to it: the cipher run on a
-  // count that goes up by one a block, starting from two.
-  private fn gcm_xor(nonce: [Byte], data: [Byte], end: Int, out: &mut [Byte]) {
-    mut counter: Uint32 = 2
-    mut at = 0
-    while at < end {
-      let stream = self.block.encrypt_words(gcm_count(nonce, counter))
-      counter = counter + 1
-      mut i = 0
-      while i < 16 and at < end {
-        out.push(data[at] ^ Byte::fit(stream[i / 4] >> (24 - i % 4 * 8)))
-        i =+ 1
-        at =+ 1
-      }
-    }
-  }
-
   private fn check(nonce: [Byte], size: Int) {
     if nonce.size() != nonce_size {
       panic("aead: a nonce is {nonce_size} bytes, and this one is {nonce.size()}")
@@ -289,26 +89,11 @@ impl Key {
     }
   }
 
-  // The tag of what is secret, which is `secret` up to `end`.
-  private fn tag(nonce: [Byte], secret: [Byte], end: Int, extra: [Byte]) [Byte] {
-    match self.cipher {
-      Cipher::chacha20_poly1305 => self.chacha_tag(nonce, secret, end, extra),
-      _ => self.gcm_tag(nonce, secret, end, extra),
-    }
-  }
-
   // The message made secret, with its tag after it: 16 bytes more than the
   // message. A nonce of the wrong length ends the program.
   fn seal(nonce: [Byte], message: [Byte], extra: [Byte]) [Byte] {
     self.check(nonce, message.size())
-    let out = &mut list::new<Byte>(cap: message.size() + overhead)
-    match self.cipher {
-      Cipher::chacha20_poly1305 => out.append(chacha20::xor(self.bytes, nonce, 1, message)),
-      _ => self.gcm_xor(nonce, message, message.size(), out),
-    }
-    let tag = self.tag(nonce, out.*, message.size(), extra)
-    out.append(tag)
-    out.*
+    rt::aead_seal(self.cipher.number(), self.bytes, nonce, message, extra)
   }
 
   // The message that was sealed, or a failure when anything is not what it
@@ -316,36 +101,19 @@ impl Key {
   // been found right.
   fn open(nonce: [Byte], sealed: [Byte], extra: [Byte]) [Byte]!Str {
     self.check(nonce, sealed.size() - overhead)
-    let end = sealed.size() - overhead
-    if end < 0 {
+    if sealed.size() < overhead {
       Result::err("aead: what was sealed is shorter than its tag")
     } else {
-      let given: &mut [Byte] = &mut []
-      given.append(sealed, start: end)
-      if hmac::equal(self.tag(nonce, sealed, end, extra), given.*) {
-        let out = &mut list::new<Byte>(cap: end)
-        match self.cipher {
-          Cipher::chacha20_poly1305 => {
-            let secret: &mut [Byte] = &mut []
-            secret.append(sealed, end: end)
-            out.append(chacha20::xor(self.bytes, nonce, 1, secret.*))
-          },
-          _ => self.gcm_xor(nonce, sealed, end, out),
-        }
-        Result::ok(out.*)
-      } else {
-        Result::err("aead: the message is not what was sealed")
+      // The first byte says whether the tag was right.
+      let opened = rt::aead_open(self.cipher.number(), self.bytes, nonce, sealed, extra)
+      match opened[0] == 1 {
+        true => {
+          let out: &mut [Byte] = &mut []
+          out.append(opened, start: 1)
+          Result::ok(out.*)
+        },
+        false => Result::err("aead: the message is not what was sealed"),
       }
     }
   }
-}
-
-// The block AES-GCM runs the cipher on: the nonce, and a count.
-private fn gcm_count(nonce: [Byte], counter: Uint32) [Uint32; 4] {
-  [
-    Uint32::from(nonce[0]) << 24 | Uint32::from(nonce[1]) << 16 | Uint32::from(nonce[2]) << 8 | Uint32::from(nonce[3]),
-    Uint32::from(nonce[4]) << 24 | Uint32::from(nonce[5]) << 16 | Uint32::from(nonce[6]) << 8 | Uint32::from(nonce[7]),
-    Uint32::from(nonce[8]) << 24 | Uint32::from(nonce[9]) << 16 | Uint32::from(nonce[10]) << 8 | Uint32::from(nonce[11]),
-    counter,
-  ]
 }

@@ -225,6 +225,8 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_tls_protocol":           {"i", 's', false},
 	"ard_tls_cipher":             {"i", 'i', false},
 	"ard_tls_version":            {"i", 's', false},
+	"ard_aead_seal":              {"illll", 'l', false},
+	"ard_aead_open":              {"illll", 'l', false},
 }
 
 func (l *lowerer) rtType(code byte) *Type {

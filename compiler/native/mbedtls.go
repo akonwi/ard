@@ -14,9 +14,10 @@ import (
 	"strings"
 )
 
-// Mbed TLS, as C source, under `ard/tls` (see mbedtls/VERSION for which,
-// and scripts/vendor-mbedtls.sh for how it is brought in). A program that
-// calls the runtime's TLS is built with it; any other is not.
+// Mbed TLS, as C source, under `ard/tls` and `ard/crypto/aead` (see
+// mbedtls/VERSION for which, and scripts/vendor-mbedtls.sh for how it is
+// brought in). A program that calls the runtime's functions over it
+// (rt/ard_mbedtls.c) is built with it; any other is not.
 //
 // Its C files are compiled as the program's own are, through the object
 // cache, so a machine compiles them once for each compiler and way of
@@ -26,8 +27,8 @@ import (
 //go:embed mbedtls
 var mbedtlsFS embed.FS
 
-//go:embed rt/ard_tls.c
-var tlsShim []byte
+//go:embed rt/ard_mbedtls.c
+var mbedtlsGlue []byte
 
 // The directories of mbedtls whose headers its C includes, as the
 // release lays them out, with Ard's configuration first.
@@ -52,7 +53,7 @@ var mbedtlsDefines = []string{
 }
 
 // mbedtlsTree is every file of the vendored Mbed TLS, by its path under
-// mbedtls/, and the units to compile: its C files and the runtime's TLS.
+// mbedtls/, and the units to compile: its C files and the runtime's glue.
 type mbedtlsTree struct {
 	files map[string][]byte
 	units []string
@@ -85,8 +86,8 @@ func loadMbedTLS() (*mbedtlsTree, error) {
 	if err != nil {
 		return nil, err
 	}
-	tree.files["ard_tls.c"] = tlsShim
-	tree.units = append(tree.units, "ard_tls.c")
+	tree.files["ard_mbedtls.c"] = mbedtlsGlue
+	tree.units = append(tree.units, "ard_mbedtls.c")
 	sort.Strings(tree.units)
 	tree.sum = headers.Sum(nil)
 	return tree, nil
@@ -129,17 +130,17 @@ func (t *mbedtlsTree) writeHeaders(root string, all bool) error {
 	return nil
 }
 
-// tlsBuild is how a program's TLS is compiled: the cache its units go
-// through and what they are.
-type tlsBuild struct {
+// mbedtlsBuild is how a program's Mbed TLS is compiled: the cache its
+// units go through and what they are.
+type mbedtlsBuild struct {
 	cache *objectCache
 	tree  *mbedtlsTree
 }
 
-// prepareTLS readies the compiling of Mbed TLS and the runtime's TLS for a
+// prepareMbedTLS readies the compiling of Mbed TLS and the runtime's glue for a
 // build whose own units go through program. runtimeHeaders is what the
-// runtime's headers say, since ard_tls.c includes them.
-func prepareTLS(cc string, forTarget []string, options BuildOptions, program *objectCache, runtimeHeaders []byte) (*tlsBuild, error) {
+// runtime's headers say, since ard_mbedtls.c includes them.
+func prepareMbedTLS(cc string, forTarget []string, options BuildOptions, program *objectCache, runtimeHeaders []byte) (*mbedtlsBuild, error) {
 	tree, err := loadMbedTLS()
 	if err != nil {
 		return nil, err
@@ -170,17 +171,18 @@ func prepareTLS(cc string, forTarget []string, options BuildOptions, program *ob
 			return nil, err
 		}
 	}
-	// ard_tls.c includes the runtime's header, which is where the
+	// ard_mbedtls.c includes the runtime's header, which is where the
 	// program's own units find it.
 	cache.include = program.include
 	for _, dir := range mbedtlsIncludes {
 		cache.includes = append(cache.includes, filepath.Join(root, filepath.FromSlash(dir)))
 	}
 	cache.includes = append(cache.includes, program.include)
-	return &tlsBuild{cache: cache, tree: tree}, nil
+	return &mbedtlsBuild{cache: cache, tree: tree}, nil
 }
 
-// object compiles one unit of the TLS build, or finds it already compiled.
-func (b *tlsBuild) object(unit string) (string, error) {
+// object compiles one unit of the Mbed TLS build, or finds it already
+// compiled.
+func (b *mbedtlsBuild) object(unit string) (string, error) {
 	return b.cache.object(unit, b.tree.files[unit])
 }
