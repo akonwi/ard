@@ -19,7 +19,12 @@ func TestEmbeddedSkillMatchesRepositoryCopy(t *testing.T) {
 }
 
 func TestRun(t *testing.T) {
-	checkout := t.TempDir()
+	// location reports the physical path, and a temporary directory may be
+	// reached through a symlink, as /var is on macOS.
+	checkout, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	skillPath := filepath.Join(checkout, "skills", "ard", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
 		t.Fatal(err)
