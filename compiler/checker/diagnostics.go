@@ -47,6 +47,7 @@ const (
 	DiagnosticCodeImmutableAssignment           DiagnosticCode = "immutable_assignment"
 	DiagnosticCodeIncorrectArgumentType         DiagnosticCode = "incorrect_argument_type"
 	DiagnosticCodeGoImportResolution            DiagnosticCode = "go_import_resolution"
+	DiagnosticCodeCImportResolution             DiagnosticCode = "c_import_resolution"
 	DiagnosticCodeCExportOutsideProgram         DiagnosticCode = "c_export_outside_program"
 	DiagnosticCodeEmbedStaticArgument           DiagnosticCode = "embed_static_argument"
 	DiagnosticCodeEmbedResource                 DiagnosticCode = "embed_resource"
@@ -2795,6 +2796,26 @@ func (d goImportResolutionDiagnostic) build() Diagnostic {
 		DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("could not resolve Go package `%s`", d.Path)},
 	)
 	diagnostic.Code = DiagnosticCodeGoImportResolution
+	return diagnostic
+}
+
+// cImportResolutionDiagnostic is a `use c:` import that failed: Cause is why,
+// such as what the C compiler said about the headers or sources.
+type cImportResolutionDiagnostic struct {
+	Path  string
+	Cause string
+	Span  SourceSpan
+}
+
+func (d cImportResolutionDiagnostic) build() Diagnostic {
+	diagnostic := newLabeledDiagnostic(
+		Error,
+		fmt.Sprintf("Failed to resolve C import '%s': %s", d.Path, d.Cause),
+		"Failed to resolve C import",
+		d.Cause,
+		DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("could not resolve C import `%s`", d.Path)},
+	)
+	diagnostic.Code = DiagnosticCodeCImportResolution
 	return diagnostic
 }
 

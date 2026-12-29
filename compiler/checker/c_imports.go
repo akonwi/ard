@@ -304,8 +304,13 @@ func writeCModule(root string, files map[string][]byte) (string, error) {
 // resolveCImport is the Go package for a `use c:` import, or for `use
 // ard/c`, with the C names it could not bind marked unsupported.
 func (c *Checker) resolveCImport(imp parse.Import) *GoPackage {
+	root, projectRoot := "", ""
+	if c.moduleResolver != nil && c.moduleResolver.project != nil {
+		root = c.moduleResolver.packageInfo(c.moduleResolver.packageIDForModule(c.modulePath)).RootPath
+		projectRoot = c.moduleResolver.project.RootPath
+	}
 	fail := func(err error) *GoPackage {
-		c.addDiagnostic(goImportResolutionDiagnostic{Path: imp.Path, Cause: err.Error(), Span: c.sourceSpan(imp.PathLocation)}.build())
+		c.addDiagnostic(cImportResolutionDiagnostic{Path: imp.Path, Cause: cImportFailure(err, imp.Path, root, projectRoot), Span: c.sourceSpan(imp.PathLocation)}.build())
 		return nil
 	}
 	if c.options.GoResolver == nil {

@@ -231,7 +231,7 @@ func Resolve(ctx context.Context, req Request) (*Decls, error) {
 		failed := failedNames(pkg, p)
 		if len(failed) == 0 {
 			if cgoFailed(pkg) {
-				return nil, fmt.Errorf("cgo: %s", errorText(pkg))
+				return nil, &CompilerError{Output: errorText(pkg)}
 			}
 			break
 		}
@@ -258,7 +258,7 @@ func Resolve(ctx context.Context, req Request) (*Decls, error) {
 			failed := failedNames(pkg, p)
 			if len(failed) == 0 {
 				if cgoFailed(pkg) {
-					return nil, fmt.Errorf("cgo: %s", errorText(pkg))
+					return nil, &CompilerError{Output: errorText(pkg)}
 				}
 				break
 			}
@@ -435,10 +435,22 @@ func cgoFailed(pkg *packages.Package) bool {
 func errorText(pkg *packages.Package) string {
 	var lines []string
 	for _, e := range pkg.Errors {
+		if e.Pos == "" {
+			lines = append(lines, e.Msg)
+			continue
+		}
 		lines = append(lines, e.Pos+": "+e.Msg)
 	}
 	return strings.Join(lines, "\n")
 }
+
+// CompilerError is a failure to compile the C a probe includes: cgo's
+// output, with the C compiler's diagnostics in it.
+type CompilerError struct {
+	Output string
+}
+
+func (e *CompilerError) Error() string { return "cgo: " + e.Output }
 
 // converter turns cgo's Go types into C types.
 type converter struct {
