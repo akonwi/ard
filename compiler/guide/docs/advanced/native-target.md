@@ -220,7 +220,10 @@ asks.
 
 - Building on Windows. A program is built for Windows from another system.
 - `unsafe::is_nil`, which asks about a state only Go's values have.
-- Calling C. `use c:` is read only on the Go target for now.
+- Calling C. [`use c:`](/advanced/c-interop/) and `#export` are read only
+  on the Go target for now.
+- [`#init`](/guide/functions/#running-setup-before-main) functions, which
+  the Go target runs before `main`. A program with one is refused.
 - TLS older than 1.3, and TLS as a server: [`ard/tls`](/stdlib/tls/) is a
   client of TLS 1.3. A server that speaks nothing newer than TLS 1.2 is
   refused.

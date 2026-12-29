@@ -21,6 +21,9 @@ func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
 	if program.Entry == air.NoFunction {
 		return nil, fmt.Errorf("native: program has no main function")
 	}
+	if err := refused(program); err != nil {
+		return nil, err
+	}
 	l := newLowerer(program)
 	l.drops = drops
 	if err := l.lowerGlobals(); err != nil {
@@ -40,12 +43,30 @@ func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
 	return l.out, nil
 }
 
+// refused names what a program asks for that this target does not do yet:
+// a function that runs before main (ADR 0093), and one C calls (ADR 0092).
+// Leaving either out without a word would build a program that is wrong.
+func refused(program *air.Program) error {
+	for _, fn := range program.Functions {
+		if fn.Init {
+			return fmt.Errorf("native: `#init` functions are not run on the native target yet: %s", fn.Name)
+		}
+		if fn.Export != nil {
+			return fmt.Errorf("native: `#export` is not read on the native target yet: %s", fn.Name)
+		}
+	}
+	return nil
+}
+
 // LowerTests lowers a program that runs the given test functions in place
 // of a main function. Each is a function of no parameters that returns
 // `Void!Str`, which the checker holds every test function to.
 func LowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan) (*Program, error) {
 	if program == nil {
 		return nil, fmt.Errorf("native: nil program")
+	}
+	if err := refused(program); err != nil {
+		return nil, err
 	}
 	l := newLowerer(program)
 	l.drops = drops
