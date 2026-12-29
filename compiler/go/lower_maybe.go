@@ -251,7 +251,11 @@ func (l *lowerer) tryLowerMaybeCall(fn air.Function, expr air.Expr, allowUnexpor
 
 	switch expr.Kind {
 	case air.ExprCall:
-		boxed, _, err = l.lowerCall(fn, expr)
+		var declared air.TypeID
+		boxed, declared, err = l.lowerCall(fn, expr)
+		if err == nil && !sink.ok && declared != air.NoType {
+			boxed.stmts, boxed.expr, err = l.adaptLayout(boxed.stmts, boxed.expr, expr.Type, declared, false)
+		}
 	case air.ExprCallClosure:
 		boxed, err = l.lowerCallClosure(fn, expr)
 	case air.ExprCallTrait:
