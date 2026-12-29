@@ -9,20 +9,22 @@ use ard/io
 use ard/net
 use ard/time
 
-// TLS 1.3 (RFC 8446), as a client, written in Ard: what `ard/tls` was
-// before it was put over Mbed TLS. It is kept, with the same functions,
-// while what becomes of it is decided. A connection that no one between
-// the two ends can read or change, to a server that has shown it is the
-// one that was asked for.
+// TLS 1.3 (RFC 8446), as a client, written in Ard from the bottom up, on
+// `ard/crypto` and `ard/net`, with nothing of the system's but its random
+// bytes and the certificates it trusts. This was `ard/tls` before the
+// standard library put Mbed TLS under it; it is kept here to show that
+// such a thing can be written in Ard, and has not been looked over by
+// anyone whose work is to break such things. Use `ard/tls`.
+//
+// A connection that no one between the two ends can read or change, to a
+// server that has shown it is the one that was asked for.
 //
 //   let conn = &mut (try tls13::dial("example.com:443"))
 //   try conn.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n".bytes())
 //   let page = try io::read_all(conn)
 //   conn.close()
 //
-// The connection is an `io::Reader` and an `io::Writer`. It is written in
-// Ard from the bottom up, on `ard/crypto` and `ard/net`, with nothing of
-// the system's but its random bytes and the certificates it trusts.
+// The connection is an `io::Reader` and an `io::Writer`.
 //
 // What it does: TLS 1.3 only, with a key agreed over X25519, and what is
 // sent sealed with ChaCha20-Poly1305 or AES-GCM. The server's certificate
@@ -32,8 +34,7 @@ use ard/time
 //
 // What it does not: an older TLS, which a server that has no newer is
 // refused for; picking up an earlier session; a certificate for the
-// client. See `ard/crypto/x509` for what is not checked of a certificate,
-// and `ard/crypto/aes` for what timing can tell of an AES key.
+// client. See `ard/crypto/x509` for what is not checked of a certificate.
 
 // The kinds of record, and of message in a handshake.
 private let record_change = 20

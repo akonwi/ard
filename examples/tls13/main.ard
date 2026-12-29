@@ -1,0 +1,29 @@
+use ard/env
+use ard/io
+
+use tls13_example/tls13
+
+// Fetches the page at the root of each host named on the command line over
+// the TLS 1.3 client in tls13.ard, and prints the first line of each
+// answer:
+//
+//   ard run main.ard example.com www.google.com
+fn fetch(host: Str) Str!Str {
+  let conn = &mut (try tls13::dial("{host}:443"))
+  try conn.write("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".bytes())
+  let page = try io::read_all(conn)
+  conn.close()
+  let text = Str::from(page)
+  Result::ok(
+    "{text.slice(0, text.index_of("\r\n").or(text.size())).or(text)}, {page.size()} bytes over {conn.cipher}",
+  )
+}
+
+fn main() {
+  for host in env::args() {
+    match fetch(host) {
+      ok(line) => io::print("{host}: {line}"),
+      err(problem) => io::print("{host}: failed: {problem}"),
+    }
+  }
+}

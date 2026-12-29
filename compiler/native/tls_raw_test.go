@@ -20,7 +20,52 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/frontend"
 )
+
+// buildTLS13Example builds the client of testdata/tls13 over the TLS 1.3
+// client written in Ard that examples/tls13 keeps, as a project of its
+// own, for the example's tests.
+func buildTLS13Example(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	dir := t.TempDir()
+	for from, to := range map[string]string{
+		filepath.Join("..", "..", "examples", "tls13", "ard.toml"):  "ard.toml",
+		filepath.Join("..", "..", "examples", "tls13", "tls13.ard"): "tls13.ard",
+		filepath.Join("testdata", "tls13", "client.ard"):            "main.ard",
+	} {
+		data, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, to), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var diagnostics bytes.Buffer
+	loaded, err := frontend.LoadModuleWithOptions(filepath.Join(dir, "main.ard"), frontend.LoadOptions{
+		GoResolver:       NewHostResolver(),
+		TargetModules:    Modules(),
+		DiagnosticWriter: &diagnostics,
+	})
+	if err != nil {
+		t.Fatalf("frontend: %v\n%s", err, diagnostics.String())
+	}
+	program, err := air.Lower(loaded.Module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "client")
+	if err := Build(program, BuildOptions{Output: binary}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	return binary
+}
 
 // rawTLS is a server of TLS 1.3 written out a message at a time, for
 // saying what Go's own server never would: a handshake with more in it
@@ -300,18 +345,16 @@ func (s *rawTLS) serve(conn net.Conn) error {
 	return nil
 }
 
-// TestTLSOfAServerThatIsWrong runs the client against a server that says
-// what a server may not: each thing is refused, with the server told why,
-// and a connection that has failed stays failed.
-func TestTLSOfAServerThatIsWrong(t *testing.T) {
+// TestTLS13ExampleOfAServerThatIsWrong runs the TLS 1.3 client written in
+// Ard (examples/tls13) against a server that says what a server may not:
+// each thing is refused, with the server told why, and a connection that
+// has failed stays failed. `ard/tls` is held to BoringSSL's runner in
+// TestBogo.
+func TestTLS13ExampleOfAServerThatIsWrong(t *testing.T) {
 	if !socketsSupported() {
 		t.Skipf("the native runtime has no socket poller for this system yet")
 	}
-	source, err := os.ReadFile(filepath.Join("testdata", "tls", "client.ard"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := buildForTest(t, string(source))
+	client := buildTLS13Example(t)
 	root := newTLSAuthority(t, "the root", elliptic.P256(), nil)
 	shown := serverCertificate(t, "p256", root)
 
