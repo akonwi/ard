@@ -1,0 +1,184 @@
+use ard/encoding/hex
+use ard/testing
+
+use tls13_example/crypto/aead
+use tls13_example/crypto/aes
+use tls13_example/crypto/chacha20
+use tls13_example/crypto/poly1305
+use tls13_example/crypto/sha2
+
+// The ciphers of crypto/, each against the examples of the standard that
+// defines it.
+
+fn sample(n: Int, seed: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for mut i = 0; i < n; i =+ 1 {
+    out.push(Byte::fit(i * 7 + n + seed))
+  }
+  out.*
+}
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+fn same(what: Str, got: [Byte], want: Str) Void!Str {
+  testing::assert(hex::encode(got) == want, "{what}: {hex::encode(got)}, want {want}")
+}
+
+let rfc_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+let sunscreen = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+
+// RFC 8439, 2.3.2: a block of the stream.
+test fn chacha20_block() Void!Str {
+  same(
+    "a block",
+    chacha20::block(unhex(rfc_key), unhex("000000090000004a00000000"), 1),
+    "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4ed2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e",
+  )
+}
+
+// RFC 8439, 2.4.2: a message with the stream added, and taken off again.
+test fn chacha20_xor() Void!Str {
+  let nonce = unhex("000000000000004a00000000")
+  let secret = chacha20::xor(unhex(rfc_key), nonce, 1, sunscreen.bytes())
+  try same(
+    "the stream added",
+    secret,
+    "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d",
+  )
+  testing::assert(
+    Str::from(chacha20::xor(unhex(rfc_key), nonce, 1, secret)) == sunscreen,
+    "the stream added twice is not the message",
+  )
+}
+
+// RFC 8439, 2.5.2: a tag.
+test fn poly1305_tag() Void!Str {
+  same(
+    "a tag",
+    poly1305::tag(
+      unhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"),
+      "Cryptographic Forum Research Group".bytes(),
+    ),
+    "a8061dc1305136c6c22b8baf0c0127a9",
+  )
+}
+
+// FIPS 197, appendix C: one block under a key of each length.
+test fn aes_block() Void!Str {
+  let block = unhex("00112233445566778899aabbccddeeff")
+  let want = [
+    "69c4e0d86a7b0430d8cdb78070b4c55a",
+    "dda97ca4864cdfe06eaf70a0ec0d7191",
+    "8ea2b7ca516745bfeafc49904b496089",
+  ]
+  for size, i in [16, 24, 32] {
+    let key: &mut [Byte] = &mut []
+    for b in 0..size - 1 {
+      key.push(Byte::fit(b))
+    }
+    try same("aes with {size * 8} bits", aes::new(key.*).encrypt(block), want[i])
+  }
+  testing::pass()
+}
+
+// RFC 8439, 2.8.2: ChaCha20-Poly1305.
+test fn chacha20_poly1305_sealed() Void!Str {
+  let key = aead::Cipher::chacha20_poly1305.key(
+    unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"),
+  )
+  same(
+    "sealed",
+    key.seal(
+      unhex("070000004041424344454647"),
+      sunscreen.bytes(),
+      unhex("50515253c0c1c2c3c4c5c6c7"),
+    ),
+    "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691",
+  )
+}
+
+// The second and third of the examples that came with AES-GCM: a block of
+// zeros under a key of zeros, and four blocks under a key that is not.
+test fn aes_gcm_sealed() Void!Str {
+  let zeros = unhex("00000000000000000000000000000000")
+  try same(
+    "gcm of zeros",
+    aead::Cipher::aes_128_gcm.key(zeros).seal(unhex("000000000000000000000000"), zeros, []),
+    "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf",
+  )
+  same(
+    "gcm of four blocks",
+    aead::Cipher::aes_128_gcm.key(
+      unhex("feffe9928665731c6d6a8f9467308308"),
+    ).seal(
+      unhex("cafebabefacedbaddecaf888"),
+      unhex(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255",
+      ),
+      [],
+    ),
+    "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f59854d5c2af327cd64a62cf35abd2ba6fab4",
+  )
+}
+
+// Messages of every length up to 150 sealed, with all that was sealed
+// hashed into one, and whether each opens again, and is refused with one
+// bit changed anywhere in it, with other extra beside it, or under
+// another nonce. The hashes are what `ard/crypto/aead`, over Mbed TLS,
+// makes of the same messages.
+test fn every_length() Void!Str {
+  let want = [
+    "50c3489dd3997f6ce0f7483e8ae830118aaa0698d1aa338aeb03fc0351d0987e",
+    "d97e844c927f0b8635a6783f35f4bc86144b3a8305f92ee9bb9c7c8f4bd9dae9",
+    "26cc273ad1bf74068a0f8e15b13635b9e02706e2d2812ef66746535b7bfd31d9",
+  ]
+  for cipher, c in [aead::Cipher::chacha20_poly1305, aead::Cipher::aes_128_gcm, aead::Cipher::aes_256_gcm] {
+    let all = &mut sha2::Hash::sha256.new()
+    for n in 0..150 {
+      let key = cipher.key(sample(cipher.key_size(), n))
+      let nonce = sample(12, n + 1)
+      let message = sample(n, 2)
+      let extra = sample(n % 23, 3)
+      let sealed = key.seal(nonce, message, extra)
+      all.write(sealed)
+      let back = try key.open(nonce, sealed, extra)
+      try testing::assert(
+        hex::encode(back) == hex::encode(message),
+        "{cipher.to_str()}: {n} bytes opened wrong",
+      )
+      let changed: &mut [Byte] = &mut []
+      changed.append(sealed)
+      let where = n * 5 % sealed.size()
+      changed[where] = changed[where] ^ Byte::fit(1 << (n % 8))
+      try testing::assert(
+        not key.open(nonce, changed.*, extra).is_ok(),
+        "{cipher.to_str()}: a changed bit was let through",
+      )
+      try testing::assert(
+        not key.open(nonce, sealed, sample(n % 23 + 1, 3)).is_ok(),
+        "{cipher.to_str()}: other extra was let through",
+      )
+      try testing::assert(
+        not key.open(sample(12, n + 2), sealed, extra).is_ok(),
+        "{cipher.to_str()}: another nonce was let through",
+      )
+    }
+    try same("{cipher.to_str()} of every length", all.sum(), want[c])
+  }
+  testing::pass()
+}
+
+test fn refusals() Void!Str {
+  let key = aead::Cipher::chacha20_poly1305.key(sample(32, 1))
+  let nonce = sample(12, 2)
+  try testing::assert(
+    key.open(nonce, [1, 2, 3], []).err().or("opened") == "aead: what was sealed is shorter than its tag",
+    "a message shorter than its tag",
+  )
+  testing::assert(
+    key.open(nonce, key.seal(nonce, [], []), [1]).err().or("opened") == "aead: the message is not what was sealed",
+    "a tag over other extra",
+  )
+}

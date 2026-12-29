@@ -89,6 +89,22 @@ fn main() {
 }
 `
 
+// TestTLS13ExampleTests runs the tests of examples/tls13, which hold the
+// ciphers, hashes and arithmetic it carries, written in Ard, to the
+// examples of the standards that define them.
+func TestTLS13ExampleTests(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	stdout, stderr, err := runCLIForTest(t, "test", filepath.Join("..", "..", "examples", "tls13"))
+	if err != nil {
+		t.Fatalf("ard test: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if !strings.Contains(stdout, " passed; 0 failed; 0 panicked") || strings.Contains(stdout, "\n0 passed") {
+		t.Fatalf("stdout:\n%s", stdout)
+	}
+}
+
 func TestNativeProjectWithoutCollector(t *testing.T) {
 	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\n"
 	const withoutCollector = manifest + "\n[native]\ncollector = false\n"

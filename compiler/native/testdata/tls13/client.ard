@@ -1,4 +1,3 @@
-use ard/crypto/aead
 use ard/crypto/x509
 use ard/env
 use ard/fs
@@ -7,6 +6,7 @@ use ard/io
 use ard/net
 use ard/time
 
+use tls13_example/crypto/aead
 use tls13_example/tls13
 
 // What TestTLS runs against servers it starts, which speak TLS as Go

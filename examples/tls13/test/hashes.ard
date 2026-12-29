@@ -1,0 +1,107 @@
+use ard/encoding/hex
+use ard/testing
+
+use tls13_example/crypto/hkdf
+use tls13_example/crypto/hmac
+use tls13_example/crypto/sha2
+use tls13_example/crypto/x25519
+
+// The hashes, tags, keys and key exchange of crypto/, each against the
+// examples of the standard that defines it.
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+fn repeated(b: Byte, count: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for i in 1..count {
+    out.push(b)
+  }
+  out.*
+}
+
+fn same(what: Str, got: [Byte], want: Str) Void!Str {
+  testing::assert(hex::encode(got) == want, "{what}: {hex::encode(got)}, want {want}")
+}
+
+// FIPS 180-4's own examples, whole and a piece at a time.
+test fn sha2_examples() Void!Str {
+  try same(
+    "sha256",
+    sha2::sha256("abc".bytes()),
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  )
+  try same(
+    "sha384",
+    sha2::sha384("abc".bytes()),
+    "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+  )
+  try same(
+    "sha512",
+    sha2::sha512("abc".bytes()),
+    "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+  )
+  let hasher = &mut sha2::Hash::sha256.new()
+  hasher.write("abcdbcdecdefdefgefghfghighijhijk".bytes())
+  hasher.write("ijkljklmklmnlmnomnopnopq".bytes())
+  same(
+    "sha256 in two pieces",
+    hasher.sum(),
+    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+  )
+}
+
+// RFC 4231, cases 1 and 6: the last has a key longer than a block.
+test fn hmac_examples() Void!Str {
+  try same(
+    "hmac 1",
+    hmac::sum(sha2::Hash::sha256, repeated(0x0b, 20), "Hi There".bytes()),
+    "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+  )
+  same(
+    "hmac 6",
+    hmac::sum(
+      sha2::Hash::sha384,
+      repeated(0xaa, 131),
+      "Test Using Larger Than Block-Size Key - Hash Key First".bytes(),
+    ),
+    "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952",
+  )
+}
+
+// RFC 5869, case 1.
+test fn hkdf_example() Void!Str {
+  let key = hkdf::extract(
+    sha2::Hash::sha256,
+    unhex("000102030405060708090a0b0c"),
+    repeated(0x0b, 22),
+  )
+  try same("the key", key, "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
+  same(
+    "what it gives",
+    hkdf::expand(sha2::Hash::sha256, key, unhex("f0f1f2f3f4f5f6f7f8f9"), 42),
+    "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+  )
+}
+
+// RFC 7748, 6.1: two sides coming to the same secret; and a public half
+// that gives a secret of nothing is refused.
+test fn x25519_example() Void!Str {
+  let alice = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+  let bob = unhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+  try same(
+    "a public half",
+    x25519::public_key(alice),
+    "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+  )
+  try same(
+    "the secret",
+    try x25519::shared(alice, x25519::public_key(bob)),
+    "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+  )
+  testing::assert(
+    not x25519::shared(alice, repeated(0, 32)).is_ok(),
+    "a public half of zeros was taken",
+  )
+}

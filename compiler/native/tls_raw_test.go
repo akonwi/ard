@@ -34,11 +34,23 @@ func buildTLS13Example(t *testing.T) string {
 		t.Skip("no C compiler available")
 	}
 	dir := t.TempDir()
-	for from, to := range map[string]string{
-		filepath.Join("..", "..", "examples", "tls13", "ard.toml"):  "ard.toml",
-		filepath.Join("..", "..", "examples", "tls13", "tls13.ard"): "tls13.ard",
-		filepath.Join("testdata", "tls13", "client.ard"):            "main.ard",
-	} {
+	example := filepath.Join("..", "..", "examples", "tls13")
+	files := map[string]string{
+		filepath.Join(example, "ard.toml"):               "ard.toml",
+		filepath.Join(example, "tls13.ard"):              "tls13.ard",
+		filepath.Join("testdata", "tls13", "client.ard"): "main.ard",
+	}
+	crypto, err := filepath.Glob(filepath.Join(example, "crypto", "*.ard"))
+	if err != nil || len(crypto) == 0 {
+		t.Fatalf("the example's crypto: %v", err)
+	}
+	for _, from := range crypto {
+		files[from] = filepath.Join("crypto", filepath.Base(from))
+	}
+	if err := os.Mkdir(filepath.Join(dir, "crypto"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for from, to := range files {
 		data, err := os.ReadFile(from)
 		if err != nil {
 			t.Fatal(err)

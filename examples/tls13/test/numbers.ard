@@ -1,0 +1,96 @@
+use ard/encoding/hex
+use ard/testing
+
+use tls13_example/crypto/modular
+use tls13_example/crypto/sha2
+
+// The arithmetic modulo a number that crypto/ecdsa and crypto/rsa are
+// written on.
+
+fn sample(n: Int, seed: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for mut i = 0; i < n; i =+ 1 {
+    out.push(Byte::fit(i * 7 + n + seed))
+  }
+  out.*
+}
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+// Moduli of a byte and of thousands of bits, and for each a product, a
+// sum, a difference each way, a power and a small number, all hashed into
+// one, as they were when this was `ard/crypto/modular`.
+test fn every_size() Void!Str {
+  let all = &mut sha2::Hash::sha256.new()
+  for size in [1, 2, 3, 4, 5, 8, 9, 16, 31, 32, 33, 48, 64, 100, 256, 512] {
+    for seed in 1..4 {
+      let bytes: &mut [Byte] = &mut sample(size, seed * 3)
+      let last = bytes.size() - 1
+      bytes[last] = bytes[last] | 1
+      if size == 1 and bytes[0] == 1 {
+        bytes[0] = 3
+      }
+      let n = try modular::new(bytes.*)
+      let a = n.reduce(sample(size + 3, seed))
+      let b = n.reduce(sample(size, seed + 50))
+      all.write(n.bytes(a))
+      all.write(n.bytes(b))
+      all.write(n.bytes(n.mul(a, b)))
+      all.write(n.bytes(n.add(a, b)))
+      all.write(n.bytes(n.sub(a, b)))
+      all.write(n.bytes(n.sub(b, a)))
+      all.write(n.bytes(n.pow(a, sample(size % 40 + 1, seed + 9))))
+      all.write(n.bytes(n.small(65537)))
+    }
+  }
+  let got = hex::encode(all.sum())
+  testing::assert(
+    got == "f6276f5b36de0551b4713b94fe6bcc43e9d06e4385115c9f7cc7e9ca179a4244",
+    "every size: {got}",
+  )
+}
+
+// The modulus of P-256, which is prime, so every number but zero has one
+// over it.
+test fn a_prime() Void!Str {
+  let prime = unhex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+  let p = try modular::new(prime)
+  let x = p.reduce(sample(32, 5))
+  try testing::assert(p.bits() == 256 and p.size() == 32, "{p.bits()} bits in {p.size()} bytes")
+  let over = hex::encode(p.bytes(p.inverse(x)))
+  try testing::assert(
+    over == "0ad24f61595501d3270f4bc4aa801ae3a4fc4b63c24aec1d362987743c81b1be",
+    "one over a number: {over}",
+  )
+  try testing::assert(p.equal(p.mul(x, p.inverse(x)), p.one()), "a number times one over it is not one")
+  testing::assert(
+    p.equal(p.one(), p.small(1)) and not p.is_zero(p.one()) and p.is_zero(p.zero()),
+    "one and zero",
+  )
+}
+
+// A number is read only if it is below the modulus, with zeros in front
+// or without; a modulus is odd and more than one.
+test fn what_is_read() Void!Str {
+  let prime = unhex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+  let p = try modular::new(prime)
+  try testing::assert(
+    p.parse(unhex("00ffffffff00000001000000000000000000000000fffffffffffffffffffffffe")).is_ok(),
+    "a number below the modulus was not read",
+  )
+  try testing::assert(not p.parse(prime).is_ok(), "the modulus itself was read")
+  try testing::assert(
+    p.parse(sample(33, 1)).err().or("read") == "modular: the number is not below the modulus",
+    "a number past the modulus",
+  )
+  try testing::assert(
+    modular::new([4]).err().or("made") == "modular: a modulus has to be odd and more than one",
+    "an even modulus",
+  )
+  testing::assert(
+    not modular::new([0, 1]).is_ok() and not modular::new([]).is_ok() and modular::new([0, 3]).is_ok(),
+    "moduli of one, of nothing, and of three with a zero in front",
+  )
+}

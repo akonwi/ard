@@ -1,0 +1,49 @@
+use tls13_example/crypto/sha2
+
+// HMAC (RFC 2104): a tag that only one who holds the key can make for a
+// message, and so tells that the message is theirs and is unchanged.
+//
+//   let tag = hmac::sum(sha2::Hash::sha256, key, message)
+//   if hmac::equal(tag, received) { ... }
+
+// The tag of `message` under `key`, as long as the hash's digest.
+fn sum(hash: sha2::Hash, key: [Byte], message: [Byte]) [Byte] {
+  let block = hash.block()
+  // A key longer than a block is hashed down to one that fits.
+  let short = match key.size() > block {
+    true => hash.sum(key),
+    false => key.copy(),
+  }
+  let inner = &mut hash.new()
+  let outer_pad: &mut [Byte] = &mut []
+  let inner_pad: &mut [Byte] = &mut []
+  for i in 0..block - 1 {
+    let b: Byte = match i < short.size() {
+      true => short[i],
+      false => 0,
+    }
+    inner_pad.push(b ^ 0x36)
+    outer_pad.push(b ^ 0x5c)
+  }
+  inner.write(inner_pad.*)
+  inner.write(message)
+  let outer = &mut hash.new()
+  outer.write(outer_pad.*)
+  outer.write(inner.sum())
+  outer.sum()
+}
+
+// Whether two tags are the same, in a time that depends on their length
+// alone. Comparing with `==` stops at the first byte that differs, and how
+// long it took tells someone guessing a tag how much of it they have right.
+fn equal(a: [Byte], b: [Byte]) Bool {
+  if a.size() != b.size() {
+    false
+  } else {
+    mut differing: Byte = 0
+    for byte, i in a {
+      differing = differing | (byte ^ b[i])
+    }
+    differing == 0
+  }
+}

@@ -1,0 +1,415 @@
+use ard/crypto/x509
+use ard/encoding/asn1
+
+use tls13_example/crypto/ecdsa
+use tls13_example/crypto/hmac
+use tls13_example/crypto/rsa
+use tls13_example/crypto/sha2
+
+// A certificate chain checked, written in Ard: the checking that
+// `ard/crypto/x509` did before Mbed TLS did it for it (ADR 0134), over
+// the certificates that module reads, with this example's own signature
+// checks.
+//
+//   let chain = [try x509::parse(leaf), try x509::parse(intermediate)]
+//   try trust::verify(chain, try x509::system_roots(), "example.com", time::now().unix())
+//
+// `verify` finds a way from the first certificate of a chain up to one
+// the machine trusts, each signed by the next, every one of them in date
+// and allowed to sign, and checks that the first is for the name asked.
+//
+// A certificate may limit the names those below it are for (name
+// constraints): the limits on the names of hosts and on addresses are
+// kept. A limit on names of another kind, as on addresses for mail, is
+// not read, and a certificate with such a name under one is refused.
+//
+// What is not done: whether a certificate has been revoked is not asked.
+
+// How a key signs.
+enum Signing {
+  // RSA the older way, PKCS #1 v1.5.
+  rsa,
+  // RSA with PSS, the salt as long as the digest.
+  rsa_pss,
+  ecdsa,
+}
+
+// The identifiers this reads, as they are written.
+private let rsa_key = "1.2.840.113549.1.1.1"
+private let curve_key = "1.2.840.10045.2.1"
+private let curve_p256 = "1.2.840.10045.3.1.7"
+private let curve_p384 = "1.3.132.0.34"
+private let serves = "1.3.6.1.5.5.7.3.1"
+private let any_use = "2.5.29.37.0"
+
+// Whether a certificate's key is one a signature can be checked with:
+// RSA, or on one of the two curves there are.
+private fn usable(cert: x509::Certificate) Bool {
+  if cert.key_kind == curve_key {
+    cert.key_curve == curve_p256 or cert.key_curve == curve_p384
+  } else if cert.key_kind == rsa_key {
+    rsa::public_key(cert.key).is_ok()
+  } else {
+    false
+  }
+}
+
+// Whether `signature` is the key of `cert`'s over `message`.
+fn check(
+  cert: x509::Certificate,
+  signing: Signing,
+  hash: sha2::Hash,
+  message: [Byte],
+  signature: [Byte],
+) Bool {
+  let digest = hash.sum(message)
+  match signing {
+    Signing::ecdsa => {
+      if cert.key_kind != curve_key {
+        false
+      } else if cert.key_curve == curve_p256 {
+        ecdsa::verify(ecdsa::Curve::p256, cert.key, digest, signature)
+      } else if cert.key_curve == curve_p384 {
+        ecdsa::verify(ecdsa::Curve::p384, cert.key, digest, signature)
+      } else {
+        false
+      }
+    },
+    _ => {
+      if cert.key_kind != rsa_key {
+        false
+      } else {
+        match rsa::public_key(cert.key) {
+          ok(key) => {
+            match signing {
+              Signing::rsa => key.verify(hash, digest, signature),
+              _ => key.verify_pss(hash, digest, signature),
+            }
+          },
+          err(_) => false,
+        }
+      }
+    },
+  }
+}
+
+// Whether `cert` was signed by the key of `issuer`.
+private fn signed_by(cert: x509::Certificate, issuer: x509::Certificate) Bool {
+  let how = cert.algorithm
+  if how == "1.2.840.113549.1.1.11" {
+    check(issuer, Signing::rsa, sha2::Hash::sha256, cert.signed, cert.signature)
+  } else if how == "1.2.840.113549.1.1.12" {
+    check(issuer, Signing::rsa, sha2::Hash::sha384, cert.signed, cert.signature)
+  } else if how == "1.2.840.113549.1.1.13" {
+    check(issuer, Signing::rsa, sha2::Hash::sha512, cert.signed, cert.signature)
+  } else if how == "1.2.840.10045.4.3.2" {
+    check(issuer, Signing::ecdsa, sha2::Hash::sha256, cert.signed, cert.signature)
+  } else if how == "1.2.840.10045.4.3.3" {
+    check(issuer, Signing::ecdsa, sha2::Hash::sha384, cert.signed, cert.signature)
+  } else if how == "1.2.840.10045.4.3.4" {
+    check(issuer, Signing::ecdsa, sha2::Hash::sha512, cert.signed, cert.signature)
+  } else {
+    // SHA-1, which is broken, and kinds of key this does not have.
+    false
+  }
+}
+
+// Whether a certificate's key may sign certificates, where it says what
+// its key may do.
+private fn may_sign(cert: x509::Certificate) Bool {
+  cert.authority and (cert.has_usage == false or cert.usage & 0x0400 != 0)
+}
+
+// Why a certificate below `cert` is outside the limits `cert` puts on
+// names, or nothing when it is within them. A name that is among
+// those kept out is out, whatever lets it in.
+private fn outside(cert: x509::Certificate, below: x509::Certificate) Str {
+  mut why = ""
+  if cert.limited {
+    // Every name is held against every limit, and a certificate can be
+    // made of nothing but names, under one of nothing but limits.
+    let limits = cert.permitted_names.size() + cert.excluded_names.size() + cert.permitted_addresses.size() + cert.excluded_addresses.size()
+    if unread(cert, below) {
+      why = "x509: the certificate of {cert.name} limits names of a kind that is not read"
+    } else if below.unread_names and cert.permitted_names.size() + cert.excluded_names.size() > 0 {
+      why = "x509: a name that cannot be read, under a certificate that limits names"
+    } else if (below.names.size() + below.addresses.size()) * limits > 100000 {
+      why = "x509: more names and limits on them than are worth comparing"
+    } else {
+      for name in below.names {
+        mut allowed = cert.permitted_names.size() == 0
+        for limit in cert.permitted_names {
+          if within(name, limit, false) {
+            allowed = true
+          }
+        }
+        for limit in cert.excluded_names {
+          if within(name, limit, true) {
+            allowed = false
+          }
+        }
+        if allowed == false and why == "" {
+          why = "x509: the name {name} is one the certificate of {cert.name} does not let those below it have"
+        }
+      }
+      for address in below.addresses {
+        mut allowed = cert.permitted_addresses.size() == 0
+        for limit in cert.permitted_addresses {
+          if within_range(address, limit) {
+            allowed = true
+          }
+        }
+        for limit in cert.excluded_addresses {
+          if within_range(address, limit) {
+            allowed = false
+          }
+        }
+        if allowed == false and why == "" {
+          why = "x509: an address is one the certificate of {cert.name} does not let those below it have"
+        }
+      }
+    }
+  }
+  why
+}
+
+// Whether one of the limits `cert` puts on names is of a kind
+// that is not read, and matters to a certificate below: it has a name
+// of that kind. A limit on who a certificate is for, as the name every
+// certificate has, always matters.
+private fn unread(cert: x509::Certificate, below: x509::Certificate) Bool {
+  mut matters = false
+  for kind in cert.unread_limits {
+    if kind == asn1::context(4, true) {
+      matters = true
+    }
+    if kind == asn1::context(1, false) and below.mail {
+      matters = true
+    }
+    for has in below.other_names {
+      if has == kind {
+        matters = true
+      }
+    }
+  }
+  matters
+}
+
+// Why none of those on the way up to `cert` may be below it, by the
+// limits it puts on names, or nothing when all may. One that signs
+// itself is passed over unless it is the first: it is the same holder
+// again, with another key.
+private fn outside_any(cert: x509::Certificate, path: [x509::Certificate]) Str {
+  mut why = ""
+  for below, i in path {
+    if why == "" and (i == 0 or hmac::equal(below.subject, below.issuer) == false) {
+      why = outside(cert, below)
+    }
+  }
+  why
+}
+
+// Whether a certificate may be what a server shows, or may sign what one
+// shows, where it says what it is for.
+private fn may_serve(cert: x509::Certificate) Bool {
+  mut allowed = cert.uses.size() == 0
+  for one in cert.uses {
+    if one == serves or one == any_use {
+      allowed = true
+    }
+  }
+  allowed
+}
+
+// Whether a name is within a limit. A name that begins `*.` stands for
+// many: with `any` it is within a limit that any of them is within, which
+// is how a name is kept out, and without it only within one that all of
+// them are, which is how a name is let in.
+private fn within(name: Str, limit: Str, any: Bool) Bool {
+  if limit == "" {
+    true
+  } else {
+    let under = limit.starts_with(".")
+    let wanted = Str::split(limit.trim_prefix("."), ".")
+    let labels = Str::split(name, ".")
+    mut inside = labels.size() >= wanted.size()
+    if under and labels.size() == wanted.size() {
+      inside = false
+    }
+    if inside {
+      for i in 1..wanted.size() {
+        let label = labels[labels.size() - i]
+        if label != wanted[wanted.size() - i] and (any and label == "*") == false {
+          inside = false
+        }
+      }
+    }
+    inside
+  }
+}
+
+// Whether an address is within a limit: the same as the limit's in every
+// bit of the mask.
+private fn within_range(address: [Byte], limit: [Byte]) Bool {
+  mut inside = limit.size() == 2 * address.size()
+  if inside {
+    for b, i in address {
+      let mask = limit[address.size() + i]
+      if b & mask != limit[i] & mask {
+        inside = false
+      }
+    }
+  }
+  inside
+}
+
+// Why nothing trusted vouches for a certificate, or "" when something
+// does: one of the roots signed it, or one of the chain did that is itself
+// vouched for. `path` is the certificates from the first up to this one,
+// and `below` how many of them sign others. `checks` is how many
+// signatures may still be checked: a
+// chain can be made of certificates that each name the others, and there
+// are then more ways up it than can be tried.
+private fn unvouched(
+  current: x509::Certificate,
+  chain: [x509::Certificate],
+  trusted: x509::Roots,
+  now: Int,
+  path: [x509::Certificate],
+  below: Int,
+  checks: &mut Int,
+) Str {
+  let depth = path.size() - 1
+  mut why = "x509: nothing this machine trusts vouches for the certificate of {current.name}"
+  mut vouched = false
+  if depth == 0 {
+    // The certificate may itself be one of those trusted, as one a
+    // server made for itself is by whoever was given it to trust. It is
+    // then taken as it is, with no one to vouch for it.
+    for subject, i in trusted.subjects {
+      if hmac::equal(subject, current.subject) and hmac::equal(trusted.certificates[i], current.raw) {
+        vouched = true
+      }
+    }
+  }
+  for subject, i in trusted.subjects {
+    if vouched == false and checks.* > 0 and hmac::equal(subject, current.issuer) {
+      match x509::parse(trusted.certificates[i]) {
+        ok(root) => {
+          // A trusted certificate is not asked what it is for, nor how
+          // many it allows below it. It is held to the rest: that it is
+          // in date, says nothing that has to be understood and is not,
+          // is one that signs others if it is new enough to say, and
+          // lets those below it have the names they have. The names are
+          // looked at only once it is known to have signed this one, so
+          // that there is no more of that work than there are signatures
+          // checked.
+          if not root.in_date(now) {
+            why = "x509: the trusted certificate of {root.name} is out of date"
+          } else if root.unknown != "" {
+            why = "x509: the trusted certificate of {root.name} has a limit, {root.unknown}, that is not understood"
+          } else if root.version == 3 and root.authority == false {
+            why = "x509: the trusted certificate of {root.name} may not sign others"
+          } else {
+            checks.* = checks.* - 1
+            if signed_by(current, root) {
+              let limits = outside_any(root, path)
+              if limits != "" {
+                why = limits
+              } else {
+                vouched = true
+              }
+            }
+          }
+        },
+        err(_) => (),
+      }
+    }
+  }
+  if vouched == false and depth < 8 {
+    for next in chain {
+      if vouched == false and checks.* > 0 and hmac::equal(next.subject, current.issuer) and hmac::equal(next.raw, current.raw) == false {
+        if not next.in_date(now) {
+          why = "x509: the certificate of {next.name} is out of date"
+        } else if next.unknown != "" {
+          why = "x509: the certificate of {next.name} has a limit, {next.unknown}, that is not understood"
+        } else if not may_sign(next) {
+          why = "x509: the certificate of {next.name} may not sign others"
+        } else if not may_serve(next) {
+          why = "x509: the certificate of {next.name} may not sign one for a server"
+        } else if next.path_length >= 0 and below > next.path_length {
+          why = "x509: the certificate of {next.name} has more below it than it allows"
+        } else {
+          checks.* = checks.* - 1
+          if signed_by(current, next) {
+            let limits = outside_any(next, path)
+            if limits != "" {
+              why = limits
+            } else {
+              // One that signs itself, as when a key is changed for a
+              // new one, is not counted among those below what is above
+              // it.
+              let counted = match hmac::equal(next.subject, next.issuer) {
+                true => below,
+                false => below + 1,
+              }
+              let longer: &mut [x509::Certificate] = &mut path.copy()
+              longer.push(next.copy())
+              let above = unvouched(next, chain, trusted, now, longer.*, counted, checks)
+              if above == "" {
+                vouched = true
+              } else {
+                why = above
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if vouched == false and checks.* <= 0 {
+    why = "x509: the certificates shown give more ways to a trusted one than are worth trying"
+  }
+  match vouched {
+    true => "",
+    false => why,
+  }
+}
+
+// Checks that the first certificate of a chain is for `host`, holds at
+// `now`, in seconds since 1970, and is vouched for by one of `trusted`,
+// through the others of the chain where it takes them. The others may
+// come in any order, and those not needed are passed over.
+fn verify(chain: [x509::Certificate], trusted: x509::Roots, host: Str, now: Int) Void!Str {
+  if chain.size() == 0 {
+    Result::err("x509: no certificate was shown")
+  } else {
+    let leaf = chain[0]
+    if not leaf.matches(host) {
+      Result::err("x509: the certificate is not for {host}")
+    } else if now < leaf.not_before {
+      Result::err("x509: the certificate does not hold yet")
+    } else if now > leaf.not_after {
+      Result::err("x509: the certificate is out of date")
+    } else if leaf.unknown != "" {
+      Result::err("x509: the certificate has a limit, {leaf.unknown}, that is not understood")
+    } else if leaf.limited and leaf.authority == false {
+      Result::err("x509: the certificate limits the names of those below it, and signs none")
+    } else if usable(leaf) == false {
+      Result::err("x509: the certificate's key is of a kind that is not known")
+    } else if not may_serve(leaf) {
+      Result::err("x509: the certificate is not one for a server to show")
+    } else if leaf.has_usage and leaf.usage & 0x8000 == 0 {
+      // A server signs its part of a handshake, which a key kept for
+      // other things is not to do.
+      Result::err("x509: the certificate's key is not one to sign with")
+    } else {
+      mut checks = 100
+      let why = unvouched(leaf, chain, trusted, now, [leaf.copy()], 0, &mut checks)
+      match why == "" {
+        true => Result::ok(()),
+        false => Result::err(why),
+      }
+    }
+  }
+}
