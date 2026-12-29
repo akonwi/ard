@@ -199,6 +199,10 @@ fn map_get_match(m: [Str:Int], k: Str) Int {
   }
 }
 
+fn discard_maybe_call(ch: Rune) {
+  take_match(ch)
+}
+
 fn main() {
   let nums = [10, 20, 30]
   fmt::Println(take_match('(').or(Token { kind: 0, text: "" }).kind, take_match('!').or(Token { kind: 0, text: "" }).kind, take_match('z').is_none())
@@ -223,6 +227,7 @@ fn main() {
   fmt::Println(list_new_empty(), list_new_sized(4), list_new_dynamic_size(nums, 0), list_new_dynamic_size(nums, 9))
   let scores = ["a": 5, "b": 9]
   fmt::Println(map_get_or(scores, "a"), map_get_or(scores, "z"), map_get_has(scores, "b"), map_get_has(scores, "z"), map_get_return(scores, "a").or(-1), map_get_match(scores, "b"), map_get_match(scores, "z"))
+  discard_maybe_call('(')
 }
 `
 
@@ -290,6 +295,7 @@ func TestGoTargetMaybeUnboxAvoidsWrapper(t *testing.T) {
 		"MapGetHas",
 		"MapGetReturn",
 		"MapGetMatch",
+		"DiscardMaybeCall",
 	}
 	for _, fn := range functions {
 		body := generatedFunctionBody(t, source, fn)

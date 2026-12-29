@@ -2007,6 +2007,51 @@ func goMethodName(raw string) (string, bool) {
 	return name, true
 }
 
+// lowerDiscardedExpr lowers an expression whose value is discarded. When the
+// expression is a call returning a Go-ABI Result or Maybe, it emits the raw
+// call directly as an expression statement instead of packing and discarding
+// an ard.Result or ard.Maybe wrapper.
+func (l *lowerer) lowerDiscardedExpr(fn air.Function, expr air.Expr) ([]ast.Stmt, error) {
+	switch expr.Kind {
+	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait, air.ExprForeignCall, air.ExprForeignMethodCall:
+		if validTypeID(l.program, expr.Type) {
+			switch l.program.Types[expr.Type-1].Kind {
+			case air.TypeMaybe:
+				sink, boxed, err := l.tryLowerMaybeCall(fn, expr, true)
+				if err != nil {
+					return nil, err
+				}
+				if sink.ok {
+					return append(append([]ast.Stmt{}, sink.stmts...), &ast.ExprStmt{X: sink.call}), nil
+				}
+				return l.discardLoweredExpr(expr.Type, boxed), nil
+			case air.TypeResult:
+				sink, boxed, err := l.tryLowerResultCall(fn, expr, true)
+				if err != nil {
+					return nil, err
+				}
+				if sink.ok {
+					return append(append([]ast.Stmt{}, sink.stmts...), &ast.ExprStmt{X: sink.call}), nil
+				}
+				return l.discardLoweredExpr(expr.Type, boxed), nil
+			}
+		}
+	}
+	lowered, err := l.lowerExpr(fn, expr)
+	if err != nil {
+		return nil, err
+	}
+	return l.discardLoweredExpr(expr.Type, lowered), nil
+}
+
+func (l *lowerer) discardLoweredExpr(typeID air.TypeID, lowered loweredExpr) []ast.Stmt {
+	out := append([]ast.Stmt{}, lowered.stmts...)
+	if l.isVoidType(typeID) || isVoidExpr(lowered.expr) {
+		return l.appendVoidValueEval(out, lowered.expr)
+	}
+	return append(out, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{lowered.expr}})
+}
+
 func (l *lowerer) lowerBlock(fn air.Function, block air.Block, returnType air.TypeID) (*ast.BlockStmt, error) {
 	sourceFile := l.moduleSourceFile(fn.Module)
 	stmts := []ast.Stmt{}
@@ -2026,21 +2071,19 @@ func (l *lowerer) lowerBlock(fn air.Function, block air.Block, returnType air.Ty
 				return nil, err
 			}
 			stmts = append(stmts, returnStmts...)
+		} else if returnType == air.NoType || l.isVoidType(returnType) {
+			discarded, err := l.lowerDiscardedExpr(fn, *block.Result)
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, discarded...)
 		} else {
 			result, err := l.lowerExprWithExpectedType(fn, *block.Result, returnType)
 			if err != nil {
 				return nil, err
 			}
 			stmts = append(stmts, result.stmts...)
-			if returnType == air.NoType || l.isVoidType(returnType) {
-				if l.isVoidType(block.Result.Type) || isVoidExpr(result.expr) {
-					stmts = l.appendVoidValueEval(stmts, result.expr)
-				} else {
-					stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{result.expr}})
-				}
-			} else {
-				stmts = append(stmts, &ast.ReturnStmt{Results: []ast.Expr{result.expr}})
-			}
+			stmts = append(stmts, &ast.ReturnStmt{Results: []ast.Expr{result.expr}})
 		}
 		l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
 	}
@@ -2410,18 +2453,18 @@ func (l *lowerer) lowerBlockValueReturn(fn air.Function, block air.Block, return
 	}
 	if block.Result != nil {
 		resultStart := len(stmts)
-		result, err := l.lowerExprWithExpectedType(fn, *block.Result, returnType)
-		if err != nil {
-			return nil, err
-		}
-		stmts = append(stmts, result.stmts...)
 		if returnType == air.NoType || l.isVoidType(returnType) {
-			if l.isVoidType(block.Result.Type) || isVoidExpr(result.expr) {
-				stmts = l.appendVoidValueEval(stmts, result.expr)
-			} else {
-				stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{result.expr}})
+			discarded, err := l.lowerDiscardedExpr(fn, *block.Result)
+			if err != nil {
+				return nil, err
 			}
+			stmts = append(stmts, discarded...)
 		} else {
+			result, err := l.lowerExprWithExpectedType(fn, *block.Result, returnType)
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, result.stmts...)
 			stmts = append(stmts, &ast.ReturnStmt{Results: []ast.Expr{result.expr}})
 		}
 		l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
@@ -2687,17 +2730,7 @@ func (l *lowerer) lowerStmt(fn air.Function, stmt air.Stmt) ([]ast.Stmt, error) 
 		if stmt.Expr == nil {
 			return nil, fmt.Errorf("expr statement missing expression")
 		}
-		expr, err := l.lowerExpr(fn, *stmt.Expr)
-		if err != nil {
-			return nil, err
-		}
-		out := append([]ast.Stmt{}, expr.stmts...)
-		if l.isVoidType(stmt.Expr.Type) || isVoidExpr(expr.expr) {
-			out = l.appendVoidValueEval(out, expr.expr)
-		} else {
-			out = append(out, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{expr.expr}})
-		}
-		return out, nil
+		return l.lowerDiscardedExpr(fn, *stmt.Expr)
 	case air.StmtWhile:
 		if stmt.Condition == nil {
 			return nil, fmt.Errorf("while statement missing condition")
@@ -3879,28 +3912,29 @@ func (l *lowerer) lowerValueBlock(fn air.Function, block air.Block, resultType a
 	}
 	if block.Result != nil {
 		resultStart := len(stmts)
+		if l.isVoidType(resultType) {
+			discarded, err := l.lowerDiscardedExpr(fn, *block.Result)
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, discarded...)
+			l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
+			return stmts, nil
+		}
 		result, err := l.lowerExprWithExpectedType(fn, *block.Result, resultType)
 		if err != nil {
 			return nil, err
 		}
 		stmts = append(stmts, result.stmts...)
-		if l.isVoidType(resultType) {
-			if l.isVoidType(block.Result.Type) || isVoidExpr(result.expr) {
-				stmts = l.appendVoidValueEval(stmts, result.expr)
-			} else {
-				stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{l.ident("_")}, Tok: token.ASSIGN, Rhs: []ast.Expr{result.expr}})
-			}
-		} else {
-			if l.isVoidType(block.Result.Type) || isVoidExpr(result.expr) {
-				stmts = l.appendVoidValueEval(stmts, result.expr)
-				l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
-				return stmts, nil
-			}
-			if target == nil {
-				return nil, fmt.Errorf("non-void block result missing target")
-			}
-			stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{target}, Tok: token.ASSIGN, Rhs: []ast.Expr{result.expr}})
+		if l.isVoidType(block.Result.Type) || isVoidExpr(result.expr) {
+			stmts = l.appendVoidValueEval(stmts, result.expr)
+			l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
+			return stmts, nil
 		}
+		if target == nil {
+			return nil, fmt.Errorf("non-void block result missing target")
+		}
+		stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{target}, Tok: token.ASSIGN, Rhs: []ast.Expr{result.expr}})
 		l.recordStmtLines(stmts[resultStart:], sourceFile, block.ResultPos)
 	}
 	return stmts, nil

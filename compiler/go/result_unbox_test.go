@@ -146,6 +146,20 @@ fn lazy_res_default(ch: Rune) Int {
   p.code * 10 + calls
 }
 
+fn discard_println() {
+  fmt::Println("discarded")
+}
+
+fn discard_result_call(ch: Rune) {
+  take_result_match(ch)
+}
+
+fn discard_in_branch(flag: Bool) {
+  if flag {
+    fmt::Println("branch")
+  }
+}
+
 fn main() {
   fmt::Println(take_result_match('a').or(Parsed { code: 0, text: "" }).code, take_result_match('!').or(Parsed { code: 0, text: "" }).code, take_result_match('z').is_err())
   fmt::Println(take_result_joined(true, true).or(Parsed { code: 0, text: "" }).code, take_result_joined(false, true).or(Parsed { code: 0, text: "" }).code, take_result_joined(true, false).is_err())
@@ -162,6 +176,9 @@ fn main() {
   fmt::Println(void_result_is_ok(true), void_result_is_ok(false), void_result_is_err(false))
   fmt::Println(void_result_try(true).or(-1), void_result_try(false).is_err())
   fmt::Println(lazy_res_default('a'), lazy_res_default('z'))
+  discard_println()
+  discard_result_call('a')
+  discard_in_branch(true)
 }
 `
 
@@ -182,6 +199,8 @@ true false
 true false true
 42 true
 10 51
+discarded
+branch
 `
 	if got != want {
 		t.Fatalf("output mismatch\ngot:\n%s\nwant:\n%s", got, want)
@@ -212,6 +231,9 @@ func TestGoTargetResultUnboxAvoidsWrapper(t *testing.T) {
 		"VoidResultIsErr",
 		"VoidResultTry",
 		"LazyResDefault",
+		"DiscardPrintln",
+		"DiscardResultCall",
+		"DiscardInBranch",
 	}
 	for _, fn := range functions {
 		body := generatedFunctionBody(t, source, fn)
