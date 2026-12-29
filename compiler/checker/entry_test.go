@@ -148,4 +148,50 @@ func TestCheckEntrySharesModuleCacheWithImports(t *testing.T) {
 			t.Fatal("import of a failed entry should be checked and report its errors")
 		}
 	})
+
+	// Tooling checks the tree the parser recovered from a parse error. The
+	// checker stays silent about the holes recovery leaves (the parse error
+	// already reports them), so the module has no checker errors but is
+	// still incomplete and must not be handed to importers.
+	t.Run("entry with parse errors is not cached", func(t *testing.T) {
+		root := setup(t, "struct Box {\n  size: ,\n}\n\nfn answer() Int { 42 }\n")
+		resolver := newResolver(t, root)
+		sourcePath := filepath.Join(root, "one.ard")
+		source, err := os.ReadFile(sourcePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed := parse.Parse(source, sourcePath)
+		if len(parsed.Errors) == 0 {
+			t.Fatal("fixture should have a parse error")
+		}
+		one := checker.CheckEntry(sourcePath, "one.ard", parsed.Program, resolver, checker.CheckOptions{ModulePath: "app/one", HasParseErrors: true})
+		if one.HasErrors() {
+			t.Fatalf("recovered tree should check without checker errors, got %#v", one.Diagnostics)
+		}
+		a := checkEntry(t, resolver, root, "test/a.ard", "app/test/a")
+		if a.Module.Program().Imports["app/one"] == one.Module {
+			t.Fatal("import must not reuse an entry checked from a tree with parse errors")
+		}
+		if !a.HasErrors() {
+			t.Fatalf("importer diagnostics = %#v, want the import's parse failure", a.Diagnostics)
+		}
+	})
+
+	t.Run("entry with parse errors does not reuse a cached module", func(t *testing.T) {
+		root := setup(t, warningModule)
+		resolver := newResolver(t, root)
+		a := checkEntry(t, resolver, root, "test/a.ard", "app/test/a")
+		cached := a.Module.Program().Imports["app/one"]
+		// The entry's tree differs from the file the import cached, as an
+		// editor's unsaved buffer would.
+		parsed := parse.Parse([]byte("fn answer() Int {\n"), "one.ard")
+		if len(parsed.Errors) == 0 {
+			t.Fatal("fixture should have a parse error")
+		}
+		one := checker.CheckEntry(filepath.Join(root, "one.ard"), "one.ard", parsed.Program, resolver, checker.CheckOptions{ModulePath: "app/one", HasParseErrors: true})
+		if one.Reused || one.Module == cached {
+			t.Fatal("entry with parse errors must be checked from its own tree, not reuse the cached module")
+		}
+	})
 }
