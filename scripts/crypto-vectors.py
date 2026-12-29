@@ -339,6 +339,10 @@ VECTORS  ]
   io::print(
     "a key too small: {rsa::public_key(unhex("SMALL")).err().or("taken")}",
   )
+  // A key is a modulus and an exponent and no more, inside or after.
+  let after: &mut [Byte] = &mut unhex(old.key)
+  after.push(0)
+  io::print("a key with more after it: {rsa::public_key(after.*).err().or("taken")}")
 }
 '''
 
@@ -396,6 +400,7 @@ def signatures():
         "a signature past the key: false",
         "zeros on a curve: false",
         "a key too small: rsa: a key of 512 bits is too small to trust",
+        "a key with more after it: rsa: a key with more in it than a modulus and an exponent",
     ]
     with open(os.path.join(CASES, "signatures.out"), "w") as out:
         out.write("\n".join(lines) + "\n")

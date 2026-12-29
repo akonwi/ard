@@ -17,3 +17,4 @@ one way taken for the other: false false
 a signature past the key: false
 zeros on a curve: false
 a key too small: rsa: a key of 512 bits is too small to trust
+a key with more after it: rsa: a key with more in it than a modulus and an exponent
