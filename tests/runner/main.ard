@@ -1,0 +1,359 @@
+// Runs Ard's shared test fixtures against an `ard` binary (ADR 0095).
+//
+// A fixture is an Ard source file under a `format`, `check` or `run`
+// directory. The runner copies it into a temporary directory, runs the
+// matching `ard` command there, and compares what happened with the
+// `.expected` file beside it. A fixture with no `.expected` file expects
+// exit code 0 and no output.
+//
+//   format: `ard format <file>`; exit code, stdout, stderr, and the file
+//           afterwards when formatting changed it
+//   check:  `ard check <file>`; exit code, stdout and stderr
+//   run:    `ard run <file>`; exit code and stdout (stderr holds build
+//           output and panic traces with temporary paths)
+//
+// Usage: fixtures --ard <binary> [--update] [--jobs <n>] [path...]
+//
+// Paths are fixture files or directories, and default to tests/fixtures.
+// --update rewrites the `.expected` files from what the binary does.
+
+use ard/async
+use ard/unsafe
+
+use go:bytes
+use go:fmt
+use go:os
+use go:os/exec
+use go:path/filepath
+use go:runtime
+use go:strconv
+use go:strings
+
+enum Kind {
+  format,
+  check,
+  run,
+}
+
+struct Fixture {
+  path: Str,
+  kind: Kind,
+}
+
+struct Outcome {
+  path: Str,
+  expected_path: Str,
+  expected: Str,
+  actual: Str,
+  // Set when the runner itself failed, such as a missing binary.
+  failure: Str,
+}
+
+struct Options {
+  ard: Str,
+  update: Bool,
+  jobs: Int,
+  paths: [Str],
+}
+
+fn reject_flag(arg: Str) Void!Str {
+  if arg.starts_with("-") {
+    Result::err("unknown flag `{arg}`")
+  } else {
+    Result::ok(())
+  }
+}
+
+fn require_binary(ard: Str) Void!Str {
+  if ard == "" {
+    Result::err("--ard <binary> is required")
+  } else {
+    Result::ok(())
+  }
+}
+
+// args is os.Args: the program name, then the arguments.
+fn parse_options(args: [Str]) Options!Str {
+  mut ard = ""
+  mut update = false
+  mut jobs = runtime::NumCPU()
+  let paths = &mut List::new<Str>()
+  mut index = 1
+  while index < args.size() {
+    let arg = args.at(index).or("")
+    match arg {
+      "--ard" => {
+        ard = args.at(index + 1).or("")
+        index =+ 1
+      },
+      "--update" => { update = true },
+      "--jobs" => {
+        let value = args.at(index + 1).or("")
+        jobs = try strconv::Atoi(value) -> _ { Result::err("--jobs takes a number, got `{value}`") }
+        index =+ 1
+      },
+      _ => {
+        let _ = try reject_flag(arg)
+        paths.push(arg)
+      },
+    }
+    index =+ 1
+  }
+  let _ = try require_binary(ard)
+  if jobs < 1 {
+    jobs = 1
+  }
+  if paths.size() == 0 {
+    paths.push("tests/fixtures")
+  }
+  // Fixtures run in temporary directories, so a relative binary path must
+  // be made absolute first. A bare name is looked up on the PATH.
+  if strings::Contains(ard, "/") {
+    ard = try filepath::Abs(ard) -> e { Result::err("{e}") }
+  }
+  Result::ok(
+    Options{
+      ard,
+      update,
+      jobs,
+      paths: paths.*,
+    },
+  )
+}
+
+// The kind is the nearest enclosing directory named format, check or run.
+fn kind_of(path: Str) Kind? {
+  mut found: Kind? = Maybe::new()
+  for segment in strings::Split(filepath::ToSlash(filepath::Dir(path)), "/") {
+    match segment {
+      "format" => { found = Maybe::new(Kind::format) },
+      "check" => { found = Maybe::new(Kind::check) },
+      "run" => { found = Maybe::new(Kind::run) },
+      _ => (),
+    }
+  }
+  found
+}
+
+fn collect(path: Str, fixtures: &mut [Fixture]) Void!Str {
+  let info = try os::Stat(path) -> e { Result::err("{e}") }
+  if info.IsDir() {
+    let entries = try os::ReadDir(path) -> e { Result::err("{e}") }
+    for entry in entries {
+      let _ = try collect(filepath::Join(path, entry.Name()), fixtures)
+    }
+  } else if path.ends_with(".ard") {
+    let kind = try kind_of(path) -> _ { Result::err("{path} is not under a format, check or run directory") }
+    fixtures.push(Fixture{path, kind})
+  }
+  Result::ok(())
+}
+
+fn expected_path(path: Str) Str {
+  "{strings::TrimSuffix(path, ".ard")}.expected"
+}
+
+fn read_text(path: Str) Str {
+  match os::ReadFile(path) {
+    ok(data) => Str::from(data),
+    err => "",
+  }
+}
+
+// A section is a header line and the content. Content that does not end in
+// a newline gets one, and a marker line, so the file shows the difference.
+fn section(title: Str, content: Str) Str {
+  if content.is_empty() {
+    ""
+  } else if content.ends_with("\n") {
+    "--- {title}\n{content}"
+  } else {
+    "--- {title}\n{content}\n\\ No newline at end\n"
+  }
+}
+
+fn exit_code(result: Void!Error, cmd: &mut exec::Cmd) Int!Str {
+  match result {
+    ok => Result::ok(0),
+    err(e) => {
+      if unsafe::is_nil(cmd.ProcessState) {
+        Result::err("{e}")
+      } else {
+        Result::ok(cmd.ProcessState.ExitCode())
+      }
+    },
+  }
+}
+
+fn failed(outcome: Outcome, failure: Str) Outcome {
+  mut failed = outcome
+  failed.failure = failure
+  failed
+}
+
+fn run_fixture(options: Options, fixture: Fixture) Outcome {
+  let expected_file = expected_path(fixture.path)
+  mut outcome = Outcome{
+    path: fixture.path,
+    expected_path: expected_file,
+    expected: read_text(expected_file),
+    actual: "",
+    failure: "",
+  }
+  let dir = try os::MkdirTemp("", "ard-fixture-") -> e { failed(outcome, "{e}") }
+  let name = filepath::Base(fixture.path)
+  let source = read_text(fixture.path)
+  let target = filepath::Join(dir, name)
+  try os::WriteFile(target, source.bytes(), 420) -> e { failed(outcome, "{e}") }
+  let command = match fixture.kind {
+    Kind::format => "format",
+    Kind::check => "check",
+    Kind::run => "run",
+  }
+  mut cmd = exec::Command(options.ard, command, name)
+  let stdout = bytes::NewBuffer([])
+  let stderr = bytes::NewBuffer([])
+  cmd.Dir = dir
+  let env = &mut List::new<Str>()
+  for entry in os::Environ() {
+    env.push(entry)
+  }
+  env.push("NO_COLOR=1")
+  cmd.Env = env.*
+  cmd.Stdout = stdout
+  cmd.Stderr = stderr
+  let code = try exit_code(cmd.Run(), cmd) -> e { failed(outcome, e) }
+  mut actual = match code {
+    0 => "",
+    _ => "exit {code}\n",
+  }
+  actual = actual + section("stdout", stdout.String())
+  match fixture.kind {
+    Kind::run => (),
+    _ => { actual = actual + section("stderr", stderr.String()) },
+  }
+  match fixture.kind {
+    Kind::format => {
+      let formatted = read_text(target)
+      if formatted != source {
+        actual = actual + section("file", formatted)
+      }
+    },
+    _ => (),
+  }
+  let _ = os::RemoveAll(dir)
+  outcome.actual = actual
+  outcome
+}
+
+fn write_expected(outcome: Outcome) Void!Str {
+  if outcome.actual.is_empty() and outcome.expected.is_empty() {
+    Result::ok(())
+  } else if outcome.actual.is_empty() {
+    match os::Remove(outcome.expected_path) {
+      ok => Result::ok(()),
+      err(e) => Result::err("{e}"),
+    }
+  } else {
+    match os::WriteFile(outcome.expected_path, outcome.actual.bytes(), 420) {
+      ok => Result::ok(()),
+      err(e) => Result::err("{e}"),
+    }
+  }
+}
+
+fn indent(text: Str) Str {
+  if text.is_empty() {
+    "    (nothing)\n"
+  } else {
+    mut out = ""
+    for line in strings::SplitAfter(text, "\n") {
+      if not line.is_empty() {
+        out = out + "    " + line
+      }
+    }
+    if out.ends_with("\n") {
+      out
+    } else {
+      out + "\n"
+    }
+  }
+}
+
+fn run_all(options: Options, fixtures: [Fixture]) [Outcome] {
+  // Workers take fixture indexes until the closed channel is empty.
+  let jobs = Chan::new<Int>(fixtures.size())
+  let results = Chan::new<Outcome>(fixtures.size())
+  for index in 0..fixtures.size() - 1 {
+    jobs.send(index)
+  }
+  jobs.close()
+  for _ in 0..options.jobs - 1 {
+    async::start(fn() {
+      mut index = jobs.recv().or(-1)
+      while index >= 0 {
+        let fixture = fixtures.at(index).expect("fixture index")
+        results.send(run_fixture(options, fixture))
+        index = jobs.recv().or(-1)
+      }
+    })
+  }
+  let outcomes = &mut List::new<Outcome>()
+  for _ in 0..fixtures.size() - 1 {
+    outcomes.push(results.recv().expect("an outcome per fixture"))
+  }
+  outcomes.*
+}
+
+fn usage_error(message: Str) {
+  fmt::Fprintln(os::Stderr, "fixtures: {message}")
+  os::Exit(2)
+}
+
+fn main() {
+  let options = try parse_options(os::Args) -> message { usage_error(message) }
+  let fixtures = &mut List::new<Fixture>()
+  for path in options.paths {
+    try collect(path, fixtures) -> message { usage_error(message) }
+  }
+  if fixtures.size() == 0 {
+    usage_error("no fixtures found")
+  }
+  let outcomes = &mut run_all(options, fixtures.*)
+  outcomes.sort(fn(a: Outcome, b: Outcome) Bool {
+    strings::Compare(a.path, b.path) < 0
+  })
+
+  mut failed = 0
+  mut updated = 0
+  for outcome in outcomes {
+    if not outcome.failure.is_empty() {
+      failed =+ 1
+      fmt::Println("ERROR {outcome.path}: {outcome.failure}")
+    } else if outcome.actual != outcome.expected {
+      if options.update {
+        match write_expected(outcome) {
+          ok => { updated =+ 1 },
+          err(message) => {
+            failed =+ 1
+            fmt::Println("ERROR {outcome.path}: {message}")
+          },
+        }
+      } else {
+        failed =+ 1
+        fmt::Println("FAIL {outcome.path}")
+        fmt::Print("  expected:\n{indent(outcome.expected)}")
+        fmt::Print("  actual:\n{indent(outcome.actual)}")
+      }
+    }
+  }
+  let passed = outcomes.size() - failed - updated
+  if options.update {
+    fmt::Println("{passed} unchanged, {updated} updated, {failed} errors")
+  } else {
+    fmt::Println("{passed} passed, {failed} failed")
+  }
+  if failed > 0 {
+    os::Exit(1)
+  }
+}

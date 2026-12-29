@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted
 
 ## Context
 
@@ -215,7 +215,9 @@ ard/
 │   ├── main.ard, commands.ard, watch.ard, guide.ard, ...
 │   ├── guide/                the guide's Markdown, embedded; the website reads it here
 │   └── skill/                copy of skills/ard/SKILL.md, embedded
-├── tests/                    Ard package: shared fixtures and their runner
+├── tests/
+│   ├── runner/               Ard package: the fixture runner
+│   └── fixtures/             format, check and run fixtures
 ├── docs/adrs/
 ├── examples/
 ├── skills/ard/SKILL.md
