@@ -12,7 +12,8 @@
 //   run:    `ard run <file>`; exit code and stdout (stderr holds build
 //           output and panic traces with temporary paths)
 //
-// Usage: fixtures --ard <binary> [--update] [--jobs <n>] [path...]
+// Usage: fixtures --ard <binary> [--update] [--jobs <n>] [--timeout <duration>]
+//                 [path...]
 //
 // Paths are fixture files or directories, and default to tests/fixtures.
 // --update rewrites the `.expected` files from what the binary does.
@@ -21,6 +22,7 @@ use ard/async
 use ard/unsafe
 
 use go:bytes
+use go:context
 use go:fmt
 use go:os
 use go:os/exec
@@ -28,6 +30,8 @@ use go:path/filepath
 use go:runtime
 use go:strconv
 use go:strings
+use go:syscall
+use go:time
 
 enum Kind {
   format,
@@ -53,6 +57,7 @@ struct Options {
   ard: Str,
   update: Bool,
   jobs: Int,
+  timeout: time::Duration,
   paths: [Str],
 }
 
@@ -77,6 +82,7 @@ fn parse_options(args: [Str]) Options!Str {
   mut ard = ""
   mut update = false
   mut jobs = runtime::NumCPU()
+  mut timeout = 2 * time::Minute
   let paths = &mut List::new<Str>()
   mut index = 1
   while index < args.size() {
@@ -90,6 +96,13 @@ fn parse_options(args: [Str]) Options!Str {
       "--jobs" => {
         let value = args.at(index + 1).or("")
         jobs = try strconv::Atoi(value) -> _ { Result::err("--jobs takes a number, got `{value}`") }
+        index =+ 1
+      },
+      "--timeout" => {
+        let value = args.at(index + 1).or("")
+        timeout = try time::ParseDuration(value) -> _ {
+          Result::err("--timeout takes a duration such as 90s, got `{value}`")
+        }
         index =+ 1
       },
       _ => {
@@ -116,6 +129,7 @@ fn parse_options(args: [Str]) Options!Str {
       ard,
       update,
       jobs,
+      timeout,
       paths: paths.*,
     },
   )
@@ -210,9 +224,17 @@ fn run_fixture(options: Options, fixture: Fixture) Outcome {
     Kind::check => "check",
     Kind::run => "run",
   }
-  mut cmd = exec::Command(options.ard, command, name)
+  let deadline, cancel = context::WithTimeout(context::Background(), options.timeout)
+  mut cmd = exec::CommandContext(deadline, options.ard, command, name)
   let stdout = bytes::NewBuffer([])
   let stderr = bytes::NewBuffer([])
+  // `ard run` starts the program as a child. On timeout, kill the whole
+  // process group, and stop waiting for output a stray child holds open.
+  cmd.SysProcAttr = &mut syscall::SysProcAttr{Setpgid: true}
+  cmd.Cancel = fn() Void!Error {
+    syscall::Kill(-cmd.Process.Pid, syscall::SIGKILL)
+  }
+  cmd.WaitDelay = time::Second
   cmd.Dir = dir
   let env = &mut List::new<Str>()
   for entry in os::Environ() {
@@ -222,7 +244,11 @@ fn run_fixture(options: Options, fixture: Fixture) Outcome {
   cmd.Env = env.*
   cmd.Stdout = stdout
   cmd.Stderr = stderr
-  let code = try exit_code(cmd.Run(), cmd) -> e { failed(outcome, e) }
+  let result = cmd.Run()
+  let expired = deadline.Err()
+  cancel()
+  let _ = try expired -> _ { failed(outcome, "timed out after {options.timeout.String()}") }
+  let code = try exit_code(result, cmd) -> e { failed(outcome, e) }
   mut actual = match code {
     0 => "",
     _ => "exit {code}\n",
