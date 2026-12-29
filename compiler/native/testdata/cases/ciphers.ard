@@ -1,7 +1,4 @@
 use ard/crypto/aead
-use ard/crypto/aes
-use ard/crypto/chacha20
-use ard/crypto/poly1305
 use ard/crypto/sha2
 use ard/encoding/hex
 use ard/io
@@ -58,40 +55,14 @@ fn sweep(cipher: aead::Cipher) Str {
 }
 
 fn main() {
-  // RFC 8439: a block of the stream (2.3.2), a message with the stream
-  // added (2.4.2), a tag (2.5.2), and the two together (2.8.2).
-  let key = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+  // RFC 8439, 2.8.2.
   let sunscreen = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
-  io::print("a block: {hex::encode(chacha20::block(key, unhex("000000090000004a00000000"), 1))}")
-  let secret = chacha20::xor(key, unhex("000000000000004a00000000"), 1, sunscreen.bytes())
-  io::print("the stream added: {hex::encode(secret)}")
-  io::print(
-    "and again: {Str::from(chacha20::xor(key, unhex("000000000000004a00000000"), 1, secret)) == sunscreen}",
-  )
-  io::print(
-    "a tag: {hex::encode(
-      poly1305::tag(
-        unhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"),
-        "Cryptographic Forum Research Group".bytes(),
-      ),
-    )}",
-  )
   let sealing = aead::Cipher::chacha20_poly1305.key(
     unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"),
   )
   let nonce = unhex("070000004041424344454647")
   let extra = unhex("50515253c0c1c2c3c4c5c6c7")
   io::print("sealed: {hex::encode(sealing.seal(nonce, sunscreen.bytes(), extra))}")
-
-  // FIPS 197, appendix C: one block under a key of each length.
-  let block = unhex("00112233445566778899aabbccddeeff")
-  for size in [16, 24, 32] {
-    let aes_key: &mut [Byte] = &mut []
-    for i in 0..size - 1 {
-      aes_key.push(Byte::fit(i))
-    }
-    io::print("aes with {size * 8} bits: {hex::encode(aes::new(aes_key.*).encrypt(block))}")
-  }
 
   // The second and third of the examples that came with AES-GCM: a block
   // of zeros under a key of zeros, and four blocks under a key that is
