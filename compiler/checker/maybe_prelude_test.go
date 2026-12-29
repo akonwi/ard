@@ -31,7 +31,6 @@ let b: Int? = Maybe::new(some)`,
 let a = maybe::some(1)`,
 			diagnostics: []checker.Diagnostic{
 				{Kind: checker.Error, Message: "Unknown module: ard/maybe"},
-				{Kind: checker.Error, Message: "Undefined module: maybe"},
 			},
 		},
 		{

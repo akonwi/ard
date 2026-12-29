@@ -47,6 +47,7 @@ const (
 	DiagnosticCodeImmutableAssignment           DiagnosticCode = "immutable_assignment"
 	DiagnosticCodeIncorrectArgumentType         DiagnosticCode = "incorrect_argument_type"
 	DiagnosticCodeGoImportResolution            DiagnosticCode = "go_import_resolution"
+	DiagnosticCodeCImportResolution             DiagnosticCode = "c_import_resolution"
 	DiagnosticCodeCExportOutsideProgram         DiagnosticCode = "c_export_outside_program"
 	DiagnosticCodeEmbedStaticArgument           DiagnosticCode = "embed_static_argument"
 	DiagnosticCodeEmbedResource                 DiagnosticCode = "embed_resource"
@@ -376,11 +377,51 @@ func (d unresolvedReferenceDiagnostic) build() Diagnostic {
 }
 
 func (c *Checker) addUnresolvedReference(kind unresolvedReferenceKind, name string, location parse.Location) {
+	if c.throughFailedImport(kind, name) {
+		c.failSilently()
+		return
+	}
 	c.addDiagnostic(unresolvedReferenceDiagnostic{
 		Kind: kind,
 		Name: name,
 		Span: c.sourceSpan(location),
 	}.build())
+}
+
+// throughFailedImport reports whether an unresolved reference names a module
+// that failed to import, or a member of one: the import's failure is the
+// error, already reported where it is imported. A name that still resolves
+// to something, such as a prelude module or a local declaration spelled like
+// the failed import, keeps its error.
+func (c *Checker) throughFailedImport(kind unresolvedReferenceKind, name string) bool {
+	root := name
+	switch kind {
+	case undefinedModule, undefinedStaticRoot, unknownGoNamespace:
+	case unrecognizedType, unrecognizedReturnType, undefinedType, undefinedTrait, undefinedQualifiedMember, undefinedGoFunction, undefinedGoType:
+		var qualified bool
+		root, _, qualified = strings.Cut(name, "::")
+		if !qualified {
+			return false
+		}
+	default:
+		return false
+	}
+	return c.failedImport(root) && !c.namespaceResolves(root)
+}
+
+// namespaceResolves reports whether name, before `::`, answers to anything
+// other than the failed import: a module, a Go package, or a type declared in
+// scope, whose static members and variants it names. A variable cannot, so
+// one spelled like the import does not count.
+func (c *Checker) namespaceResolves(name string) bool {
+	if c.resolveModule(name) != nil || c.program.GoImports[name] != nil {
+		return true
+	}
+	if c.scope == nil {
+		return false
+	}
+	sym, ok := c.scope.get(name)
+	return ok && sym.typeDeclaration
 }
 
 type undefinedNameKind uint8
@@ -2755,6 +2796,26 @@ func (d goImportResolutionDiagnostic) build() Diagnostic {
 		DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("could not resolve Go package `%s`", d.Path)},
 	)
 	diagnostic.Code = DiagnosticCodeGoImportResolution
+	return diagnostic
+}
+
+// cImportResolutionDiagnostic is a `use c:` import that failed: Cause is why,
+// such as what the C compiler said about the headers or sources.
+type cImportResolutionDiagnostic struct {
+	Path  string
+	Cause string
+	Span  SourceSpan
+}
+
+func (d cImportResolutionDiagnostic) build() Diagnostic {
+	diagnostic := newLabeledDiagnostic(
+		Error,
+		fmt.Sprintf("Failed to resolve C import '%s': %s", d.Path, d.Cause),
+		"Failed to resolve C import",
+		d.Cause,
+		DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("could not resolve C import `%s`", d.Path)},
+	)
+	diagnostic.Code = DiagnosticCodeCImportResolution
 	return diagnostic
 }
 

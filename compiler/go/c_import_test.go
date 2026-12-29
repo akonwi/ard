@@ -542,3 +542,115 @@ func TestNestedHeaderChangesRebuild(t *testing.T) {
 		t.Fatalf("after editing a nested header, output = %q, want 2", got)
 	}
 }
+
+// A type from a failed import, as the type argument of a Go generic type
+// such as c::Handle, is reported once, where the import is, rather than
+// panicking on a parameter with no type.
+func TestAFailedImportAsAGoTypeArgumentIsReportedOnce(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"main.ard": "use ard/c\nuse capp/gone\n\nfn keep(h: c::Handle<gone::Thing>) {}\n\nfn main() {}\n",
+	})
+	out := checkCProject(t, mainPath)
+	if got := strings.Count(out, "error:"); got != 1 || !strings.Contains(out, "could not resolve module `capp/gone`") {
+		t.Fatalf("diagnostics =\n%s\nwant only the failed import", out)
+	}
+}
+
+// A C import that fails is reported as one, with what the C compiler said
+// about the error, not the Go packages Ard generates for it or the probes it
+// compiles, and without the compiler's warnings (ADR 0092).
+func TestCImportFailuresShowTheCCompilersErrors(t *testing.T) {
+	requireHostCCompiler(t)
+	framing := []string{"Go import", "Go package", "ard-c.invalid", "probe.go", "cgo:", "no metadata", "# "}
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  []string
+		not   []string
+	}{
+		{
+			name: "an error in a header",
+			files: map[string]string{
+				"ffi/m/m.h": "#warning \"only a warning\"\n#error \"m needs FOO: set it in ard.toml\"\nint twice(int x);\n",
+				"ffi/m/m.c": "int twice(int x) { return x * 2; }\n",
+				"main.ard":  "use c:ffi/m\n\nfn main() {\n  let x = m::twice(2)\n}\n",
+			},
+			want: []string{"could not resolve C import `ffi/m`", "ffi/m/m.h:2:2: error:", "m needs FOO: set it in ard.toml"},
+			not:  []string{"only a warning"},
+		},
+		{
+			name: "an error in a source",
+			files: map[string]string{
+				"ffi/m/m.h": "int twice(int x);\n",
+				"ffi/m/m.c": "int twice(int x) { return x * ; }\n",
+				"main.ard":  "use c:ffi/m\n\nfn main() {\n  let x = m::twice(2)\n}\n",
+			},
+			want: []string{"could not resolve C import `ffi/m`", "ffi/m/m.c:1:31: error: expected expression"},
+		},
+		{
+			name: "no such directory",
+			files: map[string]string{
+				"main.ard": "use c:ffi/nothere\n\nfn main() {\n  let x = nothere::f()\n}\n",
+			},
+			want: []string{"could not resolve C import `ffi/nothere`", "no C directory ffi/nothere"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := checkCProject(t, writeCProject(t, "", tc.files))
+			if got := strings.Count(out, "\nerror: ") + strings.Count(out[:min(len(out), 7)], "error: "); got != 1 {
+				t.Errorf("want one error, got %d", got)
+			}
+			if !strings.HasPrefix(out, "error: Failed to resolve C import") {
+				t.Errorf("want a failed C import first")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q", want)
+				}
+			}
+			for _, not := range append(framing, tc.not...) {
+				if strings.Contains(out, not) {
+					t.Errorf("mentions %q", not)
+				}
+			}
+			if t.Failed() {
+				t.Logf("diagnostics:\n%s", out)
+			}
+		})
+	}
+}
+
+// A module whose C import fails is reported once however many modules import
+// it, and a dependency's C files are shown in full.
+func TestAFailingCImportInADependencyIsReportedOnce(t *testing.T) {
+	requireHostCCompiler(t)
+	dep := t.TempDir()
+	for name, content := range map[string]string{
+		"ard.toml":  "name = \"dep\"\nard = \">= 0.1.0\"\n",
+		"ffi/m/m.h": "#error \"m needs FOO\"\nint twice(int x);\n",
+		"ffi/m/m.c": "int twice(int x) { return x * 2; }\n",
+		"host.ard":  "use c:ffi/m\n\nfn twice(x: Int32) Int32 {\n  m::twice(x)\n}\n",
+		"left.ard":  "use dep/host\n\nfn left() Int32 {\n  host::twice(1)\n}\n",
+		"right.ard": "use dep/host\n\nfn right() Int32 {\n  host::twice(2)\n}\n",
+	} {
+		path := filepath.Join(dep, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mainPath := writeCProject(t, "\n[dependencies]\ndep = { path = \""+filepath.ToSlash(dep)+"\" }\n", map[string]string{
+		"main.ard": "use dep/left\nuse dep/right\n\nfn main() {\n  let n = left::left() + right::right()\n}\n",
+	})
+	out := checkCProject(t, mainPath)
+	if got := strings.Count(out, "error: Failed to resolve C import"); got != 1 || strings.Count(out, "\nerror: ") > 0 {
+		t.Fatalf("want one error, the failed C import:\n%s", out)
+	}
+	if want := filepath.Join(dep, "ffi", "m", "m.h") + ":1:2: error:"; !strings.Contains(out, want) {
+		t.Fatalf("want the header in full, %q:\n%s", want, out)
+	}
+}

@@ -975,6 +975,10 @@ type Checker struct {
 	// silentFailures counts failures that propagate an already reported error
 	// without a new diagnostic (ADR 0074).
 	silentFailures int
+	// failedImports are the names of this module's imports that did not
+	// load: the import was reported where it is written, or the module's own
+	// errors were. What the module names through them is not reported again.
+	failedImports map[string]bool
 	// platformIssues are #platform attribute and sibling errors found while
 	// selecting the module's declarations (ADR 0082).
 	platformIssues []platformIssue
@@ -1344,6 +1348,9 @@ func (c *Checker) Check() {
 				c.program.Imports[imp.Name] = cachedModule
 				continue
 			}
+			if c.moduleResolver.failedModules[filePath] {
+				continue
+			}
 			if slices.Contains(c.moduleResolver.loadingChain, resolved.ModulePath) {
 				chain := append(append([]string{}, c.moduleResolver.loadingChain...), resolved.ModulePath)
 				c.addDiagnostic(circularImportDiagnostic{
@@ -1384,6 +1391,10 @@ func (c *Checker) Check() {
 					hasErrors = hasErrors || diag.Kind == Error
 				}
 				if hasErrors {
+					if c.moduleResolver.failedModules == nil {
+						c.moduleResolver.failedModules = map[string]bool{}
+					}
+					c.moduleResolver.failedModules[filePath] = true
 					continue
 				}
 			}
@@ -1400,6 +1411,20 @@ func (c *Checker) Check() {
 			c.moduleResolver.moduleCache[filePath] = userModule
 			c.program.Imports[imp.Name] = userModule
 		}
+	}
+
+	for _, imp := range c.input.Imports {
+		if imp.Name == "_" {
+			// Nothing refers to an import named _ (ADR 0093).
+			continue
+		}
+		if c.program.Imports[imp.Name] != nil || c.program.GoImports[imp.Name] != nil {
+			continue
+		}
+		if c.failedImports == nil {
+			c.failedImports = map[string]bool{}
+		}
+		c.failedImports[imp.Name] = true
 	}
 
 	// Auto-import prelude modules (only for non-std lib)
@@ -1718,6 +1743,21 @@ func (c *Checker) addIncorrectArgumentType(legacyMessage string, expected Type, 
 	c.addDiagnostic(diagnostic)
 }
 
+// unresolvedType is the type of a type annotation that failed. Its error is
+// reported, here or by the parser, so it is the error type, from which
+// nothing is reported again (ADR 0074): a struct with such a field is not
+// made generic by it, and reading the field is not an error.
+func (c *Checker) unresolvedType() Type {
+	c.failSilently()
+	return invalidType
+}
+
+// failedImport reports whether name is an import that did not load, whose
+// failure is already reported. A reference through it fails silently.
+func (c *Checker) failedImport(name string) bool {
+	return c.failedImports[name]
+}
+
 func (c *Checker) resolveModule(name string) Module {
 	if mod, ok := c.program.Imports[name]; ok {
 		return mod
@@ -1877,6 +1917,12 @@ func (c *Checker) specializeAliasedType(originalType Type, typeArgs []parse.Decl
 	seenGenerics := make(map[string]bool)
 	collectGenericsFromType(originalType, &genericParams, seenGenerics)
 
+	if IsInvalid(originalType) {
+		// What it aliases failed, so whether it takes type arguments is
+		// unknown; the failure is already reported.
+		c.failSilently()
+		return invalidType
+	}
 	if len(genericParams) == 0 {
 		c.addDiagnostic(nonGenericTypeSpecializationDiagnostic{Span: c.sourceSpan(loc)}.build())
 		return originalType
@@ -1957,7 +2003,7 @@ func (c *Checker) resolveMutableTypeAnnotation(annotation parse.MutableType) Typ
 		return c.makeMutableType(inner)
 	}
 	if !c.validPointerReferent(inner, annotation.Inner.GetLocation()) {
-		return &TypeVar{name: "unknown"}
+		return c.unresolvedType()
 	}
 	if annotation.ReadOnly {
 		return readOnlyPointer(c.makeMutableType(inner))
@@ -2213,7 +2259,7 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 		if !c.options.HasParseErrors {
 			c.addDiagnostic(malformedTypeNodeDiagnostic{Span: c.sourceSpan(parse.Location{})}.build())
 		}
-		return &TypeVar{name: "unknown"}
+		return c.unresolvedType()
 	}
 	var baseType Type
 	switch ty := t.(type) {
@@ -2297,7 +2343,7 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 			// The parser already reported the missing elements; keep checking
 			// with the lone element rather than building a malformed tuple.
 			if len(elements) == 0 {
-				return &TypeVar{name: "unknown"}
+				return c.unresolvedType()
 			}
 			baseType = elements[0]
 		} else {
@@ -2329,7 +2375,7 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 		case "Maybe":
 			if len(ty.TypeArgs) != 1 {
 				c.addIncorrectTypeArgumentCount(1, len(ty.TypeArgs), "Generic type Maybe requires type arguments", ty.GetLocation())
-				return &TypeVar{name: "unknown"}
+				return c.unresolvedType()
 			}
 			inner := c.resolveType(ty.TypeArgs[0])
 			baseType = MakeMaybe(inner)
@@ -2339,25 +2385,25 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 		case "Slice":
 			if len(ty.TypeArgs) != 1 {
 				c.addIncorrectTypeArgumentCount(1, len(ty.TypeArgs), "Generic type Slice requires type arguments", ty.GetLocation())
-				return &TypeVar{name: "unknown"}
+				return c.unresolvedType()
 			}
 			baseType = MakeSlice(c.resolveType(ty.TypeArgs[0]))
 		case "Chan":
 			if len(ty.TypeArgs) != 1 {
 				c.addIncorrectTypeArgumentCount(1, len(ty.TypeArgs), "Generic type Chan requires type arguments", ty.GetLocation())
-				return &TypeVar{name: "unknown"}
+				return c.unresolvedType()
 			}
 			baseType = MakeChan(c.resolveType(ty.TypeArgs[0]))
 		case "Receiver":
 			if len(ty.TypeArgs) != 1 {
 				c.addIncorrectTypeArgumentCount(1, len(ty.TypeArgs), "Generic type Receiver requires type arguments", ty.GetLocation())
-				return &TypeVar{name: "unknown"}
+				return c.unresolvedType()
 			}
 			baseType = MakeReceiver(c.resolveType(ty.TypeArgs[0]))
 		case "Sender":
 			if len(ty.TypeArgs) != 1 {
 				c.addIncorrectTypeArgumentCount(1, len(ty.TypeArgs), "Generic type Sender requires type arguments", ty.GetLocation())
-				return &TypeVar{name: "unknown"}
+				return c.unresolvedType()
 			}
 			baseType = MakeSender(c.resolveType(ty.TypeArgs[0]))
 		default:
@@ -2379,7 +2425,7 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 		if sym, ok := c.scope.get(t.GetName()); ok {
 			if !sym.typeDeclaration {
 				c.addExpectedType(t.GetName(), ty.GetLocation())
-				return &TypeVar{name: "unknown"}
+				return c.unresolvedType()
 			}
 			if isNominalType(sym.Type) && !strings.Contains(t.GetName(), "::") {
 				c.recordTypeRef(ty.GetLocation(), t.GetName())
@@ -2440,6 +2486,9 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 							baseType = application
 						} else if instance := c.instantiateForeignStructForLiteral(foreign, ty.TypeArgs, nil, ty.GetLocation()); instance != nil {
 							baseType = instance
+						} else {
+							// Its type arguments failed, reported or not.
+							return c.unresolvedType()
 						}
 					} else {
 						baseType = goType
@@ -2455,7 +2504,7 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 				if !sym.IsZero() {
 					if !sym.typeDeclaration {
 						c.addExpectedType(t.GetName(), ty.GetLocation())
-						return &TypeVar{name: "unknown"}
+						return c.unresolvedType()
 					}
 					if c.spans != nil {
 						c.spans.add(SpanRecord{
@@ -2476,7 +2525,7 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 			}
 		}
 		c.addUnresolvedReference(unrecognizedType, t.GetName(), t.GetLocation())
-		return &TypeVar{name: "unknown"}
+		return invalidType
 	case *parse.GenericType:
 		if !c.genericAllowedInCurrentMethod(ty.Name) {
 			c.addMethodIntroducedGeneric(ty.Name, methodGenericInvalidOccurrence, ty.GetLocation())
@@ -6296,6 +6345,7 @@ func (c *Checker) primeGoResolver() {
 			// so those modules must be checked again in this session. Explicit
 			// resolver owners retain their cache and session lifecycle.
 			c.moduleResolver.moduleCache = map[string]Module{}
+			c.moduleResolver.failedModules = nil
 		}
 	}
 	// A coverage miss is reported by the normal import-resolution pass below,
@@ -6754,6 +6804,10 @@ func (c *Checker) instantiateForeignStructForLiteral(foreign *ForeignType, typeA
 		for i, typeArg := range typeArgs {
 			arg := c.resolveType(typeArg)
 			if arg == nil {
+				return nil
+			}
+			if containsInvalidType(arg) {
+				c.failSilently()
 				return nil
 			}
 			goArg, ok := checkerTypeToGoTypeWithContext(arg, goTypeContext)
@@ -12548,7 +12602,7 @@ func (c *Checker) resolveParameterType(t parse.DeclaredType) (Type, bool) {
 		c.reportLegacyPointerType(annotation.GetLocation(), base)
 	}
 	if annotation.Pointer && !c.validPointerReferent(base, inner.GetLocation()) {
-		return &TypeVar{name: "unknown"}, false
+		return c.unresolvedType(), false
 	}
 	var reference Type
 	if foreign, ok := base.(*ForeignType); ok && !foreign.Pointer && mutableParamNeedsGoPointer(foreign) {

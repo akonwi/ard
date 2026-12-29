@@ -522,7 +522,7 @@ func (c *Checker) predeclareTopLevelTypeAliases() {
 
 func (c *Checker) resolveTopLevelTypeAlias(name string) Type {
 	if c.recursiveTopLevelAliases[name] {
-		return &TypeVar{name: "unknown"}
+		return c.unresolvedType()
 	}
 	if c.resolvedTopLevelAliases != nil && c.resolvedTopLevelAliases[name] {
 		if sym, ok := c.scope.get(name); ok {
@@ -563,7 +563,7 @@ func (c *Checker) resolveTopLevelTypeAlias(name string) Type {
 			FallbackSpan: c.sourceSpan(decl.Name.GetLocation()),
 			References:   references,
 		}.build())
-		return &TypeVar{name: "unknown"}
+		return c.unresolvedType()
 	}
 	if c.resolvingTopLevelAliases == nil {
 		c.resolvingTopLevelAliases = map[string]bool{}
@@ -577,7 +577,7 @@ func (c *Checker) resolveTopLevelTypeAlias(name string) Type {
 
 	resolvedType := c.resolveType(decl.Type[0])
 	if c.recursiveTopLevelAliases[name] {
-		return &TypeVar{name: "unknown"}
+		return c.unresolvedType()
 	}
 	if resolvedType == nil {
 		c.addUnresolvedReference(unrecognizedType, decl.Type[0].GetName(), decl.Type[0].GetLocation())

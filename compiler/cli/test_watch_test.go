@@ -53,7 +53,12 @@ func TestWatchArgs(t *testing.T) {
 }
 
 func TestWatchSnapshot(t *testing.T) {
-	root := t.TempDir()
+	// testWatchRoot reports the physical path, and a temporary directory may
+	// be reached through a symlink, as /var is on macOS.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"ard.toml", "ard.lock", "go.mod", "go.sum", "ui/one.ard", "ffi/helpers.go", "ard-out/output.go", ".git/config.go", "nested/ard.toml", "nested/main.ard", "notes.md"} {
 		path := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

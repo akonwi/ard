@@ -128,6 +128,11 @@ type ModuleResolver struct {
 	embeddedSetIdentities    map[string]bool
 	embeddedProgramBytes     int
 	embeddedProgramFileCount int
+
+	// failedModules are the files of modules whose check had errors, by file
+	// path. Their errors are reported where they were first imported; another
+	// import of one fails without checking or reporting it again.
+	failedModules map[string]bool
 }
 
 type goImportAliasesResult struct {
