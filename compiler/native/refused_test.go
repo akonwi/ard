@@ -6,19 +6,14 @@ import (
 )
 
 // What a program asks of the Go target that this one does not do yet is
-// refused, and not passed over: a function that was to run before main
-// and never did would be a program that is wrong without saying so.
+// refused, and not passed over: a function C was to call and could not
+// would be a program that is wrong without saying so.
 func TestRefusesWhatOnlyTheGoTargetDoes(t *testing.T) {
 	tests := []struct {
 		name   string
 		source string
 		want   string
 	}{
-		{
-			name:   "a function that runs before main",
-			source: "use ard/io\n\n#init\nfn setup() {\n  io::print(\"first\")\n}\n\nfn main() {\n  io::print(\"then\")\n}\n",
-			want:   "`#init` functions are not run on the native target yet: setup",
-		},
 		{
 			name:   "a function for C to call",
 			source: "#export\nfn on_code(code: Int32) Int32 {\n  code\n}\n\nfn main() {}\n",

@@ -304,6 +304,35 @@ test fn uses_what_it_gave_away() Void!Str {
   testing::assert(kept == xs.size(), "sizes")
 }
 `
+	// A module imported only for its #init function, which a test sees
+	// has run (ADR 0093).
+	initFiles := map[string]string{
+		"state.ard": `mut ready = false
+
+fn mark() {
+  ready = true
+}
+
+fn is_ready() Bool {
+  ready
+}
+`,
+		"starter.ard": `use demo/state
+
+#init
+fn start() {
+  state::mark()
+}
+`,
+		"state_test.ard": `use ard/testing
+use demo/starter as _
+use demo/state
+
+test fn init_ran() Void!Str {
+  testing::assert(state::is_ready(), "#init should run before tests")
+}
+`,
+	}
 	tests := []struct {
 		name     string
 		manifest string
@@ -346,6 +375,20 @@ test fn uses_what_it_gave_away() Void!Str {
 			manifest: manifest + "\n[native]\ncollector = false\n",
 			files:    map[string]string{"moves_test.ard": movesTwice},
 			wantErr:  "`xs` is used after it was moved",
+		},
+		{
+			name:     "the #init functions of the modules the tests import run first",
+			manifest: manifest,
+			files:    initFiles,
+			passed:   true,
+			want:     []string{"state_test::init_ran", "1 passed; 0 failed; 0 panicked"},
+		},
+		{
+			name:     "without the collector the #init functions run first",
+			manifest: manifest + "\n[native]\ncollector = false\n",
+			files:    initFiles,
+			passed:   true,
+			want:     []string{"1 passed; 0 failed; 0 panicked"},
 		},
 		{
 			name:     "the race detector is the go target's",

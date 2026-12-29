@@ -333,7 +333,8 @@ type Program struct {
 	EmbedSets []EmbedSet
 	Funcs     []*Func
 	Externs   []Extern
-	// Init runs once before Entry to initialize globals.
+	// Init runs once before Entry, or the tests, to set the module-level
+	// bindings and call the #init functions.
 	Init string
 	// Entry is the function called for the program's main.
 	Entry string

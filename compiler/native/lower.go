@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
@@ -44,13 +45,10 @@ func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
 }
 
 // refused names what a program asks for that this target does not do yet:
-// a function that runs before main (ADR 0093), and one C calls (ADR 0092).
-// Leaving either out without a word would build a program that is wrong.
+// a function C calls (ADR 0092). Leaving it out without a word would build
+// a program that is wrong.
 func refused(program *air.Program) error {
 	for _, fn := range program.Functions {
-		if fn.Init {
-			return fmt.Errorf("native: `#init` functions are not run on the native target yet: %s", fn.Name)
-		}
 		if fn.Export != nil {
 			return fmt.Errorf("native: `#export` is not read on the native target yet: %s", fn.Name)
 		}
@@ -692,12 +690,21 @@ func (l *lowerer) lowerGlobals() error {
 	// Each binding is set by a function of its own, called in order. One
 	// function for all of them grows with the program, and a C compiler
 	// takes far longer over one large function than over many small ones.
-	init := &Func{Name: "ard_init_globals", Comment: "module-level bindings"}
+	// The #init functions are called in among them (ADR 0093).
+	init := &Func{Name: "ard_init_globals", Comment: "module-level bindings and #init functions"}
 	l.out.Funcs = append(l.out.Funcs, init)
 	l.out.Init = init.Name
 	all := newFnCtx(l, &instance{fn: &air.Function{}}, init)
-	for _, id := range l.globalsInOrder() {
-		i := int(id)
+	for _, step := range l.initOrder() {
+		if step.init != air.NoFunction {
+			inst, err := l.instanceFor(step.init, nil)
+			if err != nil {
+				return err
+			}
+			all.call(inst.sym, nil)
+			continue
+		}
+		i := int(step.global)
 		global := &l.air.Globals[i]
 		synthetic := &air.Function{
 			ID:     air.NoFunction,
@@ -724,17 +731,28 @@ func (l *lowerer) lowerGlobals() error {
 	return nil
 }
 
-// globalsInOrder lists the module-level bindings in the order they are
-// set: each after every binding its value is worked out from, whether that
-// is read where the value is written or by a function called from there,
-// in any module. A binding is otherwise set after those of the modules its
-// own imports, and after those written above it.
+// initStep is one thing done before main: a module-level binding set, or,
+// when init is a function, an #init function called.
+type initStep struct {
+	global air.GlobalID
+	init   air.FunctionID
+}
+
+// initOrder lists what is done before main, a module at a time as Go
+// initializes a package at a time (ADR 0093): a module's bindings, then
+// its #init functions in the order they are declared, and only then the
+// next module's. A module comes after the modules it imports; of those
+// whose imports are all done, the one whose path sorts first comes next,
+// as Go takes the package whose import path sorts first.
 //
+// Each binding is set after every binding its value is worked out from,
+// whether that is read where the value is written or by a function called
+// from there, in any module, and otherwise after those written above it.
 // What a function may read is taken from what it names, so a function
 // reached only through a trait or a value is not followed. The order of
 // the modules covers what that leaves.
-func (l *lowerer) globalsInOrder() []air.GlobalID {
-	order := make([]air.GlobalID, 0, len(l.air.Globals))
+func (l *lowerer) initOrder() []initStep {
+	order := make([]initStep, 0, len(l.air.Globals))
 	placed := make([]bool, len(l.air.Globals))
 	followed := make([]bool, len(l.air.Functions))
 	var place func(id air.GlobalID)
@@ -761,28 +779,74 @@ func (l *lowerer) globalsInOrder() []air.GlobalID {
 		}
 		placed[id] = true
 		walkExpr(&l.air.Globals[id].Initializer.Value, func(*air.Stmt) {}, read)
-		order = append(order, id)
+		order = append(order, initStep{global: id, init: air.NoFunction})
 	}
-	visited := make([]bool, len(l.air.Modules))
-	var module func(id air.ModuleID)
-	module = func(id air.ModuleID) {
-		if id < 0 || int(id) >= len(visited) || visited[id] {
-			return
+	inits := make([][]air.FunctionID, len(l.air.Modules))
+	for i := range l.air.Functions {
+		fn := &l.air.Functions[i]
+		if fn.Init && int(fn.Module) >= 0 && int(fn.Module) < len(inits) {
+			// Functions are numbered in the order they are declared.
+			inits[fn.Module] = append(inits[fn.Module], fn.ID)
 		}
-		visited[id] = true
-		for _, imported := range l.air.Modules[id].Imports {
-			module(imported)
-		}
+	}
+	for _, id := range l.modulesInInitOrder() {
 		for _, global := range l.air.Modules[id].Globals {
 			place(global)
 		}
-	}
-	for i := range l.air.Modules {
-		module(air.ModuleID(i))
+		for _, fn := range inits[id] {
+			order = append(order, initStep{global: -1, init: fn})
+		}
 	}
 	// One that no module lists is still set.
 	for i := range l.air.Globals {
 		place(air.GlobalID(i))
+	}
+	return order
+}
+
+// modulesInInitOrder lists the modules each after those it imports, and
+// otherwise by path, as Go orders the initialization of its packages: of
+// the modules not yet listed whose imports all are, the one whose path
+// sorts first comes next.
+func (l *lowerer) modulesInInitOrder() []air.ModuleID {
+	modules := l.air.Modules
+	byPath := make([]air.ModuleID, len(modules))
+	for i := range modules {
+		byPath[i] = air.ModuleID(i)
+	}
+	sort.SliceStable(byPath, func(i, j int) bool {
+		return modules[byPath[i]].Path < modules[byPath[j]].Path
+	})
+	listed := make([]bool, len(modules))
+	ready := func(id air.ModuleID) bool {
+		for _, imported := range modules[id].Imports {
+			if int(imported) >= 0 && int(imported) < len(listed) && imported != id && !listed[imported] {
+				return false
+			}
+		}
+		return true
+	}
+	order := make([]air.ModuleID, 0, len(modules))
+	for len(order) < len(modules) {
+		next := air.ModuleID(-1)
+		for _, id := range byPath {
+			if !listed[id] && ready(id) {
+				next = id
+				break
+			}
+		}
+		if next < 0 {
+			// Modules that import one another, which the checker does not
+			// let through, are taken by path.
+			for _, id := range byPath {
+				if !listed[id] {
+					next = id
+					break
+				}
+			}
+		}
+		listed[next] = true
+		order = append(order, next)
 	}
 	return order
 }
