@@ -28,7 +28,7 @@ func TestGenerateGoStructDeclarations(t *testing.T) {
 
 	want := `type User struct {
 	Attrs  map[string]string         ` + "`json:\"attrs\"`" + `
-	Email  ardrt.Maybe[string]       ` + "`json:\"email\"`" + `
+	Email  *string                   ` + "`json:\"email\"`" + `
 	Id     int                       ` + "`json:\"id\"`" + `
 	Name   string                    ` + "`json:\"displayName\" yaml:\"display_name\"`" + `
 	Scores []int                     ` + "`json:\"scores\"`" + `

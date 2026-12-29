@@ -4099,11 +4099,10 @@ func runGoTargetParityJSONWithOptions(t *testing.T, program *air.Program, buildO
 				}
 			}
 		case air.TypeMaybe:
-			runtimeImport = "\n\tard \"generated/internal/ard\""
 			if ret.Elem == air.NoType || program.Types[ret.Elem-1].Kind == air.TypeVoid {
-				runnerValue = fmt.Sprintf("func() any { ok := %s(); if ok { return ard.Maybe[struct{}]{Value: struct{}{}, Ok: true} }; return ard.Maybe[struct{}]{} }()", rootFn)
+				runnerValue = fmt.Sprintf("func() any { ok := %s(); if ok { return struct{}{} }; return nil }()", rootFn)
 			} else {
-				runnerValue = fmt.Sprintf("func() any { value, ok := %s(); if ok { return ard.Maybe[any]{Value: value, Ok: true} }; return ard.Maybe[any]{} }()", rootFn)
+				runnerValue = fmt.Sprintf("func() any { value, ok := %s(); if ok { return value }; return nil }()", rootFn)
 			}
 		}
 	}

@@ -182,7 +182,7 @@ func goTypeExpr(program *Program, typeID TypeID, runtimeQualifier string) (ast.E
 		if err != nil {
 			return nil, err
 		}
-		return goRuntimeGeneric(runtimeQualifier, "Maybe", elem), nil
+		return &ast.StarExpr{X: elem}, nil
 	case TypeReference:
 		elem, err := goTypeExpr(program, typ.Elem, runtimeQualifier)
 		if err != nil {
