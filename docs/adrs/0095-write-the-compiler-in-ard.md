@@ -128,8 +128,11 @@ and builds the Go values they take as input.
 
 1. **Parser and formatter** (11,000 Go lines). `ard format` runs on the Ard
    parser. The Go parser stays for the Go checker until stage 2, so syntax
-   changes go into both parsers meanwhile. This stage also measures Ard's
-   speed for compiler work (see the performance gate below).
+   changes go into both parsers meanwhile. The Go formatter stays too: the
+   checker prints declaration signatures with it, for platform diagnostics.
+   CI keeps the Go and Ard formatters' output identical until stage 2
+   deletes the Go one. This stage also measures Ard's speed for compiler
+   work (see the performance gate below).
 2. **Checker and AIR lowering**, with module loading, diagnostics, and the
    language server (about 59,000 Go lines). The Ard checker builds Go
    `air.Program` values for the Go backend. Before it lands, the Go code
@@ -155,16 +158,16 @@ and builds the Go values they take as input.
 
 Each stage switches in one change, once the fixtures and the differential
 check pass, and that change deletes the Go implementation it replaces. The
-Go parser is the exception: the Go checker needs it until stage 2. A stage
-gets an implementation plan. A new ADR is needed only if the plan changes a
-decision here.
+Go parser and formatter are the exception: the Go checker needs them until
+stage 2. A stage gets an implementation plan. A new ADR is needed only if
+the plan changes a decision here.
 
 ### Performance gate
 
 A ported stage may be no more than 10% slower than the Go stage it
-replaces, on the median of the ecosystem projects and on cooper's
-`examples/dashboard.ard` (75,000 lines), measured as ADR 0090 measured
-builds. A stage that misses the gate waits. The fix goes into Ard's code
+replaces, on the median of the ecosystem projects and on cooper's whole
+source (210 files, 75,500 lines), measured as ADR 0090 measured builds.
+A stage that misses the gate waits. The fix goes into Ard's code
 generation or language, which speeds up every Ard program, not only the
 compiler.
 
