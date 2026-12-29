@@ -25,7 +25,7 @@ What remains is the compiler itself: about 106,000 lines of Go, and about
 | `go` | 17,500 | Lowering AIR to Go source |
 | `air` | 11,700 | AIR types and lowering from the checker |
 | `parse` | 8,300 | Lexer and parser |
-| `interp` | 6,300 | AIR interpreter for Go embedding (ADR 0089) |
+| `interp` | 6,300 | AIR interpreter for embedding Ard in a program (ADR 0089) |
 | `lsp`, `lsp/analysis` | 5,800 | Language server |
 | `formatter` | 3,000 | `ard format` |
 | Build and tooling | 5,600 | `gobuild`, `toolchain`, `ctoolchain`, `cimport`, `manifest`, `platform` |
@@ -58,12 +58,17 @@ Four facts shape how the compiler can move to Ard:
   compiler in Ard reaches these through `use go:` like any Ard program does.
   "As pure Ard as practical" means the compiler's own logic is Ard. Go's
   standard library and `golang.org/x/tools` are libraries it uses.
-- **Some Go callers depend on the compiler's Go packages.** The module is
-  tagged `compiler/vX.Y.Z` so Go programs can import it, and ADR 0089 offers
-  in-process compiling and running of Ard to Go hosts through `interp`,
-  which is built on the checker's types. No project outside this repository
-  is known to import either, and inside it only a parity test uses
-  `interp`.
+- **The interpreter is a library for programs that run Ard.** ADR 0089
+  built `interp` so a program can compile and run Ard in-process. Go hosts
+  were its first users, but it is not only for Go: an Ard program can use
+  it too. It has two halves. Its core compiles AIR to bytecode and runs it,
+  reading only AIR, like the Go backend. Its host layer (about 800 lines)
+  registers a host's functions through Go reflection, and describes them
+  to the checker as Go packages, so it is built on the checker's types.
+  Nothing outside this repository uses it, and inside it only a parity
+  test does.
+- **The compiler's Go module is public.** It is tagged `compiler/vX.Y.Z` so
+  Go programs can import its packages. Only the release CLI does.
 
 ## Decision
 
@@ -136,11 +141,14 @@ and builds the Go values they take as input.
    - The parser helpers other packages use (`guide`'s highlighting,
      `manifest`'s identifier check) move to a package that stays, or are
      ported.
-   - `interp` follows the decision on Go embedding (see Consequences).
+   - The interpreter's host layer moves to Ard with the checker: a host
+     declares its functions to the Ard frontend, as Ard functions, and the
+     Go interpreter core calls them as Go function values.
 
    The Go parser and checker are deleted when this stage lands. It is the
    largest stage, and its plan will divide it.
-3. **The Go backend** (17,500 Go lines). AIR becomes Ard types.
+3. **The Go backend and the interpreter's core** (about 23,000 Go lines).
+   Both read only AIR, which becomes Ard types.
 4. **Build orchestration and the rest**: `gobuild`, `toolchain`,
    `ctoolchain`, `cimport`, `manifest`, `platform`, the command handlers,
    and `guide`.
@@ -162,9 +170,12 @@ compiler.
 
 ### Where the code lives
 
-The Ard compiler is part of the release project in `cli/`, as modules
-under it. It is the release binary already, and moving the directory later
-changes nothing else.
+The compiler is an Ard package of its own, and the release CLI in `cli/`
+depends on it by path. Other Ard programs depend on it the same way to
+embed the interpreter. A Git dependency must be a repository root today,
+so stage 1's plan settles where the package sits and how a Git dependency
+reaches it: a manifest at the repository root, or dependencies that name a
+directory.
 
 ## Consequences
 
@@ -182,13 +193,14 @@ changes nothing else.
   main suite.
 - CI builds the compiler three times for the fixed-point check, with Ard's
   build cache between builds.
-- **Go embedding (ADR 0089) loses its Go frontend in stage 2.** `interp`
-  is built on the checker's types, so it cannot outlive the Go checker.
-  Before stage 2 starts, embedding needs a decision: give Go an importable
-  Ard compiler through a library-emit mode, or withdraw in-process
-  embedding.
+- **Embedding becomes an Ard library.** Ard programs can embed the
+  interpreter through `use go:` today. From stage 2 they depend on the
+  compiler package instead, and from stage 3 the interpreter is plain Ard.
+  Go hosts lose embedding in stage 2, when compiling source moves to Ard,
+  which Go cannot call. A library-emit mode could give Go an importable Ard
+  compiler later, if a Go host needs one.
 - The `compiler/vX.Y.Z` Go module loses packages as they are ported. Ard
-  stops tagging it when stage 2 lands, unless library emit keeps a Go API.
+  stops tagging it when stage 2 lands.
 
 ## Alternatives Considered
 
@@ -210,7 +222,7 @@ changes nothing else.
 ## Related
 
 - ADR 0002: AIR as the backend boundary
-- ADR 0089: interpreting AIR for Go embedding
+- ADR 0089: interpreting AIR to embed Ard
 - ADR 0090: fetching a pinned Go toolchain and running its compiler
 - ADR 0091: configuring the C compiler for the target platform
 - ADR 0092: calling C through `use c:`
