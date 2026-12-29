@@ -121,6 +121,22 @@ fn main() {
 	}
 }
 
+// A whole number written in base sixteen, eight or two is the number it
+// would be in base ten, of the type that is expected.
+func TestGoTargetNumbersInOtherBases(t *testing.T) {
+	got := runGoTargetSourceStdout(t, `use go:fmt
+
+fn main() {
+  let high: Byte = 0xF0
+  let all: Uint64 = 0xffff_ffff_ffff_ffff
+  fmt::Println(0x10, 0o17, 0b101, high | 0x0f, all, 0x7fff_ffff_ffff_ffff == Int::max)
+}
+`)
+	if got != "16 15 5 255 18446744073709551615 true\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // A negative count is a run-time panic, as in Go.
 func TestGoTargetNegativeShiftCountPanics(t *testing.T) {
 	_, stderr, err := runGoTargetSourceOutput(t, `fn main() {

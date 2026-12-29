@@ -165,6 +165,15 @@ fn f(mode: os::FileMode, bits: Uint32) os::FileMode { mode | bits }`,
 			diagnostics: errorDiagnostic("Shift count must not be negative"),
 		},
 		{
+			name:  "a number in base sixteen that fits",
+			input: `let x: Byte = 0xff`,
+		},
+		{
+			name:        "a number in base sixteen that does not fit",
+			input:       `let x: Byte = 0x100`,
+			diagnostics: errorDiagnostic("Integer literal 0x100 overflows Byte"),
+		},
+		{
 			name:        "constant shift that overflows Int",
 			input:       `let x = 1 << 64`,
 			diagnostics: errorDiagnostic("Constant value 18446744073709551616 overflows Int"),

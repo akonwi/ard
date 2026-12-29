@@ -1,0 +1,11 @@
+use go:fmt
+
+// The constants a hash starts from are written as they are published.
+let start: [Uint32; 2] = [0x6a09e667, 0xbb67ae85]
+
+fn main() {
+  let high: Byte = 0xF0
+  let all: Uint64 = 0xffff_ffff_ffff_ffff
+  fmt::Println(0x10, 0o17, 0b101, high | 0x0f, all, 0x7fff_ffff_ffff_ffff == Int::max)
+  fmt::Println(start[0], start[1], start[0] >> 0x1c, all >> 0b111100)
+}

@@ -1105,9 +1105,35 @@ func (l *lexer) takeIdentifier() token {
 	}
 }
 
+// digitOfBase reports whether c is a digit of the base a number's prefix
+// names: `0x` for sixteen, `0o` for eight and `0b` for two.
+func digitOfBase(prefix byte, c byte) bool {
+	switch prefix {
+	case 'x', 'X':
+		return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+	case 'o', 'O':
+		return c >= '0' && c <= '7'
+	case 'b', 'B':
+		return c == '0' || c == '1'
+	}
+	return false
+}
+
 func (l *lexer) takeNumber() token {
 	// record the start column
 	column := l.column - 1
+	// A whole number may be written in another base: 0xff, 0o17, 0b1010.
+	// The prefix counts only when a digit of its base follows, so `0x` on
+	// its own is still a zero and a name.
+	if l.source[l.start] == '0' && l.cursor+1 < len(l.source) && digitOfBase(l.source[l.cursor], l.source[l.cursor+1]) {
+		prefix := l.source[l.cursor]
+		l.advance()
+		for l.hasMore() && (l.source[l.cursor] == '_' || digitOfBase(prefix, l.source[l.cursor])) {
+			l.advance()
+		}
+		text := string(l.source[l.start:l.cursor])
+		return token{kind: number, text: text, line: l.line, column: column}
+	}
 	for l.hasMore() {
 		c := l.source[l.cursor]
 		if c == '.' {

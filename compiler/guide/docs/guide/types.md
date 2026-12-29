@@ -90,6 +90,16 @@ let first = "text".bytes().at(0).or(0)
 The compiler checks that the number fits: `checksum(256, [])` is an error,
 since a `Byte` holds `0..255`. Where no type is expected, a number is an `Int`.
 
+A whole number may be written in base sixteen, eight or two, with `0x`,
+`0o` or `0b` before it, and `_` may set its digits apart in any base:
+
+```ard
+let mask: Uint32 = 0xffff_0000
+let mode = 0o644
+let flags: Byte = 0b1010_0101
+let million = 1_000_000
+```
+
 Only literals do this. A variable keeps its type, and is converted with `from`,
 `try` or `fit` as below. A literal does not become a type that Go names, such as
 `time::Month`, without a conversion either.
