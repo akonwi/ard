@@ -4,7 +4,7 @@ use ard/rt
 // HKDF (RFC 5869): keys made from a secret that is not itself fit to be
 // one, such as what two sides agreed on over a key exchange.
 //
-//   let key = hkdf::derive(sha2::Hash::sha256, secret, salt, "a label".bytes(), 32)
+//   let key = try hkdf::derive(sha2::Hash::sha256, secret, salt, "a label".bytes(), 32)
 //
 // `extract` makes a key of the hash's size from the secret, and `expand`
 // makes as many bytes as are asked for from that key. `info` says what the
@@ -19,22 +19,23 @@ fn extract(hash: sha2::Hash, salt: [Byte], secret: [Byte]) [Byte] {
 
 // `size` bytes from a key that `extract` made, which is as long as the
 // hash's digest. A key gives at most 255 digests' worth. A key of another
-// length, or asking for more, ends the program.
-fn expand(hash: sha2::Hash, key: [Byte], info: [Byte], size: Int) [Byte] {
+// length, or asking for more, is an error.
+fn expand(hash: sha2::Hash, key: [Byte], info: [Byte], size: Int) [Byte]!Str {
+  let most = 255 * hash.size()
   if key.size() != hash.size() {
-    panic("hkdf: a key from extract is {hash.size()} bytes, and this one is {key.size()}")
-  }
-  if size > 255 * hash.size() {
-    panic("hkdf: {size} bytes is more than a key gives")
-  }
-  match size <= 0 {
-    true => [],
-    false => rt::hkdf_expand(number(hash), key, info, size),
+    Result::err("hkdf: a key from extract is {hash.size()} bytes, and this one is {key.size()}")
+  } else if size > most {
+    Result::err("hkdf: {size} bytes is more than a key gives, which is {most}")
+  } else if size <= 0 {
+    Result::ok([])
+  } else {
+    Result::ok(rt::hkdf_expand(number(hash), key, info, size))
   }
 }
 
-// `size` bytes from a secret: `extract` and then `expand`.
-fn derive(hash: sha2::Hash, secret: [Byte], salt: [Byte], info: [Byte], size: Int) [Byte] {
+// `size` bytes from a secret: `extract` and then `expand`. Asking for more
+// than a key gives is an error.
+fn derive(hash: sha2::Hash, secret: [Byte], salt: [Byte], info: [Byte], size: Int) [Byte]!Str {
   expand(hash, extract(hash, salt, secret), info, size)
 }
 

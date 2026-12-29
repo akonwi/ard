@@ -151,7 +151,7 @@ addition, `conn.version`.
   Builds for another system don't drop unused sections yet, which is where
   most of their size increase comes from.
 - The conformance suites now test Mbed TLS behind Ard's glue: BoGo through
-  `ard/tls`; Wycheproof through every primitive, 7,403 cases with none
+  `ard/tls`; Wycheproof through every primitive, 7,412 cases with none
   failing; x509-limbo through `x509::verify`.
 - **`x509::verify` is more lenient, which Akonwi accepted.** Of
   x509-limbo's 9,749 cases run, 847 now differ from what they want, where
@@ -160,7 +160,9 @@ addition, `conn.version`.
   policies, the common name of a certificate without other names, what an
   intermediate is for), and 805 refused that are to be taken. 793 of those
   are chains through a certificate with critical name constraints, which
-  Mbed TLS cannot read; the rest are where its search takes the first
+  Mbed TLS cannot read, so a server under one cannot be reached: Akonwi
+  accepted that too, over checking such a chain in Ard. The rest are
+  where its search takes the first
   issuer it finds and does not go back, wants the chain in the order a
   server sends it, or counts a self-issued certificate against a path
   length. The errors name the certificate at fault less often: Mbed TLS
@@ -168,8 +170,10 @@ addition, `conn.version`.
 - Other changes to what callers see: `rsa::public_key` refuses keys over
   4096 bits or not a whole number of bytes, which PSA will not check with;
   `hkdf::expand` takes only a key as long as the digest, as `extract`
-  makes; and `x509::verify` looks for a certificate's issuer only after it
-  in the chain.
+  makes, and it and `hkdf::derive` now give a result, with an error for
+  such a key or for more bytes than a key gives, where they ended the
+  program; and `x509::verify` looks for a certificate's issuer only after
+  it in the chain.
 - A program that only hashes (a `sha256sum`) builds as before and hashes
   faster. On Apple silicon, over 256 MiB, built with `--release`: 324 to
   1,600 MiB/s, binary 74,512 to 92,240 bytes, clean build about the same

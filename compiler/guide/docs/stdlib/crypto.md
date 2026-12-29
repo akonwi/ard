@@ -107,9 +107,9 @@ is, such as what a key exchange gives:
 | `hkdf::expand(hash, key, info, size)` | `size` bytes from such a key |
 
 `info` says what the bytes are for, so that keys for two uses are not the
-same key. The key `expand` takes is one `extract` made, as long as the
-hash's digest; one of another length ends the program, as asking for more
-than 255 digests' worth does.
+same key. `derive` and `expand` give a result. The key `expand` takes is
+one `extract` made, as long as the hash's digest; one of another length is
+an error, as asking for more than 255 digests' worth is.
 
 ## Sealing a message
 
@@ -260,10 +260,9 @@ and RSA signatures are run against the cases of
 [Project Wycheproof](https://github.com/C2SP/wycheproof), which are made
 to find the mistakes such code is known to make, through `ard/crypto` and
 so through Mbed TLS. All of the cases that are of what there is here go as
-they are to, 7,403 of them. The ones left out are of what there is not:
-AES with a key of 192 bits, nonces and tags of other lengths than the
-usual, and asking HKDF for more than it can give, which ends a program
-here.
+they are to, 7,412 of them. The ones left out are of what there is not:
+AES with a key of 192 bits, and nonces and tags of other lengths than the
+usual.
 
 Certificates are held to x509-limbo, as above, and
 [`ard/tls`](/stdlib/tls/#what-it-is-held-to) to BoringSSL's test runner.

@@ -58,9 +58,19 @@ fn keyed(hash: sha2::Hash) Str {
   let all = &mut sha2::Hash::sha256.new()
   for n in 0..200 {
     all.write(hmac::sum(hash, sample(n, 3), sample(n * 2, 5)))
-    all.write(hkdf::derive(hash, sample(n, 1), sample(n % 40, 2), sample(n % 7, 9), n * 3))
+    all.write(
+      hkdf::derive(hash, sample(n, 1), sample(n % 40, 2), sample(n % 7, 9), n * 3).expect("a key"),
+    )
   }
   hex::encode(all.sum())
+}
+
+// What was refused, or that it was not.
+fn refusal(made: [Byte]!Str) Str {
+  match made {
+    ok(bytes) => "{bytes.size()} bytes",
+    err(why) => why,
+  }
 }
 
 fn main() {
@@ -105,9 +115,30 @@ fn main() {
   let info = hex::decode("f0f1f2f3f4f5f6f7f8f9").expect("what it is for")
   let key = hkdf::extract(sha2::Hash::sha256, salt, repeated(0x0b, 22))
   io::print("hkdf 1, the key: {hex::encode(key)}")
-  io::print("hkdf 1: {hex::encode(hkdf::expand(sha2::Hash::sha256, key, info, 42))}")
   io::print(
-    "hkdf 3: {hex::encode(hkdf::derive(sha2::Hash::sha256, repeated(0x0b, 22), [], [], 42))}",
+    "hkdf 1: {hex::encode(hkdf::expand(sha2::Hash::sha256, key, info, 42).expect("bytes"))}",
+  )
+  io::print(
+    "hkdf 3: {hex::encode(hkdf::derive(sha2::Hash::sha256, repeated(0x0b, 22), [], [], 42).expect("bytes"))}",
+  )
+
+  // A key that `extract` did not make, and more than a key gives, are
+  // errors and do not end the program.
+  io::print(
+    "hkdf, a short key: {refusal(hkdf::expand(sha2::Hash::sha256, repeated(0x0b, 22), info, 42))}",
+  )
+  io::print(
+    "hkdf, a long key: {refusal(hkdf::expand(sha2::Hash::sha384, repeated(0x0b, 64), info, 42))}",
+  )
+  io::print("hkdf, too much: {refusal(hkdf::expand(sha2::Hash::sha256, key, info, 255 * 32 + 1))}")
+  io::print(
+    "hkdf, too much of a secret: {refusal(hkdf::derive(sha2::Hash::sha512, repeated(0x0b, 22), [], [], 255 * 64 + 1))}",
+  )
+  io::print(
+    "hkdf, all a key gives: {hkdf::expand(sha2::Hash::sha256, key, info, 255 * 32).expect("bytes").size()}",
+  )
+  io::print(
+    "hkdf, nothing: {hkdf::expand(sha2::Hash::sha256, key, info, 0).expect("bytes").size()}",
   )
   for hash in [sha2::Hash::sha256, sha2::Hash::sha384, sha2::Hash::sha512] {
     io::print("every size: {keyed(hash)}")

@@ -14,6 +14,12 @@ tags: true false false true false false
 hkdf 1, the key: 077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5
 hkdf 1: 3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865
 hkdf 3: 8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8
+hkdf, a short key: hkdf: a key from extract is 32 bytes, and this one is 22
+hkdf, a long key: hkdf: a key from extract is 48 bytes, and this one is 64
+hkdf, too much: hkdf: 8161 bytes is more than a key gives, which is 8160
+hkdf, too much of a secret: hkdf: 16321 bytes is more than a key gives, which is 16320
+hkdf, all a key gives: 8160
+hkdf, nothing: 0
 every size: 2e0e23c595833121d487cbca46f4ec41060d7a8287bc7da79a144e928f0286a0
 every size: 5590b0029eef1e9d63789872edcb652af8542ae218406120bae77ef31893ab14
 every size: 5c0ac41306c9c4cf8c6f50c163430dbfd9c4aca185afb834aca6cf2d1eaa0ce6

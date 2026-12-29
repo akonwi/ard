@@ -250,14 +250,18 @@ func TestWycheproof(t *testing.T) {
 		})...)
 
 		// HKDF: the cases that are to fail ask for more than a key gives,
-		// which ends the program here, and they are left out.
+		// which is an error.
 		file = "hkdf_" + short + "_test.json"
 		cases = append(cases, wycheproofCases(t, dir, file, func(g wycheproofGroup, c wycheproofCase) (string, func(string) string) {
-			if !passes(t, file, c, nil) {
-				return "", nil
-			}
+			pass := passes(t, file, c, nil)
 			line := fmt.Sprintf("hkdf %s %s %s %s %d", name, hexField(c.IKM), hexField(c.Salt), hexField(c.Info), c.Size)
 			return line, func(got string) string {
+				if !pass {
+					if got != "err" {
+						return fmt.Sprintf("gave %s for a case that is to fail", got)
+					}
+					return ""
+				}
 				if got != hexField(c.OKM) {
 					return fmt.Sprintf("gave %s, want %s", got, hexField(c.OKM))
 				}

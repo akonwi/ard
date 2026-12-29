@@ -87,15 +87,16 @@ fn answer(parts: [Str]) Str {
     "aead" => sealed(parts),
     "hmac" => hex::encode(hmac::sum(hash(parts[1]), bytes(parts[2]), bytes(parts[3]))),
     "hkdf" => {
-      text(
-        hkdf::derive(
-          hash(parts[1]),
-          bytes(parts[2]),
-          bytes(parts[3]),
-          bytes(parts[4]),
-          Int::parse(parts[5]).expect("a size"),
-        ),
-      )
+      match hkdf::derive(
+        hash(parts[1]),
+        bytes(parts[2]),
+        bytes(parts[3]),
+        bytes(parts[4]),
+        Int::parse(parts[5]).expect("a size"),
+      ) {
+        ok(key) => text(key),
+        err(_) => "err",
+      }
     },
     "ecdsa" => {
       let curve = match parts[1] {
