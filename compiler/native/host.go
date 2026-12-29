@@ -204,6 +204,10 @@ var runtimeModuleFuncs = map[string]string{
 	"sha2_write":          "ard_sha2_write",
 	"sha2_sum":            "ard_sha2_sum",
 	"sha2_digest":         "ard_sha2_digest",
+	"hmac_sum":            "ard_hmac_sum",
+	"ct_equal":            "ard_ct_equal",
+	"hkdf_extract":        "ard_hkdf_extract",
+	"hkdf_expand":         "ard_hkdf_expand",
 }
 
 // runtimePackage declares `ard/rt`. Only the target's own modules can

@@ -452,5 +452,9 @@ ard_list ard_sha2_start(int64_t hash);
 ard_list ard_sha2_write(int64_t hash, ard_list state, ard_list data);
 ard_list ard_sha2_sum(int64_t hash, ard_list state);
 ard_list ard_sha2_digest(int64_t hash, ard_list data);
+ard_list ard_hmac_sum(int64_t hash, ard_list key, ard_list message);
+int64_t ard_ct_equal(ard_list a, ard_list b);
+ard_list ard_hkdf_extract(int64_t hash, ard_list salt, ard_list secret);
+ard_list ard_hkdf_expand(int64_t hash, ard_list key, ard_list info, int64_t size);
 
 #endif

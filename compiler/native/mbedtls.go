@@ -55,7 +55,7 @@ func mbedtlsPartOf(symbol string) MbedTLSPart {
 	if strings.HasPrefix(symbol, "ard_sha2_") {
 		return MbedTLSHash
 	}
-	for _, prefix := range []string{"ard_aead_"} {
+	for _, prefix := range []string{"ard_aead_", "ard_hmac_", "ard_hkdf_", "ard_ct_"} {
 		if strings.HasPrefix(symbol, prefix) {
 			return MbedTLSCrypto
 		}

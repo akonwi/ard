@@ -24,6 +24,12 @@ use ard/crypto/sha2
 use ard/io
 fn main() { io::print("{sha2::sha256([1, 2, 3]).size()}") }
 `, MbedTLSHash},
+		{"a tag", `
+use ard/crypto/hmac
+use ard/crypto/sha2
+use ard/io
+fn main() { io::print("{hmac::sum(sha2::Hash::sha256, [1], [2]).size()}") }
+`, MbedTLSCrypto},
 		{"a cipher", `
 use ard/crypto/aead
 use ard/io

@@ -231,6 +231,10 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_sha2_write":             {"ill", 'l', false},
 	"ard_sha2_sum":               {"il", 'l', false},
 	"ard_sha2_digest":            {"il", 'l', false},
+	"ard_hmac_sum":               {"ill", 'l', false},
+	"ard_ct_equal":               {"ll", 'i', false},
+	"ard_hkdf_extract":           {"ill", 'l', false},
+	"ard_hkdf_expand":            {"illi", 'l', false},
 }
 
 func (l *lowerer) rtType(code byte) *Type {

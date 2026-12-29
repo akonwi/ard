@@ -1,5 +1,8 @@
 // The parts of `ard/crypto` that are over PSA, Mbed TLS's crypto, and what
 // every part of the glue but hash.c starts it with. See ard_mbedtls.h.
+//
+// A key is handed to Mbed TLS for one call and destroyed after it: nothing
+// is kept between calls, and nothing is left for the collector to free.
 #define _DARWIN_C_SOURCE
 #define _DEFAULT_SOURCE
 #ifdef _WIN32
@@ -16,6 +19,8 @@
 #endif
 #endif
 
+#include "mbedtls/constant_time.h"
+#include "mbedtls/platform_util.h"
 #include "psa/crypto.h"
 
 static pthread_once_t started = PTHREAD_ONCE_INIT;
@@ -56,6 +61,103 @@ psa_status_t mbedtls_psa_external_get_random(mbedtls_psa_external_random_context
   }
   *length = size;
   return PSA_SUCCESS;
+}
+
+// Where a list's bytes are, for Mbed TLS, which is not to be handed NULL
+// for an empty one.
+static const uint8_t *bytes_of(ard_list list) { return list.len > 0 ? (const uint8_t *)list.ptr : (const uint8_t *)""; }
+
+// The hash ard/crypto/sha2 numbers `hash`: 0 SHA-256, 1 SHA-384, 2
+// SHA-512.
+static psa_algorithm_t hash_of(int64_t hash) {
+  switch (hash) {
+  case 0:
+    return PSA_ALG_SHA_256;
+  case 1:
+    return PSA_ALG_SHA_384;
+  default:
+    return PSA_ALG_SHA_512;
+  }
+}
+
+// ---- HMAC and HKDF ----
+
+// ard_hmac_sum gives the tag of `message` under `key`.
+ard_list ard_hmac_sum(int64_t hash, ard_list key, ard_list message) {
+  ard_mbedtls_start();
+  psa_algorithm_t alg = PSA_ALG_HMAC(hash_of(hash));
+  size_t size = PSA_HASH_LENGTH(hash_of(hash));
+  // PSA takes no key of no bytes, nor one longer than it keeps. HMAC fills
+  // a key out to a block with zeros, so a key of no bytes is the key of a
+  // zero byte, and hashes one longer than a block down to a digest first,
+  // as is done here.
+  uint8_t digest[PSA_HASH_MAX_SIZE];
+  const uint8_t *bytes = key.ptr;
+  size_t length = (size_t)key.len;
+  if (length == 0) {
+    digest[0] = 0;
+    bytes = digest;
+    length = 1;
+  } else if (length > PSA_HASH_BLOCK_LENGTH(hash_of(hash))) {
+    if (psa_hash_compute(hash_of(hash), key.ptr, length, digest, sizeof digest, &length) != PSA_SUCCESS) {
+      ard_panic_cstr("hmac: Mbed TLS would not hash the key");
+    }
+    bytes = digest;
+  }
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_HMAC);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_MESSAGE);
+  psa_set_key_algorithm(&attributes, alg);
+  psa_key_id_t id = 0;
+  psa_status_t status = psa_import_key(&attributes, bytes, length, &id);
+  mbedtls_platform_zeroize(digest, sizeof digest);
+  if (status != PSA_SUCCESS) ard_panic_cstr("hmac: Mbed TLS would not take the key");
+  ard_list out = ard_list_make((int64_t)size, (int64_t)size, 1, 1);
+  size_t written = 0;
+  status = psa_mac_compute(id, alg, bytes_of(message), (size_t)message.len, out.ptr, size, &written);
+  psa_destroy_key(id);
+  if (status != PSA_SUCCESS || written != size) ard_panic_cstr("hmac: Mbed TLS could not make the tag");
+  return out;
+}
+
+// ard_ct_equal is 1 when two lists of the same length hold the same bytes,
+// in a time that depends on the length alone.
+int64_t ard_ct_equal(ard_list a, ard_list b) {
+  if (a.len != b.len) return 0;
+  return mbedtls_ct_memcmp(bytes_of(a), bytes_of(b), (size_t)a.len) == 0;
+}
+
+// derived runs a key derivation of PSA's to its end: `size` bytes from the
+// inputs given, in order, each a step and its bytes.
+static ard_list derived(psa_algorithm_t alg, size_t size, int count, const psa_key_derivation_step_t *steps,
+                        const ard_list *inputs) {
+  ard_mbedtls_start();
+  psa_key_derivation_operation_t op = PSA_KEY_DERIVATION_OPERATION_INIT;
+  psa_status_t status = psa_key_derivation_setup(&op, alg);
+  for (int i = 0; i < count && status == PSA_SUCCESS; i++) {
+    status = psa_key_derivation_input_bytes(&op, steps[i], bytes_of(inputs[i]), (size_t)inputs[i].len);
+  }
+  ard_list out = ard_list_make((int64_t)size, (int64_t)size, 1, 1);
+  if (status == PSA_SUCCESS) status = psa_key_derivation_output_bytes(&op, out.ptr, size);
+  psa_key_derivation_abort(&op);
+  if (status != PSA_SUCCESS) ard_panic_cstr("hkdf: Mbed TLS could not derive the key");
+  return out;
+}
+
+// ard_hkdf_extract gives a key of the hash's size from a secret and a salt.
+ard_list ard_hkdf_extract(int64_t hash, ard_list salt, ard_list secret) {
+  const psa_key_derivation_step_t steps[] = {PSA_KEY_DERIVATION_INPUT_SALT, PSA_KEY_DERIVATION_INPUT_SECRET};
+  const ard_list inputs[] = {salt, secret};
+  return derived(PSA_ALG_HKDF_EXTRACT(hash_of(hash)), PSA_HASH_LENGTH(hash_of(hash)), 2, steps, inputs);
+}
+
+// ard_hkdf_expand gives `size` bytes from a key of the hash's size, which
+// ard/crypto/hkdf has checked, as it has that `size` is not more than the
+// key gives.
+ard_list ard_hkdf_expand(int64_t hash, ard_list key, ard_list info, int64_t size) {
+  const psa_key_derivation_step_t steps[] = {PSA_KEY_DERIVATION_INPUT_SECRET, PSA_KEY_DERIVATION_INPUT_INFO};
+  const ard_list inputs[] = {key, info};
+  return derived(PSA_ALG_HKDF_EXPAND(hash_of(hash)), (size_t)size, 2, steps, inputs);
 }
 
 // ---- AEAD ----
