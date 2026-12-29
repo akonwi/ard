@@ -90,7 +90,9 @@ fn echo(args: [Str]) Str!Str {
     total =+ size
   }
   conn.close()
-  Result::ok("echoed {total} bytes, sealed with {conn.cipher}, speaking [{conn.protocol}]")
+  Result::ok(
+    "echoed {total} bytes over TLS {conn.version}, sealed with {conn.cipher}, speaking [{conn.protocol}]",
+  )
 }
 
 // Reads until the server has finished, or something goes wrong.

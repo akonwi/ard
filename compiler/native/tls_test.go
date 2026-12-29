@@ -199,9 +199,10 @@ func echoBack(conn *tls.Conn) {
 	conn.Close()
 }
 
-// TestTLS runs a client written in Ard against servers that speak TLS as
-// Go's own implementation does: each cipher, each kind of key, and each
-// way a handshake is to be refused.
+// TestTLS runs `ard/tls` against servers that speak TLS as Go's own
+// implementation does: each cipher, each kind of key, each version, and
+// each way a handshake is to be refused. Under `ard/tls` is Mbed TLS; where
+// it takes what Go's own crypto/x509 would refuse, the case says so.
 func TestTLS(t *testing.T) {
 	if !socketsSupported() {
 		t.Skipf("the native runtime has no socket poller for this system yet")
@@ -236,7 +237,7 @@ func TestTLS(t *testing.T) {
 		server := startTLSServer(t, modern(plain), echoBack)
 		for asked, name := range map[string]string{"chacha": "ChaCha20-Poly1305", "aes128": "AES-128-GCM", "aes256": "AES-256-GCM"} {
 			got := run(t, nil, "echo", server.address, "localhost", root.file, asked, "-")
-			if want := "echoed 119253 bytes, sealed with " + name + ", speaking []"; got != want {
+			if want := "echoed 119253 bytes over TLS 1.3, sealed with " + name + ", speaking []"; got != want {
 				t.Errorf("%s: got %q, want %q", asked, got, want)
 			}
 		}
@@ -252,7 +253,7 @@ func TestTLS(t *testing.T) {
 			}
 			server := startTLSServer(t, modern(shown), echoBack)
 			got := run(t, nil, "echo", server.address, "localhost", root.file, "-", "-")
-			if want := "echoed 119253 bytes, sealed with ChaCha20-Poly1305, speaking []"; got != want {
+			if want := "echoed 119253 bytes over TLS 1.3, sealed with ChaCha20-Poly1305, speaking []"; got != want {
 				t.Errorf("%s: got %q, want %q", kind, got, want)
 			}
 		}
@@ -271,8 +272,8 @@ func TestTLS(t *testing.T) {
 		config.NextProtos = []string{"h2", "http/1.1"}
 		server := startTLSServer(t, config, echoBack)
 		for asked, want := range map[string]string{
-			"spdy/3,http/1.1": "echoed 119253 bytes, sealed with ChaCha20-Poly1305, speaking [http/1.1]",
-			"-":               "echoed 119253 bytes, sealed with ChaCha20-Poly1305, speaking []",
+			"spdy/3,http/1.1": "echoed 119253 bytes over TLS 1.3, sealed with ChaCha20-Poly1305, speaking [http/1.1]",
+			"-":               "echoed 119253 bytes over TLS 1.3, sealed with ChaCha20-Poly1305, speaking []",
 			"spdy/3":          "failed: tls: the server gave up, saying: none of the protocols asked for",
 		} {
 			if got := run(t, nil, "echo", server.address, "localhost", root.file, "-", asked); got != want {
@@ -291,11 +292,38 @@ func TestTLS(t *testing.T) {
 		}
 	})
 
-	t.Run("refused", func(t *testing.T) {
+	t.Run("TLS 1.2", func(t *testing.T) {
 		older := modern(plain)
 		older.MinVersion, older.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+		server := startTLSServer(t, older, echoBack)
+		for asked, name := range map[string]string{"chacha": "ChaCha20-Poly1305", "aes128": "AES-128-GCM", "aes256": "AES-256-GCM"} {
+			got := run(t, nil, "echo", server.address, "localhost", root.file, asked, "-")
+			if want := "echoed 119253 bytes over TLS 1.2, sealed with " + name + ", speaking []"; got != want {
+				t.Errorf("%s: got %q, want %q", asked, got, want)
+			}
+		}
+		for _, kind := range []string{"p384", "rsa"} {
+			config := modern(serverCertificate(t, kind, root))
+			config.MinVersion, config.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+			server := startTLSServer(t, config, echoBack)
+			got := run(t, nil, "echo", server.address, "localhost", root.file, "-", "-")
+			if want := "echoed 119253 bytes over TLS 1.2, sealed with ChaCha20-Poly1305, speaking []"; got != want {
+				t.Errorf("%s: got %q, want %q", kind, got, want)
+			}
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		oldest := modern(plain)
+		oldest.MinVersion, oldest.MaxVersion = tls.VersionTLS11, tls.VersionTLS11
+		// A key exchange the client does not offer: only the one that is
+		// half X25519 and half ML-KEM.
 		other := modern(plain)
-		other.CurvePreferences = []tls.CurveID{tls.CurveP256}
+		other.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+		// Only ciphers in blocks, with a MAC after, which are not offered.
+		blocks := modern(plain)
+		blocks.MinVersion, blocks.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+		blocks.CipherSuites = []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA}
 		tests := []struct {
 			name   string
 			config *tls.Config
@@ -303,19 +331,24 @@ func TestTLS(t *testing.T) {
 			roots  string
 			want   string
 			// What the server is to have been told, when the client is
-			// the one that gave up.
+			// the one that gave up. Mbed TLS sends an alert of the
+			// handshake before it has turned to the keys the server
+			// reads with, so a server of TLS 1.3 takes it for a record
+			// that is not sealed right.
 			told string
 		}{
 			{name: "a certificate for another name", config: modern(plain), host: "example.org", roots: root.file,
-				want: "failed: tls: x509: the certificate is not for example.org", told: "bad certificate"},
+				want: "failed: tls: x509: the certificate is not for example.org", told: "bad record MAC"},
 			{name: "a certificate no one trusted vouches for", config: modern(plain), host: "localhost", roots: stranger.file,
-				want: "failed: tls: x509: nothing this machine trusts vouches for the certificate of localhost", told: "bad certificate"},
+				want: "failed: tls: x509: nothing this machine trusts vouches for the certificate of localhost", told: "bad record MAC"},
 			{name: "a certificate whose signer is not shown", config: modern(serverCertificate(t, "p384", between)), host: "localhost", roots: root.file,
-				want: "failed: tls: x509: nothing this machine trusts vouches for the certificate of localhost", told: "bad certificate"},
-			{name: "a server with only an older TLS", config: older, host: "localhost", roots: root.file,
-				want: "failed: tls: the server gave up, saying: a version of TLS it does not speak; it may speak only a TLS older than 1.3, which is not spoken here"},
+				want: "failed: tls: x509: nothing this machine trusts vouches for the certificate of localhost", told: "bad record MAC"},
+			{name: "a server with only a TLS older than 1.2", config: oldest, host: "localhost", roots: root.file,
+				want: "failed: tls: the server gave up, saying: a version of TLS it does not speak"},
 			{name: "a server with no key exchange in common", config: other, host: "localhost", roots: root.file,
-				want: "failed: tls: the server gave up, saying: no way of talking that both sides have; it may speak only a TLS older than 1.3, which is not spoken here"},
+				want: "failed: tls: the server gave up, saying: no way of talking that both sides have"},
+			{name: "a server with no cipher in common", config: blocks, host: "localhost", roots: root.file,
+				want: "failed: tls: the server gave up, saying: no way of talking that both sides have"},
 		}
 		for _, test := range tests {
 			t.Run(test.name, func(t *testing.T) {
@@ -378,57 +411,64 @@ func TestTLS(t *testing.T) {
 			{name: "a key that is not to sign with", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageKeyEncipherment }, root),
 				want:  "failed: tls: x509: the certificate's key is not one to sign with"},
+			// Mbed TLS looks at the uses of the server's own certificate,
+			// not at those of the ones that signed it.
 			{name: "signed by one that is for clients", host: "localhost",
 				shown: serverCertificate(t, "p256", forClients, forClients),
-				want:  "failed: tls: x509: the certificate of the one for clients may not sign one for a server"},
+				want:  "echoed 119253 bytes"},
+			// Nor does it read limits on names, unless they are said to be
+			// critical, when it refuses the certificate whole.
 			{name: "signed by one that signs only for other names", host: "localhost",
 				shown: serverCertificate(t, "p256", limited, limited),
-				want:  "failed: tls: x509: the name localhost is one the certificate of the one for elsewhere does not let those below it have"},
+				want:  "echoed 119253 bytes"},
+			// It reads a yes or no written in more than one way.
 			{name: "a yes that is not written as one", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
 					c.ExtraExtensions = []pkix.Extension{{Id: basic, Value: []byte{0x30, 3, 1, 1, 1}}}
 				}, root),
-				want: "failed: tls: the server's certificate cannot be read: x509: a yes or no that is neither"},
+				want: "echoed 119253 bytes"},
 			{name: "what the key may do, with more bits unused than a byte has", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
 					c.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 15}, Value: []byte{3, 2, 8, 0x80}}}
 				}, root),
-				want: "failed: tls: the server's certificate cannot be read: x509: what the key may do is not written as bits are"},
+				want: "failed: tls: the server's certificate cannot be read"},
 			{name: "whether it may sign, with more after", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
 					c.ExtraExtensions = []pkix.Extension{{Id: basic, Value: []byte{0x30, 0, 5, 0}}}
 				}, root),
-				want: "failed: tls: the server's certificate cannot be read: x509: more in the extension 2.5.29.19 than there is to be"},
+				want: "failed: tls: the server's certificate cannot be read: the extension tag or value is invalid"},
 			{name: "what the key may do, with bits set that it says are not used", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
 					c.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 15}, Value: []byte{3, 2, 7, 0x81}}}
 				}, root),
-				want: "failed: tls: the server's certificate cannot be read: x509: what the key may do is not written as bits are"},
+				want: "failed: tls: x509: the certificate's key is not one to sign with"},
 			{name: "names with more after them", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
 					c.DNSNames, c.IPAddresses = nil, nil
 					c.ExtraExtensions = []pkix.Extension{{Id: names, Value: append(append([]byte{0x30, 11, 0x82, 9}, "localhost"...), 5, 0)}}
 				}, root),
-				want: "failed: tls: the server's certificate cannot be read: x509: more in the extension 2.5.29.17 than there is to be"},
+				want: "failed: tls: the server's certificate cannot be read"},
+			// Mbed TLS sets no limit on how many extensions there are.
 			{name: "more said than a certificate says", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
 					for i := 0; i < 70; i++ {
 						c.ExtraExtensions = append(c.ExtraExtensions, pkix.Extension{Id: asn1.ObjectIdentifier{1, 2, 3, i}, Value: []byte{5, 0}})
 					}
 				}, root),
-				want: "failed: tls: the server's certificate cannot be read: x509: more extensions than a certificate has"},
+				want: "echoed 119253 bytes"},
 			{name: "signed by one that allows fewer than none below it", host: "localhost",
 				shown: serverCertificate(t, "p256", fewer, fewer),
-				want:  "failed: tls: x509: nothing this machine trusts vouches for the certificate of localhost"},
+				want:  "failed: tls: the server's certificate cannot be read"},
+			// Nor does it look for an extension it does not know said twice.
 			{name: "the same thing said twice", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) { c.ExtraExtensions = []pkix.Extension{odd, odd} }, root),
-				want:  "failed: tls: the server's certificate cannot be read: x509: the extension 1.2.3.4 twice over"},
+				want:  "echoed 119253 bytes"},
 			{name: "a list of uses with none in it", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
 					c.ExtKeyUsage = nil
 					c.ExtraExtensions = []pkix.Extension{{Id: usage, Value: []byte{0x30, 0}}}
 				}, root),
-				want: "failed: tls: the server's certificate cannot be read: x509: a list of uses with none in it"},
+				want: "failed: tls: the server's certificate cannot be read"},
 			{name: "dates six hundred years off", host: "localhost",
 				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
 					// Past where a count of nanoseconds reaches: counted
@@ -443,12 +483,15 @@ func TestTLS(t *testing.T) {
 					c.ExtraExtensions = []pkix.Extension{{Id: names, Value: kelvin}}
 				}, root),
 				want: "failed: tls: x509: the certificate is not for kelvin.test"},
+			// Mbed TLS counts a certificate its signer issued to itself
+			// against how many may be below the signer, as RFC 5280 says
+			// not to, and so refuses a chain through a key that was changed.
 			{name: "the same signer with a new key", host: "localhost",
 				shown: serverCertificate(t, "p256", renewed, renewed, last),
-				want:  "echoed 119253 bytes"},
+				want:  "failed: tls: x509: nothing this machine trusts vouches for the certificate of localhost"},
 			{name: "more signers below one than it allows", host: "localhost",
 				shown: serverCertificate(t, "p256", further, further, last),
-				want:  "failed: tls: x509: the certificate of the last to sign has more below it than it allows"},
+				want:  "failed: tls: x509: nothing this machine trusts vouches for the certificate of localhost"},
 		}
 		for _, test := range tests {
 			t.Run(test.name, func(t *testing.T) {
@@ -698,19 +741,12 @@ func TestTLS(t *testing.T) {
 			}
 		}()
 		got := run(t, nil, "chat", address, "localhost", root.file)
-		if want := "heard one two three"; got != want {
+		// Mbed TLS 4.1 cannot change keys once the handshake is done (RFC
+		// 8446, 4.6.3), and gives up on a server that changes its own.
+		// Once it can, this is to hear "one two three", and the server to
+		// read each reply under the client's new keys.
+		if want := "failed: tls: an unexpected message was received from our peer"; got != want {
 			t.Fatalf("got %q, want %q\nthe server said:\n%s", got, want, said.String())
-		}
-		// What the client wrote after each change reached the server,
-		// which could only read it with the client's new keys.
-		deadline := time.Now().Add(5 * time.Second)
-		for !strings.Contains(said.String(), "reply 3 to") && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
-		}
-		for _, reply := range []string{"reply 1 to 4 bytes", "reply 2 to 4 bytes", "reply 3 to 6 bytes"} {
-			if !strings.Contains(said.String(), reply) {
-				t.Errorf("the server did not read %q; it said:\n%s", reply, said.String())
-			}
 		}
 	})
 }

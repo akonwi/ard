@@ -103,7 +103,7 @@ impl Conn {
     // says why it failed.
     let sent = self.flush()
     match cut {
-      true => Result::err("tls: the connection ended during the handshake"),
+      true => Result::err("tls: the connection ended in the middle of the handshake"),
       false => {
         match status < 0 {
           true => Result::err(rt::tls_error(self.handle)),

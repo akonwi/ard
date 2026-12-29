@@ -615,78 +615,212 @@ var limboRefused = map[string]struct{ said, why string }{
 
 // bogoDiffers are the tests of BoringSSL's runner that do not go here as
 // the runner says they are to, each with what the runner says of it and
-// why that is left so. All of them are of what this client never offers,
-// so that the runner never gets to what the test is of.
+// why that is left so. Under `ard/tls` is Mbed TLS, and most of these are
+// where it is not BoringSSL: it takes some things BoringSSL refuses, it
+// refuses some things with another alert, and there are a few things it
+// does not do.
 var bogoDiffers = map[string]struct{ said, why string }{}
 
 func init() {
 	// What the runner says when the client went on where the test is of
-	// its giving up.
-	const went = "unexpected success"
+	// its giving up, when it gave up with another alert than the test
+	// names, and when it gave up where it was to go on.
+	const (
+		went     = "unexpected success"
+		refused  = "unexpected error"
+		gaveUp   = "unexpected failure"
+		notTaken = "no cipher suite supported by both client and server"
+	)
 	for _, group := range []struct {
 		said, why string
 		tests     []string
 	}{
-		{said: `local: "tls: ClientHello record size is 255, but expected 512"`,
+		// Not offered here.
+		{said: notTaken,
+			why: "the test is of what is not offered: a cipher in blocks with a MAC after, a key agreed with RSA, or a TLS older than 1.2",
+			tests: []string{
+				"Downgrade-TLS1-Client-TLS",
+				"Downgrade-TLS11-Client-TLS",
+				"MaxCBCPadding",
+				"MinimumVersion-Client-TLS1-TLS1-TLS",
+				"MinimumVersion-Client-TLS1-TLS11-TLS",
+				"MinimumVersion-Client-TLS11-TLS11-TLS",
+				"MinimumVersion-Client2-TLS1-TLS1-TLS",
+				"MinimumVersion-Client2-TLS1-TLS11-TLS",
+				"MinimumVersion-Client2-TLS11-TLS11-TLS",
+				"NoSSL3-Client-Unsolicited",
+				"RSAKeyUsage-Client-WantEncipherment-GotEnciphermentTLS12",
+				"TLS-TLS12-ECDHE_ECDSA_WITH_AES_128_CBC_SHA-LargeRecord",
+				"TLS-TLS12-ECDHE_ECDSA_WITH_AES_128_CBC_SHA256-LargeRecord",
+				"TLS-TLS12-ECDHE_ECDSA_WITH_AES_256_CBC_SHA-LargeRecord",
+				"TLS-TLS12-ECDHE_RSA_WITH_AES_128_CBC_SHA-LargeRecord",
+				"TLS-TLS12-ECDHE_RSA_WITH_AES_128_CBC_SHA256-LargeRecord",
+				"TLS-TLS12-ECDHE_RSA_WITH_AES_256_CBC_SHA-LargeRecord",
+				"TLS-TLS12-RSA_WITH_AES_128_CBC_SHA-LargeRecord",
+				"TLS-TLS12-RSA_WITH_AES_128_GCM_SHA256-LargeRecord",
+				"TLS-TLS12-RSA_WITH_AES_256_CBC_SHA-LargeRecord",
+				"TLS-TLS12-RSA_WITH_AES_256_GCM_SHA384-LargeRecord",
+			}},
+		{said: `local: "tls: ClientHello record size is 293, but expected 512"`,
 			why: "a hello is not padded out to a length that servers of one make once needed",
 			tests: []string{
 				"ClientHelloPadding",
 			}},
-		{said: went,
-			why: "the program here always names the server it wants, so the name taken is one that was given: one that was not given is refused in TestTLSOfAServerThatIsWrong",
+
+		// What Mbed TLS 4.1 does not do.
+		{said: gaveUp,
+			why: "Mbed TLS cannot change keys once the handshake is done (RFC 8446, 4.6.3), and gives up on a server that changes its own",
 			tests: []string{
+				"KeyUpdate-Requested",
+				"KeyUpdate-ToClient",
+			}},
+		{said: "unsupported extension",
+			why: "Mbed TLS's client does not send back the cookie a server's HelloRetryRequest gives it, and refuses the request",
+			tests: []string{
+				"HelloRetryRequest-Cookie-Curve-TLS13",
+				"HelloRetryRequest-Cookie-TLS13",
+				"HelloRetryRequest-DuplicateCookie-TLS13",
+			}},
+		{said: gaveUp,
+			why: "Mbed TLS refuses a handshake that comes in records of a byte or so",
+			tests: []string{
+				"ClientAuth-NoCertificate-Client-TLS-Sync-SplitHandshakeRecords",
+				"ClientAuth-NoCertificate-Client-TLS13-TLS-Sync-SplitHandshakeRecords",
+				"SessionTicketsDisabled-Client-TLS-Sync-SplitHandshakeRecords",
+				"Shutdown-Runner-TLS-Sync-SplitHandshakeRecords",
+			}},
+		{said: gaveUp,
+			why: "Mbed TLS reads a message of the handshake whole into a buffer of 16 KiB, and the test's is larger",
+			tests: []string{
+				"LargeMessage",
+			}},
+		{said: gaveUp,
+			why: "Mbed TLS takes at most three records with nothing in them in a row, and the runner sends more",
+			tests: []string{
+				"SendEmptyRecords-Pass",
+			}},
+		{said: "i/o timeout",
+			why: "renegotiation is not built in, and Mbed TLS lets a server's asking for it go by without an answer",
+			tests: []string{
+				"Renegotiate-Client-Forbidden-1",
+			}},
+
+		// What Mbed TLS takes that BoringSSL refuses.
+		{said: went,
+			why: "renegotiation is not built in, and Mbed TLS lets a server's asking for it go by",
+			tests: []string{
+				"Renegotiate-Client-NoIgnore",
+			}},
+		{said: went,
+			why: "Mbed TLS reads no ticket, since a session is never picked up again, and so finds nothing wrong in one, nor in a message that comes where a ticket would",
+			tests: []string{
+				"SendEmptySessionTicket-TLS13",
+				"SkipNewSessionTicket",
+				"TLS13-Client-EmptyTicketFlags",
+				"TLS13-Client-NonminimalTicketFlags",
+				"TLS13-DuplicateTicketEarlyDataSupport",
+				"TrailingMessageData-NewSessionTicket-TLS",
+				"WrongMessageType-NewSessionTicket-TLS",
+			}},
+		{said: went,
+			why: "Mbed TLS lets alerts that are not the end, and changes of cipher spec, go by without counting them or looking at what they are",
+			tests: []string{
+				"SendBogusAlertType",
+				"SendPostHandshakeChangeCipherSpec-TLS13",
+				"SendUserCanceledAlerts-TooMany-TLS13",
+				"SendWarningAlerts-TLS13",
+				"SendWarningAlerts-TooMany",
+				"TooManyChangeCipherSpec-Client-TLS13",
+			}},
+		{said: went,
+			why: "Mbed TLS takes a hello from the server that says something twice, says what was not asked, leaves out what it is to say, or gives back a session it was not given",
+			tests: []string{
+				"DuplicateExtensionClient-TLS-TLS12",
+				"EchoTLS13CompatibilitySessionID",
+				"PointFormat-Client-MissingUncompressed",
+				"UnknownExtension-Client",
+				"UnsolicitedServerNameAck-TLS-TLS12",
 				"UnsolicitedServerNameAck-TLS-TLS13",
 			}},
 		{said: went,
-			why: "the runner says this back only to a client that offered it, which this never does: what is said back that was not offered is refused in UnofferedExtension-Client-TLS13",
+			why: "Mbed TLS takes a key or a curve of the server's that does not go with what was agreed or offered, when it can use it all the same",
 			tests: []string{
-				"EMS-Forbidden-TLS13",
-				"RenegotiationInfo-Forbidden-TLS13",
+				"CertificateCipherMismatch-ECDSA",
+				"CertificateCipherMismatch-RSA",
+				"CheckLeafCurve",
+				"DisabledCurve-HelloRetryRequest-TLS13",
+				"ECDSACurveMismatch-Verify-TLS13",
+				"UnsupportedCurve",
 			}},
 		{said: went,
-			why: "the runner gives tickets only to a client that says it can pick a session up, which this never does: tickets that are wrong are refused in TestTLSOfAServerThatIsWrong",
+			why: "Mbed TLS takes a sealed record whose padding makes it longer than one may be, or that says on the outside it is not of application data",
 			tests: []string{
-				"SendEmptySessionTicket-TLS13",
-				"TLS13-DuplicateTicketEarlyDataSupport",
+				"LargePlaintext-TLS13-Padded-16384-1",
+				"LargePlaintext-TLS13-Padded-8193-8192",
+				"TLS13-WrongOuterRecord-TLS",
 			}},
 		{said: went,
-			why: "the runner gives tickets only to a client that says it can pick a session up, which this never does, and what a ticket says of itself is not read past its being said once",
+			why: "Mbed TLS does not look for the mark that servers of Java 11 left in their random bytes when they fell back to TLS 1.2 by mistake",
 			tests: []string{
-				"TLS13-Client-EmptyTicketFlags",
-				"TLS13-Client-NonminimalTicketFlags",
+				"Client-RejectJDK11DowngradeRandom",
 			}},
-		// The runner gives up on the hello: the test is of a cipher or a
-		// key exchange that is not offered here, and is not a test of
-		// this client.
-		{said: `local: "tls: no cipher suite supported by both client and server"`,
-			why: "the test is of a cipher of an older TLS",
+
+		// Refused, as the test is to be, but not with the alert it names.
+		// Mbed TLS sends an alert of the TLS 1.3 handshake before it
+		// seals with the keys of the handshake, so that the runner reads
+		// a record that is not sealed right; and it names some faults
+		// otherwise than BoringSSL does.
+		{said: refused,
+			why: "refused, with another alert than BoringSSL's",
 			tests: []string{
-				"Downgrade-TLS1-Client-TLS",
-				"Downgrade-TLS11-Client-TLS",
-				"Downgrade-TLS12-Client-TLS",
-				"MinimumVersion-Client-TLS1-TLS1-TLS",
-				"MinimumVersion-Client-TLS1-TLS11-TLS",
-				"MinimumVersion-Client-TLS1-TLS12-TLS",
-				"MinimumVersion-Client-TLS11-TLS11-TLS",
-				"MinimumVersion-Client-TLS11-TLS12-TLS",
-				"MinimumVersion-Client-TLS12-TLS12-TLS",
-				"MinimumVersion-Client2-TLS1-TLS1-TLS",
-				"MinimumVersion-Client2-TLS1-TLS11-TLS",
-				"MinimumVersion-Client2-TLS1-TLS12-TLS",
-				"MinimumVersion-Client2-TLS11-TLS11-TLS",
-				"MinimumVersion-Client2-TLS11-TLS12-TLS",
-				"MinimumVersion-Client2-TLS12-TLS12-TLS",
-				"NoSSL3-Client-Unsolicited",
-			}},
-		{said: `local: "tls: no curve supported by both client and server"`,
-			why: "the test is of a key exchange other than X25519",
-			tests: []string{
-				"HelloRetryRequest-Cookie-Curve-TLS13",
-				"HelloRetryRequest-DuplicateCurve-TLS13",
-				"PartialServerHelloWithHelloRetryRequest",
-				"SecondHelloRetryRequest-TLS13",
+				"ALPNClient-RejectUnknown-TLS-TLS12",
+				"ALPNClient-RejectUnknown-TLS-TLS13",
+				"CurveTest-Invalid-Compressed-Client-P-256-TLS12",
+				"CurveTest-Invalid-Compressed-Client-P-384-TLS12",
+				"CurveTest-Invalid-Compressed-Client-P-521-TLS12",
+				"CurveTest-Invalid-LowOrderX25519Point-Client-X25519-TLS12",
+				"CurveTest-Invalid-NotOnCurve-Client-P-256-TLS12",
+				"CurveTest-Invalid-NotOnCurve-Client-P-384-TLS12",
+				"CurveTest-Invalid-NotOnCurve-Client-P-521-TLS12",
+				"CurveTest-Invalid-PadKeyShare-Client-P-256-TLS12",
+				"CurveTest-Invalid-PadKeyShare-Client-P-384-TLS12",
+				"CurveTest-Invalid-PadKeyShare-Client-P-521-TLS12",
+				"CurveTest-Invalid-PadKeyShare-Client-X25519-TLS12",
+				"CurveTest-Invalid-TruncateKeyShare-Client-P-256-TLS12",
+				"CurveTest-Invalid-TruncateKeyShare-Client-P-384-TLS12",
+				"CurveTest-Invalid-TruncateKeyShare-Client-P-521-TLS12",
+				"CurveTest-Invalid-TruncateKeyShare-Client-X25519-TLS12",
+				"DuplicateExtensionClient-TLS-TLS13",
+				"Ed25519DefaultDisable-NoAccept",
+				"EmptyEncryptedExtensions-TLS13",
+				"EncryptedExtensionsWithKeyShare-TLS13",
+				"HelloRetryRequest-Empty-TLS13",
+				"HelloRetryRequest-Unknown-TLS13",
+				"LargePlaintext",
+				"PartialFinishedWithServerHelloDone",
+				"PartialNewSessionTicketWithServerHelloDone",
 				"TLS-ECH-Client-UnsolictedHRRExtension",
 				"TLS13-HRR-InvalidCompressionMethod",
+				"TrailingDataWithFinished-Client-TLS12",
+				"TrailingDataWithFinished-Client-TLS13",
+				"TrailingMessageData-ServerFinished-TLS",
+				"TrailingMessageData-TLS13-CertificateRequest-TLS",
+				"TrailingMessageData-TLS13-EncryptedExtensions-TLS",
+				"TrailingMessageData-TLS13-ServerCertificate-TLS",
+				"TrailingMessageData-TLS13-ServerCertificateVerify-TLS",
+				"TrailingMessageData-TLS13-ServerFinished-TLS",
+				"TrustAnchors-Unsolicited-Certificate",
+				"TrustAnchors-Unsolicited-EncryptedExtensions",
+				"UnencryptedEncryptedExtensions",
+				"UnknownExtension-Client-TLS13",
+				"UnofferedExtension-Client-TLS13",
+				"WrongMessageType-CertificateRequest-TLS",
+				"WrongMessageType-ServerHelloDone-TLS",
+				"WrongMessageType-TLS13-CertificateRequest-TLS",
+				"WrongMessageType-TLS13-EncryptedExtensions-TLS",
+				"WrongMessageType-TLS13-ServerCertificate-TLS",
+				"WrongMessageType-TLS13-ServerCertificateVerify-TLS",
+				"WrongMessageType-TLS13-ServerFinished-TLS",
 			}},
 	} {
 		for _, name := range group.tests {
@@ -700,44 +834,40 @@ func init() {
 // nothing, or said of everything that it was not for it, is not taken for
 // one that passed.
 var bogoPasses = []string{
-	"VersionNegotiation-Client-TLS13-TLS13-TLS",
-	"MinimumVersion-Client-TLS13-TLS12-TLS",
 	"ServerBogusVersion",
 	"TLS-TLS13-AES_128_GCM_SHA256-LargeRecord",
 	"TLS-TLS13-AES_256_GCM_SHA384-LargeRecord",
 	"TLS-TLS13-CHACHA20_POLY1305_SHA256-LargeRecord",
 	"TLS-TLS13-CHACHA20_POLY1305_SHA256-BadRecord",
-	"CurveTest-Client-X25519-TLS13",
+	"TLS-TLS12-ECDHE_ECDSA_WITH_AES_128_GCM_SHA256-LargeRecord",
+	"TLS-TLS12-ECDHE_RSA_WITH_AES_256_GCM_SHA384-LargeRecord",
+	"TLS-TLS12-ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256-LargeRecord",
+	"TLS-TLS12-ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256-BadRecord",
+	"MinimumVersion-Client-TLS12-TLS13-TLS",
+	"Downgrade-TLS12-Client-TLS",
 	"CurveTest-Invalid-LowOrderX25519Point-Client-X25519-TLS13",
 	"ServerNameExtensionClient-TLS-TLS13",
 	"ServerNameExtensionClientMismatch-TLS-TLS13",
+	"ServerNameExtensionClient-TLS-TLS12",
 	"ClientAuth-NoCertificate-Client-TLS13-TLS-Sync",
-	"HelloRetryRequest-Cookie-TLS13",
-	"HelloRetryRequest-Empty-TLS13",
-	"KeyUpdate-ToClient",
-	"KeyUpdate-Requested",
+	"HelloRetryRequest-EmptyCookie-TLS13",
+	"SecondHelloRetryRequest-TLS13",
 	"TooManyKeyUpdates",
 	"TLS13-RecordPadding-TLS",
-	"TLS13-WrongOuterRecord-TLS",
-	"SendEmptyRecords-Pass",
 	"SendUserCanceledAlerts-TLS13",
 	"Shutdown-Runner-TLS-Sync",
 	"BadFinished-Client-TLS13",
 	"BadECDSA-1-1-TLS13",
-	"DuplicateExtensionClient-TLS-TLS13",
-	"UnofferedExtension-Client-TLS13",
+	"BadECDSA-1-1",
 	"TrailingMessageData-TLS13-ServerHello-TLS",
-	"WrongMessageType-TLS13-ServerFinished-TLS",
 }
 
-// TestBogo runs the client against BoringSSL's runner, which plays a
+// TestBogo runs `ard/tls` against BoringSSL's runner, which plays a
 // server that is right, or wrong in one way, some thousands of times, and
 // says of each what is to come of it. Most of its tests are of what
-// `ard/tls` is not: a server, an older TLS, sessions picked up again. The
-// program says of those that they are not for it, and the runner counts
-// them as left out. A test the runner gives up on at the hello, as one of
-// a TLS that is not offered, is left out the same way: the program says
-// so when it is told that and nothing else.
+// `ard/tls` is not: a server, sessions picked up again, a choice of
+// versions and curves the program can make. The program says of those
+// that they are not for it, and the runner counts them as left out.
 //
 // The runner is run as Go's own tests of `crypto/tls` run it. What the
 // client says went wrong is not compared with what BoringSSL would say,

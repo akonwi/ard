@@ -71,6 +71,10 @@ typedef struct tls_conn {
   tls_buffer in, out;
   // What the last read found, when it returned nothing.
   int64_t read_status;
+  // The host the server is to show it is, and the first byte the server
+  // sent, which tells whether what it sent was TLS at all; -1 until then.
+  char host[256];
+  int first;
   // Why the connection failed, once it has.
   char problem[256];
 } tls_conn;
@@ -143,6 +147,7 @@ static int tls_recv(void *ctx, unsigned char *data, size_t len) {
   size_t have = conn->in.len - conn->in.at;
   if (have == 0) return MBEDTLS_ERR_SSL_WANT_READ;
   if (len > have) len = have;
+  if (conn->first < 0) conn->first = conn->in.data[conn->in.at];
   memcpy(data, conn->in.data + conn->in.at, len);
   conn->in.at += len;
   return (int)len;
@@ -186,16 +191,60 @@ static const char *alert_name(int code) {
   return NULL;
 }
 
-// What a call that failed says, as Ard reports it.
+// Whether Mbed TLS looked at the server's certificate and found fault.
+static int verified(tls_conn *conn) {
+  uint32_t flags = mbedtls_ssl_get_verify_result(&conn->ssl);
+  return flags != 0 && flags != (uint32_t)-1;
+}
+
+// Why the server's certificate was not trusted, from what Mbed TLS found.
+static void untrusted(tls_conn *conn) {
+  uint32_t flags = mbedtls_ssl_get_verify_result(&conn->ssl);
+  const char *host = conn->host;
+  if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH) {
+    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate is not for %s", host);
+  } else if (flags & MBEDTLS_X509_BADCERT_FUTURE) {
+    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate does not hold yet");
+  } else if (flags & MBEDTLS_X509_BADCERT_EXPIRED) {
+    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate is out of date");
+  } else if (flags & MBEDTLS_X509_BADCERT_KEY_USAGE) {
+    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate's key is not one to sign with");
+  } else if (flags & MBEDTLS_X509_BADCERT_EXT_KEY_USAGE) {
+    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate is not one for a server to show");
+  } else if (flags & (MBEDTLS_X509_BADCERT_BAD_MD | MBEDTLS_X509_BADCERT_BAD_PK | MBEDTLS_X509_BADCERT_BAD_KEY)) {
+    snprintf(conn->problem, sizeof conn->problem,
+             "tls: x509: the certificate of %s is signed, or holds a key, in a way that is not trusted", host);
+  } else {
+    // Not signed by one that is trusted, or by one that may not sign it.
+    snprintf(conn->problem, sizeof conn->problem,
+             "tls: x509: nothing this machine trusts vouches for the certificate of %s", host);
+  }
+}
+
+// What Mbed TLS says of a failure, as a sentence: "SSL - The handshake
+// negotiation failed" is "the handshake negotiation failed".
+static void described(int code, char *out, size_t size) {
+  char why[200];
+  mbedtls_strerror(code, why, sizeof why);
+  const char *text = why;
+  const char *dash = strstr(why, " - ");
+  if (dash && dash - why < 8) text = dash + 3;
+  snprintf(out, size, "%s", text);
+  if (out[0] >= 'A' && out[0] <= 'Z' && !(out[1] >= 'A' && out[1] <= 'Z')) out[0] = (char)(out[0] - 'A' + 'a');
+}
+
+// What a call that failed says, as Ard reports it. The common failures are
+// worded as the rest of Ard words them; the others are Mbed TLS's own.
 static int64_t tls_fail(tls_conn *conn, int code) {
   char why[200];
-  if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
-    uint32_t flags = mbedtls_ssl_get_verify_result(&conn->ssl);
-    int n = mbedtls_x509_crt_verify_info(why, sizeof why, "", flags);
-    // One reason a line; the first says enough.
-    char *end = n > 0 ? strchr(why, '\n') : NULL;
-    if (end) *end = '\0';
-    snprintf(conn->problem, sizeof conn->problem, "tls: the server's certificate: %s", n > 0 ? why : "not trusted");
+  if (conn->first >= 0 && conn->first != MBEDTLS_SSL_MSG_HANDSHAKE && conn->first != MBEDTLS_SSL_MSG_ALERT &&
+      !mbedtls_ssl_is_handshake_over(&conn->ssl)) {
+    snprintf(conn->problem, sizeof conn->problem, "tls: what the server sent is not TLS");
+  } else if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED ||
+             (code == MBEDTLS_ERR_SSL_BAD_CERTIFICATE && verified(conn))) {
+    // A certificate refused for what it says, as well as for who signed
+    // it: Mbed TLS checks what the key may do while it reads the message.
+    untrusted(conn);
   } else if (code == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE && conn->ssl.in_msg) {
     int alert = conn->ssl.in_msg[1];
     const char *name = alert_name(alert);
@@ -204,12 +253,27 @@ static int64_t tls_fail(tls_conn *conn, int code) {
     } else {
       snprintf(conn->problem, sizeof conn->problem, "tls: the server gave up, saying: alert %d", alert);
     }
-  } else if (code <= MBEDTLS_ERR_ASN1_OUT_OF_DATA && code >= MBEDTLS_ERR_ASN1_INVALID_DATA) {
-    // Mbed TLS says nothing of these itself; they are of a certificate
-    // that is not written as DER is.
-    snprintf(conn->problem, sizeof conn->problem, "tls: the server's certificate cannot be read (-0x%04x)", -code);
+  } else if (code == MBEDTLS_ERR_SSL_INVALID_MAC) {
+    snprintf(conn->problem, sizeof conn->problem, "tls: a record that is not what the other side sealed");
+  } else if ((code <= MBEDTLS_ERR_ASN1_OUT_OF_DATA && code >= MBEDTLS_ERR_ASN1_INVALID_DATA) ||
+             (-code >= 0x2000 && -code < 0x3000)) {
+    // A certificate that is not written as DER is, or as X.509 is: Mbed
+    // TLS's X.509 errors are those from 0x2000 to 0x3000, and it says
+    // nothing of the ASN.1 ones on their own.
+    if (-code >= 0x2000) {
+      described(code, why, sizeof why);
+      snprintf(conn->problem, sizeof conn->problem, "tls: the server's certificate cannot be read: %s", why);
+    } else {
+      snprintf(conn->problem, sizeof conn->problem, "tls: the server's certificate cannot be read");
+    }
+  } else if ((code <= -0x80 && code > -0xa0) || code == -0x70) {
+    // A failure of PSA's, which Mbed TLS passes on as it is, or as one of
+    // hardware: something of the server's, as a key or a message, that
+    // the crypto could not take.
+    snprintf(conn->problem, sizeof conn->problem,
+             "tls: what the server sent could not be used (Mbed TLS error -0x%04x)", -code);
   } else {
-    mbedtls_strerror(code, why, sizeof why);
+    described(code, why, sizeof why);
     snprintf(conn->problem, sizeof conn->problem, "tls: %s", why);
   }
   return code < 0 ? code : -1;
@@ -290,11 +354,11 @@ int64_t ard_tls_new(ard_str host, ard_list protocols, ard_list ciphers, int64_t 
   if (count > 0) mbedtls_ssl_conf_alpn_protocols(&conn->conf, conn->protocols);
 
   if (mbedtls_ssl_setup(&conn->ssl, &conn->conf) != 0) ard_panic_cstr("tls: out of memory");
-  char name[256];
-  size_t len = host.len < (int64_t)sizeof name - 1 ? (size_t)host.len : sizeof name - 1;
-  memcpy(name, host.ptr, len);
-  name[len] = '\0';
-  mbedtls_ssl_set_hostname(&conn->ssl, name);
+  size_t len = host.len < (int64_t)sizeof conn->host - 1 ? (size_t)host.len : sizeof conn->host - 1;
+  memcpy(conn->host, host.ptr, len);
+  conn->host[len] = '\0';
+  conn->first = -1;
+  mbedtls_ssl_set_hostname(&conn->ssl, conn->host);
   mbedtls_ssl_set_bio(&conn->ssl, conn, tls_send, tls_recv, NULL);
 
   pthread_mutex_lock(&tls_lock);
