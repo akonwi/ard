@@ -52,8 +52,7 @@ for the platform asked for: `CC=aarch64-linux-gnu-gcc ard build --platform
 linux/arm64 ...`.
 
 [`#platform`](/guide/platforms/) picks declarations by the platform being
-built for. A program that [imports C](/advanced/c/) has its headers read on
-the machine doing the build, so they have to be the same for both systems.
+built for.
 
 ## On Windows
 
@@ -221,6 +220,7 @@ asks.
 
 - Building on Windows. A program is built for Windows from another system.
 - `unsafe::is_nil`, which asks about a state only Go's values have.
+- Calling C. `use c:` is read only on the Go target for now.
 - TLS older than 1.3, and TLS as a server: [`ard/tls`](/stdlib/tls/) is a
   client of TLS 1.3. A server that speaks nothing newer than TLS 1.2 is
   refused.

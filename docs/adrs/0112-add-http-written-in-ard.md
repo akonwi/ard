@@ -64,9 +64,8 @@ the common two. One connection a request. It follows no redirects.
 
 ### What is left out
 
-HTTP/2. TLS, which is to come for the client by binding a C library
-through `use c:`; a server is expected to sit behind something that ends
-TLS for it. Decoding of percent escapes in paths and queries, which are
+HTTP/2. TLS, which is to come for the client; a server is expected to sit
+behind something that ends TLS for it. Decoding of percent escapes in paths and queries, which are
 given as they were sent. Cookies, forms and the rest of what a framework
 adds.
 
@@ -86,5 +85,4 @@ adds.
 
 ## Related
 
-- ADR 0105: C imports, which TLS will come through
 - ADR 0111: JSON, which most of what is served and fetched is
