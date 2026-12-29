@@ -286,6 +286,17 @@ func (l *lowerer) tryLowerMaybePair(fn air.Function, expr air.Expr, needValue bo
 	if info.Kind != air.TypeMaybe || l.typeUsesUnexportedGoName(expr.Type) {
 		return loweredMaybe{}, false, nil
 	}
+	if ul, ok := l.unboxedLocalForExpr(expr); ok && ul.kind == unboxedMaybe {
+		var val ast.Expr
+		if needValue {
+			if ul.isVoid {
+				val = l.voidValueExpr()
+			} else {
+				val = l.ident(ul.valName)
+			}
+		}
+		return loweredMaybe{cond: l.ident(ul.tagName), value: val}, true, nil
+	}
 	switch expr.Kind {
 	case air.ExprMakeMaybeNone:
 		var val ast.Expr
@@ -410,6 +421,22 @@ func (l *lowerer) tryLowerMaybePair(fn air.Function, expr air.Expr, needValue bo
 // function returns a Maybe using the idiomatic (T, bool) (or bool for Void?) ABI.
 func (l *lowerer) lowerMaybeABIReturn(fn air.Function, expr air.Expr, returnType air.TypeID) ([]ast.Stmt, error) {
 	info := l.program.Types[returnType-1]
+	if ul, ok := l.unboxedLocalForExpr(expr); ok && ul.kind == unboxedMaybe && expr.Type == returnType {
+		if ul.isVoid {
+			return []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{l.ident(ul.tagName)}}}, nil
+		}
+		zero, err := l.maybeABIZeroValue(info)
+		if err != nil {
+			return nil, err
+		}
+		return []ast.Stmt{
+			&ast.IfStmt{
+				Cond: &ast.UnaryExpr{Op: token.NOT, X: l.ident(ul.tagName)},
+				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{zero, l.ident("false")}}}},
+			},
+			&ast.ReturnStmt{Results: []ast.Expr{l.ident(ul.valName), l.ident("true")}},
+		}, nil
+	}
 	switch expr.Kind {
 	case air.ExprMakeMaybeSome:
 		if expr.Target == nil {

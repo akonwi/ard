@@ -117,6 +117,29 @@ func (l *lowerer) tryLowerResultPair(fn air.Function, expr air.Expr, needValue, 
 	if info.Kind != air.TypeResult || !l.resultUsesGoErrorABI(expr.Type) || l.typeUsesUnexportedGoName(expr.Type) {
 		return loweredResult{}, false, nil
 	}
+	if ul, ok := l.unboxedLocalForExpr(expr); ok && ul.kind == unboxedResult {
+		var val, errVal ast.Expr
+		if needValue {
+			if ul.isVoid {
+				val = l.voidValueExpr()
+			} else {
+				val = l.ident(ul.valName)
+			}
+		}
+		if needErr {
+			if ul.isBuiltinErr {
+				errVal = l.ident(ul.tagName)
+			} else {
+				errVal = &ast.CallExpr{Fun: &ast.SelectorExpr{X: l.ident(ul.tagName), Sel: l.ident("Error")}}
+			}
+		}
+		return loweredResult{
+			okCond:  &ast.BinaryExpr{X: l.ident(ul.tagName), Op: token.EQL, Y: l.ident("nil")},
+			value:   val,
+			errExpr: errVal,
+			rawErr:  l.ident(ul.tagName),
+		}, true, nil
+	}
 	switch expr.Kind {
 	case air.ExprMakeResultOk:
 		if expr.Target == nil {
@@ -261,6 +284,24 @@ func (l *lowerer) lowerResultABIReturn(fn air.Function, expr air.Expr, returnTyp
 	info := l.program.Types[returnType-1]
 	_, spread := l.abiSpreadTuple(info.Value)
 	canUnbox := l.resultUsesGoErrorABI(returnType) && !spread
+	if canUnbox {
+		if ul, ok := l.unboxedLocalForExpr(expr); ok && ul.kind == unboxedResult && expr.Type == returnType {
+			if ul.isVoid {
+				return []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{l.ident(ul.tagName)}}}, nil
+			}
+			zeros, err := l.abiZeroValues(info.Value)
+			if err != nil {
+				return nil, err
+			}
+			return []ast.Stmt{
+				&ast.IfStmt{
+					Cond: &ast.BinaryExpr{X: l.ident(ul.tagName), Op: token.NEQ, Y: l.ident("nil")},
+					Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: append(zeros, l.ident(ul.tagName))}}},
+				},
+				&ast.ReturnStmt{Results: []ast.Expr{l.ident(ul.valName), l.ident("nil")}},
+			}, nil
+		}
+	}
 	switch expr.Kind {
 	case air.ExprMakeResultOk:
 		if expr.Target == nil {

@@ -58,6 +58,7 @@ type lowerer struct {
 	goMethodCollisions  map[string]bool
 	maybeCallSink       *maybeCallSink
 	resultCallSink      *resultCallSink
+	unboxedLocals       map[air.LocalID]unboxedLocal
 	// promotedReceivers holds the non-mut methods emitted with a pointer
 	// receiver because their struct has a `fn mut` method (ADR 0086).
 	promotedReceivers map[air.FunctionID]bool
@@ -1365,15 +1366,18 @@ func (l *lowerer) lowerGlobal(global air.Global) (ast.Decl, error) {
 	// Restarting here prevents unrelated globals from affecting one another.
 	previousTempCounter := l.tempCounter
 	previousDeclaredLocals := l.declaredLocals
+	previousUnboxedLocals := l.unboxedLocals
 	previousGlobalInitializer := l.currentGlobalInitializer
 	l.tempCounter = 0
 	l.declaredLocals = map[air.LocalID]bool{}
+	l.unboxedLocals = nil
 	l.currentGlobalInitializer = global.ID
 	initializer := globalInitializerFunction(global)
 	defer l.enterOperandReadScope(initializer)()
 	defer func() {
 		l.tempCounter = previousTempCounter
 		l.declaredLocals = previousDeclaredLocals
+		l.unboxedLocals = previousUnboxedLocals
 		l.currentGlobalInitializer = previousGlobalInitializer
 	}()
 
@@ -1429,6 +1433,9 @@ func (l *lowerer) lowerFunction(fn air.Function) (ast.Decl, error) {
 	defer func() { l.tempCounter = previousTempCounter }()
 
 	l.declaredLocals = map[air.LocalID]bool{}
+	previousUnboxedLocals := l.unboxedLocals
+	l.unboxedLocals = l.analyzeUnboxedLocals(fn)
+	defer func() { l.unboxedLocals = previousUnboxedLocals }()
 	defer l.enterOperandReadScope(fn)()
 	methodName, directMethod := l.directGoMethodName(fn)
 	if fn.RequiredGoMethodName != "" && !directMethod {
@@ -2478,6 +2485,9 @@ func (l *lowerer) lowerStmt(fn air.Function, stmt air.Stmt) ([]ast.Stmt, error) 
 		if stmt.Value == nil {
 			return nil, fmt.Errorf("let statement missing value")
 		}
+		if ul, ok := l.unboxedLocals[stmt.Local]; ok {
+			return l.lowerUnboxedLocalWrite(fn, stmt.Local, ul, *stmt.Value, true)
+		}
 		localType := fn.Locals[stmt.Local].Type
 		name := l.localName(fn, stmt.Local)
 		out := []ast.Stmt{}
@@ -2532,6 +2542,9 @@ func (l *lowerer) lowerStmt(fn air.Function, stmt air.Stmt) ([]ast.Stmt, error) 
 	case air.StmtAssign:
 		if stmt.Value == nil {
 			return nil, fmt.Errorf("assign statement missing value")
+		}
+		if ul, ok := l.unboxedLocals[stmt.Local]; ok {
+			return l.lowerUnboxedLocalWrite(fn, stmt.Local, ul, *stmt.Value, false)
 		}
 		localType := fn.Locals[stmt.Local].Type
 		var value loweredExpr
@@ -2648,6 +2661,13 @@ func (l *lowerer) lowerStmt(fn air.Function, stmt air.Stmt) ([]ast.Stmt, error) 
 	case air.StmtSetPointee:
 		if stmt.Target == nil || stmt.Value == nil {
 			return nil, fmt.Errorf("pointee set statement missing target or value")
+		}
+		if stmt.Target.Kind == air.ExprLoadLocal {
+			if p := stmt.Target.LocalPayload(); p != nil {
+				if ul, ok := l.unboxedLocals[p.Local]; ok && ul.isRef {
+					return l.lowerUnboxedLocalWrite(fn, p.Local, ul, *stmt.Value, false)
+				}
+			}
 		}
 		target, err := l.lowerExpr(fn, *stmt.Target)
 		if err != nil {
@@ -7709,8 +7729,13 @@ func (l *lowerer) lowerInlineClosure(parent air.Function, expr air.Expr, closure
 		funcType = &ast.FuncType{Params: &ast.FieldList{List: params}, Results: funcType.Results}
 	}
 	savedDeclared := l.declaredLocals
+	savedUnboxed := l.unboxedLocals
 	l.declaredLocals = map[air.LocalID]bool{}
-	defer func() { l.declaredLocals = savedDeclared }()
+	l.unboxedLocals = l.analyzeUnboxedLocals(inlineFn)
+	defer func() {
+		l.declaredLocals = savedDeclared
+		l.unboxedLocals = savedUnboxed
+	}()
 	defer l.enterOperandReadScope(inlineFn)()
 	for _, capture := range inlineFn.Captures {
 		l.declaredLocals[capture.Local] = true
