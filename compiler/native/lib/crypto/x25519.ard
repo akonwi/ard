@@ -1,4 +1,4 @@
-use ard/list
+use ard/rt
 
 // X25519 (RFC 7748): how two sides who have never met come to share a
 // secret over a line that anyone may listen to. Each makes a key of its
@@ -13,223 +13,23 @@ use ard/list
 // What is shared is not fit to be a key as it is: `ard/crypto/hkdf` makes
 // keys from it.
 //
-// The arithmetic is on numbers below 2^255 - 19, kept as sixteen parts of
-// sixteen bits in a word of 64, so that the products of the parts can be
-// added up without one running into the next. Nothing here branches on,
-// or looks anything up by, a bit of a key.
-
-// A number below 2^255 - 19, or one that stands for it until `packed`
-// brings it there.
-private type Field = [Int64; 16]
-
-private let zero: Field = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-private let one: Field = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-
-// What the curve is, as the steps below want it: (486662 + 2) / 4.
-private let a24: Field = [0xdb41, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-
-// Each part brought back to sixteen bits, with what it had over carried to
-// the next. What the last carries is 2^256, which is 38 in these numbers.
-private fn carried(x: Field) Field {
-  mut o = x
-  for i in 0..15 {
-    o[i] = o[i] + 0x10000
-    let c = o[i] >> 16
-    if i < 15 {
-      o[i + 1] = o[i + 1] + c - 1
-    } else {
-      o[0] = o[0] + 38 * (c - 1)
-    }
-    o[i] = o[i] - c << 16
-  }
-  o
-}
-
-// `p` and `q` changed over when `bit` is one, and left when it is zero,
-// in the same steps either way.
-private fn swap(p: &mut Field, q: &mut Field, bit: Int64) {
-  let mask = ~(bit - 1)
-  for i in 0..15 {
-    let t = mask & (p[i] ^ q[i])
-    p[i] = p[i] ^ t
-    q[i] = q[i] ^ t
-  }
-}
-
-private fn add(a: Field, b: Field) Field {
-  mut o = a
-  for i in 0..15 {
-    o[i] = a[i] + b[i]
-  }
-  o
-}
-
-private fn sub(a: Field, b: Field) Field {
-  mut o = a
-  for i in 0..15 {
-    o[i] = a[i] - b[i]
-  }
-  o
-}
-
-private fn mul(a: Field, b: Field) Field {
-  mut t: [Int64; 31] = [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-  ]
-  for i in 0..15 {
-    for j in 0..15 {
-      t[i + j] = t[i + j] + a[i] * b[j]
-    }
-  }
-  // The parts past the sixteenth are multiples of 2^256, which is 38.
-  mut o = zero
-  for i in 0..14 {
-    o[i] = t[i] + 38 * t[i + 16]
-  }
-  o[15] = t[15]
-  carried(carried(o))
-}
-
-// One over a number: the number to the power 2^255 - 21.
-private fn inverse(x: Field) Field {
-  mut c = x
-  for mut a = 253; a >= 0; a =- 1 {
-    c = mul(c, c)
-    if a != 2 and a != 4 {
-      c = mul(c, x)
-    }
-  }
-  c
-}
-
-// A number from 32 bytes, the least first. The top bit is not part of it.
-private fn unpacked(bytes: [Byte]) Field {
-  mut o = zero
-  for i in 0..15 {
-    o[i] = Int64::from(bytes[2 * i]) | Int64::from(bytes[2 * i + 1]) << 8
-  }
-  o[15] = o[15] & 0x7fff
-  o
-}
-
-// The 32 bytes of a number, brought below 2^255 - 19 first: the modulus is
-// taken away twice, and each time kept only if nothing went below zero.
-private fn packed(x: Field) [Byte] {
-  mut t = carried(carried(carried(x)))
-  for round in 1..2 {
-    mut m = zero
-    m[0] = t[0] - 0xffed
-    for i in 1..14 {
-      m[i] = t[i] - 0xffff - m[i - 1] >> 16 & 1
-      m[i - 1] = m[i - 1] & 0xffff
-    }
-    m[15] = t[15] - 0x7fff - m[14] >> 16 & 1
-    let below = m[15] >> 16 & 1
-    m[14] = m[14] & 0xffff
-    swap(&mut t, &mut m, 1 - below)
-  }
-  let out = &mut list::new<Byte>(cap: 32)
-  for part in t {
-    out.push(Byte::fit(part))
-    out.push(Byte::fit(part >> 8))
-  }
-  out.*
-}
-
-// A point of the curve multiplied by a key: the ladder of RFC 7748, which
-// takes the same steps whatever the key's bits are.
-private fn multiplied(key: [Byte], point: [Byte]) [Byte] {
-  if key.size() != 32 {
-    panic("x25519: a key is 32 bytes, and this one is {key.size()}")
-  }
-  if point.size() != 32 {
-    panic("x25519: a public key is 32 bytes, and this one is {point.size()}")
-  }
-  // The key with the bits the standard fixes: a multiple of eight, with
-  // its top bit but one set.
-  let z: &mut [Byte] = &mut []
-  z.append(key)
-  z[0] = z[0] & 248
-  z[31] = z[31] & 127 | 64
-
-  let x = unpacked(point)
-  mut a = one
-  mut b = x
-  mut c = zero
-  mut d = one
-  for mut i = 254; i >= 0; i =- 1 {
-    let bit = Int64::from(z[i >> 3] >> (i & 7) & 1)
-    swap(&mut a, &mut b, bit)
-    swap(&mut c, &mut d, bit)
-    mut e = add(a, c)
-    a = sub(a, c)
-    c = add(b, d)
-    b = sub(b, d)
-    d = mul(e, e)
-    let f = mul(a, a)
-    a = mul(c, a)
-    c = mul(b, e)
-    e = add(a, c)
-    a = sub(a, c)
-    b = mul(a, a)
-    c = sub(d, f)
-    a = mul(c, a24)
-    a = add(a, d)
-    c = mul(c, a)
-    a = mul(d, f)
-    d = mul(b, x)
-    b = mul(e, e)
-    swap(&mut a, &mut b, bit)
-    swap(&mut c, &mut d, bit)
-  }
-  packed(mul(a, inverse(c)))
-}
+// Under it is Mbed TLS, built into the program from source.
 
 // The public half of a key of 32 bytes, which is 32 bytes too. A key of
 // any other length ends the program.
 fn public_key(key: [Byte]) [Byte] {
-  let base: &mut [Byte] = &mut [9]
-  while base.size() < 32 {
-    base.push(0)
-  }
-  multiplied(key, base.*)
+  check(key, "a key")
+  rt::x25519_public(key)
 }
 
 // What a key and the other side's public half share: 32 bytes. It fails
 // for a public half that gives the same answer whatever the key, which one
-// who wants to know the secret might send in place of their own.
+// who wants to know the secret might send in place of their own. Either
+// of other than 32 bytes ends the program.
 fn shared(key: [Byte], theirs: [Byte]) [Byte]!Str {
-  let secret = multiplied(key, theirs)
+  check(key, "a key")
+  check(theirs, "a public key")
+  let secret = rt::x25519_shared(key, theirs)
   mut any: Byte = 0
   for b in secret {
     any = any | b
@@ -237,5 +37,11 @@ fn shared(key: [Byte], theirs: [Byte]) [Byte]!Str {
   match any == 0 {
     true => Result::err("x25519: the other side's key gives a secret that is no secret"),
     false => Result::ok(secret),
+  }
+}
+
+private fn check(bytes: [Byte], what: Str) {
+  if bytes.size() != 32 {
+    panic("x25519: {what} is 32 bytes, and this one is {bytes.size()}")
   }
 }

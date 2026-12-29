@@ -160,6 +160,48 @@ ard_list ard_hkdf_expand(int64_t hash, ard_list key, ard_list info, int64_t size
   return derived(PSA_ALG_HKDF_EXPAND(hash_of(hash)), (size_t)size, 2, steps, inputs);
 }
 
+// ---- X25519 ----
+
+// x25519_key imports a private key of 32 bytes, which ard/crypto/x25519
+// has checked, for agreeing on a secret.
+static psa_key_id_t x25519_key(ard_list key) {
+  ard_mbedtls_start();
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_MONTGOMERY));
+  psa_set_key_bits(&attributes, 255);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_DERIVE);
+  psa_set_key_algorithm(&attributes, PSA_ALG_ECDH);
+  psa_key_id_t id = 0;
+  if (psa_import_key(&attributes, key.ptr, (size_t)key.len, &id) != PSA_SUCCESS) {
+    ard_panic_cstr("x25519: Mbed TLS would not take the key");
+  }
+  return id;
+}
+
+// ard_x25519_public gives the public half of a key.
+ard_list ard_x25519_public(ard_list key) {
+  psa_key_id_t id = x25519_key(key);
+  ard_list out = ard_list_make(32, 32, 1, 1);
+  size_t length = 0;
+  psa_status_t status = psa_export_public_key(id, out.ptr, 32, &length);
+  psa_destroy_key(id);
+  if (status != PSA_SUCCESS || length != 32) ard_panic_cstr("x25519: Mbed TLS could not make the public half");
+  return out;
+}
+
+// ard_x25519_shared gives what a key and the other side's public half
+// share, or nothing when Mbed TLS refuses the public half: one of the few
+// that give the same secret whatever the key.
+ard_list ard_x25519_shared(ard_list key, ard_list theirs) {
+  psa_key_id_t id = x25519_key(key);
+  ard_list out = ard_list_make(32, 32, 1, 1);
+  size_t length = 0;
+  psa_status_t status = psa_raw_key_agreement(PSA_ALG_ECDH, id, theirs.ptr, (size_t)theirs.len, out.ptr, 32, &length);
+  psa_destroy_key(id);
+  if (status != PSA_SUCCESS || length != 32) out.len = 0;
+  return out;
+}
+
 // ---- AEAD ----
 //
 // One call seals or opens one message: the key is handed to Mbed TLS for

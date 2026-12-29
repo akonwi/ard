@@ -208,6 +208,8 @@ var runtimeModuleFuncs = map[string]string{
 	"ct_equal":            "ard_ct_equal",
 	"hkdf_extract":        "ard_hkdf_extract",
 	"hkdf_expand":         "ard_hkdf_expand",
+	"x25519_public":       "ard_x25519_public",
+	"x25519_shared":       "ard_x25519_shared",
 }
 
 // runtimePackage declares `ard/rt`. Only the target's own modules can

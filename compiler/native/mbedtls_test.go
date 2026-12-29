@@ -30,6 +30,11 @@ use ard/crypto/sha2
 use ard/io
 fn main() { io::print("{hmac::sum(sha2::Hash::sha256, [1], [2]).size()}") }
 `, MbedTLSCrypto},
+		{"a key exchange", `
+use ard/crypto/x25519
+use ard/io
+fn main() { io::print("{x25519::public_key([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]).size()}") }
+`, MbedTLSCrypto},
 		{"a cipher", `
 use ard/crypto/aead
 use ard/io
