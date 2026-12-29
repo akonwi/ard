@@ -156,6 +156,43 @@ Every value then has one owner and is freed when its owner goes out of
 scope, and the compiler checks the program against the rules that make that
 safe. See [Memory without the collector](/advanced/ownership/).
 
+## Calling C
+
+[`use c:`](/advanced/c-interop/) works on the native target as it does on
+the Go target, for numbers, strings and pointers so far. The same program
+is checked the same way on either: the native target reads the headers with
+clang, where the Go target asks cgo, and the checker sees what cgo would
+show it.
+
+Reading headers needs clang or [zig](https://ziglang.org/). The C compiler
+the program is built with is used when it is either; otherwise one is
+looked for on the `PATH`. A program built with `--platform` has its headers
+read for that platform, so `long` is an `Int32` in a build for Windows.
+
+What works:
+
+- `use c:ffi/<dir>` with `.c` sources, and `use c:<library>` with
+  `headers`, `cflags`, `ldflags` and per-platform tables. `pkg_config` works
+  in a build for the system doing it;
+- calls whose parameters and results are numbers, `Bool`, `Str` for
+  `char *`, `&mut` of a number for a `T *`, `c::Pointer` and typed pointers;
+- enumerators, and macros for numbers and strings;
+- `c::null`, `c::is_null`, `c::string` and `c::free`.
+
+What a build refuses, and names:
+
+- C structs, by value or through a pointer;
+- lists for a `T *`, and `c::list`;
+- `c::Handle`, `#export`, and Ard functions passed as function pointers;
+- C++, Objective-C and assembly sources;
+- `pkg_config` in a build for another system.
+
+A C call keeps the fiber's thread until C returns, as a call through cgo
+does. Other fibers run on the other threads meanwhile, and the collector
+does not wait for C. Each C import's sources are compiled with its own
+flags, into objects that are kept like the program's, and compiled again
+when any C file in the import's directory changes.
+
 ## Build times
 
 A program is built as one C unit for each of its modules. The units are
@@ -220,7 +257,7 @@ asks.
 
 - Building on Windows. A program is built for Windows from another system.
 - `unsafe::is_nil`, which asks about a state only Go's values have.
-- Calling C. [`use c:`](/advanced/c-interop/) and `#export` are read only
-  on the Go target for now.
+- Calling C with structs, arrays and handles, and `#export`: see
+  [Calling C](#calling-c).
 - TLS older than 1.2, and TLS as a server: [`ard/tls`](/stdlib/tls/) is a
   client of TLS 1.3 and 1.2.
