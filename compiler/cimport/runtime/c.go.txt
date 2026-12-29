@@ -31,6 +31,12 @@ import (
 // where one is passed for the other.
 type C_Pointer unsafe.Pointer
 
+// Opaque is C_Pointer itself. A generated package declares a typed
+// pointer to a struct C does not complete as an alias of it, such as
+// `type C_struct_sqlite3 = ardc.Opaque`, which the checker reads as a
+// pointer with the struct's name and Go passes as a C_Pointer (ADR 0135).
+type Opaque = C_Pointer
+
 // C_null is NULL.
 func C_null() C_Pointer { return nil }
 

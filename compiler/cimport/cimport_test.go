@@ -160,8 +160,27 @@ func TestResolveFindsFunctionsTypesConstantsAndVariables(t *testing.T) {
 			t.Errorf("constant %s = %v, want %s", name, got, want)
 		}
 	}
+	if got := decls.Functions["sqlite3_open"].Params[1].Elem.Elem.Tag; got != "struct_sqlite3" {
+		t.Errorf("sqlite3_open's struct tag = %q, want struct_sqlite3", got)
+	}
+	if got := decls.Types["sqlite3"].Tag; got != "struct_sqlite3" {
+		t.Errorf("sqlite3's struct tag = %q, want struct_sqlite3", got)
+	}
 	if got := decls.Variables["nt_count"]; got == nil || describe(got) != "int:i32" {
 		t.Errorf("variable nt_count = %v", got)
+	}
+}
+
+// A struct reached only through a pointer is named by its typedef, when
+// the typedef has the struct's name, though the program does not name it
+// (ADR 0135).
+func TestResolveNamesTypedPointersByTheirTypedefs(t *testing.T) {
+	decls := resolveTestHeader(t, "sqlite3_open")
+	if got := decls.Types["sqlite3"]; got == nil || got.Kind != Opaque || got.Tag != "struct_sqlite3" {
+		t.Fatalf("Types[sqlite3] = %+v, want the opaque struct sqlite3", got)
+	}
+	if len(decls.Unknown) != 0 {
+		t.Fatalf("Unknown = %v", decls.Unknown)
 	}
 }
 

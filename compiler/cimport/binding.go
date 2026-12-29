@@ -51,7 +51,7 @@ type Binding struct {
 // ADR 0092 maps them, a constant per C constant, and a Go struct laid out
 // as C's for each struct they use.
 func GenerateBinding(pkgName string, preamble string, decls *Decls) (*Binding, error) {
-	g := &generator{structs: map[*Type]bool{}, unsupported: map[string]string{}}
+	g := &generator{structs: map[*Type]bool{}, aliases: map[string]bool{}, unsupported: map[string]string{}}
 	for name, why := range decls.Unknown {
 		g.unsupported[name] = why
 	}
@@ -120,10 +120,12 @@ func PackageName(name string) string {
 type generator struct {
 	structDecls strings.Builder
 	// layouts are C assertions that structs are laid out as in Go.
-	layouts     strings.Builder
-	decls       strings.Builder
-	funcs       strings.Builder
-	structs     map[*Type]bool
+	layouts strings.Builder
+	decls   strings.Builder
+	funcs   strings.Builder
+	structs map[*Type]bool
+	// aliases are the Go names of the typed pointers declared (ADR 0135).
+	aliases     map[string]bool
 	unsupported map[string]string
 }
 
@@ -145,11 +147,35 @@ func (g *generator) typeDecl(name string, t *Type) error {
 		fmt.Fprintf(&g.decls, "type %s%s = ardc.C_Pointer\n", GoPrefix, name)
 		return nil
 	case Opaque:
-		return fmt.Errorf("C does not complete it; a pointer to it is a c::Pointer")
+		tagName, ok := g.typedPointer(t)
+		if !ok {
+			return fmt.Errorf("C does not complete it; a pointer to it is a c::Pointer")
+		}
+		if goName := GoPrefix + name; goName != tagName && !g.aliases[goName] {
+			g.aliases[goName] = true
+			fmt.Fprintf(&g.decls, "type %s = %s\n", goName, tagName)
+		}
+		return nil
 	case FuncPointer:
 		return fmt.Errorf("function pointer types are not supported")
 	}
 	return fmt.Errorf("unsupported C type")
+}
+
+// typedPointer is the Go name of a typed pointer to t, a struct or union C
+// does not complete, declared once by its tag (ADR 0135). It is an alias of
+// ard/c's Opaque, itself an alias of C_Pointer, so Go passes it as one; the
+// checker reads the alias as a pointer with the struct's name.
+func (g *generator) typedPointer(t *Type) (string, bool) {
+	if t == nil || t.Kind != Opaque || t.Tag == "" {
+		return "", false
+	}
+	goName := GoPrefix + t.Tag
+	if !g.aliases[goName] {
+		g.aliases[goName] = true
+		fmt.Fprintf(&g.decls, "type %s = ardc.Opaque\n", goName)
+	}
+	return goName, true
 }
 
 // structType declares the Go struct for t, laid out as C's, and returns its
@@ -324,8 +350,16 @@ func (g *generator) param(t *Type) (param, error) {
 			if err == nil {
 				return arrayParam(goName, cgo), nil
 			}
-		case elem.Kind == Pointer || elem.Kind == FuncPointer:
+		case elem.Kind == Pointer:
+			if typed, ok := g.typedPointer(elem.Elem); ok {
+				return arrayParam(typed, cgo), nil
+			}
 			return arrayParam("ardc.C_Pointer", cgo), nil
+		case elem.Kind == FuncPointer:
+			return arrayParam("ardc.C_Pointer", cgo), nil
+		}
+		if typed, ok := g.typedPointer(elem); ok {
+			return param{goType: typed, conversion: "(" + cgo + ")(ardc.Unwrap(%[1]s))"}, nil
 		}
 		return param{goType: "ardc.C_Pointer", conversion: "(" + cgo + ")(ardc.Unwrap(%[1]s))"}, nil
 	case FuncPointer:

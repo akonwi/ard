@@ -101,6 +101,19 @@ func TestGeneratedBindingCallsC(t *testing.T) {
 	if len(binding.Unsupported) > 0 {
 		t.Fatalf("Unsupported = %v", binding.Unsupported)
 	}
+	// A pointer to a struct C does not complete is a typed pointer, an
+	// alias of ard/c's Opaque named by the struct's tag and typedef
+	// (ADR 0135).
+	for _, want := range []string{
+		"type C_struct_handle = ardc.Opaque\n",
+		"type C_handle = C_struct_handle\n",
+		"func C_handle_name(p0 C_struct_handle)",
+		"func C_open_handle[T0 ardc.Chars, T1 ardc.Array[C_struct_handle]]",
+	} {
+		if !strings.Contains(string(binding.Source), want) {
+			t.Errorf("binding does not declare %q:\n%s", want, binding.Source)
+		}
+	}
 
 	writeFiles(t, filepath.Join(root, "runtime"), map[string]string{
 		"go.mod": "module " + RuntimeModulePath + "\n\ngo 1.27\n",

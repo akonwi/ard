@@ -170,6 +170,10 @@ type Type struct {
 	Signed bool
 	// Char marks char, signed char and unsigned char.
 	Char bool
+	// Tag is an Opaque struct's or union's name in Go after "C.", such as
+	// "struct_sqlite3", whatever typedef names it: a pointer to it is a
+	// typed pointer with this identity (ADR 0135).
+	Tag string
 	// Elem is a Pointer's or Array's element.
 	Elem *Type
 	Len  int64
@@ -295,7 +299,85 @@ func Resolve(ctx context.Context, req Request) (*Decls, error) {
 			decls.Unknown[name] = "cgo does not say what it is"
 		}
 	}
+	if err := resolveTypedefs(ctx, dir, req, decls, &conv); err != nil {
+		return nil, err
+	}
 	return decls, nil
+}
+
+// resolveTypedefs adds the typedef that names each struct the functions
+// reach only through pointers, when it has the struct's own name, as
+// `typedef struct sqlite3 sqlite3` does. cgo spells such a pointer by the
+// struct tag, `struct sqlite3 *`, in signatures; with the typedef, Ard names
+// the typed pointer as C programs write it (ADR 0135).
+func resolveTypedefs(ctx context.Context, dir string, req Request, decls *Decls, conv *converter) error {
+	tags := map[string]bool{}
+	for _, f := range decls.Functions {
+		for _, t := range append(append([]*Type(nil), f.Params...), f.Result) {
+			if tag := opaquePointerTag(t); tag != "" {
+				tags[tag] = true
+			}
+		}
+	}
+	var candidates []string
+	for tag := range tags {
+		name := strings.TrimPrefix(strings.TrimPrefix(tag, "struct_"), "union_")
+		_, known := decls.Types[name]
+		_, function := decls.Functions[name]
+		_, constant := decls.Constants[name]
+		_, variable := decls.Variables[name]
+		_, unknown := decls.Unknown[name]
+		if !known && !function && !constant && !variable && !unknown && token.IsIdentifier(name) {
+			candidates = append(candidates, name)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	sort.Strings(candidates)
+	for len(candidates) > 0 {
+		p := newProbe(req.Preamble, candidates, nil)
+		pkg, err := load(ctx, dir, req.Env, p)
+		if err != nil {
+			return err
+		}
+		failed := failedNames(pkg, p)
+		if len(failed) > 0 {
+			candidates = without(candidates, failed)
+			continue
+		}
+		if cgoFailed(pkg) {
+			return nil
+		}
+		scope := pkg.Types.Scope()
+		for _, name := range candidates {
+			obj := scope.Lookup("_Ctype_" + name)
+			if obj == nil {
+				continue
+			}
+			if t := conv.convert(obj.Type()); t.Kind == Opaque && tags[t.Tag] {
+				decls.Types[name] = t
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
+// opaquePointerTag is the tag of the struct t points to, directly or
+// through one more pointer, when C does not complete it.
+func opaquePointerTag(t *Type) string {
+	if t == nil || t.Kind != Pointer {
+		return ""
+	}
+	elem := t.Elem
+	if elem.Kind == Pointer {
+		elem = elem.Elem
+	}
+	if elem != nil && elem.Kind == Opaque {
+		return elem.Tag
+	}
+	return ""
 }
 
 func lookupConst(scope *types.Scope, name string) *types.Const {
@@ -508,6 +590,9 @@ func (c *converter) convert(t types.Type) *Type {
 		case *types.Struct:
 			if u.NumFields() == 1 && u.Field(0).Name() == "_" {
 				result.Kind = Opaque
+				if strings.HasPrefix(name, "struct_") || strings.HasPrefix(name, "union_") {
+					result.Tag = name
+				}
 				break
 			}
 			result.Kind = Struct
