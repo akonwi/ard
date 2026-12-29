@@ -209,7 +209,10 @@ jobs:
           merge-multiple: true
 
       - name: Generate checksums
-        run: sha256sum dist/*.tar.gz > dist/checksums.txt
+        # Inside dist, so the file names match the downloaded assets and
+        # `sha256sum --check checksums.txt` works beside them.
+        working-directory: dist
+        run: sha256sum *.tar.gz > checksums.txt
 
       - name: Create and verify tags at tested commit
         env:
@@ -266,7 +269,10 @@ jobs:
           merge-multiple: true
 
       - name: Generate checksums
-        run: sha256sum dist/*.tar.gz > dist/checksums.txt
+        # Inside dist, so the file names match the downloaded assets and
+        # `sha256sum --check checksums.txt` works beside them.
+        working-directory: dist
+        run: sha256sum *.tar.gz > checksums.txt
 
       - name: Checkout Homebrew tap
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
