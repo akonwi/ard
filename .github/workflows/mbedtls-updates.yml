@@ -1,0 +1,44 @@
+name: Mbed TLS updates
+
+# `ard/tls` and `ard/crypto/aead` are over a vendored Mbed TLS
+# (compiler/native/mbedtls, ADR 0130). This checks each week whether a newer
+# release of the same branch is out, and fails when one is, so that it is
+# vendored with scripts/vendor-mbedtls.sh and shipped in a patch release
+# when it fixes something the configuration builds in.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare the vendored version with the branch's latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          vendored=$(sed -n 's/^Mbed TLS //p' compiler/native/mbedtls/VERSION)
+          branch=${vendored%.*}
+          latest=$(gh release list -R Mbed-TLS/mbedtls --limit 100 --json tagName -q '.[].tagName' \
+            | sed -n "s/^mbedtls-\(${branch//./\\.}\.[0-9]*\)$/\1/p" | sort -V | tail -1)
+          echo "vendored: $vendored, latest of $branch: ${latest:-none}"
+          if [ -n "$latest" ] && [ "$latest" != "$vendored" ] \
+            && [ "$(printf '%s\n%s\n' "$vendored" "$latest" | sort -V | tail -1)" = "$latest" ]; then
+            {
+              echo "### Mbed TLS $latest is out"
+              echo
+              echo "Vendored: $vendored. Release notes: https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-$latest"
+              echo
+              echo 'Update with `scripts/vendor-mbedtls.sh '"$latest"' <sha256 from the release>`.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Mbed TLS $latest is out; $vendored is vendored"
+            exit 1
+          fi
