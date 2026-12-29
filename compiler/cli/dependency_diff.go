@@ -45,7 +45,7 @@ func reachableLock(lock checker.LockFile) lockedGraph {
 
 func lockSource(pkg checker.LockedPackage) string {
 	if pkg.Git != "" {
-		return "git " + checker.CanonicalGitSource(pkg.Git)
+		return "git " + checker.CanonicalGitSource(pkg.Git) + inDir(pkg.Dir)
 	}
 	return "path " + pkg.Path
 }
@@ -62,9 +62,17 @@ func lockPin(pkg checker.LockedPackage, withSource bool) string {
 			parsed.ForceQuery = false
 			source = parsed.String()
 		}
-		return source + "@" + shortCommit(pkg.Commit)
+		return source + inDir(pkg.Dir) + "@" + shortCommit(pkg.Commit)
 	}
 	return shortCommit(pkg.Commit)
+}
+
+// inDir appends a Git package's directory to its repository's source.
+func inDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return "/" + dir
 }
 
 func lockPinChange(a, b checker.LockedPackage) string {
@@ -148,7 +156,7 @@ func printLockDiff(w io.Writer, before, after checker.LockFile, color bool) {
 
 func sameLockedPackage(a, b checker.LockedPackage) bool {
 	return a.Name == b.Name && a.Path == b.Path && a.Git == b.Git && a.Commit == b.Commit &&
-		a.Requested == b.Requested && a.Integrity == b.Integrity && maps.Equal(a.Dependencies, b.Dependencies)
+		a.Dir == b.Dir && a.Requested == b.Requested && a.Integrity == b.Integrity && maps.Equal(a.Dependencies, b.Dependencies)
 }
 
 func transitivePinChanges(from, to lockedGraph) map[string][]checker.LockedPackage {

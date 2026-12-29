@@ -63,11 +63,14 @@ type DependencyInfo struct {
 	Git        string
 	Tag        string
 	Commit     string
-	Requested  string
-	Integrity  string
-	RootPath   string // source root used by resolver: path dependency or locked cache checkout
-	PackageID  string
-	Name       string
+	// Dir is a Git dependency's package directory within its repository,
+	// or "" for the repository root.
+	Dir       string
+	Requested string
+	Integrity string
+	RootPath  string // source root used by resolver: path dependency or locked cache checkout
+	PackageID string
+	Name      string
 	// LockDrift describes how ard.lock disagrees with this dependency's
 	// ard.toml entry, or is empty when they match (#542). A path dependency
 	// still resolves from its path; a drifted Git dependency fails to resolve.
@@ -85,6 +88,7 @@ type PackageInfo struct {
 	Dependencies map[string]string
 	Git          string
 	Commit       string
+	Dir          string
 	Requested    string
 	Integrity    string
 	Path         string
@@ -102,6 +106,7 @@ type LockedPackage struct {
 	Path         string            `json:"path,omitempty"`
 	Git          string            `json:"git,omitempty"`
 	Commit       string            `json:"commit,omitempty"`
+	Dir          string            `json:"dir,omitempty"`
 	Requested    string            `json:"requested,omitempty"`
 	Integrity    string            `json:"integrity,omitempty"`
 	Dependencies map[string]string `json:"dependencies,omitempty"`
@@ -291,6 +296,7 @@ func projectDependencies(declarations map[string]manifest.Dependency, projectRoo
 			Git:    declaration.Git,
 			Tag:    declaration.Tag,
 			Commit: declaration.Commit,
+			Dir:    declaration.Dir,
 		}
 		if declaration.Path != "" {
 			dep.SourcePath = declaration.Path
@@ -353,7 +359,7 @@ func normalizeLockPackageIDs(lock LockFile) LockFile {
 	for _, pkg := range lock.Packages {
 		oldID := pkg.ID
 		if pkg.Git != "" && pkg.Commit != "" {
-			pkg.ID = GitPackageID(pkg.Git, pkg.Commit)
+			pkg.ID = GitPackageIDInDir(pkg.Git, pkg.Commit, pkg.Dir)
 		}
 		if oldID != "" && oldID != pkg.ID {
 			idMap[oldID] = pkg.ID
@@ -402,6 +408,9 @@ func mergeLockedPackages(left LockedPackage, right LockedPackage) LockedPackage 
 	if left.Commit == "" {
 		left.Commit = right.Commit
 	}
+	if left.Dir == "" {
+		left.Dir = right.Dir
+	}
 	if left.Requested == "" {
 		left.Requested = right.Requested
 	}
@@ -443,7 +452,7 @@ func applyDependencyLock(projectRoot string, projectName string, deps map[string
 			rootPath = filepath.Clean(filepath.Join(projectRoot, rootPath))
 		}
 		if locked.Git != "" && locked.Commit != "" {
-			rootPath = DependencyCachePath(locked.Git, locked.Commit)
+			rootPath = GitPackageRoot(locked.Git, locked.Commit, locked.Dir)
 		}
 		packages[locked.ID] = PackageInfo{
 			ID:           locked.ID,
@@ -452,6 +461,7 @@ func applyDependencyLock(projectRoot string, projectName string, deps map[string
 			Dependencies: copyStringMap(locked.Dependencies),
 			Git:          locked.Git,
 			Commit:       locked.Commit,
+			Dir:          locked.Dir,
 			Requested:    locked.Requested,
 			Integrity:    locked.Integrity,
 			Path:         locked.Path,
@@ -558,7 +568,7 @@ func lockedPackageDrifted(dep DependencyInfo, locked PackageInfo, shared bool) b
 	if dep.SourcePath != "" {
 		return locked.Git != ""
 	}
-	if locked.Git == "" || CanonicalGitSource(locked.Git) != CanonicalGitSource(dep.Git) {
+	if locked.Git == "" || CanonicalGitSource(locked.Git) != CanonicalGitSource(dep.Git) || locked.Dir != dep.Dir {
 		return true
 	}
 	switch {
@@ -617,20 +627,30 @@ func describeDeclaredDependency(projectRoot string, dep DependencyInfo) string {
 	if dep.SourcePath != "" {
 		return "path " + displayDependencyPath(projectRoot, dep.SourcePath)
 	}
+	description := dep.Git + inDirectory(dep.Dir)
 	switch {
 	case dep.Commit != "":
-		return fmt.Sprintf("%s at commit %s", dep.Git, shortDependencyCommit(dep.Commit))
+		return fmt.Sprintf("%s at commit %s", description, shortDependencyCommit(dep.Commit))
 	case dep.Tag != "":
-		return fmt.Sprintf("%s at tag %s", dep.Git, dep.Tag)
+		return fmt.Sprintf("%s at tag %s", description, dep.Tag)
 	}
-	return dep.Git
+	return description
+}
+
+// inDirectory describes a Git package's directory, or nothing for the
+// repository root.
+func inDirectory(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return " in directory " + dir
 }
 
 func describeLockedPackage(projectRoot string, locked PackageInfo) string {
 	if locked.Git == "" {
 		return "path " + displayDependencyPath(projectRoot, lockedPackagePath(projectRoot, locked))
 	}
-	description := locked.Git
+	description := locked.Git + inDirectory(locked.Dir)
 	if locked.Commit != "" {
 		description += " at commit " + shortDependencyCommit(locked.Commit)
 	}
@@ -678,7 +698,14 @@ func relockGitCommand(dep DependencyInfo) string {
 	if ref == "" {
 		ref = "<ref>"
 	}
-	command := fmt.Sprintf("ard add %s@%s", dep.Git, ref)
+	source := dep.Git
+	if dep.Dir != "" {
+		// `ard add` names a directory only in the GitHub shorthand.
+		if repo, ok := strings.CutPrefix(CanonicalGitSource(dep.Git), "https://github.com/"); ok {
+			source = "github.com/" + strings.TrimSuffix(repo, ".git") + "/" + dep.Dir
+		}
+	}
+	command := fmt.Sprintf("ard add %s@%s", source, ref)
 	if dep.Name != "" && dep.Alias != "" && dep.Name != dep.Alias {
 		command += " as " + dep.Alias
 	}
@@ -922,7 +949,24 @@ func copyStringMap(in map[string]string) map[string]string {
 }
 
 func GitPackageID(git string, commit string) string {
-	return "git:" + cacheSourceHash(CanonicalGitSource(git)) + ":" + commit
+	return GitPackageIDInDir(git, commit, "")
+}
+
+// GitPackageIDInDir identifies the package in dir of a Git repository at a
+// commit. The repository root's package keeps the ID GitPackageID gives it.
+func GitPackageIDInDir(git string, commit string, dir string) string {
+	id := "git:" + cacheSourceHash(CanonicalGitSource(git)) + ":" + commit
+	if dir != "" {
+		id += ":" + dir
+	}
+	return id
+}
+
+// GitPackageRoot is the directory of a Git package: its directory within the
+// cached checkout of the repository at the commit, which every package of
+// that repository shares.
+func GitPackageRoot(git string, commit string, dir string) string {
+	return filepath.Join(DependencyCachePath(git, commit), filepath.FromSlash(dir))
 }
 
 func CanonicalGitSource(source string) string {
@@ -1033,7 +1077,7 @@ func LockDependencyGraphReplacingAliases(projectRoot string, projectName string,
 		builder.dropRootDependency(replacedAlias)
 	}
 	if dep.Git != "" {
-		builder.dropRootDependenciesByGit(dep.Git)
+		builder.dropRootDependenciesByGit(dep.Git, dep.Dir)
 	}
 	if dep.SourcePath != "" {
 		builder.pinRootGitSources()
@@ -1071,7 +1115,9 @@ func LockDependencyGraphReplacingAliases(projectRoot string, projectName string,
 	// Repoint any transitive edges that still target an older commit of the
 	// same git so the graph keeps a single commit per source.
 	if dep.Git != "" {
-		builder.repointGitEdges(dep.Git, packageID)
+		if err := builder.repointGitEdges(dep.Git, dep.Dir, packageID); err != nil {
+			return LockFile{}, err
+		}
 	}
 	return builder.lockFile(), nil
 }
@@ -1168,10 +1214,15 @@ func UpdateDependencyGraph(projectRoot string, projectName string, updates map[s
 	return builder.lockFile(), nil
 }
 
-// repointGitEdges redirects every dependency edge whose target package shares
-// the given git source to newID, then prunes the now-unreachable old commits.
-func (b *lockGraphBuilder) repointGitEdges(git string, newID string) {
+// repointGitEdges points every edge to the package in dir of a Git
+// repository at newID. A lock pins one commit per repository, so an edge to a
+// package in another directory of the repository at an older commit is
+// pointed at that package resolved at newID's commit and requested ref.
+// Packages left unreachable are pruned.
+func (b *lockGraphBuilder) repointGitEdges(git string, dir string, newID string) error {
 	key := CanonicalGitSource(git)
+	commit, requested := b.packages[newID].Commit, b.packages[newID].Requested
+	siblings := map[string]string{}
 	for id, pkg := range b.packages {
 		if pkg.Dependencies == nil {
 			continue
@@ -1182,16 +1233,35 @@ func (b *lockGraphBuilder) repointGitEdges(git string, newID string) {
 				continue
 			}
 			child := b.packages[childID]
-			if child.Git != "" && CanonicalGitSource(child.Git) == key {
-				pkg.Dependencies[alias] = newID
-				changed = true
+			if child.Git == "" || CanonicalGitSource(child.Git) != key {
+				continue
 			}
+			target := newID
+			if child.Dir != dir {
+				if child.Commit == commit {
+					continue
+				}
+				target = siblings[childID]
+				if target == "" {
+					sibling := DependencyInfo{Alias: alias, Name: child.Name, Git: child.Git, Dir: child.Dir, Requested: requested}
+					resolved, err := b.resolveDependencyPackage(sibling, alias, false)
+					if err != nil {
+						return err
+					}
+					siblings[childID] = resolved
+					target = resolved
+				}
+				pkg = b.packages[id]
+			}
+			pkg.Dependencies[alias] = target
+			changed = true
 		}
 		if changed {
 			b.packages[id] = pkg
 		}
 	}
 	b.pruneUnreachablePackages()
+	return nil
 }
 
 type lockGraphBuilder struct {
@@ -1277,11 +1347,14 @@ func (b *lockGraphBuilder) dropRootDependency(alias string) {
 	b.pruneUnreachablePackages()
 }
 
-func (b *lockGraphBuilder) dropRootDependenciesByGit(git string) {
+// dropRootDependenciesByGit drops the root's dependencies on the package in
+// dir of a Git repository. Packages in other directories of the repository
+// are other packages, and stay.
+func (b *lockGraphBuilder) dropRootDependenciesByGit(git string, dir string) {
 	git = CanonicalGitSource(git)
 	rootPkg := b.packages[b.lock.Root]
 	for alias, packageID := range rootPkg.Dependencies {
-		if CanonicalGitSource(b.packages[packageID].Git) == git {
+		if pkg := b.packages[packageID]; CanonicalGitSource(pkg.Git) == git && pkg.Dir == dir {
 			delete(rootPkg.Dependencies, alias)
 		}
 	}
@@ -1391,7 +1464,7 @@ func (b *lockGraphBuilder) resolveGitDependencyPackage(dep DependencyInfo, prefe
 		return "", fmt.Errorf("dependency conflict for %s: already locked to %s, requested %s", dep.Git, existing, commit)
 	}
 	b.gitCommits[sourceKey] = commit
-	packageID := GitPackageID(dep.Git, commit)
+	packageID := GitPackageIDInDir(dep.Git, commit, dep.Dir)
 	if b.visiting[packageID] {
 		return packageID, nil
 	}
@@ -1400,7 +1473,7 @@ func (b *lockGraphBuilder) resolveGitDependencyPackage(dep DependencyInfo, prefe
 
 	dep.Commit = commit
 	dep.PackageID = packageID
-	dep.RootPath = DependencyCachePath(dep.Git, commit)
+	dep.RootPath = GitPackageRoot(dep.Git, commit, dep.Dir)
 	if dep.Requested == "" {
 		dep.Requested = requestedDependencyRef(dep)
 	}
@@ -1409,7 +1482,7 @@ func (b *lockGraphBuilder) resolveGitDependencyPackage(dep DependencyInfo, prefe
 		dep.Integrity = existingPkg.Integrity
 	}
 	if dep.Integrity == "" {
-		if err := os.RemoveAll(dep.RootPath); err != nil {
+		if err := os.RemoveAll(DependencyCachePath(dep.Git, commit)); err != nil {
 			return "", err
 		}
 	}
@@ -1438,6 +1511,7 @@ func (b *lockGraphBuilder) resolveGitDependencyPackage(dep DependencyInfo, prefe
 	pkg.Name = name
 	pkg.Git = transportGit
 	pkg.Commit = commit
+	pkg.Dir = dep.Dir
 	pkg.Requested = requested
 	pkg.Integrity = integrity
 	pkg.Dependencies = map[string]string{}
@@ -1811,7 +1885,7 @@ func projectGitDependencies(project *ProjectInfo) []DependencyInfo {
 		if alias == "" {
 			alias = PackageModulePrefix(packageID)
 		}
-		byID[packageID] = DependencyInfo{Alias: alias, Name: pkg.Name, Git: pkg.Git, Commit: pkg.Commit, Requested: pkg.Requested, Integrity: pkg.Integrity, RootPath: pkg.RootPath, PackageID: packageID}
+		byID[packageID] = DependencyInfo{Alias: alias, Name: pkg.Name, Git: pkg.Git, Commit: pkg.Commit, Dir: pkg.Dir, Requested: pkg.Requested, Integrity: pkg.Integrity, RootPath: pkg.RootPath, PackageID: packageID}
 	}
 	ids := make([]string, 0, len(byID))
 	for id := range byID {
@@ -1855,7 +1929,7 @@ func fetchDependency(dep DependencyInfo) (DependencyInfo, error) {
 			if err := verifyDependencyIntegrity(dep); err == nil {
 				return dep, nil
 			}
-			if err := os.RemoveAll(dep.RootPath); err != nil {
+			if err := os.RemoveAll(DependencyCachePath(dep.Git, dep.Commit)); err != nil {
 				return DependencyInfo{}, err
 			}
 		} else if !os.IsNotExist(err) {
@@ -1889,10 +1963,13 @@ func fetchGitDependency(dep DependencyInfo) error {
 	if output, err := gitCommand(args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(string(output)))
 	}
-	if err := os.RemoveAll(dep.RootPath); err != nil {
+	// The whole repository is the checkout, which packages in any of its
+	// directories share.
+	checkout := DependencyCachePath(dep.Git, dep.Commit)
+	if err := os.RemoveAll(checkout); err != nil {
 		return err
 	}
-	return archiveGitTree(cloneDir, dep.Commit, dep.RootPath)
+	return archiveGitTree(cloneDir, dep.Commit, checkout)
 }
 
 func gitCommand(args ...string) *exec.Cmd {

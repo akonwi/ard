@@ -53,6 +53,18 @@ use decode/path  // loads path.ard
 
 You do not need to repeat the package name as `use decode/decode`. If a dependency alias differs from the package name, use the alias at the call site; Ard still finds the root module from the dependency's manifest.
 
+### Packages in a directory of a repository
+
+When a package is not at the root of its Git repository, name its directory with `dir`:
+
+```toml
+[dependencies]
+greet = { git = "https://github.com/example/mono.git", tag = "v1.0.0", dir = "pkgs/greet" }
+shout = { git = "https://github.com/example/mono.git", tag = "v1.0.0", dir = "pkgs/shout" }
+```
+
+The directory must contain the package's `ard.toml`. Packages in one repository share its checkout and are always locked to the same commit, so moving one to another ref with `ard add` or `ard update` moves the others too.
+
 Dependency aliases are package-local. Your root project can import only its direct dependencies. A dependency's own dependencies are available to that dependency, but they are not automatically re-exported into your root project's import namespace.
 
 ## Adding a Git dependency
@@ -63,6 +75,12 @@ Use `ard add` to add or update a Git dependency:
 ard add github.com/akonwi/cooper@v0.1.0
 ard add github.com/akonwi/cooper@76f7c1b as tui
 ard add github.com/akonwi/cooper@latest
+```
+
+To add a package in a directory of a GitHub repository, add the directory to the path:
+
+```sh
+ard add github.com/example/mono/pkgs/greet@v1.0.0
 ```
 
 `ard add`:

@@ -231,3 +231,46 @@ func TestParseRejectsInvalidCImports(t *testing.T) {
 		})
 	}
 }
+
+func TestParseReadsGitDependencyDirectory(t *testing.T) {
+	input := []byte("name = \"demo\"\nard = \">= 0.40.0\"\n\n[dependencies]\n" +
+		"compiler = { git = \"https://github.com/akonwi/ard.git\", tag = \"v1.0.0\", dir = \"compiler\" }\n" +
+		"nested = { git = \"https://example.com/repo.git\", commit = \"abc1234\", dir = \"./pkgs/nested/\" }\n" +
+		"whole = { git = \"https://example.com/whole.git\", tag = \"v1\", dir = \".\" }\n")
+	got, err := Parse(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir := got.Dependencies["compiler"].Dir; dir != "compiler" {
+		t.Fatalf("compiler dir = %q, want %q", dir, "compiler")
+	}
+	if dir := got.Dependencies["nested"].Dir; dir != "pkgs/nested" {
+		t.Fatalf("nested dir = %q, want it cleaned to %q", dir, "pkgs/nested")
+	}
+	if dir := got.Dependencies["whole"].Dir; dir != "" {
+		t.Fatalf("whole dir = %q, want the repository root as %q", dir, "")
+	}
+}
+
+func TestParseRejectsInvalidGitDependencyDirectories(t *testing.T) {
+	tests := []struct {
+		name    string
+		decl    string
+		wantErr string
+	}{
+		{name: "path dependency", decl: `{ path = "../ui", dir = "ui" }`, wantErr: `dependency "dep": dir is only for git dependencies`},
+		{name: "absolute", decl: `{ git = "https://example.com/r.git", tag = "v1", dir = "/abs" }`, wantErr: `dependency "dep": dir "/abs" must be a relative path inside the repository`},
+		{name: "outside the repository", decl: `{ git = "https://example.com/r.git", tag = "v1", dir = "pkgs/../../x" }`, wantErr: `dependency "dep": dir "pkgs/../../x" must be a relative path inside the repository`},
+		{name: "backslashes", decl: `{ git = "https://example.com/r.git", tag = "v1", dir = 'pkgs\x' }`, wantErr: `dependency "dep": dir "pkgs\\x" must use forward slashes`},
+		{name: "not a string", decl: `{ git = "https://example.com/r.git", tag = "v1", dir = 3 }`, wantErr: `dependency "dep": dependency dir must be a string`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := []byte("name = \"demo\"\nard = \">= 0.40.0\"\n\n[dependencies]\ndep = " + tt.decl + "\n")
+			_, err := Parse(input)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Parse error = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}

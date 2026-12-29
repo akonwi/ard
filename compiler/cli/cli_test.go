@@ -2164,7 +2164,7 @@ func TestDependencyAliasesForGitInManifestCanonicalizesRawEntries(t *testing.T) 
 	if err := os.WriteFile(manifest, []byte(input), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	aliases, err := dependencyAliasesForGitInManifest(manifest, "https://github.com/akonwi/cooper", "vaxis")
+	aliases, err := dependencyAliasesForGitInManifest(manifest, "https://github.com/akonwi/cooper", "", "vaxis")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2177,7 +2177,7 @@ func TestDependencyAliasesForGitCanonicalizesSource(t *testing.T) {
 		"old":   {Alias: "old", Git: "https://github.com/akonwi/cooper"},
 		"other": {Alias: "other", Git: "https://github.com/akonwi/other.git"},
 	}
-	aliases := dependencyAliasesForGit(deps, "git@github.com:akonwi/cooper.git", "vaxis")
+	aliases := dependencyAliasesForGit(deps, "git@github.com:akonwi/cooper.git", "", "vaxis")
 	if len(aliases) != 1 || aliases[0] != "old" {
 		t.Fatalf("aliases = %#v, want [old]", aliases)
 	}

@@ -90,6 +90,10 @@ type Dependency struct {
 	Git    string
 	Tag    string
 	Commit string
+	// Dir is the directory of a Git dependency's package within its
+	// repository, as a clean slash-separated relative path, or "" for the
+	// repository root.
+	Dir string
 }
 
 type BuildConfig struct {
@@ -383,9 +387,36 @@ func parseDependencies(raw any) (map[string]Dependency, error) {
 		if dependency.Commit, err = optionalString(rawDependency, "commit", "dependency commit"); err != nil {
 			return nil, fmt.Errorf("dependency %q: %w", alias, err)
 		}
+		if dependency.Dir, err = optionalString(rawDependency, "dir", "dependency dir"); err != nil {
+			return nil, fmt.Errorf("dependency %q: %w", alias, err)
+		}
+		if _, ok := rawDependency["dir"]; ok {
+			if dependency.Git == "" {
+				return nil, fmt.Errorf("dependency %q: dir is only for git dependencies", alias)
+			}
+			if dependency.Dir, err = CleanDependencyDir(dependency.Dir); err != nil {
+				return nil, fmt.Errorf("dependency %q: %w", alias, err)
+			}
+		}
 		dependencies[alias] = dependency
 	}
 	return dependencies, nil
+}
+
+// CleanDependencyDir returns dir as a clean relative path inside a
+// repository, or "" for the repository root.
+func CleanDependencyDir(dir string) (string, error) {
+	if strings.Contains(dir, `\`) {
+		return "", fmt.Errorf("dir %q must use forward slashes", dir)
+	}
+	cleaned := path.Clean(dir)
+	if path.IsAbs(dir) || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("dir %q must be a relative path inside the repository", dir)
+	}
+	if cleaned == "." {
+		return "", nil
+	}
+	return cleaned, nil
 }
 
 func parseBuild(raw any) (BuildConfig, error) {

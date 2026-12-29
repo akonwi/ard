@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime/pprof"
@@ -381,6 +382,11 @@ func runAddCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	return addGitDependency(dep, aliasOverride)
+}
+
+// addGitDependency resolves dep's ref, writes it to ard.toml and locks it.
+func addGitDependency(dep checker.DependencyInfo, aliasOverride string) error {
 	manifestName, resolvedCommit, err := dependencyMetadataFromGitManifest(dep)
 	if err != nil {
 		return err
@@ -401,7 +407,7 @@ func runAddCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	replacedAliases, err := dependencyAliasesForGitInManifest(filepath.Join(project.RootPath, "ard.toml"), dep.Git, dep.Alias)
+	replacedAliases, err := dependencyAliasesForGitInManifest(filepath.Join(project.RootPath, "ard.toml"), dep.Git, dep.Dir, dep.Alias)
 	if err != nil {
 		return err
 	}
@@ -411,6 +417,21 @@ func runAddCommand(args []string) error {
 	}
 	if err := replaceDependencyInManifest(filepath.Join(project.RootPath, "ard.toml"), replacedAliases, dep); err != nil {
 		return err
+	}
+	// The lock pins one commit per repository, so packages in other
+	// directories of this repository moved with dep; give them its ref.
+	declared, err := checker.ReadManifestDependencies(project.RootPath)
+	if err != nil {
+		return err
+	}
+	for alias, other := range declared {
+		if alias == dep.Alias || other.Dir == dep.Dir || checker.CanonicalGitSource(other.Git) != checker.CanonicalGitSource(dep.Git) {
+			continue
+		}
+		entry := checker.DependencyInfo{Alias: alias, Git: other.Git, Tag: dep.Tag, Commit: dep.Commit, Dir: other.Dir}
+		if err := replaceDependencyInManifest(filepath.Join(project.RootPath, "ard.toml"), nil, entry); err != nil {
+			return err
+		}
 	}
 	if err := checker.WriteDependencyLock(project.RootPath, lock); err != nil {
 		return err
@@ -422,7 +443,10 @@ func runAddCommand(args []string) error {
 	return err
 }
 
-func dependencyAliasesForGitInManifest(path string, git string, keepAlias string) ([]string, error) {
+// dependencyAliasesForGitInManifest returns the other aliases ard.toml
+// declares for the package in dir of a Git repository. Packages in other
+// directories of the repository are other dependencies.
+func dependencyAliasesForGitInManifest(path string, git string, dir string, keepAlias string) ([]string, error) {
 	document, err := manifest.ParseFile(path)
 	if err != nil {
 		return nil, err
@@ -430,7 +454,7 @@ func dependencyAliasesForGitInManifest(path string, git string, keepAlias string
 	git = checker.CanonicalGitSource(git)
 	aliases := []string{}
 	for alias, dependency := range document.Dependencies {
-		if alias != keepAlias && checker.CanonicalGitSource(dependency.Git) == git {
+		if alias != keepAlias && checker.CanonicalGitSource(dependency.Git) == git && dependency.Dir == dir {
 			aliases = append(aliases, alias)
 		}
 	}
@@ -438,14 +462,14 @@ func dependencyAliasesForGitInManifest(path string, git string, keepAlias string
 	return aliases, nil
 }
 
-func dependencyAliasesForGit(deps map[string]checker.DependencyInfo, git string, keepAlias string) []string {
+func dependencyAliasesForGit(deps map[string]checker.DependencyInfo, git string, dir string, keepAlias string) []string {
 	git = checker.CanonicalGitSource(git)
 	aliases := []string{}
 	for alias, dep := range deps {
 		if alias == keepAlias {
 			continue
 		}
-		if checker.CanonicalGitSource(dep.Git) == git {
+		if checker.CanonicalGitSource(dep.Git) == git && dep.Dir == dir {
 			aliases = append(aliases, alias)
 		}
 	}
@@ -619,7 +643,7 @@ func runUpdateCommand(args []string) error {
 		if !ok {
 			continue
 		}
-		entry := checker.DependencyInfo{Alias: alias, Git: dep.Git, Commit: commit}
+		entry := checker.DependencyInfo{Alias: alias, Git: dep.Git, Commit: commit, Dir: dep.Dir}
 		if err := replaceDependencyInManifest(manifestPath, nil, entry); err != nil {
 			return err
 		}
@@ -735,12 +759,15 @@ func dependencyFromAddSpec(raw string) (checker.DependencyInfo, error) {
 	if strings.TrimSpace(source) == "" || strings.TrimSpace(ref) == "" {
 		return checker.DependencyInfo{}, fmt.Errorf("dependency must be source@tag, source@commit, or source@latest")
 	}
-	gitURL, repo, err := normalizeGitSource(source)
+	gitURL, repo, dir, err := normalizeGitSource(source)
 	if err != nil {
 		return checker.DependencyInfo{}, err
 	}
 	alias := dependencyAliasFromRepo(repo)
-	dep := checker.DependencyInfo{Alias: alias, Git: gitURL}
+	if dir != "" {
+		alias = path.Base(dir)
+	}
+	dep := checker.DependencyInfo{Alias: alias, Git: gitURL, Dir: dir}
 	dep.Requested = ref
 	if ref == "latest" {
 		commit, err := resolveGitLatestCommit(gitURL)
@@ -758,15 +785,18 @@ func dependencyFromAddSpec(raw string) (checker.DependencyInfo, error) {
 	return dep, nil
 }
 
-func normalizeGitSource(source string) (string, string, error) {
+// normalizeGitSource returns the Git URL, repository name and package
+// directory for an `ard add` source. In the GitHub shorthand, path segments
+// after github.com/owner/repo name the package's directory in the repository.
+func normalizeGitSource(source string) (string, string, string, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
-		return "", "", fmt.Errorf("empty dependency source")
+		return "", "", "", fmt.Errorf("empty dependency source")
 	}
 	lower := strings.ToLower(source)
 	if strings.HasPrefix(lower, "git@") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "git+ssh://") {
 		repo := strings.TrimSuffix(filepath.Base(strings.TrimRight(source, "/")), ".git")
-		return source, repo, nil
+		return source, repo, "", nil
 	}
 	if rest, ok := strings.CutPrefix(source, "github.com/"); ok {
 		parts := strings.Split(rest, "/")
@@ -774,13 +804,21 @@ func normalizeGitSource(source string) (string, string, error) {
 			owner, repo, _ := strings.Cut(parts[0], "-")
 			parts = []string{owner, repo}
 		}
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-			return "", "", fmt.Errorf("github dependencies must be github.com/owner/repo@ref")
+		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+			return "", "", "", fmt.Errorf("github dependencies must be github.com/owner/repo@ref, or github.com/owner/repo/dir@ref for a package in a directory")
+		}
+		dir := ""
+		if len(parts) > 2 {
+			cleaned, err := manifest.CleanDependencyDir(strings.Join(parts[2:], "/"))
+			if err != nil {
+				return "", "", "", err
+			}
+			dir = cleaned
 		}
 		repo := strings.TrimSuffix(parts[1], ".git")
-		return fmt.Sprintf("https://github.com/%s/%s.git", parts[0], repo), repo, nil
+		return fmt.Sprintf("https://github.com/%s/%s.git", parts[0], repo), repo, dir, nil
 	}
-	return "", "", fmt.Errorf("unsupported dependency source %q", source)
+	return "", "", "", fmt.Errorf("unsupported dependency source %q", source)
 }
 
 func dependencyAliasFromRepo(repo string) string {
@@ -794,7 +832,7 @@ func dependencyMetadataFromGitManifest(dep checker.DependencyInfo) (string, stri
 	}
 	defer cleanup()
 	name := dep.Alias
-	if manifestName, ok := parseManifestName(filepath.Join(checkout, "ard.toml")); ok {
+	if manifestName, ok := parseManifestName(filepath.Join(checkout, filepath.FromSlash(dep.Dir), "ard.toml")); ok {
 		name = manifestName
 	}
 	commit, err := gitRevParse(checkout, "HEAD")
@@ -1032,10 +1070,14 @@ func removeDependencyFromManifest(path string, alias string) (bool, error) {
 }
 
 func dependencyManifestEntry(dep checker.DependencyInfo) string {
-	if dep.Tag != "" {
-		return fmt.Sprintf("%s = { git = %q, tag = %q }", dep.Alias, dep.Git, dep.Tag)
+	dir := ""
+	if dep.Dir != "" {
+		dir = fmt.Sprintf(", dir = %q", dep.Dir)
 	}
-	return fmt.Sprintf("%s = { git = %q, commit = %q }", dep.Alias, dep.Git, dep.Commit)
+	if dep.Tag != "" {
+		return fmt.Sprintf("%s = { git = %q, tag = %q%s }", dep.Alias, dep.Git, dep.Tag, dir)
+	}
+	return fmt.Sprintf("%s = { git = %q, commit = %q%s }", dep.Alias, dep.Git, dep.Commit, dir)
 }
 
 func check(inputPath string, options checker.BuildOptions) error {
