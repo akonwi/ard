@@ -305,23 +305,40 @@ func Resolve(ctx context.Context, req Request) (*Decls, error) {
 	return decls, nil
 }
 
-// resolveTypedefs adds the typedef that names each struct the functions
-// reach only through pointers, when it has the struct's own name, as
-// `typedef struct sqlite3 sqlite3` does. cgo spells such a pointer by the
-// struct tag, `struct sqlite3 *`, in signatures; with the typedef, Ard names
-// the typed pointer as C programs write it (ADR 0135).
+// resolveTypedefs adds the typedef that has the name of a struct the
+// declarations reach only through pointers, as `typedef struct sqlite3
+// sqlite3` does. cgo spells such a pointer by the struct's tag, `struct
+// sqlite3 *`, in signatures and fields; with the typedef, Ard names the
+// typed pointer as C programs write it (ADR 0135, TypedPointerName).
 func resolveTypedefs(ctx context.Context, dir string, req Request, decls *Decls, conv *converter) error {
 	tags := map[string]bool{}
-	for _, f := range decls.Functions {
-		for _, t := range append(append([]*Type(nil), f.Params...), f.Result) {
-			if tag := opaquePointerTag(t); tag != "" {
-				tags[tag] = true
-			}
+	seen := map[*Type]bool{}
+	var walk func(t *Type)
+	walk = func(t *Type) {
+		if t == nil || seen[t] {
+			return
 		}
+		seen[t] = true
+		if tag := opaquePointerTag(t); tag != "" {
+			tags[tag] = true
+		}
+		walk(t.Elem)
+		for _, field := range t.Fields {
+			walk(field.Type)
+		}
+	}
+	for _, f := range decls.Functions {
+		for _, t := range f.Params {
+			walk(t)
+		}
+		walk(f.Result)
+	}
+	for _, t := range decls.Types {
+		walk(t)
 	}
 	var candidates []string
 	for tag := range tags {
-		name := strings.TrimPrefix(strings.TrimPrefix(tag, "struct_"), "union_")
+		name := tagName(tag)
 		_, known := decls.Types[name]
 		_, function := decls.Functions[name]
 		_, constant := decls.Constants[name]
@@ -355,13 +372,37 @@ func resolveTypedefs(ctx context.Context, dir string, req Request, decls *Decls,
 			if obj == nil {
 				continue
 			}
-			if t := conv.convert(obj.Type()); t.Kind == Opaque && tags[t.Tag] {
+			if t := conv.convert(obj.Type()); t.Kind == Opaque && tags[t.Tag] && tagName(t.Tag) == name {
 				decls.Types[name] = t
 			}
 		}
 		return nil
 	}
 	return nil
+}
+
+// tagName is the name in a struct's or union's tag: sqlite3 in
+// struct_sqlite3.
+func tagName(tag string) string {
+	for _, prefix := range []string{"struct_", "union_"} {
+		if name, ok := strings.CutPrefix(tag, prefix); ok {
+			return name
+		}
+	}
+	return tag
+}
+
+// TypedPointerName is the name of a typed pointer to the struct or union
+// with the given tag, as cgo spells it (struct_sqlite3), among decls: the
+// typedef of that struct with the struct's own name, sqlite3 for `typedef
+// struct sqlite3 sqlite3`, or else the tag. A second reader of headers names
+// it the same way (ADR 0135).
+func (d *Decls) TypedPointerName(tag string) string {
+	name := tagName(tag)
+	if t, ok := d.Types[name]; ok && t.Kind == Opaque && t.Tag == tag {
+		return name
+	}
+	return tag
 }
 
 // opaquePointerTag is the tag of the struct t points to, directly or
@@ -561,6 +602,11 @@ func (c *converter) convert(t types.Type) *Type {
 		named := *inner
 		named.Name = cSpelling(name)
 		named.Cgo = name
+		if named.Kind == Opaque && named.Tag == "" && (strings.HasPrefix(name, "struct_") || strings.HasPrefix(name, "union_")) {
+			// cgo declares an incomplete union as an alias of its own
+			// Incomplete type.
+			named.Tag = name
+		}
 		return &named
 	case *types.Named:
 		name, ok := strings.CutPrefix(t.Obj().Name(), "_Ctype_")

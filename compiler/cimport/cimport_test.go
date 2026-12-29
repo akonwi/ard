@@ -228,3 +228,40 @@ func TestPreambleSelectsFlagsForThePlatform(t *testing.T) {
 		t.Fatalf("Preamble =\n%s\nwant\n%s", got, want)
 	}
 }
+
+// TestTypedPointerCorpus reads testdata/typed-pointers, the corpus that
+// says how any reader of C headers names typed pointers (ADR 0135), and
+// compares cgo's view with expected.txt.
+func TestTypedPointerCorpus(t *testing.T) {
+	requireCC(t)
+	dir := filepath.Join("testdata", "typed-pointers")
+	preamble, err := Preamble(Import{Name: "ffi/corpus", Dir: mustAbs(t, dir)}, platform.Of(runtime.GOOS, runtime.GOARCH))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"store_open", "store_close", "tag_id", "widget_new", "blob_free", "store_first", "store_each", "point_move", "holder_size", "store_grid", "struct_holder"}
+	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Names: names, Env: os.Environ()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decls.Unknown) > 0 {
+		t.Fatalf("Unknown = %v", decls.Unknown)
+	}
+	got := TypedPointerView(decls)
+	want, err := os.ReadFile(filepath.Join(dir, "expected.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("view =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func mustAbs(t *testing.T, path string) string {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
