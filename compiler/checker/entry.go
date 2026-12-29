@@ -34,9 +34,14 @@ func (r EntryResult) HasErrors() bool {
 // canonical module path that import resolves to (a package's root module
 // `app/app` is imported as `app`), so the entry and its imports are one
 // module. Otherwise the entry is checked as with New. An entry with errors is
-// not cached, matching how imports with errors are handled.
+// not cached, matching how imports with errors are handled. An entry checked
+// from a tree with parse errors is never shared: the checker is silent about
+// the holes parser recovery leaves, so such a module can have no checker
+// errors and still be incomplete, and a cached module (parsed cleanly) cannot
+// be the module for that tree.
 func CheckEntry(sourcePath, filePath string, input *parse.Program, resolver *ModuleResolver, options CheckOptions) EntryResult {
 	cacheKey, canonicalPath, shared := entryCacheKey(sourcePath, resolver, options.ModulePath)
+	shared = shared && !options.HasParseErrors
 	if shared {
 		if cached, ok := resolver.moduleCache[cacheKey]; ok {
 			return EntryResult{Module: cached, Reused: true}
