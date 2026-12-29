@@ -210,6 +210,8 @@ var runtimeModuleFuncs = map[string]string{
 	"hkdf_expand":         "ard_hkdf_expand",
 	"x25519_public":       "ard_x25519_public",
 	"x25519_shared":       "ard_x25519_shared",
+	"ecdsa_verify":        "ard_ecdsa_verify",
+	"rsa_verify":          "ard_rsa_verify",
 }
 
 // runtimePackage declares `ard/rt`. Only the target's own modules can

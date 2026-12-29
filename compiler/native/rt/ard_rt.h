@@ -458,5 +458,8 @@ ard_list ard_hkdf_extract(int64_t hash, ard_list salt, ard_list secret);
 ard_list ard_hkdf_expand(int64_t hash, ard_list key, ard_list info, int64_t size);
 ard_list ard_x25519_public(ard_list key);
 ard_list ard_x25519_shared(ard_list key, ard_list theirs);
+int64_t ard_ecdsa_verify(int64_t curve, ard_list public, ard_list digest, ard_list signature);
+int64_t ard_rsa_verify(int64_t pss, int64_t hash, ard_list modulus, ard_list exponent, ard_list digest,
+                       ard_list signature);
 
 #endif

@@ -237,6 +237,8 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_hkdf_expand":            {"illi", 'l', false},
 	"ard_x25519_public":          {"l", 'l', false},
 	"ard_x25519_shared":          {"ll", 'l', false},
+	"ard_ecdsa_verify":           {"illl", 'i', false},
+	"ard_rsa_verify":             {"iillll", 'i', false},
 }
 
 func (l *lowerer) rtType(code byte) *Type {

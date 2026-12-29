@@ -343,6 +343,9 @@ VECTORS  ]
   let after: &mut [Byte] = &mut unhex(old.key)
   after.push(0)
   io::print("a key with more after it: {rsa::public_key(after.*).err().or("taken")}")
+  // Mbed TLS checks with keys of whole bytes, of up to 4096 bits.
+  io::print("a key of bits past a byte: {rsa::public_key(unhex("UNALIGNED")).err().or("taken")}")
+  io::print("a key too large: {rsa::public_key(unhex("LARGE")).err().or("taken")}")
 }
 '''
 
@@ -363,12 +366,10 @@ def signatures():
         name = kind
         lines.append(f"{name} with a key of {len(key)} bytes: true, and nothing else taken: true")
 
-    # The bits are chosen for where they fall: 1025 and 2047 leave a
-    # signature's top byte with one bit and with seven.
+    # Mbed TLS checks with RSA keys of a whole number of bytes, of up to
+    # 4096 bits; one of 1025 bits is refused, below.
     for bits, uses in (
         (2048, (("rsa", "sha256"), ("rsa", "sha384"), ("rsa-pss", "sha256"), ("rsa-pss", "sha384"), ("rsa-pss", "sha512"))),
-        (1025, (("rsa", "sha256"), ("rsa-pss", "sha256"))),
-        (2047, (("rsa-pss", "sha384"),)),
         (4096, (("rsa", "sha512"), ("rsa-pss", "sha256"))),
     ):
         key = rsa.generate_private_key(65537, bits)
@@ -393,6 +394,11 @@ def signatures():
 
     program = SIGNATURES_PROGRAM.replace("VECTORS", "".join(rows)).replace("OTHER", "2").replace("CURVE", str(curve_at))
     program = program.replace("SMALL", "3048024100" + "c0" + "00" * 62 + "01" + "0203010001")
+    unaligned = rsa.generate_private_key(65537, 1025).public_key()
+    program = program.replace(
+        "UNALIGNED", unaligned.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.PKCS1).hex()
+    )
+    program = program.replace("LARGE", "3082020b0282020200c0" + "00" * 511 + "01" + "0203010001")
     with open(os.path.join(CASES, "signatures.ard"), "w") as out:
         out.write(program)
     lines += [
@@ -401,41 +407,12 @@ def signatures():
         "zeros on a curve: false",
         "a key too small: rsa: a key of 512 bits is too small to trust",
         "a key with more after it: rsa: a key with more in it than a modulus and an exponent",
+        "a key of bits past a byte: rsa: a key of 1025 bits is not of whole bytes, which are all that are checked",
+        "a key too large: rsa: a key of 4104 bits is too large to check",
     ]
     with open(os.path.join(CASES, "signatures.out"), "w") as out:
         out.write("\n".join(lines) + "\n")
     print("wrote signatures.ard and signatures.out; format the program with `ard format`")
-
-
-def numbers():
-    every = hashlib.sha256()
-    for size in (1, 2, 3, 4, 5, 8, 9, 16, 31, 32, 33, 48, 64, 100, 256, 512):
-        for seed in range(1, 5):
-            raw = bytearray(sample(size, seed * 3))
-            raw[-1] |= 1
-            if size == 1 and raw[0] == 1:
-                raw[0] = 3
-            n = int.from_bytes(raw, "big")
-            length = (n.bit_length() + 7) // 8
-            a = int.from_bytes(sample(size + 3, seed), "big") % n
-            b = int.from_bytes(sample(size, seed + 50), "big") % n
-            e = int.from_bytes(sample(size % 40 + 1, seed + 9), "big")
-            for value in (a, b, a * b % n, (a + b) % n, (a - b) % n, (b - a) % n, pow(a, e, n), 65537 % n):
-                every.update(value.to_bytes(length, "big"))
-    p = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
-    x = int.from_bytes(sample(32, 5), "big") % p
-    over = pow(x, p - 2, p)
-    return [
-        f"every size: {every.hexdigest()}",
-        "256 bits in 32 bytes",
-        f"one over a number: {over.to_bytes(32, 'big').hex()}",
-        f"and their product: {(x * over % p).to_bytes(32, 'big').hex()}",
-        "one is one: true, and not zero: false true",
-        "below: true, the modulus itself: false",
-        "past it: modular: the number is not below the modulus",
-        "modular: a modulus has to be odd and more than one",
-        "false false true",
-    ]
 
 
 CERTIFICATES_PROGRAM = '''use ard/crypto/x509
@@ -654,7 +631,6 @@ TESTS = {
     "encodings": encodings,
     "ciphers": ciphers,
     "key_exchange": key_exchange,
-    "numbers": numbers,
 }
 
 if __name__ == "__main__":

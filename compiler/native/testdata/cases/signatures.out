@@ -3,9 +3,6 @@ rsa with a key of 270 bytes: true, and nothing else taken: true
 rsa-pss with a key of 270 bytes: true, and nothing else taken: true
 rsa-pss with a key of 270 bytes: true, and nothing else taken: true
 rsa-pss with a key of 270 bytes: true, and nothing else taken: true
-rsa with a key of 140 bytes: true, and nothing else taken: true
-rsa-pss with a key of 140 bytes: true, and nothing else taken: true
-rsa-pss with a key of 269 bytes: true, and nothing else taken: true
 rsa with a key of 526 bytes: true, and nothing else taken: true
 rsa-pss with a key of 526 bytes: true, and nothing else taken: true
 p256 with a key of 65 bytes: true, and nothing else taken: true
@@ -18,3 +15,5 @@ a signature past the key: false
 zeros on a curve: false
 a key too small: rsa: a key of 512 bits is too small to trust
 a key with more after it: rsa: a key with more in it than a modulus and an exponent
+a key of bits past a byte: rsa: a key of 1025 bits is not of whole bytes, which are all that are checked
+a key too large: rsa: a key of 4104 bits is too large to check

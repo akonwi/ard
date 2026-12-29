@@ -595,8 +595,6 @@ func init() {
 		{why: "the browsers' rules for how long a key is are not kept: an RSA key of 1024 bits or more is taken", cases: []string{
 			"webpki::forbidden-weak-rsa-key-in-root",
 			"webpki::forbidden-weak-rsa-in-leaf",
-			"webpki::forbidden-rsa-not-divisable-by-8-in-root",
-			"webpki::forbidden-rsa-key-not-divisable-by-8-in-leaf",
 		}},
 	} {
 		for _, id := range group.cases {

@@ -19,6 +19,7 @@
 #endif
 #endif
 
+#include "mbedtls/asn1write.h"
 #include "mbedtls/constant_time.h"
 #include "mbedtls/platform_util.h"
 #include "psa/crypto.h"
@@ -200,6 +201,92 @@ ard_list ard_x25519_shared(ard_list key, ard_list theirs) {
   psa_destroy_key(id);
   if (status != PSA_SUCCESS || length != 32) out.len = 0;
   return out;
+}
+
+// ---- Signatures ----
+//
+// Only checked: a public key is imported for one check and destroyed after
+// it. A key Mbed TLS will not take, as a point that is not on its curve,
+// checks no signature.
+
+// verified says whether `signature` is the key's over `digest` by `alg`,
+// with the key given as PSA writes it, and of `bits`, or 0 for as many as
+// it is.
+static int64_t verified(psa_key_type_t type, size_t bits, psa_algorithm_t alg, const uint8_t *key, size_t key_size,
+                        ard_list digest, ard_list signature) {
+  ard_mbedtls_start();
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attributes, type);
+  psa_set_key_bits(&attributes, bits);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_HASH);
+  psa_set_key_algorithm(&attributes, alg);
+  psa_key_id_t id = 0;
+  if (psa_import_key(&attributes, key, key_size, &id) != PSA_SUCCESS) return 0;
+  psa_status_t status =
+      psa_verify_hash(id, alg, bytes_of(digest), (size_t)digest.len, bytes_of(signature), (size_t)signature.len);
+  psa_destroy_key(id);
+  return status == PSA_SUCCESS;
+}
+
+// ard_ecdsa_verify says whether `signature`, the two numbers of a
+// signature each as long as the curve's and the first first, is the
+// signature of `digest` by the key whose public half is `public`, a point
+// as certificates write one. `curve` is 0 for P-256 and 1 for P-384. A
+// digest longer than the curve's numbers has its first bytes used.
+int64_t ard_ecdsa_verify(int64_t curve, ard_list public, ard_list digest, ard_list signature) {
+  psa_key_type_t type = PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1);
+  return verified(type, curve == 0 ? 256 : 384, PSA_ALG_ECDSA_ANY, bytes_of(public), (size_t)public.len, digest,
+                  signature);
+}
+
+// write_number writes a number, as bytes with the greatest first, as an
+// INTEGER of DER, before `*at`, and gives how many bytes it wrote.
+static int write_number(uint8_t **at, uint8_t *start, ard_list number) {
+  const uint8_t *bytes = bytes_of(number);
+  size_t size = (size_t)number.len;
+  while (size > 1 && bytes[0] == 0) {
+    bytes++;
+    size--;
+  }
+  int written = mbedtls_asn1_write_raw_buffer(at, start, bytes, size);
+  if (written < 0) return written;
+  int more = 0;
+  if (size == 0 || bytes[0] & 0x80) {
+    more = mbedtls_asn1_write_raw_buffer(at, start, (const uint8_t *)"", 1);
+    if (more < 0) return more;
+  }
+  int total = written + more;
+  int header = mbedtls_asn1_write_len(at, start, (size_t)total);
+  if (header < 0) return header;
+  total += header;
+  header = mbedtls_asn1_write_tag(at, start, MBEDTLS_ASN1_INTEGER);
+  return header < 0 ? header : total + header;
+}
+
+// ard_rsa_verify says whether `signature` is the signature of `digest` by
+// the RSA key of `modulus` and `exponent`, made with PSS when `pss` is 1,
+// with a salt as long as the digest, and the older way, PKCS #1 v1.5,
+// when it is 0. `hash` is as ard/crypto/sha2 numbers it. ard/crypto/rsa
+// has checked that the modulus is not more than 4096 bits, which is the
+// most Mbed TLS takes.
+int64_t ard_rsa_verify(int64_t pss, int64_t hash, ard_list modulus, ard_list exponent, ard_list digest,
+                       ard_list signature) {
+  // The key as PSA takes it: the DER of a SEQUENCE of the two numbers,
+  // written from the end.
+  uint8_t der[600];
+  uint8_t *at = der + sizeof der;
+  int written = write_number(&at, der, exponent);
+  int modulus_written = written < 0 ? written : write_number(&at, der, modulus);
+  if (modulus_written < 0) return 0;
+  written += modulus_written;
+  int header = mbedtls_asn1_write_len(&at, der, (size_t)written);
+  if (header < 0) return 0;
+  written += header;
+  header = mbedtls_asn1_write_tag(&at, der, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+  if (header < 0) return 0;
+  written += header;
+  psa_algorithm_t alg = pss ? PSA_ALG_RSA_PSS(hash_of(hash)) : PSA_ALG_RSA_PKCS1V15_SIGN(hash_of(hash));
+  return verified(PSA_KEY_TYPE_RSA_PUBLIC_KEY, 0, alg, at, (size_t)written, digest, signature);
 }
 
 // ---- AEAD ----
