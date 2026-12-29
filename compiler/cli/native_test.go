@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/diagnostics"
+	"github.com/akonwi/ard/compiler/platform"
+	"github.com/akonwi/ard/compiler/toolchain"
 )
 
 func TestParseTargetFlag(t *testing.T) {
@@ -365,5 +368,89 @@ test fn uses_what_it_gave_away() Void!Str {
 				}
 			}
 		})
+	}
+}
+
+// A native project is checked, built and tested for the platform it is built
+// for, never for the one the go tool is set to: finding that out runs the Go
+// toolchain, which a native build does without, and fetches it when it is
+// not in the cache. Here the go tool is set to a 32-bit platform, where a
+// number past 32 bits is not an Int.
+func TestNativeTargetDoesNotAskTheGoToolForItsPlatform(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "386")
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "ard.toml"), []byte("name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"))
+	input := filepath.Join(root, "main.ard")
+	writeTestFile(t, input, []byte("use ard/io\n\nfn main() {\n  io::print(5000000000.to_str())\n}\n"))
+	writeTestFile(t, filepath.Join(root, "main_test.ard"), []byte("use ard/testing\n\ntest fn is_wide() Void!Str {\n  testing::assert(5000000000 > 4294967296, \"wide\")\n}\n"))
+	// The go tool's answer is kept for the process. Asking here, where the
+	// tool can be run, is what makes that answer the 32-bit one.
+	if got := platform.Detect(root); got.Arch != "386" {
+		t.Fatalf("the go tool is set to %v, want linux/386", got)
+	}
+
+	if err := check(input, checker.BuildOptions{}); err != nil {
+		t.Errorf("check: %v", err)
+	}
+	if err := buildNativeBinary(input, filepath.Join(root, "demo"), checker.BuildOptions{}); err != nil {
+		t.Errorf("build: %v", err)
+	}
+	var out, diagnosticsOut bytes.Buffer
+	passed, err := runNativeTests(&out, &diagnosticsOut, testArgs{Input: root})
+	if err != nil || !passed {
+		t.Errorf("test: passed %v, err %v\n%s%s", passed, err, out.String(), diagnosticsOut.String())
+	}
+}
+
+// fetchWatch notes a download of the Go toolchain.
+type fetchWatch struct{ began []string }
+
+func (w *fetchWatch) Begin(title string) { w.began = append(w.began, title) }
+func (w *fetchWatch) End(error)          {}
+
+// A native project is checked, built and tested without the Go toolchain.
+// The commands run in a second process that has not found a toolchain, and
+// is left an empty cache and no proxy to fetch one from; this process found
+// its own before any test ran.
+func TestNativeTargetDoesNotFetchTheGoToolchain(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	const projectVar = "ARD_TEST_NATIVE_PROJECT"
+	if root := os.Getenv(projectVar); root != "" {
+		t.Setenv("ARD_GOROOT", "")
+		t.Setenv("GOPROXY", "off")
+		watch := &fetchWatch{}
+		toolchain.SetProgress(watch)
+		input := filepath.Join(root, "main.ard")
+		if err := check(input, checker.BuildOptions{}); err != nil {
+			t.Errorf("check: %v", err)
+		}
+		if err := buildNativeBinary(input, filepath.Join(root, "demo"), checker.BuildOptions{}); err != nil {
+			t.Errorf("build: %v", err)
+		}
+		var out, diagnosticsOut bytes.Buffer
+		passed, err := runNativeTests(&out, &diagnosticsOut, testArgs{Input: root})
+		if err != nil || !passed {
+			t.Errorf("test: passed %v, err %v\n%s%s", passed, err, out.String(), diagnosticsOut.String())
+		}
+		if len(watch.began) > 0 {
+			t.Errorf("the Go toolchain was asked for: %v", watch.began)
+		}
+		return
+	}
+
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "ard.toml"), []byte("name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"))
+	writeTestFile(t, filepath.Join(root, "main.ard"), []byte("use ard/io\n\nfn main() {\n  io::print((1 + 1).to_str())\n}\n"))
+	writeTestFile(t, filepath.Join(root, "main_test.ard"), []byte("use ard/testing\n\ntest fn adds() Void!Str {\n  testing::assert(1 + 1 == 2, \"sum\")\n}\n"))
+	cmd := exec.Command(os.Args[0], "-test.run=^TestNativeTargetDoesNotFetchTheGoToolchain$")
+	cmd.Env = append(os.Environ(), "ARD_CACHE_DIR="+t.TempDir(), projectVar+"="+root)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

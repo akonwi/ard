@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
@@ -14,6 +15,7 @@ import (
 	"github.com/akonwi/ard/compiler/frontend"
 	"github.com/akonwi/ard/compiler/native"
 	"github.com/akonwi/ard/compiler/ownership"
+	"github.com/akonwi/ard/compiler/platform"
 )
 
 const (
@@ -46,12 +48,23 @@ func (p *nativeProgram) buildOptions(options native.BuildOptions) native.BuildOp
 	return options
 }
 
+// nativeCheckOptions names the platform a native program is checked for when
+// the command did not: the one the compiler runs on, which is what a native
+// build is for. Left unnamed, the platform is the one the go tool is set to,
+// and asking for that runs the Go toolchain, fetching it first if need be.
+func nativeCheckOptions(buildOptions checker.BuildOptions) checker.BuildOptions {
+	if buildOptions.Platform.IsZero() {
+		buildOptions.Platform = platform.Of(runtime.GOOS, runtime.GOARCH)
+	}
+	return buildOptions
+}
+
 // nativeLoadOptions are the options a program is checked with for the native
 // target: `use go:` resolves against the target's built-in host packages, and
 // `ard/` modules the target implements itself are found.
 func nativeLoadOptions(buildOptions checker.BuildOptions) frontend.LoadOptions {
 	return frontend.LoadOptions{
-		Build:         buildOptions,
+		Build:         nativeCheckOptions(buildOptions),
 		GoResolver:    native.NewHostResolver(),
 		TargetModules: native.Modules(),
 	}
@@ -202,7 +215,7 @@ func runNativeTests(out io.Writer, diagnosticsOut io.Writer, args testArgs) (boo
 	if info, err := os.Stat(args.Input); err != nil || !info.IsDir() {
 		startDir = filepath.Dir(args.Input)
 	}
-	resolver, err := checker.NewModuleResolver(startDir)
+	resolver, err := checker.NewModuleResolverWithOptions(startDir, nativeCheckOptions(checker.BuildOptions{}))
 	if err != nil {
 		return false, err
 	}
