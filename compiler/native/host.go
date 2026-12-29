@@ -200,6 +200,10 @@ var runtimeModuleFuncs = map[string]string{
 	"tls_version":         "ard_tls_version",
 	"aead_seal":           "ard_aead_seal",
 	"aead_open":           "ard_aead_open",
+	"sha2_start":          "ard_sha2_start",
+	"sha2_write":          "ard_sha2_write",
+	"sha2_sum":            "ard_sha2_sum",
+	"sha2_digest":         "ard_sha2_digest",
 }
 
 // runtimePackage declares `ard/rt`. Only the target's own modules can

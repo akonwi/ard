@@ -19,6 +19,11 @@ func TestMbedTLSPartOfAProgram(t *testing.T) {
 use ard/io
 fn main() { io::print("hi") }
 `, MbedTLSNone},
+		{"a hash", `
+use ard/crypto/sha2
+use ard/io
+fn main() { io::print("{sha2::sha256([1, 2, 3]).size()}") }
+`, MbedTLSHash},
 		{"a cipher", `
 use ard/crypto/aead
 use ard/io
@@ -65,8 +70,19 @@ func TestMbedTLSUnitsOfAPart(t *testing.T) {
 		}
 		return false
 	}
+	hash := tree.unitsFor(MbedTLSHash)
 	crypto := tree.unitsFor(MbedTLSCrypto)
 	all := tree.unitsFor(MbedTLSTLS)
+	// Hashing is SHA-2 alone: Mbed TLS's own SHA-256 and SHA-512, and what
+	// they stand on, with none of PSA.
+	if !has(hash, "ard/hash.c") || !has(hash, "tf-psa-crypto/drivers/builtin/src/sha256.c") || len(hash) > 5 {
+		t.Fatalf("hashing's units: %v", hash)
+	}
+	for _, unit := range hash {
+		if !has(crypto, unit) {
+			t.Errorf("hashing compiles %s, and crypto does not", unit)
+		}
+	}
 	if !has(crypto, "ard/crypto.c") || has(crypto, "ard/tls.c") {
 		t.Fatalf("crypto's glue: %v", crypto)
 	}

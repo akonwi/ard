@@ -448,5 +448,9 @@ int64_t ard_tls_cipher(int64_t handle);
 ard_str ard_tls_version(int64_t handle);
 ard_list ard_aead_seal(int64_t cipher, ard_list key, ard_list nonce, ard_list message, ard_list extra);
 ard_list ard_aead_open(int64_t cipher, ard_list key, ard_list nonce, ard_list sealed, ard_list extra);
+ard_list ard_sha2_start(int64_t hash);
+ard_list ard_sha2_write(int64_t hash, ard_list state, ard_list data);
+ard_list ard_sha2_sum(int64_t hash, ard_list state);
+ard_list ard_sha2_digest(int64_t hash, ard_list data);
 
 #endif

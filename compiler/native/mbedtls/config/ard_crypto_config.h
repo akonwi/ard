@@ -61,7 +61,7 @@
 
 #define MBEDTLS_PSA_CRYPTO_C
 /* Random bytes come from the system's own source, through the runtime
- * (ard_tls.c), as every other random byte of an Ard program does. */
+ * (rt/mbedtls/crypto.c), as every other random byte of an Ard program does. */
 #define MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG
 #define MBEDTLS_PSA_KEY_STORE_DYNAMIC
 
@@ -73,3 +73,10 @@
 #define MBEDTLS_AESCE_C
 #define MBEDTLS_ECP_NIST_OPTIM
 #define MBEDTLS_HAVE_ASM
+
+/* SHA-256 and SHA-512 with the instructions of 64-bit Arm for them, on a
+ * processor that has them, which Linux, macOS and Windows are asked; the C
+ * otherwise. On another processor these are turned off where they are
+ * read. */
+#define MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT
+#define MBEDTLS_SHA512_USE_A64_CRYPTO_IF_PRESENT

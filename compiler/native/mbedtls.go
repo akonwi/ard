@@ -39,6 +39,9 @@ type MbedTLSPart int
 
 const (
 	MbedTLSNone MbedTLSPart = iota
+	// Hash is `ard/crypto/sha2`: Mbed TLS's own SHA-256 and SHA-512, with
+	// none of PSA.
+	MbedTLSHash
 	// Crypto is `ard/crypto`: PSA, Mbed TLS's crypto, and nothing of X.509
 	// or TLS.
 	MbedTLSCrypto
@@ -49,6 +52,9 @@ const (
 // mbedtlsPartOf is the part of Mbed TLS one of the runtime's functions is
 // over, by the prefix of its name; MbedTLSNone for one that is not over it.
 func mbedtlsPartOf(symbol string) MbedTLSPart {
+	if strings.HasPrefix(symbol, "ard_sha2_") {
+		return MbedTLSHash
+	}
 	for _, prefix := range []string{"ard_aead_"} {
 		if strings.HasPrefix(symbol, prefix) {
 			return MbedTLSCrypto
@@ -146,14 +152,27 @@ func loadMbedTLS() (*mbedtlsTree, error) {
 	return tree, nil
 }
 
-// unitsFor is the units a part of Mbed TLS compiles. Crypto is PSA and
-// what it stands on, which is all of tf-psa-crypto, with the glue of
-// `ard/crypto`; TLS is every unit there is.
+// mbedtlsHashUnits are the units of hashing alone: the glue of
+// `ard/crypto/sha2`, Mbed TLS's SHA-256 and SHA-512, and the clearing of
+// memory they use.
+var mbedtlsHashUnits = []string{
+	"ard/hash.c",
+	"tf-psa-crypto/drivers/builtin/src/sha256.c",
+	"tf-psa-crypto/drivers/builtin/src/sha512.c",
+	"tf-psa-crypto/platform/platform_util.c",
+}
+
+// unitsFor is the units a part of Mbed TLS compiles. Hash is
+// mbedtlsHashUnits; crypto is PSA and what it stands on, which is all of
+// tf-psa-crypto, with the glue of `ard/crypto`; TLS is every unit there
+// is.
 func (t *mbedtlsTree) unitsFor(part MbedTLSPart) []string {
 	var units []string
 	for _, unit := range t.units {
 		var needs MbedTLSPart
 		switch {
+		case slices.Contains(mbedtlsHashUnits, unit):
+			needs = MbedTLSHash
 		case unit == "ard/crypto.c", strings.HasPrefix(unit, "tf-psa-crypto/"):
 			needs = MbedTLSCrypto
 		default:
@@ -227,6 +246,11 @@ func prepareMbedTLS(cc string, forTarget []string, options BuildOptions, program
 		args = append(args, "-O2")
 	}
 	args = append(args, mbedtlsDefines...)
+	if options.system() == "darwin" {
+		// What SHA-512 asks the system of its processor is declared with
+		// types that strict C11 leaves out on macOS.
+		args = append(args, "-D_DARWIN_C_SOURCE")
+	}
 	headers := sha256.New()
 	headers.Write(tree.sum)
 	headers.Write(runtimeHeaders)
