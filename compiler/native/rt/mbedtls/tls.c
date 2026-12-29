@@ -1,7 +1,4 @@
-// What `ard/tls` and `ard/crypto/aead` are over: Mbed TLS
-// (compiler/native/mbedtls).
-//
-// ---- TLS ----
+// `ard/tls`, over Mbed TLS. See ard_mbedtls.h.
 //
 // Mbed TLS never touches a socket here. What it sends is kept in a buffer
 // for Ard to write to the connection, and what it reads comes from a
@@ -14,29 +11,15 @@
 // for it. All of that is allocated by Mbed TLS with malloc and is never
 // seen by the collector; none of it points at anything the collector
 // manages. It is freed by ard_tls_free.
-//
-// This file is compiled, with Mbed TLS, only into a program that calls it.
-// It includes ard_rt.h, so a change to the runtime's header compiles it
-// again.
 #define _DARWIN_C_SOURCE
 #define _DEFAULT_SOURCE
-#ifdef _WIN32
-#define _CRT_RAND_S
-#endif
 // The alert a server sent is read from where Mbed TLS keeps it.
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include "ard_rt.h"
+#include "ard_mbedtls.h"
 
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#ifndef _WIN32
-#include <unistd.h>
-#if defined(__APPLE__)
-#include <sys/random.h>
-#endif
-#endif
 
 #include "mbedtls/asn1.h"
 #include "mbedtls/error.h"
@@ -84,35 +67,6 @@ static pthread_mutex_t tls_lock = PTHREAD_MUTEX_INITIALIZER;
 static tls_conn **tls_table;
 static int64_t tls_count;
 
-static pthread_once_t tls_once = PTHREAD_ONCE_INIT;
-static psa_status_t tls_init_status;
-
-static void tls_init(void) { tls_init_status = psa_crypto_init(); }
-
-// Random bytes, for Mbed TLS, from the system's own source, as the
-// runtime's ard_random takes them.
-psa_status_t mbedtls_psa_external_get_random(mbedtls_psa_external_random_context_t *context, uint8_t *output,
-                                             size_t size, size_t *length) {
-  (void)context;
-  size_t left = size;
-  uint8_t *at = output;
-  while (left > 0) {
-#ifdef _WIN32
-    unsigned int word;
-    size_t some = left < sizeof word ? left : sizeof word;
-    if (rand_s(&word) != 0) return PSA_ERROR_INSUFFICIENT_ENTROPY;
-    memcpy(at, &word, some);
-#else
-    size_t some = left < 256 ? left : 256;
-    if (getentropy(at, some) != 0) return PSA_ERROR_INSUFFICIENT_ENTROPY;
-#endif
-    at += some;
-    left -= some;
-  }
-  *length = size;
-  return PSA_SUCCESS;
-}
-
 static tls_conn *tls_get(int64_t handle) {
   tls_conn *conn = NULL;
   pthread_mutex_lock(&tls_lock);
@@ -153,13 +107,6 @@ static int tls_recv(void *ctx, unsigned char *data, size_t len) {
   return (int)len;
 }
 
-// A string of the program's own with the text of a C string in it.
-static ard_str text_of(const char *text) {
-  size_t len = strlen(text);
-  if (len == 0) return (ard_str){(const uint8_t *)"", 0};
-  return ard_str_dup((ard_str){(const uint8_t *)text, (int64_t)len});
-}
-
 // What an alert's number means.
 static const char *alert_name(int code) {
   switch (code) {
@@ -197,28 +144,30 @@ static int verified(tls_conn *conn) {
   return flags != 0 && flags != (uint32_t)-1;
 }
 
-// Why the server's certificate was not trusted, from what Mbed TLS found.
-static void untrusted(tls_conn *conn) {
-  uint32_t flags = mbedtls_ssl_get_verify_result(&conn->ssl);
-  const char *host = conn->host;
+void ard_mbedtls_untrusted(uint32_t flags, const char *host, char *out, size_t size) {
   if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH) {
-    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate is not for %s", host);
+    snprintf(out, size, "x509: the certificate is not for %s", host);
   } else if (flags & MBEDTLS_X509_BADCERT_FUTURE) {
-    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate does not hold yet");
+    snprintf(out, size, "x509: the certificate does not hold yet");
   } else if (flags & MBEDTLS_X509_BADCERT_EXPIRED) {
-    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate is out of date");
+    snprintf(out, size, "x509: the certificate is out of date");
   } else if (flags & MBEDTLS_X509_BADCERT_KEY_USAGE) {
-    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate's key is not one to sign with");
+    snprintf(out, size, "x509: the certificate's key is not one to sign with");
   } else if (flags & MBEDTLS_X509_BADCERT_EXT_KEY_USAGE) {
-    snprintf(conn->problem, sizeof conn->problem, "tls: x509: the certificate is not one for a server to show");
+    snprintf(out, size, "x509: the certificate is not one for a server to show");
   } else if (flags & (MBEDTLS_X509_BADCERT_BAD_MD | MBEDTLS_X509_BADCERT_BAD_PK | MBEDTLS_X509_BADCERT_BAD_KEY)) {
-    snprintf(conn->problem, sizeof conn->problem,
-             "tls: x509: the certificate of %s is signed, or holds a key, in a way that is not trusted", host);
+    snprintf(out, size, "x509: the certificate of %s is signed, or holds a key, in a way that is not trusted", host);
   } else {
     // Not signed by one that is trusted, or by one that may not sign it.
-    snprintf(conn->problem, sizeof conn->problem,
-             "tls: x509: nothing this machine trusts vouches for the certificate of %s", host);
+    snprintf(out, size, "x509: nothing this machine trusts vouches for the certificate of %s", host);
   }
+}
+
+// Why the server's certificate was not trusted, from what Mbed TLS found.
+static void untrusted(tls_conn *conn) {
+  char why[200];
+  ard_mbedtls_untrusted(mbedtls_ssl_get_verify_result(&conn->ssl), conn->host, why, sizeof why);
+  snprintf(conn->problem, sizeof conn->problem, "tls: %s", why);
 }
 
 // What Mbed TLS says of a failure, as a sentence: "SSL - The handshake
@@ -286,8 +235,7 @@ static int64_t tls_fail(tls_conn *conn, int code) {
 // Returns the handle. What can fail here is only memory running out, which
 // ends the program.
 int64_t ard_tls_new(ard_str host, ard_list protocols, ard_list ciphers, int64_t versions) {
-  pthread_once(&tls_once, tls_init);
-  if (tls_init_status != PSA_SUCCESS) ard_panic_cstr("tls: the crypto library would not start");
+  ard_mbedtls_start();
   tls_conn *conn = calloc(1, sizeof *conn);
   if (!conn) ard_panic_cstr("tls: out of memory");
   mbedtls_ssl_config_init(&conn->conf);
@@ -519,14 +467,14 @@ int64_t ard_tls_free(int64_t handle) {
 // ard_tls_error is why a connection failed.
 ard_str ard_tls_error(int64_t handle) {
   tls_conn *conn = tls_get(handle);
-  return text_of(conn ? conn->problem : "tls: the connection is closed");
+  return ard_mbedtls_text(conn ? conn->problem : "tls: the connection is closed");
 }
 
 // ard_tls_protocol is the protocol the server chose by ALPN, or "".
 ard_str ard_tls_protocol(int64_t handle) {
   tls_conn *conn = tls_get(handle);
   const char *name = conn ? mbedtls_ssl_get_alpn_protocol(&conn->ssl) : NULL;
-  return text_of(name ? name : "");
+  return ard_mbedtls_text(name ? name : "");
 }
 
 // ard_tls_cipher is the AEAD the connection seals with: 0 ChaCha20-Poly1305,
@@ -554,67 +502,7 @@ int64_t ard_tls_cipher(int64_t handle) {
 // ard_tls_version is the version of TLS spoken: "1.2" or "1.3".
 ard_str ard_tls_version(int64_t handle) {
   tls_conn *conn = tls_get(handle);
-  if (!conn) return text_of("");
-  return text_of(mbedtls_ssl_get_version_number(&conn->ssl) == MBEDTLS_SSL_VERSION_TLS1_3 ? "1.3" : "1.2");
+  if (!conn) return ard_mbedtls_text("");
+  return ard_mbedtls_text(mbedtls_ssl_get_version_number(&conn->ssl) == MBEDTLS_SSL_VERSION_TLS1_3 ? "1.3" : "1.2");
 }
 
-// ---- AEAD ----
-//
-// One call seals or opens one message: the key is handed to Mbed TLS for
-// the call and destroyed after it. `cipher` is as for ard_tls_new: 0
-// ChaCha20-Poly1305, 1 AES-128-GCM, 2 AES-256-GCM. ard/crypto/aead has
-// checked the lengths of the key and the nonce.
-
-static psa_key_id_t aead_key(int64_t cipher, ard_list key, psa_algorithm_t *alg) {
-  pthread_once(&tls_once, tls_init);
-  if (tls_init_status != PSA_SUCCESS) ard_panic_cstr("aead: the crypto library would not start");
-  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
-  *alg = cipher == 0 ? PSA_ALG_CHACHA20_POLY1305 : PSA_ALG_GCM;
-  psa_set_key_type(&attributes, cipher == 0 ? PSA_KEY_TYPE_CHACHA20 : PSA_KEY_TYPE_AES);
-  psa_set_key_bits(&attributes, (size_t)key.len * 8);
-  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
-  psa_set_key_algorithm(&attributes, *alg);
-  psa_key_id_t id = 0;
-  if (psa_import_key(&attributes, key.ptr, (size_t)key.len, &id) != PSA_SUCCESS) {
-    ard_panic_cstr("aead: Mbed TLS would not take the key");
-  }
-  return id;
-}
-
-// ard_aead_seal returns the message made secret with its tag after it.
-ard_list ard_aead_seal(int64_t cipher, ard_list key, ard_list nonce, ard_list message, ard_list extra) {
-  psa_algorithm_t alg;
-  psa_key_id_t id = aead_key(cipher, key, &alg);
-  int64_t size = message.len + 16;
-  ard_list out = ard_list_make(size, size, 1, 1);
-  size_t length = 0;
-  psa_status_t status = psa_aead_encrypt(id, alg, nonce.ptr, (size_t)nonce.len, extra.ptr, (size_t)extra.len,
-                                         message.ptr, (size_t)message.len, out.ptr, (size_t)size, &length);
-  psa_destroy_key(id);
-  if (status != PSA_SUCCESS || (int64_t)length != size) ard_panic_cstr("aead: Mbed TLS could not seal the message");
-  return out;
-}
-
-// ard_aead_open returns a byte that is 1 when what was sealed is as it was,
-// and after it the message; or 0 alone, and nothing of the message, when
-// it is not.
-ard_list ard_aead_open(int64_t cipher, ard_list key, ard_list nonce, ard_list sealed, ard_list extra) {
-  psa_algorithm_t alg;
-  psa_key_id_t id = aead_key(cipher, key, &alg);
-  int64_t size = sealed.len - 16;
-  if (size < 0) size = 0;
-  ard_list out = ard_list_make(size + 1, size + 1, 1, 1);
-  uint8_t *plain = (uint8_t *)out.ptr + 1;
-  size_t length = 0;
-  psa_status_t status = psa_aead_decrypt(id, alg, nonce.ptr, (size_t)nonce.len, extra.ptr, (size_t)extra.len,
-                                         sealed.ptr, (size_t)sealed.len, plain, (size_t)size, &length);
-  psa_destroy_key(id);
-  if (status != PSA_SUCCESS || (int64_t)length != size) {
-    mbedtls_platform_zeroize(plain, (size_t)size);
-    out.len = 1;
-    ((uint8_t *)out.ptr)[0] = 0;
-    return out;
-  }
-  ((uint8_t *)out.ptr)[0] = 1;
-  return out;
-}

@@ -14,10 +14,11 @@ import (
 	"strings"
 )
 
-// Mbed TLS, as C source, under `ard/tls` and `ard/crypto/aead` (see
+// Mbed TLS, as C source, under `ard/tls` and `ard/crypto` (see
 // mbedtls/VERSION for which, and scripts/vendor-mbedtls.sh for how it is
 // brought in). A program that calls the runtime's functions over it
-// (rt/ard_mbedtls.c) is built with it; any other is not.
+// (rt/mbedtls) is built with as much of it as those functions need, a
+// part of it; any other is built without it.
 //
 // Its C files are compiled as the program's own are, through the object
 // cache, so a machine compiles them once for each compiler and way of
@@ -27,11 +28,41 @@ import (
 //go:embed mbedtls
 var mbedtlsFS embed.FS
 
-//go:embed rt/ard_mbedtls.c
-var mbedtlsGlue []byte
+// The runtime's glue over Mbed TLS, which goes in the tree under ard/.
+//
+//go:embed rt/mbedtls
+var mbedtlsGlueFS embed.FS
+
+// MbedTLSPart is how much of Mbed TLS a program is built with. Each part
+// takes in those before it.
+type MbedTLSPart int
+
+const (
+	MbedTLSNone MbedTLSPart = iota
+	// Crypto is `ard/crypto`: PSA, Mbed TLS's crypto, and nothing of X.509
+	// or TLS.
+	MbedTLSCrypto
+	// TLS is all of it.
+	MbedTLSTLS
+)
+
+// mbedtlsPartOf is the part of Mbed TLS one of the runtime's functions is
+// over, by the prefix of its name; MbedTLSNone for one that is not over it.
+func mbedtlsPartOf(symbol string) MbedTLSPart {
+	for _, prefix := range []string{"ard_aead_"} {
+		if strings.HasPrefix(symbol, prefix) {
+			return MbedTLSCrypto
+		}
+	}
+	if strings.HasPrefix(symbol, "ard_tls_") {
+		return MbedTLSTLS
+	}
+	return MbedTLSNone
+}
 
 // The directories of mbedtls whose headers its C includes, as the
-// release lays them out, with Ard's configuration first.
+// release lays them out, with Ard's configuration first and the glue's
+// own last.
 var mbedtlsIncludes = []string{
 	"config",
 	"include",
@@ -44,6 +75,7 @@ var mbedtlsIncludes = []string{
 	"tf-psa-crypto/platform",
 	"tf-psa-crypto/utilities",
 	"tf-psa-crypto/extras",
+	"ard",
 }
 
 // mbedtlsDefines say which configuration Mbed TLS is built with.
@@ -53,7 +85,8 @@ var mbedtlsDefines = []string{
 }
 
 // mbedtlsTree is every file of the vendored Mbed TLS, by its path under
-// mbedtls/, and the units to compile: its C files and the runtime's glue.
+// mbedtls/, with the runtime's glue under ard/, and the units there are to
+// compile: its C files and the glue's.
 type mbedtlsTree struct {
 	files map[string][]byte
 	units []string
@@ -86,11 +119,51 @@ func loadMbedTLS() (*mbedtlsTree, error) {
 	if err != nil {
 		return nil, err
 	}
-	tree.files["ard_mbedtls.c"] = mbedtlsGlue
-	tree.units = append(tree.units, "ard_mbedtls.c")
+	err = fs.WalkDir(mbedtlsGlueFS, "rt/mbedtls", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := mbedtlsGlueFS.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		rel := "ard/" + strings.TrimPrefix(name, "rt/mbedtls/")
+		tree.files[rel] = data
+		switch path.Ext(rel) {
+		case ".c":
+			tree.units = append(tree.units, rel)
+		case ".h":
+			fmt.Fprintf(headers, "%s\x00%d\x00", rel, len(data))
+			headers.Write(data)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	sort.Strings(tree.units)
 	tree.sum = headers.Sum(nil)
 	return tree, nil
+}
+
+// unitsFor is the units a part of Mbed TLS compiles. Crypto is PSA and
+// what it stands on, which is all of tf-psa-crypto, with the glue of
+// `ard/crypto`; TLS is every unit there is.
+func (t *mbedtlsTree) unitsFor(part MbedTLSPart) []string {
+	var units []string
+	for _, unit := range t.units {
+		var needs MbedTLSPart
+		switch {
+		case unit == "ard/crypto.c", strings.HasPrefix(unit, "tf-psa-crypto/"):
+			needs = MbedTLSCrypto
+		default:
+			needs = MbedTLSTLS
+		}
+		if part != MbedTLSNone && needs <= part {
+			units = append(units, unit)
+		}
+	}
+	return units
 }
 
 // writeHeaders writes the tree's headers under root, which is made once:
@@ -131,16 +204,18 @@ func (t *mbedtlsTree) writeHeaders(root string, all bool) error {
 }
 
 // mbedtlsBuild is how a program's Mbed TLS is compiled: the cache its
-// units go through and what they are.
+// units go through, what they are, and which of them the program needs.
 type mbedtlsBuild struct {
 	cache *objectCache
 	tree  *mbedtlsTree
+	units []string
 }
 
 // prepareMbedTLS readies the compiling of Mbed TLS and the runtime's glue for a
 // build whose own units go through program. runtimeHeaders is what the
-// runtime's headers say, since ard_mbedtls.c includes them.
-func prepareMbedTLS(cc string, forTarget []string, options BuildOptions, program *objectCache, runtimeHeaders []byte) (*mbedtlsBuild, error) {
+// runtime's headers say, since the glue includes them, and part how much
+// of Mbed TLS the program needs.
+func prepareMbedTLS(cc string, forTarget []string, options BuildOptions, program *objectCache, runtimeHeaders []byte, part MbedTLSPart) (*mbedtlsBuild, error) {
 	tree, err := loadMbedTLS()
 	if err != nil {
 		return nil, err
@@ -171,14 +246,14 @@ func prepareMbedTLS(cc string, forTarget []string, options BuildOptions, program
 			return nil, err
 		}
 	}
-	// ard_mbedtls.c includes the runtime's header, which is where the
+	// The glue includes the runtime's header, which is where the
 	// program's own units find it.
 	cache.include = program.include
 	for _, dir := range mbedtlsIncludes {
 		cache.includes = append(cache.includes, filepath.Join(root, filepath.FromSlash(dir)))
 	}
 	cache.includes = append(cache.includes, program.include)
-	return &mbedtlsBuild{cache: cache, tree: tree}, nil
+	return &mbedtlsBuild{cache: cache, tree: tree, units: tree.unitsFor(part)}, nil
 }
 
 // object compiles one unit of the Mbed TLS build, or finds it already

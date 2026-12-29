@@ -346,7 +346,7 @@ type Program struct {
 	// RootsGlobal names the global holding every Ard module-level binding;
 	// the collector scans it.
 	RootsGlobal string
-	// MbedTLS is set when the program calls the runtime's functions over
-	// Mbed TLS, which is then built in (mbedtls.go).
-	MbedTLS bool
+	// MbedTLS is how much of Mbed TLS the program is built with: as much
+	// as the runtime's functions over it that it calls need (mbedtls.go).
+	MbedTLS MbedTLSPart
 }

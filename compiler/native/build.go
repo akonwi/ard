@@ -38,9 +38,8 @@ type BuildOptions struct {
 	// system doing the build.
 	Target platform.Platform
 
-	// mbedtls is set for a program that calls the runtime's functions
-	// over Mbed TLS, which is then built in.
-	mbedtls bool
+	// mbedtls is how much of Mbed TLS the program is built with.
+	mbedtls MbedTLSPart
 }
 
 // GenerateSources lowers a program and returns the files of its native
@@ -272,21 +271,21 @@ func compile(files map[string][]byte, options BuildOptions) error {
 		return err
 	}
 	var mbed *mbedtlsBuild
-	if options.mbedtls {
+	if options.mbedtls != MbedTLSNone {
 		runtimeHeaders := sha256.New()
 		for _, name := range names {
 			if filepath.Ext(name) == ".h" {
 				runtimeHeaders.Write(files[name])
 			}
 		}
-		if mbed, err = prepareMbedTLS(cc, forTarget, options, cache, runtimeHeaders.Sum(nil)); err != nil {
+		if mbed, err = prepareMbedTLS(cc, forTarget, options, cache, runtimeHeaders.Sum(nil), options.mbedtls); err != nil {
 			return err
 		}
 	}
 	// Every unit the build compiles: the program's, then Mbed TLS's.
 	compiled := len(units)
 	if mbed != nil {
-		compiled += len(mbed.tree.units)
+		compiled += len(mbed.units)
 	}
 	objects := make([]string, compiled)
 	failures := make([]error, compiled)
@@ -302,7 +301,7 @@ func compile(files map[string][]byte, options BuildOptions) error {
 		}()
 	}
 	if mbed != nil {
-		for j, unit := range mbed.tree.units {
+		for j, unit := range mbed.units {
 			i := len(units) + j
 			wait.Add(1)
 			go func() {

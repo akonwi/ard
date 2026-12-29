@@ -430,8 +430,8 @@ uint8_t ard_embed_read_dir(const ard_embed_fs *fs, ard_str path, ard_list *out, 
 // ---- I/O ----
 void ard_write(int fd, ard_str s);
 
-// ---- TLS and AEAD (ard_mbedtls.c, built in with Mbed TLS only for a
-// program that calls them) ----
+// ---- TLS and crypto (rt/mbedtls, built in with as much of Mbed TLS as a
+// program calls for) ----
 int64_t ard_tls_new(ard_str host, ard_list protocols, ard_list ciphers, int64_t versions);
 int64_t ard_tls_root(int64_t handle, ard_list der);
 int64_t ard_tls_feed(int64_t handle, ard_list data);

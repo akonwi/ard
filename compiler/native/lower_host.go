@@ -2,7 +2,6 @@ package native
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -93,9 +92,8 @@ func (c *fnCtx) runtimeModuleCall(e *air.Expr, name string) (Temp, error) {
 	if !ok {
 		return NoTemp, fmt.Errorf("native: the runtime has no function %s", name)
 	}
-	if strings.HasPrefix(symbol, "ard_tls_") || strings.HasPrefix(symbol, "ard_aead_") {
-		// The program is built with Mbed TLS, which these are over.
-		c.l.out.MbedTLS = true
+	if part := mbedtlsPartOf(symbol); part > c.l.out.MbedTLS {
+		c.l.out.MbedTLS = part
 	}
 	args, err := c.exprs(e.Args, nil)
 	if err != nil {
