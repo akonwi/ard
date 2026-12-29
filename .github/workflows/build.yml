@@ -143,15 +143,22 @@ jobs:
         working-directory: compiler
         run: go mod download
 
-      - name: Build Ard bootstrap
-        working-directory: compiler
-        run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
+      - name: Fetch the pinned release (stage 0)
+        run: echo "ARD0=$(scripts/bootstrap.sh)" >> "$GITHUB_ENV"
 
       - name: Fetch Ard CLI dependencies
         working-directory: cli
-        run: "$RUNNER_TEMP/ard-bootstrap deps fetch"
+        run: '"$ARD0" deps fetch'
 
-      - name: Build hybrid binary
+      - name: Build the compiler with the pinned release (stage 1)
+        # ADR 0095: the release is built by its own compiler, which the
+        # previous release builds first.
+        working-directory: compiler
+        env:
+          GOWORK: "off"
+        run: '"$ARD0" build ../cli/main.ard --out "$RUNNER_TEMP/ard-stage1"'
+
+      - name: Build the release binary with stage 1
         env:
           TARGET: ${{ matrix.goos }}/${{ matrix.goarch }}
           GOWORK: "off"
@@ -163,7 +170,7 @@ jobs:
           set -euo pipefail
           # GOFLAGS quotes the entire -ldflags argument, including its space.
           export GOFLAGS="'-ldflags=-X github.com/akonwi/ard/compiler/version.Version=${VERSION}'"
-          "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --release --platform "$TARGET" --out ard
+          "$RUNNER_TEMP/ard-stage1" build ../cli/main.ard --release --platform "$TARGET" --out ard
           if [[ "$TARGET" == linux/amd64 ]]; then
             [[ "$(./ard version)" == "$VERSION" ]]
           fi

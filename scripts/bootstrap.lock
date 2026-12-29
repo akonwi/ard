@@ -1,0 +1,12 @@
+# The Ard release that builds the compiler (ADR 0095). The compiler on main
+# must build with this release, so a change to the compiler can use a
+# language feature or fix only after a release contains it and this pin
+# moves to that release.
+#
+# To move it: set version, and replace each checksum with the SHA-256 of the
+# release's archive for that platform (from the release's checksums.txt).
+version v0.52.0
+darwin_amd64 de3be6d733ec62329b73547db39a4af0dca0a0f87cf34615c1012f8e1ddf1a73
+darwin_arm64 440ca89de35e9ed84d4947ad8402504a21cfe7207847a99351e80ea94a89816e
+linux_amd64 500a5dc67e8b01d95e3bd26aa6860699a54e66e71a88cc1956e0eb25d6e2828c
+linux_arm64 a5b64254ab01e2cd10a7acd60ea0a435dcf2af2869f12519f319e3e15917e80a

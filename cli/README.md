@@ -2,14 +2,19 @@
 
 This is the release entry point. Its Ard command catalog uses Cobra through
 Go interop. `check` runs in Ard; the other command handlers run in-process
-in Go. CI builds the Go bootstrap with `go build .` and uses it to compile
-the release binary. For local builds, use installed Ard.
+in Go.
 
-From `compiler/`, with Ard v0.50.0 and Go 1.27:
+It is built by the Ard release pinned in `scripts/bootstrap.lock` (ADR 0095),
+never by the `ard` on the `PATH`. `scripts/bootstrap.sh` fetches that release
+and prints its path. CI builds the compiler with it (stage 1), then builds the
+release binaries with stage 1.
+
+From `compiler/`:
 
 ```sh
-(cd ../cli && /usr/local/bin/ard deps fetch)
-GOWORK=off /usr/local/bin/ard build ../cli/main.ard --release --out ../cli/ard-out/ard
+ard0=$(../scripts/bootstrap.sh)
+(cd ../cli && "$ard0" deps fetch)
+GOWORK=off "$ard0" build ../cli/main.ard --release --out ../cli/ard-out/ard
 bin=../cli/ard-out/ard
 "$bin" help
 "$bin" help | cat

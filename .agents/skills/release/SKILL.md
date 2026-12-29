@@ -131,6 +131,8 @@ All jobs must pass:
 
 Release candidates are marked prerelease and skip Homebrew.
 
+Each `build` job builds the compiler with the release pinned in `scripts/bootstrap.lock` (stage 1), then the release binary with stage 1 (ADR 0095). A release does not move the pin. Move it in a separate change when the compiler needs something the new release contains: set `version` and copy the four SHA-256s from the new release's `checksums.txt`.
+
 ## Recovery
 
 Never move an existing release tag. Inspect the publication state before acting:

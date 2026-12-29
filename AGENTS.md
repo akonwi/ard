@@ -48,6 +48,7 @@ All commands should be run from the `/compiler` directory:
 - Run package tests: `cd compiler && go test ./go` or `go test ./checker` or `go test ./formatter`
 - Run single test: `cd compiler && go test -run TestName ./[package]`
 - Verbose testing: `cd compiler && go test -v ./...`
+- Build the release binary (ADR 0095): `cd compiler && ard0=$(../scripts/bootstrap.sh) && (cd ../cli && "$ard0" deps fetch) && GOWORK=off "$ard0" build ../cli/main.ard --out /tmp/ard`. `scripts/bootstrap.sh` fetches the release pinned in `scripts/bootstrap.lock`; the Ard code in `cli/` (and, as stages land, the compiler) must build with it, so a language feature can be used there only after it is released and the pin moves
 - Shared fixtures (ADR 0095): `cd compiler && go build -o /tmp/ard . && cd .. && /tmp/ard build tests/runner/main.ard --out /tmp/fixtures && /tmp/fixtures --ard /tmp/ard` (see `tests/README.md`; add `--update` to rewrite `.expected` files after an intended output change)
 - Validate the LSP end-to-end: `cd compiler && go build -o /tmp/ard-lsp-test . && cd .. && python3 scripts/lsp-harness.py` (manual stdio harness against `examples/vaxis-demo`; run after changes to the LSP transport, analysis engine, or checker semantics — see ADR 0043)
 

@@ -93,7 +93,9 @@ jobs:
         working-directory: compiler
         run: go test ./go -count=1
 
-  test-fixtures:
+  self-host:
+    # ADR 0095: the pinned release builds the compiler (stage 1), stage 1
+    # builds itself (stage 2), and both must generate the same Go.
     runs-on: ubuntu-latest
 
     steps:
@@ -110,20 +112,32 @@ jobs:
         # Must match toolchain.GoVersion; Ard rejects any other version.
         run: echo "ARD_GOROOT=$(go env GOROOT)" >> "$GITHUB_ENV"
 
-      - name: Build Ard bootstrap
-        working-directory: compiler
-        run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
+      - name: Fetch the pinned release (stage 0)
+        run: echo "ARD0=$(scripts/bootstrap.sh)" >> "$GITHUB_ENV"
 
-      - name: Build the release binary and the fixture runner
+      - name: Build stage 1 with the pinned release, and stage 2 with stage 1
         env:
           GOWORK: "off"
         run: |
-          (cd cli && "$RUNNER_TEMP/ard-bootstrap" deps fetch)
-          (cd compiler && "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --out "$RUNNER_TEMP/ard")
-          "$RUNNER_TEMP/ard-bootstrap" build tests/runner/main.ard --out "$RUNNER_TEMP/fixtures"
+          set -euo pipefail
+          (cd cli && "$ARD0" deps fetch)
+          cd compiler
+          "$ARD0" build ../cli/main.ard --out "$RUNNER_TEMP/ard-stage1"
+          "$RUNNER_TEMP/ard-stage1" build ../cli/main.ard --out "$RUNNER_TEMP/ard-stage2"
+          cp -R ../cli/ard-out/go "$RUNNER_TEMP/stage1-go"
 
-      - name: Run the shared fixtures
-        run: "$RUNNER_TEMP/fixtures" --ard "$RUNNER_TEMP/ard"
+      - name: Check that stage 2 generates the same Go as stage 1
+        env:
+          GOWORK: "off"
+        working-directory: compiler
+        run: |
+          "$RUNNER_TEMP/ard-stage2" build ../cli/main.ard --out "$RUNNER_TEMP/ard-stage3"
+          diff -r "$RUNNER_TEMP/stage1-go" ../cli/ard-out/go
+
+      - name: Run the shared fixtures against stage 2
+        run: |
+          "$RUNNER_TEMP/ard-stage2" build tests/runner/main.ard --out "$RUNNER_TEMP/fixtures"
+          "$RUNNER_TEMP/fixtures" --ard "$RUNNER_TEMP/ard-stage2"
 
   test-examples:
     runs-on: ubuntu-latest
