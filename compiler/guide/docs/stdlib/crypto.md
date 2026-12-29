@@ -4,11 +4,13 @@ description: Hashes, ciphers, key exchange, signatures and certificates.
 ---
 
 The modules under `ard/crypto` are part of the
-[native target](/advanced/native-target/), and are written in Ard, but for
-two: `rand` asks the system, and `aead` is over
-[Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/), as
-[`ard/tls`](/stdlib/tls/) is. `ard/tls` uses `x509` to read the
-certificates the machine trusts, and Mbed TLS for the rest.
+[native target](/advanced/native-target/). The cryptography under them is
+[Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/)'s, built
+into a program from source, as [`ard/tls`](/stdlib/tls/) is; `rand` asks
+the system. What is read before it gets there, the DER of keys,
+signatures and certificates, and the certificates a machine trusts, is
+read in Ard. A program is built with only as much of Mbed TLS as it uses:
+one that only hashes gets Mbed TLS's SHA-2 and nothing more.
 
 | | |
 |---|---|
@@ -21,11 +23,12 @@ certificates the machine trusts, and Mbed TLS for the rest.
 | [`ard/crypto/rsa`](#signatures), [`ard/crypto/ecdsa`](#signatures) | signatures checked |
 | [`ard/crypto/x509`](#certificates) | certificates read and checked |
 
-`chacha20`, `poly1305`, `aes` and `modular` are parts to build with: the
-signatures are built from `modular`, and `chacha20`, `poly1305`
-and `aes` are kept for a program that needs one alone. Each is a module
-that can be imported, and each says in its source why it is not what to
-reach for first.
+ChaCha20, Poly1305 and AES on their own are not here, only in the
+ciphers `aead` builds of them: Mbed TLS gives no reviewed way to use them
+apart. The TLS 1.3 client written in Ard,
+[`examples/tls13`](https://github.com/akonwi/ard/tree/main/examples/tls13),
+keeps the Ard versions of these and of the rest of `ard/crypto`, with
+their tests.
 
 Bytes are written as text, and read back, with
 [`ard/encoding`](/stdlib/encoding/).
@@ -73,6 +76,9 @@ hasher.write(second)
 let all = hasher.sum()
 ```
 
+The hashes use the processor's own instructions for SHA-2 where there are
+any, as on 64-bit Arm.
+
 ## Tags and keys
 
 `hmac::sum(hash, key, message)` is a tag for a message that only one who
@@ -101,7 +107,9 @@ is, such as what a key exchange gives:
 | `hkdf::expand(hash, key, info, size)` | `size` bytes from such a key |
 
 `info` says what the bytes are for, so that keys for two uses are not the
-same key.
+same key. The key `expand` takes is one `extract` made, as long as the
+hash's digest; one of another length ends the program, as asking for more
+than 255 digests' worth does.
 
 ## Sealing a message
 
@@ -133,10 +141,8 @@ bit of what was sealed is not what it was.
 messages sealed serves. Two messages sealed with one key and one nonce
 give each other away, and give away what makes the tags.
 
-Sealing and opening are Mbed TLS's, built into a program that uses
-`aead` from source. It uses the processor's own AES instructions where
-there are any, and takes the same time whatever the key is where there are
-not.
+Mbed TLS uses the processor's own AES instructions where there are any,
+and takes the same time whatever the key is where there are not.
 
 ## Sharing a secret
 
@@ -176,10 +182,12 @@ key.verify_pss(sha2::Hash::sha256, digest, signature)   // PSS
 ecdsa::verify(ecdsa::Curve::p256, point, digest, signature)
 ```
 
-An RSA key is the DER a certificate holds, a modulus and an exponent. A key
-on a curve is a point as certificates write it, a byte of 4 and the two
-coordinates, on P-256 or P-384, and its signature is the DER of two
-numbers.
+An RSA key is the DER a certificate holds, a modulus and an exponent, of
+1024 to 4096 bits and a whole number of bytes, which are the keys Mbed TLS
+checks with; `public_key` refuses another. A key on a curve is a point as
+certificates write it, a byte of 4 and the two coordinates, on P-256 or
+P-384, and its signature is the DER of two numbers. The DER is read
+strictly, in Ard, before Mbed TLS checks the signature.
 
 ## Certificates
 
@@ -210,40 +218,52 @@ try x509::verify(chain.*, roots, "example.com", time::now().unix())
 | `certificate.matches(host)` | whether it is for a host |
 | `certificate.signed_by(other)` | whether another's key signed it |
 
-`verify` checks that the first certificate is for the host, by a name or
-address it lists; that it holds at `now`; and that one of `roots` signed
-it, or signed one of the chain that did, each of those in date and allowed
-to sign. The rest of the chain may come in any order.
+`verify` checks that the first certificate is for the host; that it holds
+at `now`; that it may be a server's and its key may sign; and that one of
+`roots` signed it, or signed one of the chain that did, each of those in
+date and allowed to sign. The checking is Mbed TLS's, the same `ard/tls`
+does of what a server shows, so the two give the same answer for the same
+chain. The rest of the chain is looked through in the order a server
+sends it: the one that signed a certificate is looked for after it.
 
 Which certificates `system_roots` gives is in
 [`ard/tls`](/stdlib/tls/#the-certificate).
 
-A certificate may limit which names those below it are for. The limits on
-the names of hosts and on addresses are kept, whether the certificate is
-one of the chain or one of `roots`: a certificate with a name outside them
-is refused. A limit on names of another kind, as on addresses for mail, is
-not read, and a certificate with a name of that kind under one is refused.
+Mbed TLS checks less than the browsers have agreed to:
 
-What is not done: whether a certificate has been revoked is not asked, and
-the name a certificate has in common does not count as a name it is for.
+- A certificate may limit which names those below it are for (name
+  constraints). Mbed TLS does not keep such limits. It passes over one that
+  does not say it has to be understood, and cannot read a certificate that
+  says it does, as RFC 5280 has it: no chain through such a certificate is
+  trusted.
+- A certificate that lists no names it is for is taken for the name it has
+  in common. Where it lists names, the common name is not compared with
+  them.
+- It takes the first certificate it finds that signed one, and does not go
+  back to try another when that way ends short of a trusted one.
+- Key identifiers, serial numbers, policies, and what a certificate between
+  is for are not asked about.
+- Whether a certificate has been revoked is not asked.
 
 `verify` is held to [x509-limbo](https://x509-limbo.com/), the cases Go's
-own `crypto/x509` is held to. Where it differs from them, it differs as Go
-does, but that a certificate whose key is kept for signing certificates is
-not taken as a server's. The cases that are of what is not done are left
-out: a certificate for a client, revocation, a limit on how long a chain
-may be, and limits on names that are not of hosts.
+own `crypto/x509` is held to. Of the 9,749 cases run, 847 go otherwise
+than they are to, and each is named in the test with why: 42 are taken
+that are to be refused, and 805 refused that are to be taken, 793 of those
+because of limits on names. The cases that are of what is not done are
+left out: a certificate for a client, revocation, a limit on how long a
+chain may be, and a certificate checked for no name.
 
 ## What it is held to
 
 X25519, ChaCha20-Poly1305, AES-GCM, HMAC, HKDF, and the checking of ECDSA
 and RSA signatures are run against the cases of
 [Project Wycheproof](https://github.com/C2SP/wycheproof), which are made
-to find the mistakes such code is known to make. All of the cases that are
-of what there is here go as they are to, some 7,400 of them. The ones left
-out are of what there is not: AES with a key of 192 bits, nonces and tags
-of other lengths than the usual, and asking HKDF for more than it can
-give, which ends a program here.
+to find the mistakes such code is known to make, through `ard/crypto` and
+so through Mbed TLS. All of the cases that are of what there is here go as
+they are to, 7,403 of them. The ones left out are of what there is not:
+AES with a key of 192 bits, nonces and tags of other lengths than the
+usual, and asking HKDF for more than it can give, which ends a program
+here.
 
 Certificates are held to x509-limbo, as above, and
 [`ard/tls`](/stdlib/tls/#what-it-is-held-to) to BoringSSL's test runner.
@@ -256,17 +276,8 @@ tests use, and are passed over where there is no network to fetch them.
 ## Timing
 
 How long a computation takes can tell someone who can time it closely
-about the secret it worked on.
-
-- **`aead`** is Mbed TLS's, which takes the same time whatever the key is.
-- **ChaCha20, Poly1305, X25519, the hashes, HMAC and `hmac::equal`** take
-  the same steps whatever the key is.
-- **`aes`**, the block cipher on its own, looks bytes up in tables, and
-  where a lookup lands depends on the key. On the same machine, someone
-  timing many encryptions can learn of it. `aead` is not built on it.
-- **RSA and ECDSA** here only check signatures, which is done with numbers
-  everyone knows, so their timing tells nothing. That is also why they do
-  not sign: the arithmetic under them is not fit for a private key.
-
-None of what is written in Ard has been looked over by anyone whose work
-is to break such things.
+about the secret it worked on. What takes a secret here, sealing and
+opening, the hashes, HMAC, HKDF, X25519 and `hmac::equal`, is Mbed TLS's,
+written to take the same time whatever the secret is. RSA and ECDSA here
+only check signatures, which is done with numbers everyone knows, so their
+timing tells nothing; they do not sign.

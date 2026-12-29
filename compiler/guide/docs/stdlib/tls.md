@@ -168,7 +168,8 @@ Mbed TLS reads a certificate less strictly than Go does: it does not read
 limits on names unless they are marked critical, when it refuses the
 certificate whole; it looks at what the server's own certificate is for,
 not at what the ones that signed it are for; and it takes some things not
-written as DER says.
+written as DER says. [`x509::verify`](/stdlib/crypto/#certificates) is the
+same checking, and gives the same answer for the same chain.
 
 ## What it is held to
 

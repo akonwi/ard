@@ -1,4 +1,4 @@
-# 0134: Put ard/tls over a vendored Mbed TLS
+# 0134: Put ard/tls and ard/crypto over a vendored Mbed TLS
 
 ## Status
 
@@ -43,6 +43,10 @@ https through `ard/http` worked unchanged:
 
 ## Decision
 
+Decided by Akonwi on 2026-12-29: Mbed TLS is adopted behind `ard/tls`,
+and all of `ard/crypto` moves onto it, so that the standard library has
+one externally maintained implementation of its cryptography.
+
 **`ard/tls` is a client of TLS 1.3 and 1.2 over Mbed TLS**, vendored as
 C source in `compiler/native/mbedtls` from the signed release tarball,
 which already includes the generated files. 4.1 is the long-term branch
@@ -53,25 +57,53 @@ addition, `conn.version`.
   and returns WANT_READ when it needs more input. Ard reads and writes the
   `net::Conn` with its own timeouts, so no call into C waits, and fibers
   wait on sockets in the poller as before (ADR 0096, 0098). The glue is
-  `rt/ard_mbedtls.c`, reached through `ard/rt` functions, as the rest of
-  the runtime is. `use c:` is not used: the native target does not read
+  `rt/mbedtls/`, reached through `ard/rt` functions, as the rest of the
+  runtime is. `use c:` is not used: the native target does not read
   it, and a standard module's C belongs in the runtime, compiled through
   the object cache, not in each program's own.
 - **Roots are read in Ard and checked in C.** `x509::system_roots` and
   `x509::roots` read the certificates and hand Mbed TLS their DER. Mbed
-  TLS then builds and checks the chain.
+  TLS then builds and checks the chain, for a connection and for
+  `x509::verify` alike.
 - **TLS 1.2 is on**, limited to ECDHE with AEAD ciphers, with extended
   master secret and without renegotiation. Key exchange is X25519 or
   P-256/384/521.
-- **`ard/crypto/aead` is re-backed by Mbed TLS**, which removes the
-  table-based AES. The hashes, HMAC, HKDF, X25519, the signature checks
-  and `x509` (including `verify`) stay in Ard. They are constant-time, or
-  operate only on public values, and limbo holds `x509` to a stricter
-  standard than Mbed TLS's own verification.
-- **Mbed TLS is built only into a program that uses it.** Lowering marks a
-  program that calls an `ard_tls_` or `ard_aead_` runtime function, and
-  the build compiles the 57 vendored units through the object cache: once
-  per compiler, set of flags and target, and only linked after that.
+- **`ard/crypto` is over Mbed TLS.** `sha2` is Mbed TLS's SHA-2; `hmac`,
+  `hkdf`, `aead`, `x25519` and the checks of `ecdsa` and `rsa` signatures
+  are PSA's, with a key imported for one call and destroyed after it;
+  `hmac::equal` is `mbedtls_ct_memcmp`; and `x509::verify` is Mbed TLS's
+  checking of a chain, with the profile, host and checks of the server's
+  certificate a connection uses, so the two give the same answer for the
+  same chain. The DER of keys, signatures and certificates is still read
+  in Ard, strictly, and the policy on RSA keys stays in Ard. `rand` stays
+  on the runtime's system source, which Mbed TLS takes its own random
+  bytes from too (`MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG`).
+- **What Mbed TLS has no public equivalent for leaves.** `chacha20`,
+  `poly1305` and `aes` on their own, and `modular`, the arithmetic the
+  Ard signatures were written on, are no longer in the standard library;
+  `aead` covers what the ciphers are for.
+- **`sha2::Hasher` holds Mbed TLS's context as bytes.** A hasher is an Ard
+  value, and nothing frees what C allocates for one, so each call gets
+  the bytes, works on a context made from them, and gives the bytes back.
+  The contexts and the functions over them are in Mbed TLS's private
+  headers (`MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS`): this is the one place
+  the glue relies on one. `rt/mbedtls/hash.c` asserts at compile time that
+  the contexts are the size the Ard value holds, so a release that changes
+  them fails the build rather than corrupting a hash, and makes and
+  duplicates a context only through `mbedtls_shaXXX_init`, `_starts` and
+  `_clone`.
+- **The time X.509 checks at is the caller's.** `MBEDTLS_PLATFORM_TIME_MACRO`
+  is a function of the glue that gives the system's time, or the `now`
+  `x509::verify` was given, pinned on the thread for that call alone.
+- **Mbed TLS is built only into a program that uses it, and only as much
+  as it uses.** Lowering marks a program with the part of Mbed TLS the
+  runtime functions it calls need, and the build compiles that part's
+  units through the object cache: once per compiler, set of flags and
+  target, and only linked after that. The parts, each taking in those
+  before it: hashing (the glue's `hash.c`, Mbed TLS's SHA-256 and SHA-512,
+  and `platform_util.c`: four units), crypto (all of tf-psa-crypto),
+  X.509 (Mbed TLS's certificates) and TLS (every unit). SHA-2 uses the
+  processor's SHA instructions on 64-bit Arm.
 - **Configuration is Ard's own** (`mbedtls/config/`): a client only, with
   no sockets, files or key storage of its own; pthread mutexes, because
   fibers run on several threads; and random bytes from the same system
@@ -90,7 +122,11 @@ addition, `conn.version`.
   release.
 - **The Ard client becomes an example** (`examples/tls13`), with the tests
   that check its strictness (`TestTLS13ExampleOfAServerThatIsWrong`). It
-  is not part of the standard library.
+  is not part of the standard library. It keeps the Ard primitives it is
+  written on under `crypto/`, the chain search of the old `x509::verify`
+  among them, with tests of its own against the standards' vectors
+  (`TestTLS13ExampleTests`), so the standard library has one
+  implementation and the example still shows the other.
 
 ## Consequences
 
@@ -115,5 +151,26 @@ addition, `conn.version`.
   Builds for another system don't drop unused sections yet, which is where
   most of their size increase comes from.
 - The conformance suites now test Mbed TLS behind Ard's glue: BoGo through
-  `ard/tls`, Wycheproof through `aead`. `x509::verify` and limbo still test
-  Ard's own code.
+  `ard/tls`; Wycheproof through every primitive, 7,403 cases with none
+  failing; x509-limbo through `x509::verify`.
+- **`x509::verify` is more lenient, which Akonwi accepted.** Of
+  x509-limbo's 9,749 cases run, 847 now differ from what they want, where
+  41 did for the Ard verifier, and each is named in `TestX509Limbo`: 42
+  are taken that are to be refused (key identifiers, serial numbers,
+  policies, the common name of a certificate without other names, what an
+  intermediate is for), and 805 refused that are to be taken. 793 of those
+  are chains through a certificate with critical name constraints, which
+  Mbed TLS cannot read; the rest are where its search takes the first
+  issuer it finds and does not go back, wants the chain in the order a
+  server sends it, or counts a self-issued certificate against a path
+  length. The errors name the certificate at fault less often: Mbed TLS
+  reports what was wrong, not where.
+- Other changes to what callers see: `rsa::public_key` refuses keys over
+  4096 bits or not a whole number of bytes, which PSA will not check with;
+  `hkdf::expand` takes only a key as long as the digest, as `extract`
+  makes; and `x509::verify` looks for a certificate's issuer only after it
+  in the chain.
+- A program that only hashes (a `sha256sum`) builds as before and hashes
+  faster. On Apple silicon, over 256 MiB, built with `--release`: 324 to
+  1,600 MiB/s, binary 74,512 to 92,240 bytes, clean build about the same
+  (0.55 s to 0.56–0.66 s). Without `--release`: 7 to 225 MiB/s.
