@@ -72,15 +72,13 @@ fn main() {
 
   let named = &mut [c::null(), c::null()]
   arr::name_all(named, 2)
-  fmt::Println(c::string(named.at(1).or(c::null())).or("NULL"), arr::count_null(named.*, 2), arr::count_null([c::null(), range_marker()], 2))
+  let marker = arr::make_range(1)
+  fmt::Println(c::string(named.at(1).or(c::null())).or("NULL"), arr::count_null(named.*, 2), arr::count_null([c::null(), marker], 2))
+  c::free(marker)
 
   let range = arr::make_range(4)
   fmt::Println(c::list<Float64>(range, 4), c::list<Float64>(c::null(), 0).size())
   c::free(range)
-}
-
-fn range_marker() c::Pointer {
-  arr::make_range(1)
 }
 `,
 	})
