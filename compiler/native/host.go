@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/cimport"
+	"github.com/akonwi/ard/compiler/platform"
 )
 
 // HostResolver answers `use go:` imports for the native target.
@@ -15,14 +17,26 @@ import (
 // fixed set of functions under their Go names so that existing programs can
 // print and parse without change. Every function listed here is implemented
 // by the native runtime; nothing is resolved from Go.
+//
+// It also answers `use c:` and `use ard/c` (ADR 0136), reading C headers
+// with clang for the platform the program is built for.
 type HostResolver struct {
 	packages map[string]*checker.GoPackage
+	c        *cResolver
 }
 
 // NewHostResolver returns the resolver for the native target's built-in
-// host packages.
+// host packages, for a program built for the system doing the build.
 func NewHostResolver() *HostResolver {
-	r := &HostResolver{packages: map[string]*checker.GoPackage{}}
+	return NewHostResolverFor(platform.Platform{}, "")
+}
+
+// NewHostResolverFor returns the resolver for a program built for target
+// (the system doing the build when zero) with the C compiler cc (the
+// default when empty), which read the headers of its C imports.
+func NewHostResolverFor(target platform.Platform, cc string) *HostResolver {
+	r := &HostResolver{packages: map[string]*checker.GoPackage{}, c: newCResolver(target)}
+	r.c.cc = cc
 	r.packages["fmt"] = fmtPackage()
 	r.packages["strconv"] = strconvPackage()
 	r.packages["strings"] = stringsPackage()
@@ -31,11 +45,31 @@ func NewHostResolver() *HostResolver {
 
 // ResolveGoPackage implements checker.GoPackageResolver.
 func (r *HostResolver) ResolveGoPackage(path string) (*checker.GoPackage, error) {
+	if cimport.IsGoPath(path) {
+		return r.c.resolveGoPackage(path)
+	}
 	pkg, ok := r.packages[path]
 	if !ok {
 		return nil, fmt.Errorf("Go package %q is not available on the native target (available: %s)", path, strings.Join(r.available(), ", "))
 	}
 	return pkg, nil
+}
+
+// ResolveCImport implements checker.CImportResolver.
+func (r *HostResolver) ResolveCImport(packageID string, name string) (string, map[string]string, error) {
+	return r.c.resolveCImport(packageID, name)
+}
+
+// PrimeForeignImports implements checker.ForeignImportPrimer: it learns the
+// C names the program uses before its headers are read.
+func (r *HostResolver) PrimeForeignImports(mr *checker.ModuleResolver, imports checker.ForeignImports) error {
+	r.c.prime(mr, imports)
+	return nil
+}
+
+// CImports are the C imports the resolver read, for the build.
+func (r *HostResolver) CImports() *CImports {
+	return r.c.imports
 }
 
 func (r *HostResolver) available() []string {
