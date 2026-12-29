@@ -180,6 +180,25 @@ fn list_new_dynamic_size(items: [Int], i: Int) Int {
   List::new<Int>(size: items.at(i)).size()
 }
 
+fn map_get_or(m: [Str:Int], k: Str) Int {
+  m.get(k).or(-1)
+}
+
+fn map_get_has(m: [Str:Int], k: Str) Bool {
+  m.get(k).is_some()
+}
+
+fn map_get_return(m: [Str:Int], k: Str) Int? {
+  m.get(k)
+}
+
+fn map_get_match(m: [Str:Int], k: Str) Int {
+  match m.get(k) {
+    v => v * 3,
+    _ => -1,
+  }
+}
+
 fn main() {
   let nums = [10, 20, 30]
   fmt::Println(take_match('(').or(Token { kind: 0, text: "" }).kind, take_match('!').or(Token { kind: 0, text: "" }).kind, take_match('z').is_none())
@@ -202,6 +221,8 @@ fn main() {
   fmt::Println(slice_str_or("abcdef", 1, 4), slice_str_or("abcdef", 4, 2) == "", slice_str_return("abcdef", 2, 5).or(""), slice_str_return("abcdef", 0, 99).is_none())
   fmt::Println(slice_list_or(nums, 1, 3).size(), slice_list_or(nums, 3, 1).size(), slice_list_return(nums, 0, 2).expect("slice").size(), slice_list_return(nums, -1, 2).is_none())
   fmt::Println(list_new_empty(), list_new_sized(4), list_new_dynamic_size(nums, 0), list_new_dynamic_size(nums, 9))
+  let scores = ["a": 5, "b": 9]
+  fmt::Println(map_get_or(scores, "a"), map_get_or(scores, "z"), map_get_has(scores, "b"), map_get_has(scores, "z"), map_get_return(scores, "a").or(-1), map_get_match(scores, "b"), map_get_match(scores, "z"))
 }
 `
 
@@ -227,6 +248,7 @@ true false
 bcd true cde true
 2 0 2 true
 0 4 10 0
+5 -1 true false 5 27 -1
 `
 	if got != want {
 		t.Fatalf("output mismatch\ngot:\n%s\nwant:\n%s", got, want)
@@ -264,6 +286,10 @@ func TestGoTargetMaybeUnboxAvoidsWrapper(t *testing.T) {
 		"ListNewEmpty",
 		"ListNewSized",
 		"ListNewDynamicSize",
+		"MapGetOr",
+		"MapGetHas",
+		"MapGetReturn",
+		"MapGetMatch",
 	}
 	for _, fn := range functions {
 		body := generatedFunctionBody(t, source, fn)

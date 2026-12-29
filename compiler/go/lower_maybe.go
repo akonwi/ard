@@ -109,6 +109,28 @@ func (l *lowerer) lowerListAtBounds(fn air.Function, expr air.Expr) (stmts []ast
 	return stmts, inBounds, elem, nil
 }
 
+// lowerMapGetLookup lowers a map lookup's receiver and key in ADR 0079 order
+// and returns the Go index expression `m[k]`.
+func (l *lowerer) lowerMapGetLookup(fn air.Function, expr air.Expr) (stmts []ast.Stmt, lookup ast.Expr, err error) {
+	if expr.Target == nil || len(expr.Args) != 1 {
+		return nil, nil, fmt.Errorf("map get expects target and one arg")
+	}
+	target, err := l.lowerExpr(fn, *expr.Target)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := l.lowerMapKeyArg(fn, expr.Target.Type, expr.Args[0])
+	if err != nil {
+		return nil, nil, err
+	}
+	stmts, err = l.sequenceOperandPair(&target, expr.Target, &key, l.mapKeyArgType(expr.Target.Type, expr.Args[0]))
+	if err != nil {
+		return nil, nil, err
+	}
+	lookup = &ast.IndexExpr{X: l.valueThroughReference(expr.Target.Type, target.expr), Index: key.expr}
+	return stmts, lookup, nil
+}
+
 // lowerCheckedSliceBounds lowers a bounds-checked string or list slice into
 // setup statements (evaluating the target and bounds in ADR 0079 order without
 // boxing Maybe bounds when avoidable), an in-bounds condition, and the slice
@@ -295,6 +317,27 @@ func (l *lowerer) tryLowerMaybePair(fn air.Function, expr air.Expr, needValue bo
 			elem = nil
 		}
 		return loweredMaybe{stmts: stmts, cond: inBounds, value: elem}, true, nil
+	case air.ExprMapGet:
+		stmts, lookup, err := l.lowerMapGetLookup(fn, expr)
+		if err != nil {
+			return loweredMaybe{}, false, err
+		}
+		okTemp := l.nextTemp()
+		if !needValue || l.isVoidType(info.Elem) {
+			stmts = append(stmts, &ast.AssignStmt{
+				Lhs: []ast.Expr{l.ident("_"), l.ident(okTemp)},
+				Tok: token.DEFINE,
+				Rhs: []ast.Expr{lookup},
+			})
+			return loweredMaybe{stmts: stmts, cond: l.ident(okTemp)}, true, nil
+		}
+		valueTemp := l.nextTemp()
+		stmts = append(stmts, &ast.AssignStmt{
+			Lhs: []ast.Expr{l.ident(valueTemp), l.ident(okTemp)},
+			Tok: token.DEFINE,
+			Rhs: []ast.Expr{lookup},
+		})
+		return loweredMaybe{stmts: stmts, cond: l.ident(okTemp), value: l.ident(valueTemp)}, true, nil
 	case air.ExprStrSlice, air.ExprListSlice:
 		stmts, inBounds, sliceExpr, err := l.lowerCheckedSliceBounds(fn, expr, expr.Kind == air.ExprListSlice)
 		if err != nil {
@@ -405,6 +448,24 @@ func (l *lowerer) lowerMaybeABIReturn(fn air.Function, expr air.Expr, returnType
 				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{elem, l.ident("true")}}}},
 				Else: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{zero, l.ident("false")}}}},
 			}), nil
+		}
+	case air.ExprMapGet:
+		if expr.Type == returnType && !l.isVoidType(info.Elem) {
+			stmts, lookup, err := l.lowerMapGetLookup(fn, expr)
+			if err != nil {
+				return nil, err
+			}
+			valueTemp := l.nextTemp()
+			okTemp := l.nextTemp()
+			stmts = append(stmts,
+				&ast.AssignStmt{
+					Lhs: []ast.Expr{l.ident(valueTemp), l.ident(okTemp)},
+					Tok: token.DEFINE,
+					Rhs: []ast.Expr{lookup},
+				},
+				&ast.ReturnStmt{Results: []ast.Expr{l.ident(valueTemp), l.ident(okTemp)}},
+			)
+			return stmts, nil
 		}
 	case air.ExprStrSlice, air.ExprListSlice:
 		if expr.Type == returnType {

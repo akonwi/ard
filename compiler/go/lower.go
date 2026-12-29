@@ -8450,14 +8450,7 @@ func (l *lowerer) lowerSelect(fn air.Function, expr air.Expr) (loweredExpr, erro
 }
 
 func (l *lowerer) lowerMapGet(fn air.Function, expr air.Expr) (loweredExpr, error) {
-	if expr.Target == nil || len(expr.Args) != 1 {
-		return loweredExpr{}, fmt.Errorf("map get expects target and one arg")
-	}
-	target, err := l.lowerExpr(fn, *expr.Target)
-	if err != nil {
-		return loweredExpr{}, err
-	}
-	key, err := l.lowerMapKeyArg(fn, expr.Target.Type, expr.Args[0])
+	stmts, lookup, err := l.lowerMapGetLookup(fn, expr)
 	if err != nil {
 		return loweredExpr{}, err
 	}
@@ -8468,11 +8461,6 @@ func (l *lowerer) lowerMapGet(fn air.Function, expr air.Expr) (loweredExpr, erro
 	}
 	valueTemp := l.nextTemp()
 	okName := l.nextTemp()
-	stmts, err := l.sequenceOperandPair(&target, expr.Target, &key, l.mapKeyArgType(expr.Target.Type, expr.Args[0]))
-	if err != nil {
-		return loweredExpr{}, err
-	}
-	lookup := ast.Expr(&ast.IndexExpr{X: l.valueThroughReference(expr.Target.Type, target.expr), Index: key.expr})
 	stmts = append(stmts, decls...)
 	someExpr, err := l.maybeSomeExpr(expr.Type, l.ident(valueTemp))
 	if err != nil {
