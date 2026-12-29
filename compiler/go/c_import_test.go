@@ -621,3 +621,36 @@ func TestCImportFailuresShowTheCCompilersErrors(t *testing.T) {
 		})
 	}
 }
+
+// A module whose C import fails is reported once however many modules import
+// it, and a dependency's C files are shown in full.
+func TestAFailingCImportInADependencyIsReportedOnce(t *testing.T) {
+	requireHostCCompiler(t)
+	dep := t.TempDir()
+	for name, content := range map[string]string{
+		"ard.toml":  "name = \"dep\"\nard = \">= 0.1.0\"\n",
+		"ffi/m/m.h": "#error \"m needs FOO\"\nint twice(int x);\n",
+		"ffi/m/m.c": "int twice(int x) { return x * 2; }\n",
+		"host.ard":  "use c:ffi/m\n\nfn twice(x: Int32) Int32 {\n  m::twice(x)\n}\n",
+		"left.ard":  "use dep/host\n\nfn left() Int32 {\n  host::twice(1)\n}\n",
+		"right.ard": "use dep/host\n\nfn right() Int32 {\n  host::twice(2)\n}\n",
+	} {
+		path := filepath.Join(dep, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mainPath := writeCProject(t, "\n[dependencies]\ndep = { path = \""+filepath.ToSlash(dep)+"\" }\n", map[string]string{
+		"main.ard": "use dep/left\nuse dep/right\n\nfn main() {\n  let n = left::left() + right::right()\n}\n",
+	})
+	out := checkCProject(t, mainPath)
+	if got := strings.Count(out, "error: Failed to resolve C import"); got != 1 || strings.Count(out, "\nerror: ") > 0 {
+		t.Fatalf("want one error, the failed C import:\n%s", out)
+	}
+	if want := filepath.Join(dep, "ffi", "m", "m.h") + ":1:2: error:"; !strings.Contains(out, want) {
+		t.Fatalf("want the header in full, %q:\n%s", want, out)
+	}
+}

@@ -1348,6 +1348,9 @@ func (c *Checker) Check() {
 				c.program.Imports[imp.Name] = cachedModule
 				continue
 			}
+			if c.moduleResolver.failedModules[filePath] {
+				continue
+			}
 			if slices.Contains(c.moduleResolver.loadingChain, resolved.ModulePath) {
 				chain := append(append([]string{}, c.moduleResolver.loadingChain...), resolved.ModulePath)
 				c.addDiagnostic(circularImportDiagnostic{
@@ -1388,6 +1391,10 @@ func (c *Checker) Check() {
 					hasErrors = hasErrors || diag.Kind == Error
 				}
 				if hasErrors {
+					if c.moduleResolver.failedModules == nil {
+						c.moduleResolver.failedModules = map[string]bool{}
+					}
+					c.moduleResolver.failedModules[filePath] = true
 					continue
 				}
 			}
@@ -6338,6 +6345,7 @@ func (c *Checker) primeGoResolver() {
 			// so those modules must be checked again in this session. Explicit
 			// resolver owners retain their cache and session lifecycle.
 			c.moduleResolver.moduleCache = map[string]Module{}
+			c.moduleResolver.failedModules = nil
 		}
 	}
 	// A coverage miss is reported by the normal import-resolution pass below,
