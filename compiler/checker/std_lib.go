@@ -1,5 +1,7 @@
 package checker
 
+import "github.com/akonwi/ard/compiler/platform"
+
 var prelude = map[string]Module{
 	"Result":   ResultPkg{},
 	"Maybe":    MaybePkg{},
@@ -9,7 +11,9 @@ var prelude = map[string]Module{
 	"Sender":   EmptyBuiltinPkg{name: "Sender"},
 }
 
-func findInStdLib(path string) (Module, bool) {
+// findInStdLib finds a standard module for a check that was told to work
+// for target, or told no platform when target is zero.
+func findInStdLib(path string, target platform.Platform) (Module, bool) {
 	// Provide minimal hardcoded definitions for special modules
 	// These provide the function signatures for type checking
 	switch path {
@@ -23,7 +27,7 @@ func findInStdLib(path string) (Module, bool) {
 		return EmbedPkg{}, true
 	}
 
-	return FindEmbeddedModule(path)
+	return findEmbeddedModuleFor(path, target)
 }
 
 /* builtin/Maybe */

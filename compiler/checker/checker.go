@@ -1449,14 +1449,14 @@ func (c *Checker) Check() {
 			}
 			if pkg, ok := c.options.TargetModules.runtimeFor(imp.Path, c.options); ok {
 				c.program.GoImports[imp.Name] = pkg
-			} else if mod, diagnostics, ok := c.options.TargetModules.load(imp.Path, c.options, c.singleOwnerValues()); ok {
+			} else if mod, diagnostics, ok := c.options.TargetModules.load(imp.Path, c.targetModuleOptions(), c.singleOwnerValues()); ok {
 				// The module ships with the compiler, so a fault in it is
 				// the compiler's; it is still reported rather than hidden.
 				c.diagnostics = append(c.diagnostics, diagnostics...)
 				if mod != nil {
 					c.program.Imports[imp.Name] = mod
 				}
-			} else if mod, ok := findInStdLib(imp.Path); ok {
+			} else if mod, ok := findInStdLib(imp.Path, c.namedPlatform()); ok {
 				c.program.Imports[imp.Name] = mod
 			} else {
 				c.addUnresolvedReference(unknownModule, imp.Path, imp.GetLocation())
@@ -1570,22 +1570,22 @@ func (c *Checker) Check() {
 
 	// Auto-import prelude modules (only for non-std lib)
 	if !strings.HasPrefix(c.filePath, "ard/") {
-		if mod, ok := findInStdLib("ard/int"); ok {
+		if mod, ok := findInStdLib("ard/int", c.namedPlatform()); ok {
 			c.program.Imports["Int"] = mod
 		}
-		if mod, ok := findInStdLib("ard/byte"); ok {
+		if mod, ok := findInStdLib("ard/byte", c.namedPlatform()); ok {
 			c.program.Imports["Byte"] = mod
 		}
-		if mod, ok := findInStdLib("ard/rune"); ok {
+		if mod, ok := findInStdLib("ard/rune", c.namedPlatform()); ok {
 			c.program.Imports["Rune"] = mod
 		}
-		if mod, ok := findInStdLib("ard/list"); ok {
+		if mod, ok := findInStdLib("ard/list", c.namedPlatform()); ok {
 			c.program.Imports["List"] = mod
 		}
-		if mod, ok := findInStdLib("ard/map"); ok {
+		if mod, ok := findInStdLib("ard/map", c.namedPlatform()); ok {
 			c.program.Imports["Map"] = mod
 		}
-		if mod, ok := findInStdLib("ard/string"); ok {
+		if mod, ok := findInStdLib("ard/string", c.namedPlatform()); ok {
 			c.program.Imports["Str"] = mod
 		}
 	}

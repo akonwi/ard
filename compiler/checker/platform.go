@@ -572,6 +572,26 @@ func (c *Checker) targetPlatform() platform.Platform {
 	return platform.Detect(filepath.Dir(c.filePath))
 }
 
+// namedPlatform is the platform the check was told to work for, by its
+// options, its project or its Go resolver, and the zero platform when it was
+// told none. Unlike targetPlatform it never asks the go tool, which takes the
+// Go toolchain and fetches it when it is not in the cache.
+func (c *Checker) namedPlatform() platform.Platform {
+	if !c.options.Platform.IsZero() {
+		return c.options.Platform
+	}
+	if c.moduleResolver != nil {
+		if project := c.moduleResolver.GetProjectInfo(); project != nil {
+			return project.Platform
+		}
+		return platform.Platform{}
+	}
+	if resolver, ok := c.options.GoResolver.(*GoPackagesResolver); ok && resolver != nil {
+		return resolver.Platform
+	}
+	return platform.Platform{}
+}
+
 func (c *Checker) addPlatformIssues(issues []platformIssue) {
 	for _, issue := range issues {
 		var secondary []DiagnosticLabel

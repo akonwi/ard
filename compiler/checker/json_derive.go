@@ -154,13 +154,13 @@ func (c *Checker) standardModule(path string) Module {
 			return module
 		}
 	}
-	if module, diagnostics, ok := c.options.TargetModules.load(path, c.options, c.singleOwnerValues()); ok {
+	if module, diagnostics, ok := c.options.TargetModules.load(path, c.targetModuleOptions(), c.singleOwnerValues()); ok {
 		c.diagnostics = append(c.diagnostics, diagnostics...)
 		if module != nil {
 			return module
 		}
 	}
-	if module, ok := findInStdLib(path); ok {
+	if module, ok := findInStdLib(path, c.namedPlatform()); ok {
 		return module
 	}
 	return nil

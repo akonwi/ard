@@ -64,6 +64,16 @@ func (t *TargetModules) runtimeFor(path string, options CheckOptions) (*GoPackag
 	return t.runtime, true
 }
 
+// targetModuleOptions are the options one of the target's modules is checked
+// with when c imports it: c's own, with the platform c was told to work for.
+// Such a module has no project to learn the platform from, and would ask the
+// go tool for it.
+func (c *Checker) targetModuleOptions() CheckOptions {
+	options := c.options
+	options.Platform = c.namedPlatform()
+	return options
+}
+
 // load returns the module at path, the diagnostics checking it produced, and
 // whether the target has such a module at all for a program that does or
 // does not give every value one owner.
