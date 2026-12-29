@@ -1544,7 +1544,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	// exits: a channel, a string that was being printed, a table the module
 	// keeps for as long as it runs, and the like.
 	const liveAtExit = 32
-	programs := 47
+	programs := 48
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
 		t.Fatal(err)

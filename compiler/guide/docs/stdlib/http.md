@@ -23,7 +23,9 @@ fn handle(request: http::Request, response: &mut http::Response) {
 }
 
 fn main() {
-  http::serve(":8080", handle).expect("a port to listen at")
+  http::serve(":8080", fn() {
+    handle
+  }).expect("a port to listen at")
 }
 ```
 
@@ -33,11 +35,86 @@ client asks otherwise.
 
 | | |
 |---|---|
-| `http::serve(address, handler)` | listens and answers until listening stops |
+| `http::serve(address, make)` | listens and answers until listening stops |
 | `http::listen(address, max_body:)` | a server that is listening and has not begun to answer |
 | `server.address()` | where it is listening, which tells the port when the address said `:0` |
-| `server.serve(handler)` | answers requests until the server is closed |
+| `server.serve(make)` | answers requests until the server is closed |
+| `server.accept()` | waits for the next client and returns its connection |
+| `conn.serve(handler)` | answers that connection's requests until the client is done |
 | `server.close()` | stops listening; requests being answered are finished |
+
+### A handler for each connection
+
+`serve` is given a function that makes a handler, and calls it once for
+each connection. Fibers share no memory, so no two of them are given the
+same function value: what a handler captures belongs to its connection.
+
+```ard
+// Counts the requests on one connection.
+fn counting() fn(http::Request, &mut http::Response) {
+  mut seen = 0
+  fn(request: http::Request, response: &mut http::Response) {
+    seen =+ 1
+    response.write_text("{seen} on this connection")
+  }
+}
+
+fn main() {
+  http::serve(":8080", counting).expect("a port to listen at")
+}
+```
+
+What every connection is to share goes in a
+[`sync::Mutex`](/stdlib/sync) or on a channel, which are made to be
+shared.
+
+```ard
+use ard/http
+use ard/sync
+
+fn main() {
+  let hits = sync::Mutex::new(0)
+  http::serve(":8080", fn() {
+    fn(request: http::Request, response: &mut http::Response) {
+      hits.use(fn(count) {
+        count.* = count.* + 1
+      })
+      response.write_text("{hits.get()} in all")
+    }
+  }).expect("a port to listen at")
+}
+```
+
+The function that makes handlers is called only by the fiber that called
+`serve`.
+
+A program that wants to start the fibers itself, to limit how many
+connections it has at once or to stop on a request, accepts them.
+
+```ard
+use ard/async
+use ard/http
+
+fn main() {
+  let server = http::listen(":8080").expect("a port to listen at")
+  mut open = true
+  while open {
+    match server.accept() {
+      ok(conn) => {
+        async::start(fn() {
+          conn.serve(fn(request: http::Request, response: &mut http::Response) {
+            if request.path == "/stop" {
+              server.close()
+            }
+            response.write_text("hello, {request.path}")
+          })
+        })
+      },
+      err(_) => { open = false },
+    }
+  }
+}
+```
 
 A request's body is read whole before the handler is called. One larger
 than `max_body`, ten mebibytes unless said, is refused with a 413.
@@ -163,7 +240,6 @@ a response.
 
 ## With the collector off
 
-A handler is shared by every connection's fiber, and the ownership rules
-have no way to share a function yet, so a program built with the collector
-off cannot run a server. The client is written to the rules, and has not
-been run that way yet.
+A server and a client both build and run with the collector off. No
+function value is shared between fibers: each connection's handler is its
+own, and is freed when the connection ends.

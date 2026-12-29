@@ -1,0 +1,118 @@
+use ard/async
+use ard/http
+use ard/net
+use ard/sync
+use ard/time
+
+use go:fmt
+
+// A handler of one connection's own: `seen` counts the requests on that
+// connection, and `hits` the requests on all of them.
+fn counting(hits: sync::Mutex<Int>) fn(http::Request, &mut http::Response) {
+  mut seen = 0
+  fn(request: http::Request, response: &mut http::Response) {
+    seen =+ 1
+    hits.use(fn(count) {
+      count.* = count.* + 1
+    })
+    response.write_text("{seen} here for {request.path}\n")
+  }
+}
+
+// Everything the other end sends until it is done, as text.
+fn drain(conn: net::Conn) Str {
+  let all: &mut [Byte] = &mut []
+  mut more = true
+  while more {
+    match conn.read(65536) {
+      ok(data) => {
+        if data.size() == 0 {
+          more = false
+        } else {
+          all.append(data)
+        }
+      },
+      err(e) => { more = false },
+    }
+  }
+  Str::from(all.*)
+}
+
+// Two requests on one connection, and what came back.
+fn twice(address: Str) Str {
+  let conn = net::dial(address).expect("a connection")
+  conn.write(
+    "GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes(),
+  ).expect("a write")
+  let back = drain(conn)
+  conn.close()
+  back
+}
+
+// Asks the server at an address five things, and returns how many of the
+// four answers were as they should be.
+fn ask(address: Str) Int {
+  mut right = 0
+  for i in 1..3 {
+    match http::get("http://{address}/p{i}") {
+      ok(response) => {
+        if response.text() == "1 here for /p{i}\n" {
+          right =+ 1
+        }
+      },
+      err(e) => (),
+    }
+  }
+  let both = twice(address)
+  if both.contains("1 here for /a\n") and both.contains("2 here for /b\n") {
+    right =+ 1
+  }
+  right
+}
+
+fn main() {
+  mut right = 0
+  mut total = 0
+  for round in 1..25 {
+    // A server that is given what makes each connection's handler.
+    let hits = sync::Mutex::new(0)
+    let server = http::listen("127.0.0.1:0").expect("listening")
+    let done = Chan::new<Bool>(1)
+    async::start(fn() {
+      server.serve(fn() {
+        counting(hits)
+      })
+      let _ = done.send(true)
+    })
+    right =+ ask(server.address())
+    server.close()
+    let _ = done.recv()
+    total =+ hits.get()
+
+    // One whose program accepts the connections itself.
+    let seen = sync::Mutex::new(0)
+    let own = http::listen("127.0.0.1:0").expect("listening")
+    let ended = Chan::new<Bool>(1)
+    async::start(fn() {
+      mut open = true
+      while open {
+        match own.accept() {
+          ok(conn) => {
+            async::start(fn() {
+              conn.serve(counting(seen))
+            })
+          },
+          err(e) => { open = false },
+        }
+      }
+      let _ = ended.send(true)
+    })
+    right =+ ask(own.address())
+    own.close()
+    let _ = ended.recv()
+    total =+ seen.get()
+  }
+  // The fibers above may still be returning; let them.
+  time::sleep(20 * time::millisecond)
+  fmt::Println("{right} right of {total} requests")
+}

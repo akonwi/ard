@@ -102,7 +102,9 @@ fn main() {
   let base = "http://{server.address()}"
   let done = Chan::new<Bool>(1)
   async::start(fn() {
-    server.serve(handle)
+    server.serve(fn() {
+      handle
+    })
     let _ = done.send(true)
   })
 

@@ -45,6 +45,8 @@ with its length; from the first flush it goes in chunks.
 ### Two layers
 
 `http::serve(address, handler)` listens and gives each connection a fiber.
+(ADR 0129 has it take what makes a handler, and adds a layer between
+these two.)
 Underneath it, `http::Stream`, `http::read_request` and `http::finish` are
 public, so a program can accept connections itself, as Zig's server has
 it.
@@ -76,7 +78,8 @@ adds.
   be given one over `net/http`, which would let one program run on both.
 - A server cannot be used with the collector off: its handler is shared by
   every connection's fiber, and the ownership rules cannot share a
-  function.
+  function. ADR 0129 gives each connection a handler of its own,
+  and a server then can.
 - A server that refuses a request reads past what the client is still
   sending, for up to half a second, before it closes. Closing with bytes
   unread has the system discard the refusal.

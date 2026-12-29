@@ -78,7 +78,9 @@ fn main() {
   let base = "http://{address}"
   let done = Chan::new<Bool>(1)
   async::start(fn() {
-    server.serve(handle)
+    server.serve(fn() {
+      handle
+    })
     let _ = done.send(true)
   })
 
@@ -185,6 +187,42 @@ fn main() {
     ok(_) => panic("an address with no scheme answered"),
     err(e) => check("no scheme", e, "an address has to begin with http://"),
   }
+
+  // A program that accepts the connections itself, and gives each a
+  // handler that counts what that connection asked.
+  let own = http::listen("127.0.0.1:0").expect("listening")
+  let ended = Chan::new<Bool>(1)
+  async::start(fn() {
+    mut open = true
+    while open {
+      match own.accept() {
+        ok(conn) => {
+          async::start(fn() {
+            mut seen = 0
+            conn.serve(fn(request: http::Request, response: &mut http::Response) {
+              seen =+ 1
+              response.write_text("{seen} for {request.path};")
+            })
+          })
+        },
+        err(_) => { open = false },
+      }
+    }
+    let _ = ended.send(true)
+  })
+  let counted = raw(
+    own.address(),
+    "GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+  )
+  check(
+    "a handler of one connection's own",
+    "{counted.contains("1 for /a;")} {counted.contains("2 for /b;")}",
+    "true true",
+  )
+  let other = http::get("http://{own.address()}/c").expect("a response")
+  check("and another's", other.text(), "1 for /c;")
+  own.close()
+  let _ = ended.recv()
 
   server.close()
   let _ = done.recv()

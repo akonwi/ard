@@ -4,10 +4,14 @@ use ard/rt
 
 // HTTP/1.1, as a server and as a client, over `ard/net`.
 //
-// A server is a function from a request to a response:
+// A server is a function that is given a request and fills in a response:
 //
-//   http::serve(":8080", fn(request: http::Request, response: &mut http::Response) {
+//   fn hello(request: http::Request, response: &mut http::Response) {
 //     response.write_text("hello, {request.path}")
+//   }
+//
+//   http::serve(":8080", fn() {
+//     hello
 //   })
 //
 // and a client sends a request and is given the response:
@@ -15,7 +19,11 @@ use ard/rt
 //   let response = try http::get("http://example.com/")
 //
 // Each connection to a server has a fiber of its own, so a handler that
-// waits holds up only its own client.
+// waits holds up only its own client, and a handler of its own, which is
+// why `serve` is given what makes one. No two fibers call the same
+// function value, so what a handler captures is its connection's alone,
+// and what the connections are to share is held in a `sync::Mutex` or sent
+// on a channel.
 
 // A header: a name and a value. Names are the same whatever their case.
 struct Header {
@@ -771,6 +779,21 @@ fn serve_conn(conn: net::Conn, handler: fn(Request, &mut Response), limit: Int) 
   conn.close()
 }
 
+// A client's connection to a server, which its requests arrive on one
+// after another.
+struct Conn {
+  conn: net::Conn,
+  max_body: Int,
+}
+
+impl Conn {
+  // Answers this connection's requests with `handler` until the client is
+  // done, and closes it.
+  fn serve(handler: fn(Request, &mut Response)) {
+    serve_conn(self.conn, handler, self.max_body)
+  }
+}
+
 // A server that is listening and has not begun to answer.
 struct Server {
   listener: net::Listener,
@@ -791,20 +814,26 @@ impl Server {
     self.listener.address()
   }
 
-  // Answers requests with `handler` until the server is closed, each
-  // connection in a fiber of its own.
-  //
-  // The handler is shared by every connection's fiber, which the ownership
-  // rules have no way to say yet: a program built with the collector off
-  // cannot use a server.
-  fn serve(handler: fn(Request, &mut Response)) {
-    let limit = self.max_body
+  // Waits for the next client and returns its connection, for a program
+  // that starts each connection's fiber itself. It fails once the server
+  // is closed.
+  fn accept() Conn!Str {
+    let conn = try self.listener.accept()
+    Result::ok(Conn{conn: conn, max_body: self.max_body})
+  }
+
+  // Answers requests until the server is closed, each connection in a
+  // fiber of its own with the handler `make` returned for it. `make` is
+  // called once for each connection, by the fiber that called `serve` and
+  // by no other, so it may count or change what it captures.
+  fn serve(make: fn() fn(Request, &mut Response)) {
     mut open = true
     while open {
-      match self.listener.accept() {
+      match self.accept() {
         ok(conn) => {
+          let handler = make()
           async::start(fn() {
-            serve_conn(conn, handler, limit)
+            conn.serve(handler)
           })
         },
         err(_) => { open = false },
@@ -819,11 +848,12 @@ impl Server {
   }
 }
 
-// Listens at an address and answers requests with `handler`. It returns
-// only if listening fails or stops.
-fn serve(address: Str, handler: fn(Request, &mut Response)) Void!Str {
+// Listens at an address and answers requests, each connection with the
+// handler `make` returned for it. It returns only if listening fails or
+// stops.
+fn serve(address: Str, make: fn() fn(Request, &mut Response)) Void!Str {
   let server = try listen(address)
-  server.serve(handler)
+  server.serve(make)
   Result::ok(())
 }
 
