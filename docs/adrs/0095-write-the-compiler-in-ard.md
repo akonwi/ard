@@ -170,8 +170,8 @@ compiler.
 
 ### Where the code lives
 
-The compiler is an Ard package of its own, `ard_compiler`, and the release
-CLI in `cli/` depends on it by path. Other Ard programs depend on it the
+The compiler is an Ard package of its own, named `compiler`, and the
+release CLI in `cli/` depends on it by path. Other Ard programs depend on it the
 same way to embed the interpreter. A Git dependency must be a repository
 root today, so Git dependencies gain a field naming a directory in the
 repository:
@@ -181,9 +181,11 @@ repository:
 compiler = { git = "https://github.com/akonwi/ard.git", commit = "...", dir = "compiler" }
 ```
 
-The package is not named `ard`, because `ard/` is the standard library's
-import root. Each stage adds its modules to the package, beside the Go code
-it replaces, so `compiler/` holds both until the port ends. An Ard package
+A program then imports it as `use compiler`, and the compiler's own modules
+import each other as `use compiler/check`. The package is not named `ard`,
+because `ard/` is the standard library's import root. Each stage adds its
+modules to the package, beside the Go code it replaces, so `compiler/`
+holds both until the port ends. An Ard package
 keeps its Go dependencies in a `go.mod` at its root, and `compiler/go.mod`
 is the Go compiler's module today. Stage 1's plan checks that the two can
 share it. If they cannot, the Ard modules start in a sibling directory and
@@ -193,10 +195,10 @@ When self-hosting is complete, the repository looks like this:
 
 ```text
 ard/
-├── compiler/                 Ard package ard_compiler: the compiler as a library
+├── compiler/                 Ard package compiler: the compiler as a library
 │   ├── ard.toml, ard.lock
 │   ├── go.mod, go.sum        Go libraries the compiler calls (golang.org/x/tools, ...)
-│   ├── ard_compiler.ard      root module: check, build, format and embed, for programs
+│   ├── compiler.ard          root module (use compiler): check, build, format and embed
 │   ├── parse/                lexer, parser, syntax tree, highlighting
 │   ├── format/               canonical formatting
 │   ├── project/              manifest, lock file, dependencies, module loading, platforms
