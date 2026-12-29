@@ -7331,13 +7331,38 @@ func (l *lowerer) lowerMakeListSized(fn air.Function, expr air.Expr) (loweredExp
 	if err != nil {
 		return loweredExpr{}, err
 	}
-	size, err := l.lowerExpr(fn, expr.Args[0])
-	if err != nil {
+	var stmts []ast.Stmt
+	var value ast.Expr
+	if m, ok, err := l.tryLowerMaybePair(fn, expr.Args[0], true); err != nil {
 		return loweredExpr{}, err
+	} else if ok {
+		stmts = append(stmts, m.stmts...)
+		switch expr.Args[0].Kind {
+		case air.ExprMakeMaybeNone:
+			value = &ast.BasicLit{Kind: token.INT, Value: "0"}
+		case air.ExprMakeMaybeSome:
+			value = m.value
+		default:
+			sizeTemp := l.nextTemp()
+			stmts = append(stmts,
+				&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.BasicLit{Kind: token.INT, Value: "0"}}},
+				&ast.IfStmt{
+					Cond: m.cond,
+					Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{m.value}}}},
+				},
+			)
+			value = l.ident(sizeTemp)
+		}
+	} else {
+		size, err := l.lowerExpr(fn, expr.Args[0])
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		stmts = size.stmts
+		value = &ast.CallExpr{Fun: &ast.SelectorExpr{X: size.expr, Sel: l.ident("Value")}}
 	}
-	value := &ast.CallExpr{Fun: &ast.SelectorExpr{X: size.expr, Sel: l.ident("Value")}}
 	return loweredExpr{
-		stmts: size.stmts,
+		stmts: stmts,
 		expr:  &ast.CallExpr{Fun: l.ident("make"), Args: []ast.Expr{listType, value}},
 	}, nil
 }
@@ -7764,75 +7789,13 @@ func (l *lowerer) lowerCallClosure(fn air.Function, expr air.Expr) (loweredExpr,
 }
 
 func (l *lowerer) lowerCheckedSlice(fn air.Function, expr air.Expr, capToLength bool) (loweredExpr, error) {
-	if expr.Target == nil || len(expr.Args) != 2 {
-		return loweredExpr{}, fmt.Errorf("checked slice expects a target and two nullable bounds")
-	}
 	if !validTypeID(l.program, expr.Type) || l.program.Types[expr.Type-1].Kind != air.TypeMaybe {
 		return loweredExpr{}, fmt.Errorf("checked slice lowered with non-Maybe type %d", expr.Type)
 	}
-
-	target, err := l.lowerExpr(fn, *expr.Target)
+	stmts, inBounds, sliceExpr, err := l.lowerCheckedSliceBounds(fn, expr, capToLength)
 	if err != nil {
 		return loweredExpr{}, err
 	}
-	stmts := append([]ast.Stmt{}, target.stmts...)
-	sourceTemp := l.nextTemp()
-	stmts = append(stmts, &ast.AssignStmt{
-		Lhs: []ast.Expr{l.ident(sourceTemp)}, Tok: token.DEFINE,
-		Rhs: []ast.Expr{l.valueThroughReference(expr.Target.Type, target.expr)},
-	})
-
-	boundTemps := make([]string, 2)
-	argOrder := []int(nil)
-	if payload := expr.CallPayload(); payload != nil {
-		argOrder = payload.ArgOrder
-	}
-	if len(argOrder) == 0 {
-		argOrder = []int{0, 1}
-	}
-	for _, i := range argOrder {
-		if i < 0 || i >= len(expr.Args) || boundTemps[i] != "" {
-			return loweredExpr{}, fmt.Errorf("checked slice has invalid argument order %v", argOrder)
-		}
-		lowered, err := l.lowerExpr(fn, expr.Args[i])
-		if err != nil {
-			return loweredExpr{}, err
-		}
-		stmts = append(stmts, lowered.stmts...)
-		boundTemps[i] = l.nextTemp()
-		stmts = append(stmts, &ast.AssignStmt{
-			Lhs: []ast.Expr{l.ident(boundTemps[i])}, Tok: token.DEFINE,
-			Rhs: []ast.Expr{lowered.expr},
-		})
-	}
-	if boundTemps[0] == "" || boundTemps[1] == "" {
-		return loweredExpr{}, fmt.Errorf("checked slice argument order omits a bound")
-	}
-
-	startTemp := l.nextTemp()
-	endTemp := l.nextTemp()
-	stmts = append(stmts,
-		&ast.AssignStmt{Lhs: []ast.Expr{l.ident(startTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.BasicLit{Kind: token.INT, Value: "0"}}},
-		&ast.IfStmt{
-			Cond: l.maybeIsSomeExpr(l.ident(boundTemps[0])),
-			Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
-				Lhs: []ast.Expr{l.ident(startTemp)}, Tok: token.ASSIGN,
-				Rhs: []ast.Expr{l.maybeValueExpr(l.ident(boundTemps[0]))},
-			}}},
-		},
-		&ast.AssignStmt{
-			Lhs: []ast.Expr{l.ident(endTemp)}, Tok: token.DEFINE,
-			Rhs: []ast.Expr{&ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{l.ident(sourceTemp)}}},
-		},
-		&ast.IfStmt{
-			Cond: l.maybeIsSomeExpr(l.ident(boundTemps[1])),
-			Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
-				Lhs: []ast.Expr{l.ident(endTemp)}, Tok: token.ASSIGN,
-				Rhs: []ast.Expr{l.maybeValueExpr(l.ident(boundTemps[1]))},
-			}}},
-		},
-	)
-
 	resultTemp := l.nextTemp()
 	decls, err := l.declareTemp(expr.Type, resultTemp)
 	if err != nil {
@@ -7843,41 +7806,14 @@ func (l *lowerer) lowerCheckedSlice(fn air.Function, expr air.Expr, capToLength 
 	if err != nil {
 		return loweredExpr{}, err
 	}
-
-	sliceExpr := &ast.SliceExpr{
-		X:    l.ident(sourceTemp),
-		Low:  l.ident(startTemp),
-		High: l.ident(endTemp),
-	}
-	if capToLength {
-		sliceExpr.Max = l.ident(endTemp)
-		sliceExpr.Slice3 = true
-	}
 	someExpr, err := l.maybeSomeExpr(expr.Type, sliceExpr)
 	if err != nil {
 		return loweredExpr{}, err
 	}
-
-	invalid := &ast.BinaryExpr{
-		X: &ast.BinaryExpr{
-			X:  &ast.BinaryExpr{X: l.ident(startTemp), Op: token.LSS, Y: &ast.BasicLit{Kind: token.INT, Value: "0"}},
-			Op: token.LOR,
-			Y:  &ast.BinaryExpr{X: l.ident(startTemp), Op: token.GTR, Y: l.ident(endTemp)},
-		},
-		Op: token.LOR,
-		Y: &ast.BinaryExpr{
-			X: l.ident(endTemp), Op: token.GTR,
-			Y: &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{l.ident(sourceTemp)}},
-		},
-	}
 	stmts = append(stmts, &ast.IfStmt{
-		Cond: invalid,
-		Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
-			Lhs: []ast.Expr{l.ident(resultTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{noneExpr},
-		}}},
-		Else: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
-			Lhs: []ast.Expr{l.ident(resultTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{someExpr},
-		}}},
+		Cond: inBounds,
+		Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(resultTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{someExpr}}}},
+		Else: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(resultTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{noneExpr}}}},
 	})
 	return loweredExpr{stmts: stmts, expr: l.ident(resultTemp)}, nil
 }

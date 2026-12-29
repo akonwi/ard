@@ -152,6 +152,34 @@ fn lazy_call_default_check(ch: Rune) Int {
   v.kind * 10 + calls
 }
 
+fn slice_str_or(source: Str, start: Int, end: Int) Str {
+  source.slice(start: start, end: end).or("")
+}
+
+fn slice_str_return(source: Str, start: Int, end: Int) Str? {
+  source.slice(start: start, end: end)
+}
+
+fn slice_list_or(items: [Int], start: Int, end: Int) Slice<Int> {
+  items.slice(start: start, end: end).or(items.slice(start: 0, end: 0).expect("empty slice"))
+}
+
+fn slice_list_return(items: [Int], start: Int, end: Int) Slice<Int>? {
+  items.slice(start: start, end: end)
+}
+
+fn list_new_empty() Int {
+  List::new<Int>().size()
+}
+
+fn list_new_sized(n: Int) Int {
+  List::new<Int>(size: n).size()
+}
+
+fn list_new_dynamic_size(items: [Int], i: Int) Int {
+  List::new<Int>(size: items.at(i)).size()
+}
+
 fn main() {
   let nums = [10, 20, 30]
   fmt::Println(take_match('(').or(Token { kind: 0, text: "" }).kind, take_match('!').or(Token { kind: 0, text: "" }).kind, take_match('z').is_none())
@@ -171,6 +199,9 @@ fn main() {
   fmt::Println(list_match_maybe(nums, 2), list_match_maybe(nums, 9))
   fmt::Println(lazy_default_check(nums, 1), lazy_default_check(nums, 9))
   fmt::Println(lazy_call_default_check('('), lazy_call_default_check('z'))
+  fmt::Println(slice_str_or("abcdef", 1, 4), slice_str_or("abcdef", 4, 2) == "", slice_str_return("abcdef", 2, 5).or(""), slice_str_return("abcdef", 0, 99).is_none())
+  fmt::Println(slice_list_or(nums, 1, 3).size(), slice_list_or(nums, 3, 1).size(), slice_list_return(nums, 0, 2).expect("slice").size(), slice_list_return(nums, -1, 2).is_none())
+  fmt::Println(list_new_empty(), list_new_sized(4), list_new_dynamic_size(nums, 0), list_new_dynamic_size(nums, 9))
 }
 `
 
@@ -193,6 +224,9 @@ true false
 60 -1
 200 991
 10 71
+bcd true cde true
+2 0 2 true
+0 4 10 0
 `
 	if got != want {
 		t.Fatalf("output mismatch\ngot:\n%s\nwant:\n%s", got, want)
@@ -223,6 +257,13 @@ func TestGoTargetMaybeUnboxAvoidsWrapper(t *testing.T) {
 		"ListMatchMaybe",
 		"LazyDefaultCheck",
 		"LazyCallDefaultCheck",
+		"SliceStrOr",
+		"SliceStrReturn",
+		"SliceListOr",
+		"SliceListReturn",
+		"ListNewEmpty",
+		"ListNewSized",
+		"ListNewDynamicSize",
 	}
 	for _, fn := range functions {
 		body := generatedFunctionBody(t, source, fn)

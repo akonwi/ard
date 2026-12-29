@@ -109,6 +109,107 @@ func (l *lowerer) lowerListAtBounds(fn air.Function, expr air.Expr) (stmts []ast
 	return stmts, inBounds, elem, nil
 }
 
+// lowerCheckedSliceBounds lowers a bounds-checked string or list slice into
+// setup statements (evaluating the target and bounds in ADR 0079 order without
+// boxing Maybe bounds when avoidable), an in-bounds condition, and the slice
+// expression (safe only when inBounds is true).
+func (l *lowerer) lowerCheckedSliceBounds(fn air.Function, expr air.Expr, capToLength bool) (stmts []ast.Stmt, inBounds ast.Expr, slice ast.Expr, err error) {
+	if expr.Target == nil || len(expr.Args) != 2 {
+		return nil, nil, nil, fmt.Errorf("checked slice expects a target and two nullable bounds")
+	}
+	target, err := l.lowerExpr(fn, *expr.Target)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	stmts = append([]ast.Stmt{}, target.stmts...)
+	sourceTemp := l.nextTemp()
+	stmts = append(stmts, &ast.AssignStmt{
+		Lhs: []ast.Expr{l.ident(sourceTemp)}, Tok: token.DEFINE,
+		Rhs: []ast.Expr{l.valueThroughReference(expr.Target.Type, target.expr)},
+	})
+
+	startTemp := l.nextTemp()
+	endTemp := l.nextTemp()
+	stmts = append(stmts,
+		&ast.AssignStmt{Lhs: []ast.Expr{l.ident(startTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.BasicLit{Kind: token.INT, Value: "0"}}},
+		&ast.AssignStmt{Lhs: []ast.Expr{l.ident(endTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{l.ident(sourceTemp)}}}},
+	)
+	boundTargets := []string{startTemp, endTemp}
+
+	argOrder := []int(nil)
+	if payload := expr.CallPayload(); payload != nil {
+		argOrder = payload.ArgOrder
+	}
+	if len(argOrder) == 0 {
+		argOrder = []int{0, 1}
+	}
+	seen := [2]bool{}
+	for _, i := range argOrder {
+		if i < 0 || i >= len(expr.Args) || seen[i] {
+			return nil, nil, nil, fmt.Errorf("checked slice has invalid argument order %v", argOrder)
+		}
+		seen[i] = true
+		dest := l.ident(boundTargets[i])
+		arg := expr.Args[i]
+		if m, ok, err := l.tryLowerMaybePair(fn, arg, true); err != nil {
+			return nil, nil, nil, err
+		} else if ok {
+			stmts = append(stmts, m.stmts...)
+			switch arg.Kind {
+			case air.ExprMakeMaybeNone:
+				// Leave startTemp=0 / endTemp=len(sourceTemp).
+			case air.ExprMakeMaybeSome:
+				stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{dest}, Tok: token.ASSIGN, Rhs: []ast.Expr{m.value}})
+			default:
+				stmts = append(stmts, &ast.IfStmt{
+					Cond: m.cond,
+					Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{dest}, Tok: token.ASSIGN, Rhs: []ast.Expr{m.value}}}},
+				})
+			}
+			continue
+		}
+		lowered, err := l.lowerExpr(fn, arg)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		stmts = append(stmts, lowered.stmts...)
+		boundTemp := l.nextTemp()
+		stmts = append(stmts,
+			&ast.AssignStmt{Lhs: []ast.Expr{l.ident(boundTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{lowered.expr}},
+			&ast.IfStmt{
+				Cond: l.maybeIsSomeExpr(l.ident(boundTemp)),
+				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
+					Lhs: []ast.Expr{dest}, Tok: token.ASSIGN,
+					Rhs: []ast.Expr{l.maybeValueExpr(l.ident(boundTemp))},
+				}}},
+			},
+		)
+	}
+	if !seen[0] || !seen[1] {
+		return nil, nil, nil, fmt.Errorf("checked slice argument order omits a bound")
+	}
+
+	sliceExpr := &ast.SliceExpr{
+		X:    l.ident(sourceTemp),
+		Low:  l.ident(startTemp),
+		High: l.ident(endTemp),
+	}
+	if capToLength {
+		sliceExpr.Max = l.ident(endTemp)
+		sliceExpr.Slice3 = true
+	}
+	inBounds = &ast.BinaryExpr{
+		X: &ast.BinaryExpr{
+			X:  &ast.BinaryExpr{X: l.ident(startTemp), Op: token.GEQ, Y: &ast.BasicLit{Kind: token.INT, Value: "0"}},
+			Op: token.LAND,
+			Y:  &ast.BinaryExpr{X: l.ident(startTemp), Op: token.LEQ, Y: l.ident(endTemp)},
+		},
+		Op: token.LAND,
+		Y:  &ast.BinaryExpr{X: l.ident(endTemp), Op: token.LEQ, Y: &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{l.ident(sourceTemp)}}},
+	}
+	return stmts, inBounds, sliceExpr, nil
+}
+
 // tryLowerMaybeCall attempts to lower a call expression directly to its raw
 // (T, bool) / bool Go call expression. If the call cannot be captured (e.g.
 // layout adaptation or writeback), boxed holds its already-lowered Maybe value
@@ -194,6 +295,15 @@ func (l *lowerer) tryLowerMaybePair(fn air.Function, expr air.Expr, needValue bo
 			elem = nil
 		}
 		return loweredMaybe{stmts: stmts, cond: inBounds, value: elem}, true, nil
+	case air.ExprStrSlice, air.ExprListSlice:
+		stmts, inBounds, sliceExpr, err := l.lowerCheckedSliceBounds(fn, expr, expr.Kind == air.ExprListSlice)
+		if err != nil {
+			return loweredMaybe{}, false, err
+		}
+		if !needValue {
+			sliceExpr = nil
+		}
+		return loweredMaybe{stmts: stmts, cond: inBounds, value: sliceExpr}, true, nil
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait, air.ExprForeignCall, air.ExprForeignMethodCall:
 		sink, boxed, err := l.tryLowerMaybeCall(fn, expr, false)
 		if err != nil {
@@ -293,6 +403,22 @@ func (l *lowerer) lowerMaybeABIReturn(fn air.Function, expr air.Expr, returnType
 			return append(stmts, &ast.IfStmt{
 				Cond: inBounds,
 				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{elem, l.ident("true")}}}},
+				Else: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{zero, l.ident("false")}}}},
+			}), nil
+		}
+	case air.ExprStrSlice, air.ExprListSlice:
+		if expr.Type == returnType {
+			stmts, inBounds, sliceExpr, err := l.lowerCheckedSliceBounds(fn, expr, expr.Kind == air.ExprListSlice)
+			if err != nil {
+				return nil, err
+			}
+			zero, err := l.maybeABIZeroValue(info)
+			if err != nil {
+				return nil, err
+			}
+			return append(stmts, &ast.IfStmt{
+				Cond: inBounds,
+				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{sliceExpr, l.ident("true")}}}},
 				Else: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{zero, l.ident("false")}}}},
 			}), nil
 		}
