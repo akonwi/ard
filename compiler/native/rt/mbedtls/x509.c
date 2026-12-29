@@ -3,7 +3,7 @@
 // the two give the same answer for the same chain. See ard_mbedtls.h.
 //
 // Ard reads the certificates and gives them here as they were shown, as
-// DER, one after another; Mbed TLS reads them again for itself.
+// DER, each after its length; Mbed TLS reads them again for itself.
 #define _DARWIN_C_SOURCE
 #define _DEFAULT_SOURCE
 #include "ard_mbedtls.h"
@@ -61,26 +61,32 @@ static int noted(void *context, mbedtls_x509_crt *crt, int depth, uint32_t *flag
   return 0;
 }
 
-// read takes each certificate of `ders`, DER one after another, into
-// `into`, and gives how many of them Mbed TLS could read. One it cannot is
-// passed over; with `first`, the first is given in `*first` as read or
-// not.
+// read takes each certificate of `ders` into `into`, and gives how many
+// of them Mbed TLS could read. Each is its length, in four bytes with the
+// greatest first, and then its DER, which is to be one certificate and no
+// more. One that is not, or that Mbed TLS cannot read, is passed over;
+// with `first`, the first is given in `*first` as read or not.
 static int read(mbedtls_x509_crt *into, ard_list ders, int *first) {
+  if (first) *first = 0;
+  if (ders.len <= 0) return 0;
   const uint8_t *at = ders.ptr;
   const uint8_t *end = at + ders.len;
   int count = 0;
-  int index = 0;
-  while (ders.len > 0 && at < end) {
-    // Each is a SEQUENCE, which says how long it is.
+  for (int index = 0; end - at >= 4; index++) {
+    size_t size = (size_t)at[0] << 24 | (size_t)at[1] << 16 | (size_t)at[2] << 8 | (size_t)at[3];
+    at += 4;
+    if (size > (size_t)(end - at)) break;
+    // A SEQUENCE that fills it, which Mbed TLS would otherwise read and
+    // pass over what follows.
     unsigned char *inside = (unsigned char *)at;
     size_t length = 0;
-    if (mbedtls_asn1_get_tag(&inside, end, &length, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) != 0) break;
-    size_t whole = (size_t)(inside - at) + length;
-    int ok = mbedtls_x509_crt_parse_der(into, at, whole) == 0;
+    int whole = size > 0 &&
+                mbedtls_asn1_get_tag(&inside, at + size, &length, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) == 0 &&
+                (size_t)(inside - at) + length == size;
+    int ok = whole && mbedtls_x509_crt_parse_der(into, at, size) == 0;
     if (index == 0 && first) *first = ok;
     count += ok;
-    index++;
-    at += whole;
+    at += size;
   }
   return count;
 }

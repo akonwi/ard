@@ -947,6 +947,17 @@ impl Roots {
   }
 }
 
+// Writes a certificate as the runtime takes several: its length, in four
+// bytes with the greatest first, and then it.
+private fn framed(out: &mut [Byte], der: [Byte]) {
+  let size = der.size()
+  out.push(Byte::fit(size >> 24))
+  out.push(Byte::fit(size >> 16))
+  out.push(Byte::fit(size >> 8))
+  out.push(Byte::fit(size))
+  out.append(der)
+}
+
 // Checks that the first certificate of a chain is for `host`, holds at
 // `now`, in seconds since 1970, may be what a server shows, and is vouched
 // for by one of `trusted`, through the others of the chain where it takes
@@ -959,11 +970,11 @@ fn verify(chain: [Certificate], trusted: Roots, host: Str, now: Int) Void!Str {
   } else {
     let shown: &mut [Byte] = &mut []
     for one in chain {
-      shown.append(one.raw)
+      framed(shown, one.raw)
     }
     let roots: &mut [Byte] = &mut []
     for der in trusted.certificates {
-      roots.append(der)
+      framed(roots, der)
     }
     // The host as ard/tls gives it to Mbed TLS.
     let why = rt::x509_verify(shown.*, roots.*, host.to_lower().trim_suffix("."), now)

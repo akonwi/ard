@@ -1,6 +1,13 @@
 package native
 
 import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
+	"crypto/x509"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -120,4 +127,74 @@ func TestMbedTLSUnitsOfAPart(t *testing.T) {
 	if len(tree.unitsFor(MbedTLSNone)) != 0 {
 		t.Fatal("no part compiles units")
 	}
+}
+
+// TestHasherOfAnotherHash checks that a hasher given the state of another
+// hash, as its fields let a program do, gives a digest of its own length
+// and writes nothing past it: SHA-384 and SHA-512 keep states of one size,
+// and the state says which it is, and how much it writes. What it gives
+// is the start of the other's digest.
+func TestHasherOfAnotherHash(t *testing.T) {
+	expectOutput(t, `
+use ard/crypto/sha2
+use ard/encoding/hex
+use ard/io
+fn main() {
+  let wide = &mut sha2::Hash::sha512.new()
+  wide.write("abc".bytes())
+  let narrow = &mut sha2::Hash::sha384.new()
+  narrow.state = wide.state
+  let digest = narrow.sum()
+  io::print("{digest.size()} {hex::encode(wide.sum()).starts_with(hex::encode(digest))}")
+}
+`, "48 true\n")
+}
+
+// TestRSAKeysAsChecked checks that a signature is checked only with a key
+// rsa::public_key would give, however the key was made, and that PSS is
+// taken only with a salt as long as the digest.
+func TestRSAKeysAsChecked(t *testing.T) {
+	small, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	large, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := []byte("signed")
+	wide := sha512.Sum512(message)
+	// A key of 1024 bits has room for a salt of 62 bytes beside a digest
+	// of SHA-512, not of 64.
+	pss, err := rsa.SignPSS(rand.Reader, small, crypto.SHA512, wide[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	narrow := sha256.Sum256(message)
+	old, err := rsa.SignPKCS1v15(rand.Reader, large, crypto.SHA256, narrow[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := fmt.Sprintf(`
+use ard/crypto/rsa
+use ard/crypto/sha2
+use ard/encoding/hex
+use ard/io
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+fn main() {
+  let small = rsa::public_key(unhex("%x")).expect("a key")
+  io::print("{small.verify_pss(sha2::Hash::sha512, sha2::sha512("signed".bytes()), unhex("%x"))}")
+  let large = rsa::public_key(unhex("%x")).expect("a key")
+  let digest = sha2::sha256("signed".bytes())
+  io::print("{large.verify(sha2::Hash::sha256, digest, unhex("%x"))}")
+  // The exponent written in more bytes than a key's may be.
+  let padded = rsa::PublicKey{modulus: large.modulus, exponent: [0, 0, 1, 0, 1]}
+  io::print("{padded.verify(sha2::Hash::sha256, digest, unhex("%x"))}")
+}
+`, x509.MarshalPKCS1PublicKey(&small.PublicKey), pss, x509.MarshalPKCS1PublicKey(&large.PublicKey), old, old)
+	expectOutput(t, source, "false\ntrue\nfalse\n")
 }

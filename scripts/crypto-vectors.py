@@ -417,6 +417,19 @@ fn main() {
   io::print("{trusted.size()} trusted")
 
   check("a chain", [read(leaf), read(intermediate)], trusted, "example.test")
+  // Each certificate is checked as the one it is: a first one of no bytes
+  // is not passed over for the next, and a trusted one that cannot be
+  // read leaves the rest trusted.
+  let hollow: &mut x509::Certificate = &mut read(leaf)
+  hollow.raw = []
+  check("a first of nothing", [hollow.*, read(leaf), read(intermediate)], trusted, "example.test")
+  let root_der = pem::decode(root)[0].bytes.copy()
+  check(
+    "after a root that cannot be read",
+    [read(leaf), read(intermediate)],
+    x509::Roots{subjects: [], certificates: [[0x30, 0x7f], root_der]},
+    "example.test",
+  )
   check("with others in it, out of order", [read(leaf), read(other_root), read(low), read(intermediate)], trusted, "example.test")
   check("with the root shown too", [read(leaf), read(intermediate), read(root)], trusted, "example.test")
   check("in capitals, with a dot after", [read(leaf), read(intermediate)], trusted, "EXAMPLE.Test.")
@@ -558,6 +571,8 @@ def certificates():
         "signed by the one above: true, and by itself: false",
         "1 trusted",
         "a chain: trusted",
+        "a first of nothing: x509: the certificate could not be read",
+        "after a root that cannot be read: trusted",
         "with others in it, out of order: trusted",
         "with the root shown too: trusted",
         "in capitals, with a dot after: trusted",

@@ -31,28 +31,40 @@ fn public_key(der: [Byte]) PublicKey!Str {
   let exponent = try asn1::unsigned(try fields.expect(asn1::integer))
   if fields.done() == false or outer.done() == false {
     Result::err("rsa: a key with more in it than a modulus and an exponent")
+  } else {
+    let why = refusal(modulus, exponent)
+    match why == "" {
+      true => Result::ok(PublicKey{modulus: modulus, exponent: exponent}),
+      false => Result::err(why),
+    }
+  }
+}
+
+// Why a modulus and an exponent are not a key that is checked with, or ""
+// when they are one. A key made without `public_key` is held to this too.
+private fn refusal(modulus: [Byte], exponent: [Byte]) Str {
+  if modulus.size() == 0 or exponent.size() == 0 {
+    "rsa: a key whose numbers cannot be a key's"
   } else if modulus.size() < 128 {
     // Below 1024 bits a key can be broken, and nothing still signs with
     // one that small.
-    Result::err("rsa: a key of {modulus.size() * 8} bits is too small to trust")
+    "rsa: a key of {modulus.size() * 8} bits is too small to trust"
   } else if modulus.size() > 512 {
     // Mbed TLS checks with keys of up to 4096 bits,
-    Result::err("rsa: a key of {modulus.size() * 8} bits is too large to check")
+    "rsa: a key of {modulus.size() * 8} bits is too large to check"
   } else if modulus[0] < 0x80 {
     // and of a whole number of bytes.
-    Result::err(
-      "rsa: a key of {bits(modulus)} bits is not of whole bytes, which are all that are checked",
-    )
-  } else if exponent.size() > 4 {
+    "rsa: a key of {bits(modulus)} bits is not of whole bytes, which are all that are checked"
+  } else if exponent.size() > 4 or exponent[0] == 0 {
     // Checking takes longer the larger it is, and nothing honest makes it
     // larger than this.
-    Result::err("rsa: a key too large to be worth checking")
+    "rsa: a key too large to be worth checking"
   } else if modulus[modulus.size() - 1] & 1 == 0 or exponent[exponent.size() - 1] & 1 == 0 or exponent.size() == 1 and exponent[0] < 3 {
     // A key is two odd numbers, and an exponent of one would make every
     // signature its own message.
-    Result::err("rsa: a key whose numbers cannot be a key's")
+    "rsa: a key whose numbers cannot be a key's"
   } else {
-    Result::ok(PublicKey{modulus: modulus, exponent: exponent})
+    ""
   }
 }
 
@@ -77,14 +89,17 @@ impl PublicKey {
   // Whether `signature` is this key's signature of `digest`, made the
   // older way (PKCS #1 v1.5). `digest` is the hash of what was signed.
   fn verify(hash: sha2::Hash, digest: [Byte], signature: [Byte]) Bool {
-    rt::rsa_verify(0, number(hash), self.modulus, self.exponent, digest, signature) == 1
+    refusal(self.modulus, self.exponent) == "" and rt::rsa_verify(0, number(hash), self.modulus, self.exponent, digest, signature) == 1
   }
 
   // Whether `signature` is this key's signature of `digest`, made with
   // PSS, with a salt as long as the digest and the same hash throughout,
   // which is how TLS 1.3 has it.
   fn verify_pss(hash: sha2::Hash, digest: [Byte], signature: [Byte]) Bool {
-    rt::rsa_verify(1, number(hash), self.modulus, self.exponent, digest, signature) == 1
+    // A key too short for a salt as long as the digest has none: Mbed TLS
+    // would take a shorter one.
+    let room = self.modulus.size() >= 2 * hash.size() + 2
+    room and refusal(self.modulus, self.exponent) == "" and rt::rsa_verify(1, number(hash), self.modulus, self.exponent, digest, signature) == 1
   }
 }
 

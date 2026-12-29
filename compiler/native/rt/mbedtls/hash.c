@@ -125,23 +125,30 @@ ard_list ard_sha2_write(int64_t hash, ard_list state, ard_list data) {
 
 // ard_sha2_sum gives the digest of all a hasher has taken. The hasher is
 // left as it was: a clone of it is finished.
+//
+// The state says whether it is SHA-384 or SHA-512, which are of one size,
+// and how long a digest it writes; and an Ard program can give a hasher
+// another's state. So it is finished into room for the longer, and as
+// much is given as the hash asked for is long.
 ard_list ard_sha2_sum(int64_t hash, ard_list state) {
   hash_context ctx, done;
   load(hash, state, &ctx);
-  ard_list out = ard_list_make(digest_size(hash), digest_size(hash), 1, 1);
+  uint8_t digest[64];
   int failed;
   if (hash == ARD_SHA256) {
     mbedtls_sha256_init(&done.narrow);
     mbedtls_sha256_clone(&done.narrow, &ctx.narrow);
-    failed = mbedtls_sha256_finish(&done.narrow, out.ptr);
+    failed = mbedtls_sha256_finish(&done.narrow, digest);
   } else {
     mbedtls_sha512_init(&done.wide);
     mbedtls_sha512_clone(&done.wide, &ctx.wide);
-    failed = mbedtls_sha512_finish(&done.wide, out.ptr);
+    failed = mbedtls_sha512_finish(&done.wide, digest);
   }
   forget(hash, &done);
   forget(hash, &ctx);
   if (failed) ard_panic_cstr("sha2: Mbed TLS would not finish a hash");
+  ard_list out = ard_list_from(digest, digest_size(hash), 1, 1);
+  mbedtls_platform_zeroize(digest, sizeof digest);
   return out;
 }
 

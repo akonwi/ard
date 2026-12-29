@@ -2,6 +2,8 @@ common.test, for 2 names and 1 address, may sign: false; the one between may: tr
 signed by the one above: true, and by itself: false
 1 trusted
 a chain: trusted
+a first of nothing: x509: the certificate could not be read
+after a root that cannot be read: trusted
 with others in it, out of order: trusted
 with the root shown too: trusted
 in capitals, with a dot after: trusted
