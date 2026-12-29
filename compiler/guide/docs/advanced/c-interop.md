@@ -138,8 +138,10 @@ C types map to Ard types:
 | structs, by value | a struct with the same fields, copied across |
 | `char *` parameter | `Str` or `c::Pointer` |
 | `T *` parameter, for a number, struct or pointer `T` | `&mut T`, `[T]`, `&mut [T]` or `c::Pointer` (see [Arrays](#arrays)) |
+| `T *` parameter, for a struct `T` C does not complete | `T`, a [typed pointer](#typed-pointers), or `c::Pointer` |
 | `void *` and other pointers | `c::Pointer` |
-| any pointer result or struct field | `c::Pointer` |
+| a pointer result or struct field to a struct C does not complete | its [typed pointer](#typed-pointers) |
+| any other pointer result or struct field | `c::Pointer` |
 | integer and float macros, enum constants | constants |
 
 `long` and `size_t` follow the platform being built for. A struct is used through its typedef, and its fields by their C names:
@@ -159,7 +161,7 @@ point::scale(&mut p, 2.0)
 
 A constant from a macro has no C type, so, like an untyped constant in Go, it takes the integer type its context expects when its value fits: `rc == sqlite3::SQLITE_OK` compares with `rc`'s `Int32`.
 
-`const` is not kept: a `const T *` parameter takes the same arguments as a `T *` one, and a `const char *` result is a `c::Pointer` like any other. A `T **` parameter takes `&mut c::Pointer` or a list of `c::Pointer`.
+`const` is not kept: a `const T *` parameter takes the same arguments as a `T *` one, and a `const char *` result is a `c::Pointer` like any other. A `T **` parameter takes `&mut c::Pointer` or a list of `c::Pointer`, or, for a typed pointer `T`, `&mut T` or a list of `T`.
 
 ## Pointers and Strings
 
@@ -198,6 +200,44 @@ use go:my_app/ffi/gpu
 
 let surface = gpu::Surface(gpu::Descriptor{Layer: host::metal_layer()})
 ```
+
+## Typed Pointers
+
+Many C libraries hand out pointers to structs they do not complete in their headers, such as sqlite3's `sqlite3 *` and `sqlite3_stmt *`. Such a pointer has the struct's name under the import, `sqlite3::sqlite3` and `sqlite3::sqlite3_stmt`, whether C takes it, returns it or keeps it in a struct field. A pointer to one struct is not a pointer to another:
+
+```ard
+use ard/c
+use c:sqlite3
+
+mut db: sqlite3::sqlite3 = c::null()
+sqlite3::sqlite3_open("app.db", &mut db)
+mut stmt: sqlite3::sqlite3_stmt = c::null()
+sqlite3::sqlite3_prepare_v2(db, "select 1", -1, &mut stmt, c::null())
+sqlite3::sqlite3_finalize(stmt)
+sqlite3::sqlite3_close(stmt)   // error: expected sqlite3::sqlite3, found sqlite3::sqlite3_stmt
+```
+
+The name is the struct's typedef when it has the struct's own name, as `typedef struct sqlite3 sqlite3` does. Otherwise it is the tag: `store::struct_tag` for `struct tag`. Another typedef of the struct, such as `GtkWidget` for `typedef struct _GtkWidget GtkWidget`, names the same type, though messages use the tag.
+
+A typed pointer is a `c::Pointer` underneath, and converts to and from one wherever one is expected: `c::null()` makes one, `c::is_null(db)` tests one, and a `c::Pointer` passes where C takes a `sqlite3 *`, without a check. To convert a pointer to one struct into a pointer to another on purpose, as C casts one, go through `c::Pointer`:
+
+```ard
+let p: c::Pointer = window
+let widget: gtk::GtkWidget = p
+```
+
+### Warnings
+
+Pointers to C structs used to be `c::Pointer`s, so a program could pass one C returned as one struct where C takes another. That still compiles when both types come from C, as a result, a field or a binding inferred from one, with a warning:
+
+```ard
+let parser = ts::ts_parser_new()   // ts::TSParser
+ts::ts_tree_delete(parser)         // warning: this points to `ts::TSParser`, not `ts::TSTree`
+```
+
+The value passes as a `c::Pointer`. Values like these mixed in one list, `match` or `if`, or reassigned to one `mut` binding, also warn, and are `c::Pointer`s together. If the cast is meant, annotate the value as `c::Pointer`, which silences the warning. A later release will make these warnings errors.
+
+Once a type is written in Ard source, in an annotation or a parameter or field of your own, a pointer to another struct there is an error.
 
 ## Arrays
 
@@ -280,6 +320,7 @@ An export's parameters and result must have these types, written directly rather
 | `Bool` | `bool` |
 | `&mut T`, for one of the above, as a parameter | `T *` |
 | `c::Pointer` | `void *` |
+| a [typed pointer](#typed-pointers), such as `sqlite3::sqlite3` | `void *` |
 | `c::Handle<T>` | `void *` |
 
 An exported function cannot be generic or a test, and cannot return a reference, which would give C a pointer into Ard's memory.
