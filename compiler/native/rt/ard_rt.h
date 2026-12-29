@@ -430,4 +430,20 @@ uint8_t ard_embed_read_dir(const ard_embed_fs *fs, ard_str path, ard_list *out, 
 // ---- I/O ----
 void ard_write(int fd, ard_str s);
 
+// ---- TLS (ard_tls.c, built in only for a program that calls it) ----
+int64_t ard_tls_new(ard_str host, ard_list protocols, ard_list ciphers, int64_t versions);
+int64_t ard_tls_root(int64_t handle, ard_list der);
+int64_t ard_tls_feed(int64_t handle, ard_list data);
+ard_list ard_tls_output(int64_t handle);
+int64_t ard_tls_handshake(int64_t handle);
+ard_list ard_tls_read(int64_t handle, int64_t max);
+int64_t ard_tls_read_status(int64_t handle);
+int64_t ard_tls_write(int64_t handle, ard_list data);
+int64_t ard_tls_close(int64_t handle);
+int64_t ard_tls_free(int64_t handle);
+ard_str ard_tls_error(int64_t handle);
+ard_str ard_tls_protocol(int64_t handle);
+int64_t ard_tls_cipher(int64_t handle);
+ard_str ard_tls_version(int64_t handle);
+
 #endif

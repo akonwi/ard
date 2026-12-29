@@ -211,6 +211,20 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_chan_recv":              {"pp", 'b', false},
 	"ard_chan_close":             {"p", 'v', false},
 	"ard_select":                 {"pib", 'i', false},
+	"ard_tls_new":                {"sLIi", 'i', false},
+	"ard_tls_root":               {"il", 'i', false},
+	"ard_tls_feed":               {"il", 'i', false},
+	"ard_tls_output":             {"i", 'l', false},
+	"ard_tls_handshake":          {"i", 'i', false},
+	"ard_tls_read":               {"ii", 'l', false},
+	"ard_tls_read_status":        {"i", 'i', false},
+	"ard_tls_write":              {"il", 'i', false},
+	"ard_tls_close":              {"i", 'i', false},
+	"ard_tls_free":               {"i", 'i', false},
+	"ard_tls_error":              {"i", 's', false},
+	"ard_tls_protocol":           {"i", 's', false},
+	"ard_tls_cipher":             {"i", 'i', false},
+	"ard_tls_version":            {"i", 's', false},
 }
 
 func (l *lowerer) rtType(code byte) *Type {

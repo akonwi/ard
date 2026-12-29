@@ -82,6 +82,7 @@ func RunTests(program *air.Program, tests []TestCase, options TestOptions) ([]Te
 	defer os.RemoveAll(dir)
 	build := options.Build
 	build.Output = filepath.Join(dir, "tests")
+	build.tls = lowered.TLS
 	if err := compile(files, build); err != nil {
 		return nil, err
 	}

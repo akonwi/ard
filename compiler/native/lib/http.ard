@@ -1112,10 +1112,11 @@ private fn send_once(request: Request, timeout: Int?) Response!Str {
       // the host asked for. A handshake that fails closes the connection.
       mut secure = try tls::client(conn, to.name, timeout, protocols: ["http/1.1"])
       let answer = match (&mut secure).write(out.*) {
-        ok(_) => read_response(&mut Stream::over(move secure), bodiless),
+        ok(_) => read_response(&mut Stream::over(secure.copy()), bodiless),
         err(problem) => Result::err(problem),
       }
-      conn.close()
+      // What TLS holds of the connection is let go with it.
+      (&mut secure).close()
       answer
     },
   }

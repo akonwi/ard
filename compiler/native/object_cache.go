@@ -39,6 +39,10 @@ type objectCache struct {
 	work string
 	// include is where the build's headers are.
 	include string
+	// includes are more directories searched for headers, as Mbed TLS's
+	// are (mbedtls.go). What the headers in them say is in common; the
+	// directories themselves are in each unit's key.
+	includes []string
 }
 
 var (
@@ -132,11 +136,17 @@ func (c *objectCache) keepHeaders(files map[string][]byte, names []string) error
 func (c *objectCache) object(unit string, source []byte) (string, error) {
 	if c.dir == "" {
 		output := filepath.Join(c.work, strings.TrimSuffix(unit, ".c")+".o")
-		args := append(append([]string{}, c.args...), "-c", unit, "-o", output)
-		return output, runCC(c.cc, c.work, args, nil)
+		args := append([]string{}, c.args...)
+		for _, dir := range c.includes {
+			args = append(args, "-I", dir)
+		}
+		return output, runCC(c.cc, c.work, append(args, "-c", unit, "-o", output), nil)
 	}
 	sum := sha256.New()
 	sum.Write(c.common)
+	for _, dir := range c.includes {
+		fmt.Fprintf(sum, "%s\x00", dir)
+	}
 	sum.Write(source)
 	kept := filepath.Join(c.dir, hex.EncodeToString(sum.Sum(nil))+".o")
 	if _, err := os.Stat(kept); err == nil {
@@ -153,7 +163,11 @@ func (c *objectCache) object(unit string, source []byte) (string, error) {
 	}
 	partial.Close()
 	// The unit's C is given to the compiler as it stands, not as a file.
-	args := append(append([]string{}, c.args...), "-I", c.include, "-x", "c", "-c", "-", "-o", partial.Name())
+	args := append(append([]string{}, c.args...), "-I", c.include)
+	for _, dir := range c.includes {
+		args = append(args, "-I", dir)
+	}
+	args = append(args, "-x", "c", "-c", "-", "-o", partial.Name())
 	if err := runCC(c.cc, os.TempDir(), args, source); err != nil {
 		os.Remove(partial.Name())
 		return "", fmt.Errorf("%s: %w", unit, err)

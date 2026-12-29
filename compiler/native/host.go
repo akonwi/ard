@@ -184,6 +184,20 @@ var runtimeModuleFuncs = map[string]string{
 	"process_signal":      "ard_process_signal",
 	"fs_cwd":              "ard_fs_cwd",
 	"fs_abs":              "ard_fs_abs",
+	"tls_new":             "ard_tls_new",
+	"tls_root":            "ard_tls_root",
+	"tls_feed":            "ard_tls_feed",
+	"tls_output":          "ard_tls_output",
+	"tls_handshake":       "ard_tls_handshake",
+	"tls_read":            "ard_tls_read",
+	"tls_read_status":     "ard_tls_read_status",
+	"tls_write":           "ard_tls_write",
+	"tls_close":           "ard_tls_close",
+	"tls_free":            "ard_tls_free",
+	"tls_error":           "ard_tls_error",
+	"tls_protocol":        "ard_tls_protocol",
+	"tls_cipher":          "ard_tls_cipher",
+	"tls_version":         "ard_tls_version",
 }
 
 // runtimePackage declares `ard/rt`. Only the target's own modules can
