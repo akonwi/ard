@@ -98,6 +98,11 @@ fn block(key: [Byte], nonce: [Byte], counter: Uint32) [Byte] {
 fn xor(key: [Byte], nonce: [Byte], counter: Uint32, data: [Byte]) [Byte] {
   mut from = start(key, nonce, counter)
   let count = data.size()
+  // The count of blocks is 32 bits, and a stream that ran past its end
+  // would begin again from a block already used.
+  if (count + 63) / 64 > 0x100000000 - Int::fit(counter) {
+    panic("chacha20: {count} bytes is more than one key and nonce are for")
+  }
   let out = &mut list::new<Byte>(cap: count)
   mut at = 0
   while at < count {

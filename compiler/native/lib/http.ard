@@ -906,22 +906,39 @@ private fn place(url: Str) Place!Str {
       true => url.trim_prefix("https://"),
       false => url.trim_prefix("http://"),
     }
-    mut host = rest
+    // The host ends at the path or at what is asked of it, whichever is
+    // first, and what follows a `#` is for the client alone and is not
+    // sent. A space or a line's end would be read by the server as the
+    // end of the address, and what came after as something else.
+    mut end = rest.size()
+    mut cut = -1
+    mut clean = true
+    for b, i in rest.bytes() {
+      if b <= ' ' or b == 0x7f {
+        clean = false
+      }
+      if b == '#' and i < end {
+        end = i
+      }
+      if cut < 0 and i < end and (b == '/' or b == '?') {
+        cut = i
+      }
+    }
+    mut host = rest.slice(0, end).or("")
     mut target = "/"
-    match rest.index_of("/") {
-      slash => {
-        host = rest.slice(0, slash).or("")
-        target = rest.slice(slash, rest.size()).or("/")
-      },
-      _ => {
-        match rest.index_of("?") {
-          mark => {
-            host = rest.slice(0, mark).or("")
-            target = "/" + rest.slice(mark, rest.size()).or("")
-          },
-          _ => (),
-        }
-      },
+    if cut >= 0 {
+      host = rest.slice(0, cut).or("")
+      target = rest.slice(cut, end).or("/")
+      if target.starts_with("?") {
+        target = "/" + target
+      }
+    }
+    if clean == false {
+      try Result::err("an address with a space or a line's end in it")
+    }
+    if host.contains("@") {
+      // What is before the `@` is not the host, however it reads.
+      try Result::err("an address with a name to sign in with, which is not taken")
     }
     // A port is what follows the last colon, unless that colon is inside
     // the brackets of an IPv6 address.
@@ -1034,6 +1051,11 @@ fn send(request: Request, timeout: Int?, redirects: Int?) Response!Str {
         // What was meant for one host is not handed to another.
         let before = try place(asked)
         let after = try place(next)
+        if before.secure and after.secure == false {
+          // What was asked for in secret is not asked for again in the
+          // open, where anyone between can read it.
+          try Result::err("sent on from https to an address that is not: {next}")
+        }
         headers.remove("Host")
         if before.host != after.host or before.secure != after.secure {
           headers.remove("Authorization")

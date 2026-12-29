@@ -278,9 +278,14 @@ impl Key {
     }
   }
 
-  private fn check(nonce: [Byte]) {
+  private fn check(nonce: [Byte], size: Int) {
     if nonce.size() != nonce_size {
       panic("aead: a nonce is {nonce_size} bytes, and this one is {nonce.size()}")
+    }
+    // Both ciphers count their blocks in 32 bits, and AES-GCM's blocks
+    // are the shorter: 64 gibibytes is the most one nonce is for.
+    if size > 0xfffffffe0 {
+      panic("aead: {size} bytes is more than one key and nonce are for")
     }
   }
 
@@ -295,7 +300,7 @@ impl Key {
   // The message made secret, with its tag after it: 16 bytes more than the
   // message. A nonce of the wrong length ends the program.
   fn seal(nonce: [Byte], message: [Byte], extra: [Byte]) [Byte] {
-    self.check(nonce)
+    self.check(nonce, message.size())
     let out = &mut list::new<Byte>(cap: message.size() + overhead)
     match self.cipher {
       Cipher::chacha20_poly1305 => out.append(chacha20::xor(self.bytes, nonce, 1, message)),
@@ -310,7 +315,7 @@ impl Key {
   // was at the sealing. Nothing of the message is given until the tag has
   // been found right.
   fn open(nonce: [Byte], sealed: [Byte], extra: [Byte]) [Byte]!Str {
-    self.check(nonce)
+    self.check(nonce, sealed.size() - overhead)
     let end = sealed.size() - overhead
     if end < 0 {
       Result::err("aead: what was sealed is shorter than its tag")

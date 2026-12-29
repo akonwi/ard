@@ -14,6 +14,7 @@ use ard/tls
 //   echo ADDRESS HOST ROOTS CIPHERS PROTOCOLS
 //   drain ADDRESS HOST ROOTS
 //   chat ADDRESS HOST ROOTS
+//   flood ADDRESS HOST ROOTS
 //   get URL
 //
 // ROOTS is a file of the certificates to trust. CIPHERS and PROTOCOLS are
@@ -27,8 +28,12 @@ fn list(text: Str) [Str] {
 }
 
 fn connect(args: [Str]) tls::Conn!Str {
+  connect_within(args, 10 * time::second)
+}
+
+fn connect_within(args: [Str], wait: Int) tls::Conn!Str {
   let roots = x509::roots(try fs::read(args[3]))
-  let conn = try net::dial(args[1], timeout: 10 * time::second)
+  let conn = try net::dial(args[1], timeout: wait)
   let ciphers: &mut [aead::Cipher] = &mut []
   let protocols: &mut [Str] = &mut []
   if args.size() > 4 {
@@ -44,12 +49,12 @@ fn connect(args: [Str]) tls::Conn!Str {
     }
   }
   match ciphers.size() == 0 {
-    true => tls::client(conn, args[2], timeout: 10 * time::second, roots: roots, protocols: protocols.*),
+    true => tls::client(conn, args[2], timeout: wait, roots: roots, protocols: protocols.*),
     false => {
       tls::client(
         conn,
         args[2],
-        timeout: 10 * time::second,
+        timeout: wait,
         roots: roots,
         protocols: protocols.*,
         ciphers: ciphers.*,
@@ -104,6 +109,21 @@ fn drain(args: [Str]) Str!Str {
       err(problem) => { outcome = problem },
     }
   }
+  if outcome != "the end" {
+    // A connection that has failed stays failed, for reading and for
+    // writing both.
+    let again = match conn.read(1) {
+      ok(_) => "more was read",
+      err(problem) => problem,
+    }
+    let written = match conn.write(['x']) {
+      ok(_) => "more was written",
+      err(problem) => problem,
+    }
+    if again != outcome or written != outcome {
+      outcome = "{outcome}, but then [{again}] and [{written}]"
+    }
+  }
   conn.close()
   Result::ok("{total} bytes, then {outcome}")
 }
@@ -126,6 +146,41 @@ fn chat(args: [Str]) Str!Str {
   Result::ok("heard {Str::from(heard.*).replace_all("\n", " ").trim()}")
 }
 
+// Writes to a server that reads nothing until a write fails, and then
+// writes and reads once more.
+fn flood(args: [Str]) Str!Str {
+  let conn = &mut (try connect_within(args, time::second))
+  let piece: &mut [Byte] = &mut []
+  for i in 1..1000000 {
+    piece.push(Byte::fit(i))
+  }
+  mut pieces = 0
+  mut outcome = ""
+  while outcome == "" and pieces < 1000 {
+    match conn.write(piece.*) {
+      ok(_) => { pieces =+ 1 },
+      err(problem) => { outcome = problem },
+    }
+  }
+  // A connection that is over says so at once. One that was still tried
+  // would wait as long again each time.
+  let start = time::now()
+  let written = match conn.write(['x']) {
+    ok(_) => "more was written",
+    err(problem) => problem,
+  }
+  let read = match conn.read(1) {
+    ok(_) => "more was read",
+    err(problem) => problem,
+  }
+  let waited = match time::since(start) < 200 * time::millisecond {
+    true => "at once",
+    false => "after a wait",
+  }
+  conn.close()
+  Result::ok("{pieces} pieces, then {outcome}, and then {waited} [{written}] and [{read}]")
+}
+
 fn get(args: [Str]) Str!Str {
   let response = try http::get(args[1], timeout: 10 * time::second)
   let body = response.text()
@@ -142,6 +197,7 @@ fn main() {
     "echo" => echo(args),
     "drain" => drain(args),
     "chat" => chat(args),
+    "flood" => flood(args),
     _ => get(args),
   }
   match outcome {

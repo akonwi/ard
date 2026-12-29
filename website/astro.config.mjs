@@ -255,6 +255,8 @@ export default defineConfig({
             {
               label: "Native modules",
               items: [
+                { label: "ard/crypto", slug: "stdlib/crypto" },
+                { label: "ard/encoding", slug: "stdlib/encoding" },
                 { label: "ard/env", slug: "stdlib/env" },
                 { label: "ard/fs", slug: "stdlib/fs" },
                 { label: "ard/http", slug: "stdlib/http" },
@@ -262,6 +264,7 @@ export default defineConfig({
                 { label: "ard/net", slug: "stdlib/net" },
                 { label: "ard/process", slug: "stdlib/process" },
                 { label: "ard/time", slug: "stdlib/time" },
+                { label: "ard/tls", slug: "stdlib/tls" },
               ],
             },
           ],

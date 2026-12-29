@@ -39,6 +39,10 @@ fn public_key(der: [Byte]) PublicKey!Str {
     // Checking takes longer the larger these are, and nothing honest
     // makes them larger than this.
     Result::err("rsa: a key too large to be worth checking")
+  } else if modulus[modulus.size() - 1] & 1 == 0 or exponent[exponent.size() - 1] & 1 == 0 or exponent.size() == 1 and exponent[0] < 3 {
+    // A key is two odd numbers, and an exponent of one would make every
+    // signature its own message.
+    Result::err("rsa: a key whose numbers cannot be a key's")
   } else {
     Result::ok(PublicKey{modulus: modulus, exponent: exponent})
   }

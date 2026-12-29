@@ -99,6 +99,8 @@ The language is the same. What a program can import is not.
   each. Go dependencies in `ard.toml` cannot be used.
 - **The native modules take their place:** [`ard/io`](/stdlib/io/),
   [`ard/fs`](/stdlib/fs/), [`ard/net`](/stdlib/net/),
+  [`ard/http`](/stdlib/http/), [`ard/tls`](/stdlib/tls/),
+  [`ard/crypto`](/stdlib/crypto/), [`ard/encoding`](/stdlib/encoding/),
   [`ard/process`](/stdlib/process/), [`ard/time`](/stdlib/time/) and
   [`ard/env`](/stdlib/env/). These exist only on the native target.
 - **The shared modules work on both:** `ard/async`, `ard/list`, `ard/map`
@@ -219,4 +221,6 @@ asks.
 
 - Building on Windows. A program is built for Windows from another system.
 - `unsafe::is_nil`, which asks about a state only Go's values have.
-- TLS, and so `https://`.
+- TLS older than 1.3, and TLS as a server: [`ard/tls`](/stdlib/tls/) is a
+  client of TLS 1.3. A server that speaks nothing newer than TLS 1.2 is
+  refused.

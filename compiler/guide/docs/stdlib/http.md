@@ -1,10 +1,11 @@
 ---
 title: ard/http
-description: HTTP/1.1, as a server and as a client.
+description: HTTP/1.1, as a server and as a client, and a client of https.
 ---
 
 `ard/http` is part of the [native target](/advanced/native-target). It is
-written in Ard over [`ard/net`](/stdlib/net).
+written in Ard over [`ard/net`](/stdlib/net), and over
+[`ard/tls`](/stdlib/tls) for an address that begins `https://`.
 
 ## A server
 
@@ -161,10 +162,10 @@ fn events(request: http::Request, response: &mut http::Response) {
 ## A client
 
 ```ard
-let response = try http::get("http://example.com/")
+let response = try http::get("https://example.com/")
 io::print("{response.status} {response.text()}")
 
-let created = try http::post("http://example.com/items", json::encode(item).bytes(), "application/json")
+let created = try http::post("https://example.com/items", json::encode(item).bytes(), "application/json")
 ```
 
 | | |
@@ -187,7 +188,32 @@ when sent on once more. `send` returns such a response as it is, unless
 request again. Its `Authorization` and `Cookie` headers are left out when
 the new address is at another host.
 
-A client does not speak `https://` yet.
+A request to an `https://` address that is sent on to an `http://` one
+fails, and is not sent: what was asked in secret is not asked again in the
+open.
+
+An address is a host, and after it a path and a query. What follows a `#`
+is not sent. An address with a space or a line's end in it, or with a name
+to sign in with before an `@`, is refused.
+
+### https
+
+An address that begins `https://` is reached over TLS 1.3. The server has
+to show a certificate for the host asked that one of the machine's trusted
+certificates vouches for, and the request fails if it does not; nothing
+turns that off. Which certificates are trusted, and what a server has to
+speak, is in [`ard/tls`](/stdlib/tls): the one thing to know here is that a
+server with nothing newer than TLS 1.2 is refused.
+
+```ard
+match http::get("https://example.com/") {
+  ok(response) => io::print(response.text()),
+  err(problem) => io::print_error(problem),   // "tls: x509: the certificate is out of date"
+}
+```
+
+A server is not served over TLS: `http::serve` speaks plain HTTP, and is
+put behind something that speaks TLS for it.
 
 ## Queries and forms
 
@@ -236,7 +262,8 @@ Names are the same whatever their case.
 loop: `http::Stream::new(conn, timeout)` keeps the bytes of a connection,
 `http::read_request(stream, limit)` reads the next request from it, or
 nothing when the client is done, and `http::finish(response, keep)` sends
-a response.
+a response. `http::Stream::over(reader)` keeps the bytes of anything that
+is an [`io::Reader`](/stdlib/io), as a connection over TLS is.
 
 ## With the collector off
 

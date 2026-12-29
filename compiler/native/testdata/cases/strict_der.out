@@ -1,0 +1,32 @@
+a number: 127
+a number of two bytes: 128
+a number below nothing: -129
+a number with a zero before it: asn1: a number that is not written the shortest way
+a number below nothing with ones before it: asn1: a number that is not written the shortest way
+a number of no bytes: asn1: a number of 0 bytes where a small one was to be
+a whole number: 1 bytes
+a whole number with a zero before it: asn1: a number that is not written the shortest way
+a whole number below nothing: asn1: a negative number where there cannot be one
+a name: 2.5.29.17
+a name with a large number: 1.2.840.113549.1.1.11
+a name with a number padded: asn1: an identifier that is not written the shortest way
+a name that starts padded: asn1: an identifier that is not written the shortest way
+a name with a number that has no end: asn1: an identifier that ends part of the way through
+a name with a number too large: asn1: an identifier with a number too large
+a name too long: asn1: an identifier too long, of 65 bytes
+a time: 1709208000
+a time in the last century: -631152000
+the last time there is: 253402300799
+a time six hundred years off: 20164896000
+a day there is not: asn1: a time that is no time
+a month there is not: asn1: a time that is no time
+an hour there is not: asn1: a time that is no time
+a time with no seconds: asn1: a time that is not written as a certificate's is
+a time somewhere else: asn1: a time that is not written as a certificate's is
+a time with a letter in it: asn1: a time that is no time
+a key: a key of 128 bytes
+a key with a small exponent: a key of 128 bytes
+a key with an exponent of one: rsa: a key whose numbers cannot be a key's
+a key with an even exponent: rsa: a key whose numbers cannot be a key's
+a key with an even modulus: rsa: a key whose numbers cannot be a key's
+a key with an exponent padded: asn1: a number that is not written the shortest way

@@ -1,0 +1,62 @@
+use ard/crypto/x509
+use ard/encoding/hex
+use ard/encoding/pem
+use ard/env
+use ard/fs
+use ard/io
+
+// What TestX509Limbo runs: each line of the file it is given is one of
+// x509-limbo's cases, and each line printed is what `x509::verify` made of
+// it, `ok` or `err` and why. Whether that is what the case wants is for
+// the test to say. A line is
+//
+//   NOW HOST CERTIFICATE TRUSTED BETWEEN
+//
+// where NOW is the time to check at, in seconds, HOST the name or address
+// the certificate is to be for, and the rest are certificates in base
+// sixteen, with commas between where there are several and `-` for none.
+
+fn certificates(field: Str) [[Byte]] {
+  let out: &mut [[Byte]] = &mut []
+  if field != "-" {
+    for one in Str::split(field, ",") {
+      out.push(hex::decode(one).expect("a certificate in base sixteen"))
+    }
+  }
+  out.*
+}
+
+fn answer(parts: [Str]) Str {
+  let now = Int::parse(parts[0]).expect("a time")
+  mut trusted = ""
+  for der in certificates(parts[3]) {
+    trusted = trusted + pem::encode("CERTIFICATE", der)
+  }
+  match x509::parse(hex::decode(parts[2]).expect("a certificate in base sixteen")) {
+    err(problem) => "err {problem}",
+    ok(leaf) => {
+      let chain: &mut [x509::Certificate] = &mut [leaf]
+      // One between that cannot be read vouches for nothing, as with a
+      // server's.
+      for der in certificates(parts[4]) {
+        match x509::parse(der) {
+          ok(between) => chain.push(between),
+          err(_) => (),
+        }
+      }
+      match x509::verify(chain.*, x509::roots(trusted), parts[1], now) {
+        ok(_) => "ok",
+        err(problem) => "err {problem}",
+      }
+    },
+  }
+}
+
+fn main() {
+  let cases = fs::read(env::args()[0]).expect("the file of cases")
+  for line in Str::split(cases, "\n") {
+    if line != "" {
+      io::print(answer(Str::split(line, " ")))
+    }
+  }
+}

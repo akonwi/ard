@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -35,8 +36,11 @@ type tlsAuthority struct {
 var tlsSerial int64
 
 // tlsCertificate makes a certificate for a key, signed by parent, or by
-// itself when there is none.
-func tlsCertificate(t *testing.T, name string, key any, public any, authority bool, parent *tlsAuthority) (*x509.Certificate, []byte) {
+// itself when there is none. change, if there is one, is given what the
+// certificate is to say before it is signed. A certificate that Go will
+// not read back, as one made wrong for a test may be, is given as what
+// was asked for and not as what was read.
+func tlsCertificate(t *testing.T, name string, key any, public any, authority bool, parent *tlsAuthority, change func(*x509.Certificate)) (*x509.Certificate, []byte) {
 	t.Helper()
 	tlsSerial++
 	template := &x509.Certificate{
@@ -55,6 +59,9 @@ func tlsCertificate(t *testing.T, name string, key any, public any, authority bo
 		template.DNSNames = []string{"localhost"}
 		template.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
 	}
+	if change != nil {
+		change(template)
+	}
 	signer, signerKey := template, key
 	if parent != nil {
 		signer, signerKey = parent.certificate, parent.key
@@ -65,7 +72,11 @@ func tlsCertificate(t *testing.T, name string, key any, public any, authority bo
 	}
 	certificate, err := x509.ParseCertificate(der)
 	if err != nil {
-		t.Fatal(err)
+		if change == nil {
+			t.Fatal(err)
+		}
+		template.Raw = der
+		return template, der
 	}
 	return certificate, der
 }
@@ -74,11 +85,18 @@ func tlsCertificate(t *testing.T, name string, key any, public any, authority bo
 // given, signed by parent or by itself.
 func newTLSAuthority(t *testing.T, name string, curve elliptic.Curve, parent *tlsAuthority) *tlsAuthority {
 	t.Helper()
+	return newTLSAuthorityWith(t, name, curve, parent, nil)
+}
+
+// newTLSAuthorityWith is newTLSAuthority with what the certificate says
+// changed before it is signed.
+func newTLSAuthorityWith(t *testing.T, name string, curve elliptic.Curve, parent *tlsAuthority, change func(*x509.Certificate)) *tlsAuthority {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certificate, der := tlsCertificate(t, name, key, &key.PublicKey, true, parent)
+	certificate, der := tlsCertificate(t, name, key, &key.PublicKey, true, parent, change)
 	file := filepath.Join(t.TempDir(), "roots.pem")
 	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
 		t.Fatal(err)
@@ -90,6 +108,13 @@ func newTLSAuthority(t *testing.T, name string, curve elliptic.Curve, parent *tl
 // localhost with a key of the kind named, signed by parent, with the
 // certificates between it and the root after it.
 func serverCertificate(t *testing.T, kind string, parent *tlsAuthority, between ...*tlsAuthority) tls.Certificate {
+	t.Helper()
+	return serverCertificateWith(t, kind, nil, parent, between...)
+}
+
+// serverCertificateWith is serverCertificate with what the certificate
+// says changed before it is signed.
+func serverCertificateWith(t *testing.T, kind string, change func(*x509.Certificate), parent *tlsAuthority, between ...*tlsAuthority) tls.Certificate {
 	t.Helper()
 	var key, public any
 	switch kind {
@@ -112,7 +137,7 @@ func serverCertificate(t *testing.T, kind string, parent *tlsAuthority, between 
 		}
 		key, public = k, &k.PublicKey
 	}
-	_, der := tlsCertificate(t, "localhost", key, public, false, parent)
+	_, der := tlsCertificate(t, "localhost", key, public, false, parent, change)
 	shown := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 	for _, one := range between {
 		shown.Certificate = append(shown.Certificate, one.certificate.Raw)
@@ -314,6 +339,141 @@ func TestTLS(t *testing.T) {
 		}
 	})
 
+	t.Run("certificates", func(t *testing.T) {
+		// What a certificate says of itself, each thing a reason to take
+		// it or not.
+		usage := asn1.ObjectIdentifier{2, 5, 29, 37}
+		names := asn1.ObjectIdentifier{2, 5, 29, 17}
+		odd := pkix.Extension{Id: asn1.ObjectIdentifier{1, 2, 3, 4}, Value: []byte{5, 0}}
+		forClients := newTLSAuthorityWith(t, "the one for clients", elliptic.P256(), root, func(c *x509.Certificate) {
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		})
+		// One that may have none below it that sign others, and the same
+		// name again with a new key, as when a key is changed: that one
+		// signs itself, by its name, and is not counted.
+		last := newTLSAuthorityWith(t, "the last to sign", elliptic.P256(), root, func(c *x509.Certificate) {
+			c.MaxPathLen, c.MaxPathLenZero = 0, true
+		})
+		renewed := newTLSAuthority(t, "the last to sign", elliptic.P256(), last)
+		further := newTLSAuthority(t, "one too many", elliptic.P256(), last)
+		// One that says it may have fewer than no signers below it, which
+		// cannot be read, and so vouches for nothing.
+		basic := asn1.ObjectIdentifier{2, 5, 29, 19}
+		fewer := newTLSAuthorityWith(t, "the one with fewer than none", elliptic.P256(), root, func(c *x509.Certificate) {
+			c.ExtraExtensions = []pkix.Extension{{Id: basic, Critical: true, Value: []byte{0x30, 6, 1, 1, 0xff, 2, 1, 0xff}}}
+		})
+		// One that may sign only for names under another.
+		limited := newTLSAuthorityWith(t, "the one for elsewhere", elliptic.P256(), root, func(c *x509.Certificate) {
+			c.PermittedDNSDomains = []string{"example.org"}
+		})
+		// A name with the sign for kelvins where a K would be, which is
+		// a k once made small by one that knows all the letters there are.
+		kelvin := append([]byte{0x30, 0x0f, 0x82, 0x0d}, "\u212Aelvin.test"...)
+		tests := []struct {
+			name  string
+			shown tls.Certificate
+			host  string
+			want  string
+		}{
+			{name: "a key that is not to sign with", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageKeyEncipherment }, root),
+				want:  "failed: tls: x509: the certificate's key is not one to sign with"},
+			{name: "signed by one that is for clients", host: "localhost",
+				shown: serverCertificate(t, "p256", forClients, forClients),
+				want:  "failed: tls: x509: the certificate of the one for clients may not sign one for a server"},
+			{name: "signed by one that signs only for other names", host: "localhost",
+				shown: serverCertificate(t, "p256", limited, limited),
+				want:  "failed: tls: x509: the name localhost is one the certificate of the one for elsewhere does not let those below it have"},
+			{name: "a yes that is not written as one", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					c.ExtraExtensions = []pkix.Extension{{Id: basic, Value: []byte{0x30, 3, 1, 1, 1}}}
+				}, root),
+				want: "failed: tls: the server's certificate cannot be read: x509: a yes or no that is neither"},
+			{name: "what the key may do, with more bits unused than a byte has", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					c.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 15}, Value: []byte{3, 2, 8, 0x80}}}
+				}, root),
+				want: "failed: tls: the server's certificate cannot be read: x509: what the key may do is not written as bits are"},
+			{name: "whether it may sign, with more after", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					c.ExtraExtensions = []pkix.Extension{{Id: basic, Value: []byte{0x30, 0, 5, 0}}}
+				}, root),
+				want: "failed: tls: the server's certificate cannot be read: x509: more in the extension 2.5.29.19 than there is to be"},
+			{name: "what the key may do, with bits set that it says are not used", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					c.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 15}, Value: []byte{3, 2, 7, 0x81}}}
+				}, root),
+				want: "failed: tls: the server's certificate cannot be read: x509: what the key may do is not written as bits are"},
+			{name: "names with more after them", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					c.DNSNames, c.IPAddresses = nil, nil
+					c.ExtraExtensions = []pkix.Extension{{Id: names, Value: append(append([]byte{0x30, 11, 0x82, 9}, "localhost"...), 5, 0)}}
+				}, root),
+				want: "failed: tls: the server's certificate cannot be read: x509: more in the extension 2.5.29.17 than there is to be"},
+			{name: "more said than a certificate says", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					for i := 0; i < 70; i++ {
+						c.ExtraExtensions = append(c.ExtraExtensions, pkix.Extension{Id: asn1.ObjectIdentifier{1, 2, 3, i}, Value: []byte{5, 0}})
+					}
+				}, root),
+				want: "failed: tls: the server's certificate cannot be read: x509: more extensions than a certificate has"},
+			{name: "signed by one that allows fewer than none below it", host: "localhost",
+				shown: serverCertificate(t, "p256", fewer, fewer),
+				want:  "failed: tls: x509: nothing this machine trusts vouches for the certificate of localhost"},
+			{name: "the same thing said twice", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) { c.ExtraExtensions = []pkix.Extension{odd, odd} }, root),
+				want:  "failed: tls: the server's certificate cannot be read: x509: the extension 1.2.3.4 twice over"},
+			{name: "a list of uses with none in it", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					c.ExtKeyUsage = nil
+					c.ExtraExtensions = []pkix.Extension{{Id: usage, Value: []byte{0x30, 0}}}
+				}, root),
+				want: "failed: tls: the server's certificate cannot be read: x509: a list of uses with none in it"},
+			{name: "dates six hundred years off", host: "localhost",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					// Past where a count of nanoseconds reaches: counted
+					// that way these come back round as 2024 and 2027.
+					c.NotBefore = time.Date(2609, 1, 1, 0, 0, 0, 0, time.UTC)
+					c.NotAfter = time.Date(2612, 1, 1, 0, 0, 0, 0, time.UTC)
+				}, root),
+				want: "failed: tls: x509: the certificate does not hold yet"},
+			{name: "a name in letters that are not the alphabet's", host: "kelvin.test",
+				shown: serverCertificateWith(t, "p256", func(c *x509.Certificate) {
+					c.DNSNames, c.IPAddresses = nil, nil
+					c.ExtraExtensions = []pkix.Extension{{Id: names, Value: kelvin}}
+				}, root),
+				want: "failed: tls: x509: the certificate is not for kelvin.test"},
+			{name: "the same signer with a new key", host: "localhost",
+				shown: serverCertificate(t, "p256", renewed, renewed, last),
+				want:  "echoed 119253 bytes"},
+			{name: "more signers below one than it allows", host: "localhost",
+				shown: serverCertificate(t, "p256", further, further, last),
+				want:  "failed: tls: x509: the certificate of the last to sign has more below it than it allows"},
+		}
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				server := startTLSServer(t, modern(test.shown), echoBack)
+				got := run(t, nil, "echo", server.address, test.host, root.file, "-", "-")
+				if !strings.HasPrefix(got, test.want) || strings.HasPrefix(test.want, "failed") && got != test.want {
+					t.Errorf("got %q, want %q", got, test.want)
+				}
+			})
+		}
+	})
+
+	t.Run("a write that fails", func(t *testing.T) {
+		// A server that reads nothing: what is written to it has soon
+		// nowhere to go, and a write waits too long. How much of it went
+		// is not known, so the connection is over.
+		done := make(chan struct{})
+		defer close(done)
+		server := startTLSServer(t, modern(plain), func(conn *tls.Conn) { <-done })
+		got := run(t, nil, "flood", server.address, "localhost", root.file)
+		if want := "timed out, and then at once [timed out] and [timed out]"; !strings.HasSuffix(got, want) {
+			t.Errorf("got %q, want it to end %q", got, want)
+		}
+	})
+
 	t.Run("the end", func(t *testing.T) {
 		said := startTLSServer(t, modern(plain), func(conn *tls.Conn) {
 			conn.Write(make([]byte, 100000))
@@ -393,6 +553,12 @@ func TestTLS(t *testing.T) {
 		mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/hello?name=again", http.StatusFound)
 		})
+		mux.HandleFunc("/down", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://localhost:1/hello", http.StatusTemporaryRedirect)
+		})
+		mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, "asked for %s", r.URL.RequestURI())
+		})
 		mux.HandleFunc("/large", func(w http.ResponseWriter, r *http.Request) {
 			// Sent in pieces, with no length said first.
 			for i := 0; i < 50; i++ {
@@ -410,9 +576,27 @@ func TestTLS(t *testing.T) {
 			"/moved":          "200 hello again over http/1.1",
 			"/large":          "200 500000 bytes",
 			"/nowhere":        "404 404 page not found",
+			// What follows a `#` is the client's own, and is not sent.
+			"/hello?name=ard#part": "200 hello ard over http/1.1",
+			// The host ends where what is asked begins, whatever is in it.
+			"?at=a/b":  "200 asked for /?at=a/b",
+			"#nothing": "200 asked for /",
+			// What was asked in secret is not asked again in the open.
+			"/down": "failed: sent on from https to an address that is not: http://localhost:1/hello",
 		} {
 			if got := run(t, trusting, "get", base+path); got != want {
 				t.Errorf("%s: got %q, want %q", path, got, want)
+			}
+		}
+		// The host is what is connected to, and nothing before an `@` is.
+		port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+		for address, want := range map[string]string{
+			"https://localhost@127.0.0.1:" + port + "/hello": "failed: an address with a name to sign in with, which is not taken",
+			base + "/hello?name=a b":                         "failed: an address with a space or a line's end in it",
+			base + "/hello\r\nX-More: 1":                     "failed: an address with a space or a line's end in it",
+		} {
+			if got := run(t, trusting, "get", address); got != want {
+				t.Errorf("%q: got %q, want %q", address, got, want)
 			}
 		}
 		// The certificates trusted are the ones the machine has, or the
@@ -464,7 +648,7 @@ func TestTLS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, der := tlsCertificate(t, "localhost", key, &key.PublicKey, false, root)
+		_, der := tlsCertificate(t, "localhost", key, &key.PublicKey, false, root, nil)
 		keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 		if err != nil {
 			t.Fatal(err)

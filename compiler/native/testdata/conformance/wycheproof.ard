@@ -1,0 +1,118 @@
+use ard/crypto/aead
+use ard/crypto/ecdsa
+use ard/crypto/hkdf
+use ard/crypto/hmac
+use ard/crypto/rsa
+use ard/crypto/sha2
+use ard/crypto/x25519
+use ard/encoding/hex
+use ard/env
+use ard/fs
+use ard/io
+
+// What TestWycheproof runs: each line of the file it is given is one of
+// Project Wycheproof's cases, and each line printed is what `ard/crypto`
+// made of it. Whether that is what the case wants is for the test to
+// say. A line is what to do and then its fields, in base sixteen, with
+// `-` for one that is empty:
+//
+//   x25519 KEY THEIRS
+//   aead CIPHER KEY NONCE EXTRA MESSAGE SEALED
+//   hmac HASH KEY MESSAGE
+//   hkdf HASH SECRET SALT INFO SIZE
+//   ecdsa CURVE HASH KEY MESSAGE SIGNATURE
+//   rsa HASH KEY MESSAGE SIGNATURE
+//   rsapss HASH KEY MESSAGE SIGNATURE
+
+fn bytes(field: Str) [Byte] {
+  match field == "-" {
+    true => [],
+    false => hex::decode(field).expect("a field in base sixteen"),
+  }
+}
+
+fn text(data: [Byte]) Str {
+  match data.size() == 0 {
+    true => "-",
+    false => hex::encode(data),
+  }
+}
+
+fn hash(name: Str) sha2::Hash {
+  match name {
+    "sha256" => sha2::Hash::sha256,
+    "sha384" => sha2::Hash::sha384,
+    _ => sha2::Hash::sha512,
+  }
+}
+
+fn sealed(parts: [Str]) Str {
+  let cipher = match parts[1] {
+    "chacha" => aead::Cipher::chacha20_poly1305,
+    "aes128" => aead::Cipher::aes_128_gcm,
+    _ => aead::Cipher::aes_256_gcm,
+  }
+  let key = cipher.key(bytes(parts[2]))
+  let nonce = bytes(parts[3])
+  let extra = bytes(parts[4])
+  let opened = match key.open(nonce, bytes(parts[6]), extra) {
+    ok(message) => text(message),
+    err(_) => "err",
+  }
+  "{hex::encode(key.seal(nonce, bytes(parts[5]), extra))} {opened}"
+}
+
+fn signed(parts: [Str]) Str {
+  let with = hash(parts[1])
+  match rsa::public_key(bytes(parts[2])) {
+    ok(key) => {
+      let digest = with.sum(bytes(parts[3]))
+      match parts[0] == "rsa" {
+        true => "{key.verify(with, digest, bytes(parts[4]))}",
+        false => "{key.verify_pss(with, digest, bytes(parts[4]))}",
+      }
+    },
+    err(problem) => "key: {problem}",
+  }
+}
+
+fn answer(parts: [Str]) Str {
+  match parts[0] {
+    "x25519" => {
+      match x25519::shared(bytes(parts[1]), bytes(parts[2])) {
+        ok(secret) => hex::encode(secret),
+        err(_) => "err",
+      }
+    },
+    "aead" => sealed(parts),
+    "hmac" => hex::encode(hmac::sum(hash(parts[1]), bytes(parts[2]), bytes(parts[3]))),
+    "hkdf" => {
+      text(
+        hkdf::derive(
+          hash(parts[1]),
+          bytes(parts[2]),
+          bytes(parts[3]),
+          bytes(parts[4]),
+          Int::parse(parts[5]).expect("a size"),
+        ),
+      )
+    },
+    "ecdsa" => {
+      let curve = match parts[1] {
+        "p256" => ecdsa::Curve::p256,
+        _ => ecdsa::Curve::p384,
+      }
+      "{ecdsa::verify(curve, bytes(parts[3]), hash(parts[2]).sum(bytes(parts[4])), bytes(parts[5]))}"
+    },
+    _ => signed(parts),
+  }
+}
+
+fn main() {
+  let cases = fs::read(env::args()[0]).expect("the file of cases")
+  for line in Str::split(cases, "\n") {
+    if line != "" {
+      io::print(answer(Str::split(line, " ")))
+    }
+  }
+}

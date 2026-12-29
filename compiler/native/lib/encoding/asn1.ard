@@ -1,5 +1,3 @@
-use ard/time
-
 // DER, the way certificates and keys are written: values one inside
 // another, each a tag that says what it is, a length, and its contents.
 //
@@ -146,10 +144,19 @@ impl Reader {
   }
 }
 
+// Whether a number has a byte in front that says nothing: a zero before
+// a byte that would not have read as negative without it, or all ones
+// before one that would have.
+private fn padded(contents: [Byte]) Bool {
+  contents.size() > 1 and (contents[0] == 0 and contents[1] < 0x80 or contents[0] == 0xff and contents[1] >= 0x80)
+}
+
 // The number that an INTEGER's contents stand for, when it is small.
 fn int(contents: [Byte]) Int!Str {
   if contents.size() == 0 or contents.size() > 8 {
     Result::err("asn1: a number of {contents.size()} bytes where a small one was to be")
+  } else if padded(contents) {
+    Result::err("asn1: a number that is not written the shortest way")
   } else {
     mut value = 0
     if contents[0] >= 0x80 {
@@ -170,6 +177,8 @@ fn unsigned(contents: [Byte]) [Byte]!Str {
     Result::err("asn1: a number with no bytes")
   } else if contents[0] >= 0x80 {
     Result::err("asn1: a negative number where there cannot be one")
+  } else if padded(contents) {
+    Result::err("asn1: a number that is not written the shortest way")
   } else {
     let out: &mut [Byte] = &mut []
     mut start = 0
@@ -197,11 +206,26 @@ fn bits(contents: [Byte]) [Byte]!Str {
 fn object(contents: [Byte]) Str!Str {
   if contents.size() == 0 or contents[contents.size() - 1] >= 0x80 {
     Result::err("asn1: an identifier that ends part of the way through")
+  } else if contents.size() > 64 {
+    // None in use is near this long, and one that is is not worth the
+    // work of writing out.
+    Result::err("asn1: an identifier too long, of {contents.size()} bytes")
   } else {
     mut text = ""
     mut value = 0
     mut first = true
+    // Whether a number is at its first byte, which may not be an empty
+    // one, and whether one has grown past what is kept of it.
+    mut starting = true
+    mut problem = ""
     for b in contents {
+      if starting and b == 0x80 {
+        problem = "asn1: an identifier that is not written the shortest way"
+      }
+      if value > 0xffffffffffff {
+        problem = "asn1: an identifier with a number too large"
+      }
+      starting = b < 0x80
       value = value << 7 | Int::from(b & 0x7f)
       if b < 0x80 {
         if first {
@@ -219,7 +243,10 @@ fn object(contents: [Byte]) Str!Str {
         value = 0
       }
     }
-    Result::ok(text)
+    match problem == "" {
+      true => Result::ok(text),
+      false => Result::err(problem),
+    }
   }
 }
 
@@ -242,6 +269,40 @@ private fn digits(contents: [Byte], at: Int, count: Int) Int {
   value
 }
 
+// How many days a month of a year has.
+private fn days_in(year: Int, month: Int) Int {
+  let leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+  match month {
+    2 => {
+      match leap {
+        true => 29,
+        false => 28,
+      }
+    },
+    4 => 30,
+    6 => 30,
+    9 => 30,
+    11 => 30,
+    _ => 31,
+  }
+}
+
+// The days from the start of 1970 to a date, for a year of 1 or later.
+private fn days_to(year: Int, month: Int, day: Int) Int {
+  // The year is counted from March, so that the day a leap year adds is
+  // its last.
+  mut y = year
+  mut m = month - 3
+  if month <= 2 {
+    y =- 1
+    m = month + 9
+  }
+  let era = y / 400
+  let of_era = y - era * 400
+  let of_year = (153 * m + 2) / 5 + day - 1
+  era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
 // The time a UTCTime or a GeneralizedTime says, in seconds since 1970.
 // Certificates write both in UTC with the seconds given, and nothing else
 // is read.
@@ -262,17 +323,20 @@ fn seconds(tag: Int, contents: [Byte]) Int!Str {
     let hour = digits(contents, year_digits + 4, 2)
     let minute = digits(contents, year_digits + 6, 2)
     let second = digits(contents, year_digits + 8, 2)
-    if year < 0 or month < 1 or month > 12 or day < 1 or day > 31 or hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+    if year_digits == 2 and year >= 0 {
+      // Two digits are a year from 1950 to 2049.
+      year = match year >= 50 {
+        true => 1900 + year,
+        false => 2000 + year,
+      }
+    }
+    if year < 1 or month < 1 or month > 12 or day < 1 or day > days_in(year, month) or hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
       Result::err("asn1: a time that is no time")
     } else {
-      if year_digits == 2 {
-        // Two digits are a year from 1950 to 2049.
-        year = match year >= 50 {
-          true => 1900 + year,
-          false => 2000 + year,
-        }
-      }
-      Result::ok(time::date(year, month, day, hour, minute, second).time().unix())
+      // Counted in seconds from the start: a certificate may say it holds
+      // until the year 9999, which is further off than a count of
+      // nanoseconds reaches.
+      Result::ok(days_to(year, month, day) * 86400 + hour * 3600 + minute * 60 + second)
     }
   }
 }

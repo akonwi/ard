@@ -633,7 +633,7 @@ def certificates():
         "one deeper than is allowed: x509: the certificate of the one between has more below it than it allows",
         "for a client: x509: the certificate is not one for a server to show",
         "with a limit that is not understood: x509: the certificate has a limit, 1.2.3.4.5, that is not understood",
-        "under one with such a limit: x509: the certificate of one with a limit has a limit, 2.5.29.30, that is not understood",
+        "under one with such a limit: x509: the name *.wild.test is one the certificate of one with a limit does not let those below it have",
         "signed by itself and trusted: trusted",
         f"signed by itself and not: {nothing} alone.test",
         f"changed: {nothing} common.test",

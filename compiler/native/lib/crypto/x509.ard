@@ -20,9 +20,12 @@ use ard/fs
 // next, every one of them in date and allowed to sign, and checks that the
 // first is for the name asked.
 //
-// What is not done: whether a certificate has been revoked is not asked,
-// and a certificate that limits the names those below it may be for
-// (name constraints) is refused when it says the limit must be understood.
+// A certificate may limit the names those below it are for (name
+// constraints): the limits on the names of hosts and on addresses are
+// kept. A limit on names of another kind, as on addresses for mail, is
+// not read, and a certificate with such a name under one is refused.
+//
+// What is not done: whether a certificate has been revoked is not asked.
 
 // How a key signs.
 enum Signing {
@@ -76,6 +79,27 @@ struct Certificate {
   uses: [Str],
   // An extension it says must be understood, and that is not.
   unknown: Str,
+  // Which version it is of, 1 to 3.
+  version: Int,
+  // Whether it limits the names of those below it, and the limits: the
+  // names of hosts that are allowed and that are not, and the same of
+  // addresses, each an address and after it the mask of the bits that
+  // count. `unread_limits` are the kinds of name it limits that are not
+  // names of hosts or addresses, as a certificate numbers them: such a
+  // limit cannot be kept, and matters only if there is a name of its kind
+  // below.
+  limited: Bool,
+  unread_limits: [Int],
+  permitted_names: [Str],
+  excluded_names: [Str],
+  permitted_addresses: [[Byte]],
+  excluded_addresses: [[Byte]],
+  // Whether it is for a name that could not be read as one, the other
+  // kinds of name it has, and whether who it is for has an address for
+  // mail, which a limit on those is a limit on.
+  unread_names: Bool,
+  other_names: [Int],
+  mail: Bool,
 }
 
 // The identifier at the front of an AlgorithmIdentifier, and what follows
@@ -86,13 +110,24 @@ private fn algorithm(contents: [Byte]) [Str]!Str {
   mut parameter = ""
   if fields.peek() == asn1::oid {
     parameter = try asn1::object(try fields.expect(asn1::oid))
+  } else if not fields.done() {
+    // One thing more, which for most is nothing at all.
+    let _ = try fields.next()
+  }
+  if not fields.done() {
+    try Result::err("x509: more after the name of an algorithm than there is to be")
   }
   Result::ok([name, parameter])
 }
 
 // The common name in a Name, or nothing when it has none.
 private fn common_name(contents: [Byte]) Str {
-  mut found = ""
+  attribute(contents, "2.5.4.3").or("")
+}
+
+// What a Name says under one identifier, or nothing when it has none.
+private fn attribute(contents: [Byte], wanted: Str) Str? {
+  mut found: Str? = Maybe::new()
   let parts = &mut asn1::reader(contents)
   mut reading = true
   while reading and not parts.done() {
@@ -105,9 +140,9 @@ private fn common_name(contents: [Byte]) Str {
               let fields = &mut asn1::reader(pair.contents)
               match fields.next() {
                 ok(kind) => {
-                  if asn1::object(kind.contents).or("") == "2.5.4.3" {
+                  if asn1::object(kind.contents).or("") == wanted {
                     match fields.next() {
-                      ok(value) => { found = asn1::text(value.contents) },
+                      ok(value) => { found = Maybe::new(asn1::text(value.contents)) },
                       err(_) => { reading = false },
                     }
                   }
@@ -145,6 +180,9 @@ fn parse(der: [Byte]) Certificate!Str {
   if fields.peek() == asn1::context(0, true) {
     let inner = &mut asn1::reader(try fields.expect(asn1::context(0, true)))
     version = (try asn1::int(try inner.expect(asn1::integer))) + 1
+    if version < 1 or version > 3 or inner.done() == false {
+      try Result::err("x509: a version that is not one a certificate says")
+    }
   }
   let serial = try fields.expect(asn1::integer)
   let inner_algorithm = try fields.next()
@@ -155,6 +193,9 @@ fn parse(der: [Byte]) Certificate!Str {
   let validity = &mut asn1::reader(try fields.expect(asn1::sequence))
   let begins = try validity.next()
   let ends = try validity.next()
+  if validity.done() == false {
+    try Result::err("x509: more in the dates than a beginning and an end")
+  }
   let not_before = try asn1::seconds(begins.tag, begins.contents)
   let not_after = try asn1::seconds(ends.tag, ends.contents)
   let subject = try fields.next()
@@ -162,8 +203,21 @@ fn parse(der: [Byte]) Certificate!Str {
   let key_info = &mut asn1::reader(try fields.expect(asn1::sequence))
   let key_named = try algorithm(try key_info.expect(asn1::sequence))
   let key = try asn1::bits(try key_info.expect(asn1::bit_string))
+  if key_info.done() == false {
+    try Result::err("x509: more with the key than a key")
+  }
 
   let names: &mut [Str] = &mut []
+  mut unread_names = false
+  mut limited = false
+  let unread_limits: &mut [Int] = &mut []
+  let other_names: &mut [Int] = &mut []
+  let permitted_names: &mut [Str] = &mut []
+  let excluded_names: &mut [Str] = &mut []
+  let permitted_addresses: &mut [[Byte]] = &mut []
+  let excluded_addresses: &mut [[Byte]] = &mut []
+  // The extensions seen, of which there may be one of each kind.
+  let seen: &mut [Str] = &mut []
   let addresses: &mut [[Byte]] = &mut []
   let uses: &mut [Str] = &mut []
   mut authority = false
@@ -185,27 +239,53 @@ fn parse(der: [Byte]) Certificate!Str {
     while not extensions.done() {
       let extension = &mut asn1::reader(try extensions.expect(asn1::sequence))
       let kind = try asn1::object(try extension.expect(asn1::oid))
+      if seen.size() >= 64 {
+        // Each is looked for among those before it, and no certificate
+        // has so many.
+        try Result::err("x509: more extensions than a certificate has")
+      }
+      for earlier in seen {
+        if earlier == kind {
+          try Result::err("x509: the extension {kind} twice over")
+        }
+      }
+      seen.push(kind)
       mut critical = false
       if extension.peek() == asn1::boolean {
-        let flag = try extension.expect(asn1::boolean)
-        critical = flag.size() == 1 and flag[0] != 0
+        critical = try truth(try extension.expect(asn1::boolean))
       }
       let value = try extension.expect(asn1::octet_string)
+      if extension.done() == false {
+        try Result::err("x509: more in the extension {kind} than there is to be")
+      }
       if kind == "2.5.29.19" {
         // Whether it may sign certificates, and how many deep.
         let outer_basic = &mut asn1::reader(value)
         let basic = &mut asn1::reader(try outer_basic.expect(asn1::sequence))
         if basic.peek() == asn1::boolean {
-          let flag = try basic.expect(asn1::boolean)
-          authority = flag.size() == 1 and flag[0] != 0
+          authority = try truth(try basic.expect(asn1::boolean))
         }
         if basic.peek() == asn1::integer {
           path_length = try asn1::int(try basic.expect(asn1::integer))
+          if path_length < 0 {
+            try Result::err("x509: fewer than no certificates allowed below one")
+          }
+        }
+        if basic.done() == false or outer_basic.done() == false {
+          try Result::err("x509: more in the extension {kind} than there is to be")
         }
       } else if kind == "2.5.29.15" {
         // What the key may do: a bit for each use, the first the highest.
         let outer_usage = &mut asn1::reader(value)
         let bits = try outer_usage.expect(asn1::bit_string)
+        // The first byte says how many bits of the last are not used.
+        if bits.size() == 0 or bits.size() > 3 or bits[0] > 7 or bits.size() == 1 and bits[0] != 0 or outer_usage.done() == false {
+          try Result::err("x509: what the key may do is not written as bits are")
+        }
+        // The bits that are said not to be used are zeros.
+        if bits.size() > 1 and Int::from(bits[bits.size() - 1]) & (1 << Int::from(bits[0]) - 1) != 0 {
+          try Result::err("x509: what the key may do is not written as bits are")
+        }
         has_usage = true
         if bits.size() > 1 {
           usage = Int::from(bits[1]) << 8
@@ -219,6 +299,12 @@ fn parse(der: [Byte]) Certificate!Str {
         while not listed.done() {
           uses.push(try asn1::object(try listed.expect(asn1::oid)))
         }
+        if uses.size() == 0 {
+          try Result::err("x509: a list of uses with none in it")
+        }
+        if not outer_uses.done() {
+          try Result::err("x509: more in the extension {kind} than there is to be")
+        }
       } else if kind == "2.5.29.17" {
         // The names it is for: of each, only those of hosts and the
         // addresses are kept.
@@ -227,18 +313,117 @@ fn parse(der: [Byte]) Certificate!Str {
         while not listed.done() {
           let entry = try listed.next()
           if entry.tag == asn1::context(2, false) {
-            names.push(asn1::text(entry.contents).to_lower())
+            // A name is in ASCII. One that is not is no name, and is
+            // left out rather than read as the letters it looks like.
+            match plain(entry.contents) {
+              name => {
+                match well_formed(name) {
+                  true => names.push(name),
+                  false => { unread_names = true },
+                }
+              },
+              _ => { unread_names = true },
+            }
           } else if entry.tag == asn1::context(7, false) {
             addresses.push(entry.contents.copy())
+          } else {
+            other_names.push(entry.tag)
           }
+        }
+        if not outer_names.done() {
+          try Result::err("x509: more in the extension {kind} than there is to be")
         }
       } else if kind == "2.5.29.32" {
         // The policies it was issued under say nothing of whether it is
         // to be trusted here.
+      } else if kind == "2.5.29.30" {
+        // The names those below it may be for, and may not: two lists,
+        // of which there is at least one.
+        limited = true
+        let outer_limits = &mut asn1::reader(value)
+        let lists = &mut asn1::reader(try outer_limits.expect(asn1::sequence))
+        if lists.done() or outer_limits.done() == false {
+          try Result::err("x509: limits on names that are none")
+        }
+        mut last = -1
+        while not lists.done() {
+          let list = try lists.next()
+          let allowing = list.tag == asn1::context(0, true)
+          if allowing == false and list.tag != asn1::context(1, true) or list.tag <= last {
+            try Result::err("x509: limits on names that are not written as they are")
+          }
+          last = list.tag
+          let trees = &mut asn1::reader(list.contents)
+          if trees.done() {
+            try Result::err("x509: limits on names that are none")
+          }
+          while not trees.done() {
+            let tree = &mut asn1::reader(try trees.expect(asn1::sequence))
+            let base = try tree.next()
+            if tree.done() == false {
+              // How far below a name a limit reaches is not for a
+              // certificate to say.
+              try Result::err("x509: a limit on names that reaches only so far")
+            }
+            if base.tag == asn1::context(2, false) {
+              let name = try host_limit(base.contents)
+              match allowing {
+                true => permitted_names.push(name),
+                false => excluded_names.push(name),
+              }
+            } else if base.tag == asn1::context(7, false) {
+              let range = try address_limit(base.contents)
+              match allowing {
+                true => permitted_addresses.push(range),
+                false => excluded_addresses.push(range),
+              }
+            } else {
+              unread_limits.push(base.tag)
+            }
+          }
+        }
+      } else if kind == "1.3.6.1.5.5.7.1.1" {
+        // Where to ask about it, which is not asked: but it is to be
+        // one place or more, each a way of asking and where.
+        let outer_places = &mut asn1::reader(value)
+        let places = &mut asn1::reader(try outer_places.expect(asn1::sequence))
+        if places.done() or outer_places.done() == false {
+          try Result::err("x509: places to ask about a certificate that are none")
+        }
+        if critical and unknown == "" {
+          // It is never something that has to be understood.
+          unknown = kind
+        }
+        while not places.done() {
+          let place = &mut asn1::reader(try places.expect(asn1::sequence))
+          let _ = try asn1::object(try place.expect(asn1::oid))
+          let location = try place.next()
+          mut named = false
+          for number in 0..8 {
+            // A name of one of the kinds there are: those of several
+            // parts are 0, 3, 4 and 5.
+            let parts = number == 0 or number == 3 or number == 4 or number == 5
+            if location.tag == asn1::context(number, parts) {
+              named = true
+            }
+          }
+          if named == false {
+            try Result::err("x509: a place to ask about a certificate that is not a name")
+          }
+          if place.done() == false {
+            try Result::err("x509: more in the extension {kind} than there is to be")
+          }
+        }
       } else if critical and unknown == "" {
         unknown = kind
       }
     }
+    if wrapper.done() == false {
+      try Result::err("x509: more after the extensions than there is to be")
+    }
+  }
+  if fields.done() == false {
+    try Result::err("x509: more in the certificate than there is to be")
   }
 
   Result::ok(
@@ -263,13 +448,252 @@ fn parse(der: [Byte]) Certificate!Str {
       usage: usage,
       uses: uses.*,
       unknown: unknown,
+      version: version,
+      limited: limited,
+      unread_limits: unread_limits.*,
+      permitted_names: permitted_names.*,
+      excluded_names: excluded_names.*,
+      permitted_addresses: permitted_addresses.*,
+      excluded_addresses: excluded_addresses.*,
+      unread_names: unread_names,
+      other_names: other_names.*,
+      mail: attribute(subject.contents, "1.2.840.113549.1.9.1").is_some(),
     },
   )
 }
 
-// The four bytes of an address written as "127.0.0.1", or none when the
-// text is not one.
+// Whether a name a certificate is for is written as the name of a host
+// is: parts with dots between, none of them empty, of letters, digits,
+// `-` and `_`, the first of which may be `*` for any one part.
+private fn well_formed(name: Str) Bool {
+  mut good = name != ""
+  for label, i in Str::split(name, ".") {
+    if label == "" {
+      good = false
+    }
+    if (label == "*" and i == 0) == false {
+      for b in label.bytes() {
+        if (b >= 'a' and b <= 'z' or b >= '0' and b <= '9' or b == '-' or b == '_') == false {
+          good = false
+        }
+      }
+    }
+  }
+  good
+}
+
+// A limit on the names of hosts: a name, which that name and every name
+// under it are within. One that begins with a dot is taken, as it is by
+// others, for the names under it alone. An empty one is every name.
+private fn host_limit(written: [Byte]) Str!Str {
+  match plain(written) {
+    name => {
+      mut good = true
+      for label, i in Str::split(name.trim_prefix("."), ".") {
+        if label == "" and name != "" {
+          good = false
+        }
+        for b in label.bytes() {
+          if (b >= 'a' and b <= 'z' or b >= '0' and b <= '9' or b == '-' or b == '_') == false {
+            good = false
+          }
+        }
+      }
+      match good {
+        true => Result::ok(name),
+        false => Result::err("x509: a limit on names that is not a name"),
+      }
+    },
+    _ => Result::err("x509: a limit on names that is not a name"),
+  }
+}
+
+// A limit on addresses: an address and the mask of the bits of it that
+// count, which are the first so many.
+private fn address_limit(written: [Byte]) [Byte]!Str {
+  mut good = written.size() == 8 or written.size() == 32
+  if good {
+    // Once a bit of the mask is off, all after it are.
+    mut ended = false
+    for i in written.size() / 2..written.size() - 1 {
+      for bit in 0..7 {
+        let on = Int::from(written[i]) & (0x80 >> bit) != 0
+        if on and ended {
+          good = false
+        }
+        if on == false {
+          ended = true
+        }
+      }
+    }
+  }
+  match good {
+    true => Result::ok(written.copy()),
+    false => Result::err("x509: a limit on addresses that is not an address and a mask"),
+  }
+}
+
+// Whether a name is within a limit. A name that begins `*.` stands for
+// many: with `any` it is within a limit that any of them is within, which
+// is how a name is kept out, and without it only within one that all of
+// them are, which is how a name is let in.
+private fn within(name: Str, limit: Str, any: Bool) Bool {
+  if limit == "" {
+    true
+  } else {
+    let under = limit.starts_with(".")
+    let wanted = Str::split(limit.trim_prefix("."), ".")
+    let labels = Str::split(name, ".")
+    mut inside = labels.size() >= wanted.size()
+    if under and labels.size() == wanted.size() {
+      inside = false
+    }
+    if inside {
+      for i in 1..wanted.size() {
+        let label = labels[labels.size() - i]
+        if label != wanted[wanted.size() - i] and (any and label == "*") == false {
+          inside = false
+        }
+      }
+    }
+    inside
+  }
+}
+
+// Whether an address is within a limit: the same as the limit's in every
+// bit of the mask.
+private fn within_range(address: [Byte], limit: [Byte]) Bool {
+  mut inside = limit.size() == 2 * address.size()
+  if inside {
+    for b, i in address {
+      let mask = limit[address.size() + i]
+      if b & mask != limit[i] & mask {
+        inside = false
+      }
+    }
+  }
+  inside
+}
+
+// What a BOOLEAN says, which DER writes one way for each answer.
+private fn truth(flag: [Byte]) Bool!Str {
+  if flag.size() != 1 or flag[0] != 0 and flag[0] != 0xff {
+    Result::err("x509: a yes or no that is neither")
+  } else {
+    Result::ok(flag[0] == 0xff)
+  }
+}
+
+// A name in small letters, or nothing for one with a byte that is not
+// ASCII: in other alphabets there are letters that become ASCII ones when
+// made small, and a name is not to match by them.
+private fn plain(name: [Byte]) Str? {
+  let out: &mut [Byte] = &mut []
+  mut ascii = true
+  for b in name {
+    if b >= 0x80 {
+      ascii = false
+    } else if b >= 'A' and b <= 'Z' {
+      out.push(b + 32)
+    } else {
+      out.push(b)
+    }
+  }
+  match ascii {
+    true => Maybe::new(Str::from(out.*)),
+    false => Maybe::new(),
+  }
+}
+
+// The bytes of an address as it is written: four of one like "127.0.0.1",
+// sixteen of one like "2001:db8::1", or none when the text is neither.
 private fn address_of(host: Str) [Byte] {
+  match host.contains(":") {
+    true => long_address_of(host),
+    false => short_address_of(host),
+  }
+}
+
+// The sixteen bytes of an address written in groups of base sixteen with
+// colons between, where `::` stands once for as many groups of zeros as
+// are left out, and the last two groups may be written as the four
+// numbers of the older kind of address.
+private fn long_address_of(host: Str) [Byte] {
+  mut good = true
+  // The groups before `::` and after it, each two bytes.
+  let front: &mut [Byte] = &mut []
+  let back: &mut [Byte] = &mut []
+  mut text = host
+  mut gap = false
+  mut rest = ""
+  match host.index_of("::") {
+    at => {
+      gap = true
+      text = host.slice(0, at).or("")
+      rest = host.slice(at + 2, host.size()).or("")
+      if rest.contains("::") {
+        good = false
+      }
+    },
+    _ => (),
+  }
+  for half in 0..1 {
+    let side = match half == 0 {
+      true => text,
+      false => rest,
+    }
+    if side != "" {
+      let groups = Str::split(side, ":")
+      for group, i in groups {
+        if group.contains(".") {
+          // The older kind of address, which can only come last.
+          let last = short_address_of(group)
+          if last.size() != 4 or i != groups.size() - 1 or half == 0 and gap {
+            good = false
+          }
+          match half == 0 {
+            true => front.append(last),
+            false => back.append(last),
+          }
+        } else {
+          mut value = 0
+          for b in group.bytes() {
+            if b >= '0' and b <= '9' {
+              value = value << 4 | Int::from(b - '0')
+            } else if b >= 'a' and b <= 'f' {
+              value = value << 4 | (Int::from(b - 'a') + 10)
+            } else {
+              good = false
+            }
+          }
+          if group.size() == 0 or group.size() > 4 {
+            good = false
+          }
+          let pair: [Byte] = [Byte::fit(value >> 8), Byte::fit(value)]
+          match half == 0 {
+            true => front.append(pair),
+            false => back.append(pair),
+          }
+        }
+      }
+    }
+  }
+  let have = front.size() + back.size()
+  if have > 16 or gap and have > 14 or gap == false and have != 16 {
+    good = false
+  }
+  let out: &mut [Byte] = &mut []
+  if good {
+    out.append(front.*)
+    for i in 1..16 - have {
+      out.push(0)
+    }
+    out.append(back.*)
+  }
+  out.*
+}
+
+private fn short_address_of(host: Str) [Byte] {
   let out: &mut [Byte] = &mut []
   let parts = Str::split(host, ".")
   mut good = parts.size() == 4
@@ -310,12 +734,12 @@ impl Certificate {
   // as "127.0.0.1". Only the names it lists as its alternatives count;
   // the common name does not, as browsers have it.
   fn matches(host: Str) Bool {
-    let wanted = host.to_lower().trim_suffix(".")
+    let wanted = plain(host.bytes()).or("").trim_suffix(".")
     let address = address_of(wanted)
     mut found = false
-    if address.size() == 4 {
+    if address.size() > 0 {
       for listed in self.addresses {
-        if listed.size() == 4 and hmac::equal(listed, address) {
+        if listed.size() == address.size() and hmac::equal(listed, address) {
           found = true
         }
       }
@@ -327,6 +751,18 @@ impl Certificate {
       }
     }
     found
+  }
+
+  // Whether its key is one a signature can be checked with: RSA, or on
+  // one of the two curves there are.
+  private fn usable() Bool {
+    if self.key_kind == curve_key {
+      self.key_curve == curve_p256 or self.key_curve == curve_p384
+    } else if self.key_kind == rsa_key {
+      rsa::public_key(self.key).is_ok()
+    } else {
+      false
+    }
   }
 
   // Whether the certificate holds at a time, in seconds since 1970.
@@ -394,7 +830,97 @@ impl Certificate {
     self.authority and (self.has_usage == false or self.usage & 0x0400 != 0)
   }
 
-  // Whether it may be what a server shows, where it says what it is for.
+  // Why a certificate below this one is outside the limits this one puts
+  // on names, or nothing when it is within them. A name that is among
+  // those kept out is out, whatever lets it in.
+  private fn outside(below: Certificate) Str {
+    mut why = ""
+    if self.limited {
+      // Every name is held against every limit, and a certificate can be
+      // made of nothing but names, under one of nothing but limits.
+      let limits = self.permitted_names.size() + self.excluded_names.size() + self.permitted_addresses.size() + self.excluded_addresses.size()
+      if self.unread(below) {
+        why = "x509: the certificate of {self.name} limits names of a kind that is not read"
+      } else if below.unread_names and self.permitted_names.size() + self.excluded_names.size() > 0 {
+        why = "x509: a name that cannot be read, under a certificate that limits names"
+      } else if (below.names.size() + below.addresses.size()) * limits > 100000 {
+        why = "x509: more names and limits on them than are worth comparing"
+      } else {
+        for name in below.names {
+          mut allowed = self.permitted_names.size() == 0
+          for limit in self.permitted_names {
+            if within(name, limit, false) {
+              allowed = true
+            }
+          }
+          for limit in self.excluded_names {
+            if within(name, limit, true) {
+              allowed = false
+            }
+          }
+          if allowed == false and why == "" {
+            why = "x509: the name {name} is one the certificate of {self.name} does not let those below it have"
+          }
+        }
+        for address in below.addresses {
+          mut allowed = self.permitted_addresses.size() == 0
+          for limit in self.permitted_addresses {
+            if within_range(address, limit) {
+              allowed = true
+            }
+          }
+          for limit in self.excluded_addresses {
+            if within_range(address, limit) {
+              allowed = false
+            }
+          }
+          if allowed == false and why == "" {
+            why = "x509: an address is one the certificate of {self.name} does not let those below it have"
+          }
+        }
+      }
+    }
+    why
+  }
+
+  // Whether one of the limits this certificate puts on names is of a kind
+  // that is not read, and matters to a certificate below: it has a name
+  // of that kind. A limit on who a certificate is for, as the name every
+  // certificate has, always matters.
+  private fn unread(below: Certificate) Bool {
+    mut matters = false
+    for kind in self.unread_limits {
+      if kind == asn1::context(4, true) {
+        matters = true
+      }
+      if kind == asn1::context(1, false) and below.mail {
+        matters = true
+      }
+      for has in below.other_names {
+        if has == kind {
+          matters = true
+        }
+      }
+    }
+    matters
+  }
+
+  // Why none of those on the way up to this one may be below it, by the
+  // limits it puts on names, or nothing when all may. One that signs
+  // itself is passed over unless it is the first: it is the same holder
+  // again, with another key.
+  private fn outside_any(path: [Certificate]) Str {
+    mut why = ""
+    for below, i in path {
+      if why == "" and (i == 0 or hmac::equal(below.subject, below.issuer) == false) {
+        why = self.outside(below)
+      }
+    }
+    why
+  }
+
+  // Whether it may be what a server shows, or may sign what one shows,
+  // where it says what it is for.
   private fn may_serve() Bool {
     mut allowed = self.uses.size() == 0
     for one in self.uses {
@@ -473,14 +999,32 @@ private fn number(bytes: [Byte], at: Int) Int {
 // each record a header of fifteen numbers and then the certificate.
 private fn keychain(bytes: [Byte]) [[Byte]] {
   let found: &mut [[Byte]] = &mut []
+  // Records do not lie over one another, so all of them together are no
+  // longer than the file. A file whose tables say otherwise is not one.
+  mut copied = 0
+  mut looked = 0
   if bytes.size() >= 20 and bytes[0] == 'k' and bytes[1] == 'y' and bytes[2] == 'c' and bytes[3] == 'h' {
     let schema = number(bytes, 12)
-    let tables = number(bytes, schema + 4)
+    // A count that the file is too short to hold is one that was misread.
+    let most = bytes.size() / 4
+    mut tables = number(bytes, schema + 4)
+    if tables > most {
+      tables = 0
+    }
     for t in 0..tables - 1 {
       let table = schema + number(bytes, schema + 8 + 4 * t)
       // The table of certificates is the one numbered so.
       if number(bytes, table + 4) == 0x80001000 {
-        let records = number(bytes, table + 24)
+        mut records = number(bytes, table + 24)
+        if records > most {
+          records = 0
+        }
+        // Nor are there more records in all than the file has room to
+        // list, however many tables say they are the one.
+        if looked + records > most {
+          records = 0
+        }
+        looked =+ records
         for r in 0..records - 1 {
           let offset = number(bytes, table + 28 + 4 * r)
           // A record that is not there has no offset.
@@ -488,7 +1032,8 @@ private fn keychain(bytes: [Byte]) [[Byte]] {
             let record = table + offset
             let size = number(bytes, record + 16)
             let start = record + 60
-            if size > 0 and start + size <= bytes.size() {
+            if size > 0 and start + size <= bytes.size() and copied + size <= bytes.size() {
+              copied =+ size
               let der: &mut [Byte] = &mut []
               der.append(bytes, start: start, end: start + size)
               found.push(der.*)
@@ -563,24 +1108,61 @@ impl Roots {
 
 // Why nothing trusted vouches for a certificate, or "" when something
 // does: one of the roots signed it, or one of the chain did that is itself
-// vouched for.
+// vouched for. `path` is the certificates from the first up to this one,
+// and `below` how many of them sign others. `checks` is how many
+// signatures may still be checked: a
+// chain can be made of certificates that each name the others, and there
+// are then more ways up it than can be tried.
 private fn unvouched(
   current: Certificate,
   chain: [Certificate],
   trusted: Roots,
   now: Int,
-  depth: Int,
+  path: [Certificate],
+  below: Int,
+  checks: &mut Int,
 ) Str {
+  let depth = path.size() - 1
   mut why = "x509: nothing this machine trusts vouches for the certificate of {current.name}"
   mut vouched = false
+  if depth == 0 {
+    // The certificate may itself be one of those trusted, as one a
+    // server made for itself is by whoever was given it to trust. It is
+    // then taken as it is, with no one to vouch for it.
+    for subject, i in trusted.subjects {
+      if hmac::equal(subject, current.subject) and hmac::equal(trusted.certificates[i], current.raw) {
+        vouched = true
+      }
+    }
+  }
   for subject, i in trusted.subjects {
-    if vouched == false and hmac::equal(subject, current.issuer) {
+    if vouched == false and checks.* > 0 and hmac::equal(subject, current.issuer) {
       match parse(trusted.certificates[i]) {
         ok(root) => {
+          // A trusted certificate is not asked what it is for, nor how
+          // many it allows below it. It is held to the rest: that it is
+          // in date, says nothing that has to be understood and is not,
+          // is one that signs others if it is new enough to say, and
+          // lets those below it have the names they have. The names are
+          // looked at only once it is known to have signed this one, so
+          // that there is no more of that work than there are signatures
+          // checked.
           if not root.in_date(now) {
             why = "x509: the trusted certificate of {root.name} is out of date"
-          } else if current.signed_by(root) {
-            vouched = true
+          } else if root.unknown != "" {
+            why = "x509: the trusted certificate of {root.name} has a limit, {root.unknown}, that is not understood"
+          } else if root.version == 3 and root.authority == false {
+            why = "x509: the trusted certificate of {root.name} may not sign others"
+          } else {
+            checks.* = checks.* - 1
+            if current.signed_by(root) {
+              let limits = root.outside_any(path)
+              if limits != "" {
+                why = limits
+              } else {
+                vouched = true
+              }
+            }
           }
         },
         err(_) => (),
@@ -589,25 +1171,47 @@ private fn unvouched(
   }
   if vouched == false and depth < 8 {
     for next in chain {
-      if vouched == false and hmac::equal(next.subject, current.issuer) and hmac::equal(next.raw, current.raw) == false {
+      if vouched == false and checks.* > 0 and hmac::equal(next.subject, current.issuer) and hmac::equal(next.raw, current.raw) == false {
         if not next.in_date(now) {
           why = "x509: the certificate of {next.name} is out of date"
         } else if next.unknown != "" {
           why = "x509: the certificate of {next.name} has a limit, {next.unknown}, that is not understood"
         } else if not next.may_sign() {
           why = "x509: the certificate of {next.name} may not sign others"
-        } else if next.path_length >= 0 and depth > next.path_length {
+        } else if not next.may_serve() {
+          why = "x509: the certificate of {next.name} may not sign one for a server"
+        } else if next.path_length >= 0 and below > next.path_length {
           why = "x509: the certificate of {next.name} has more below it than it allows"
-        } else if current.signed_by(next) {
-          let above = unvouched(next, chain, trusted, now, depth + 1)
-          if above == "" {
-            vouched = true
-          } else {
-            why = above
+        } else {
+          checks.* = checks.* - 1
+          if current.signed_by(next) {
+            let limits = next.outside_any(path)
+            if limits != "" {
+              why = limits
+            } else {
+              // One that signs itself, as when a key is changed for a
+              // new one, is not counted among those below what is above
+              // it.
+              let counted = match hmac::equal(next.subject, next.issuer) {
+                true => below,
+                false => below + 1,
+              }
+              let longer: &mut [Certificate] = &mut path.copy()
+              longer.push(next.copy())
+              let above = unvouched(next, chain, trusted, now, longer.*, counted, checks)
+              if above == "" {
+                vouched = true
+              } else {
+                why = above
+              }
+            }
           }
         }
       }
     }
+  }
+  if vouched == false and checks.* <= 0 {
+    why = "x509: the certificates shown give more ways to a trusted one than are worth trying"
   }
   match vouched {
     true => "",
@@ -632,10 +1236,19 @@ fn verify(chain: [Certificate], trusted: Roots, host: Str, now: Int) Void!Str {
       Result::err("x509: the certificate is out of date")
     } else if leaf.unknown != "" {
       Result::err("x509: the certificate has a limit, {leaf.unknown}, that is not understood")
+    } else if leaf.limited and leaf.authority == false {
+      Result::err("x509: the certificate limits the names of those below it, and signs none")
+    } else if leaf.usable() == false {
+      Result::err("x509: the certificate's key is of a kind that is not known")
     } else if not leaf.may_serve() {
       Result::err("x509: the certificate is not one for a server to show")
+    } else if leaf.has_usage and leaf.usage & 0x8000 == 0 {
+      // A server signs its part of a handshake, which a key kept for
+      // other things is not to do.
+      Result::err("x509: the certificate's key is not one to sign with")
     } else {
-      let why = unvouched(leaf, chain, trusted, now, 0)
+      mut checks = 100
+      let why = unvouched(leaf, chain, trusted, now, [leaf.copy()], 0, &mut checks)
       match why == "" {
         true => Result::ok(()),
         false => Result::err(why),

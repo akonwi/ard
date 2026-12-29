@@ -1,0 +1,107 @@
+use ard/crypto/rsa
+use ard/encoding/asn1
+use ard/io
+
+// What is read out of a certificate has one way of being written, and
+// anything written another way is refused: two certificates that read the
+// same are then the same bytes, and a number has no room to hide in.
+
+fn number(what: Str, contents: [Byte]) {
+  match asn1::int(contents) {
+    ok(n) => io::print("{what}: {n}"),
+    err(problem) => io::print("{what}: {problem}"),
+  }
+}
+
+fn whole(what: Str, contents: [Byte]) {
+  match asn1::unsigned(contents) {
+    ok(bytes) => io::print("{what}: {bytes.size()} bytes"),
+    err(problem) => io::print("{what}: {problem}"),
+  }
+}
+
+fn name(what: Str, contents: [Byte]) {
+  match asn1::object(contents) {
+    ok(text) => io::print("{what}: {text}"),
+    err(problem) => io::print("{what}: {problem}"),
+  }
+}
+
+fn time(what: Str, tag: Int, written: Str) {
+  match asn1::seconds(tag, written.bytes()) {
+    ok(at) => io::print("{what}: {at}"),
+    err(problem) => io::print("{what}: {problem}"),
+  }
+}
+
+// A key of 1024 bits with this modulus's last byte and this exponent.
+fn key(what: Str, last: Byte, exponent: [Byte]) {
+  let der: &mut [Byte] = &mut [
+    0x30,
+    0x81,
+    Byte::fit(0x84 + exponent.size() + 2),
+    0x02,
+    0x81,
+    0x81,
+    0x00,
+    0xc0,
+  ]
+  for i in 1..126 {
+    der.push(Byte::fit(i))
+  }
+  der.push(last)
+  der.push(0x02)
+  der.push(Byte::fit(exponent.size()))
+  der.append(exponent)
+  match rsa::public_key(der.*) {
+    ok(found) => io::print("{what}: a key of {found.size()} bytes"),
+    err(problem) => io::print("{what}: {problem}"),
+  }
+}
+
+fn main() {
+  number("a number", [0x7f])
+  number("a number of two bytes", [0x00, 0x80])
+  number("a number below nothing", [0xff, 0x7f])
+  number("a number with a zero before it", [0x00, 0x7f])
+  number("a number below nothing with ones before it", [0xff, 0x80])
+  number("a number of no bytes", [])
+  whole("a whole number", [0x00, 0x80])
+  whole("a whole number with a zero before it", [0x00, 0x01])
+  whole("a whole number below nothing", [0x80])
+
+  name("a name", [0x55, 0x1d, 0x11])
+  name("a name with a large number", [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])
+  name("a name with a number padded", [0x55, 0x80, 0x1d])
+  name("a name that starts padded", [0x80, 0x55])
+  name("a name with a number that has no end", [0x55, 0x81])
+  name(
+    "a name with a number too large",
+    [0x55, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+  )
+  let long: &mut [Byte] = &mut []
+  for i in 1..65 {
+    long.push(1)
+  }
+  name("a name too long", long.*)
+
+  time("a time", asn1::utc_time, "240229120000Z")
+  time("a time in the last century", asn1::utc_time, "500101000000Z")
+  time("the last time there is", asn1::generalized_time, "99991231235959Z")
+  // Past where a count of nanoseconds reaches, which once came back
+  // round as a time in this century.
+  time("a time six hundred years off", asn1::generalized_time, "26090101000000Z")
+  time("a day there is not", asn1::utc_time, "230229120000Z")
+  time("a month there is not", asn1::utc_time, "231301120000Z")
+  time("an hour there is not", asn1::utc_time, "230101240000Z")
+  time("a time with no seconds", asn1::utc_time, "2301011200Z")
+  time("a time somewhere else", asn1::utc_time, "230101120000+0100")
+  time("a time with a letter in it", asn1::utc_time, "23010112000aZ")
+
+  key("a key", 0x01, [0x01, 0x00, 0x01])
+  key("a key with a small exponent", 0x01, [0x03])
+  key("a key with an exponent of one", 0x01, [0x01])
+  key("a key with an even exponent", 0x01, [0x01, 0x00, 0x00])
+  key("a key with an even modulus", 0x02, [0x01, 0x00, 0x01])
+  key("a key with an exponent padded", 0x01, [0x00, 0x01, 0x00, 0x01])
+}
