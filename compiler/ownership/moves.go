@@ -8,7 +8,7 @@ import (
 	"github.com/akonwi/ard/compiler/air"
 )
 
-// Diagnostic is one violation of the ownership rules (ADR 0090).
+// Diagnostic is one violation of the ownership rules (ADR 0095).
 type Diagnostic struct {
 	File     string
 	Pos      air.SourcePos
@@ -34,7 +34,7 @@ type Diagnostic struct {
 // and where a value is changed, moved, or borrowed again while a borrow of
 // it is still in use; see checkBorrows.
 //
-// Check does not yet cover the rest of ADR 0090: it treats a function value
+// Check does not yet cover the rest of ADR 0095: it treats a function value
 // as freely copyable, and it treats the result of an element read such as
 // `list.at(i)` as a new value.
 func Check(program *air.Program, options Options) []Diagnostic {

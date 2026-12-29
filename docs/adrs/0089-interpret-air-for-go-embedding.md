@@ -87,7 +87,7 @@ operations, are ordinary Go errors. Compile does not execute host functions;
 user module imports fail without loading files when there is no module resolver.
 
 Host errors support `err.error()` and string interpolation in Ard. Strings
-are ordered with `<`, `<=`, `>` and `>=`, byte by byte (ADR 0113). Before
+are ordered with `<`, `<=`, `>` and `>=`, byte by byte (ADR 0117). Before
 that, ordering them needed `interp.WithStdlib("strings")`, `use go:strings`
 and `strings::Compare(a, b) < 0`, which still works.
 

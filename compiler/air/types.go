@@ -184,7 +184,7 @@ type Param struct {
 	Type TypeID
 	ABI  ABIParamMode
 	// Own marks a parameter declared `own`: the callee takes ownership of
-	// its argument (ADR 0090). Targets ignore it; the ownership checker
+	// its argument (ADR 0095). Targets ignore it; the ownership checker
 	// reads it.
 	Own bool
 	// ReadOnly marks a parameter declared `&T`: the callee cannot change

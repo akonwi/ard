@@ -1,7 +1,7 @@
 // Package ownership reports which constructs of a checked Ard program a
 // single-owner memory model would reject or require rewriting.
 //
-// It is a read-only measurement tool for the proposal in ADR 0090: it changes
+// It is a read-only measurement tool for the proposal in ADR 0095: it changes
 // nothing about how programs compile. Each rule is a syntactic or
 // flow-insensitive approximation, documented on its Rule constant.
 package ownership

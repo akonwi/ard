@@ -288,7 +288,7 @@ const (
 	// c::Pointer.
 	ExprCFunctionAddress
 	// ExprCopy is `value.copy()`: a deep copy of Target that shares no
-	// storage with it (ADR 0090). Target's type is the expression's type, and
+	// storage with it (ADR 0095). Target's type is the expression's type, and
 	// every part of it can be copied: it holds no reference, function value,
 	// trait value, slice, `Any`, or foreign type. A channel inside it is
 	// copied as the same channel.

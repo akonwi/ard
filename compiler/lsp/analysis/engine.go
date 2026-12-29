@@ -830,7 +830,7 @@ func (s *Snapshot) check(filePath string, relPath string, program *parse.Program
 }
 
 // ownershipDiagnostics returns where a file breaks the ownership rules a
-// native project without the collector is built by (ADR 0090), as building
+// native project without the collector is built by (ADR 0095), as building
 // it would report them. The rules are checked on a program that has
 // passed the checker, so a file with errors of that kind has none of
 // these yet.

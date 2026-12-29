@@ -1349,7 +1349,7 @@ type Parameter struct {
 	// for synthesized Go, builtin, and prelude parameters.
 	declaredAt SourceSpan
 	// Own marks a parameter declared `own`: the function takes ownership of
-	// its argument, and a caller gives a binding up with `move` (ADR 0090).
+	// its argument, and a caller gives a binding up with `move` (ADR 0095).
 	Own bool
 	// Variadic marks the final element parameter of a foreign variadic
 	// callable. Calls may omit it or provide any number of repeated values of
@@ -1411,7 +1411,7 @@ type FunctionDef struct {
 	invalidComparable  *comparableConstraintFailure
 	// requiredCopyable records receiver or function generic parameters that
 	// this body copies a value of, with where the copy is made. A type bound
-	// to one of them must have a copy (ADR 0090).
+	// to one of them must have a copy (ADR 0095).
 	requiredCopyable map[string]SourceSpan
 	// RequiredGoMethodName records an exact imported Go interface method name.
 	// Unlike ordinary Ard methods, this method may not fall back to a standalone

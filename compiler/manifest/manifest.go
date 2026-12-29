@@ -43,7 +43,7 @@ type Document struct {
 type NativeConfig struct {
 	// Collector is false when the project turns the garbage collector off
 	// with `collector = false`. Such a project is held to the ownership
-	// rules of ADR 0090. It is true when the table or the field is absent.
+	// rules of ADR 0095. It is true when the table or the field is absent.
 	Collector bool
 }
 

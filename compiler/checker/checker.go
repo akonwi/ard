@@ -852,7 +852,7 @@ func (c *Checker) permitsInteriorMutation(expr Expression) bool {
 }
 
 // singleOwnerValues reports whether the project turns the native collector
-// off, which makes every value single-owner (ADR 0090). No copy of a list,
+// off, which makes every value single-owner (ADR 0095). No copy of a list,
 // map, or struct can then share its storage, so changing one in place through
 // a writable binding cannot be observed anywhere else, and the ADR 0073
 // requirement of a writable pointer is lifted.
@@ -15283,7 +15283,7 @@ func (c *Checker) rejectSpreadForFixedCall(args []parse.Argument) bool {
 }
 
 // checkOwnershipMarkers checks each argument's `move` marker against the
-// parameter it binds to (ADR 0090): a binding given to an `own` parameter is
+// parameter it binds to (ADR 0095): a binding given to an `own` parameter is
 // written `move name`, and no other argument is. A value that is not a
 // binding, such as a literal or a call's result, has nothing to give up and
 // needs no marker. Arguments that bind to no parameter are left to argument

@@ -8,7 +8,7 @@ import (
 	"github.com/akonwi/ard/compiler/parse"
 )
 
-// JSON for any value (ADR 0111). `json::encode(value)` and
+// JSON for any value (ADR 0115). `json::encode(value)` and
 // `json::decode<T>(text)` work on any type JSON has a form for, with no
 // reflection when the program runs: the compiler writes an encoder or a
 // decoder for each struct and enum a call reaches, as Ard, from its fields.

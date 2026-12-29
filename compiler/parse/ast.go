@@ -184,7 +184,7 @@ type FunctionType struct {
 	// `fn(mut T)` spelling for a non-trait T (ADR 0073).
 	ParamMutLocations []Location
 	// ParamOwn marks the parameters written `own T`: the function takes
-	// ownership of that argument (ADR 0090). It is parallel to Params, and
+	// ownership of that argument (ADR 0095). It is parallel to Params, and
 	// nil when no parameter is marked.
 	ParamOwn []bool
 	// Variadic marks the final parameter as a repeated element in a callable
@@ -458,7 +458,7 @@ type Parameter struct {
 	Name string
 	Type DeclaredType
 	// Own marks a parameter declared `own name: T`: the function takes
-	// ownership of its argument (ADR 0090).
+	// ownership of its argument (ADR 0095).
 	Own bool
 }
 
@@ -721,7 +721,7 @@ type Argument struct {
 	EllipsisLocation Location
 
 	// Move marks an argument written `move name`: the caller gives the
-	// binding up to an `own` parameter (ADR 0090). The marker is call
+	// binding up to an `own` parameter (ADR 0095). The marker is call
 	// metadata, so Value is the binding itself.
 	Move         bool
 	MoveLocation Location

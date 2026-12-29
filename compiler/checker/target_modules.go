@@ -22,7 +22,7 @@ import (
 // through the modules alone.
 //
 // A target may supply some modules only to a program that turns the
-// collector off, where every value has one owner (ADR 0090): a module that
+// collector off, where every value has one owner (ADR 0095): a module that
 // every target shares and that is not written to that rule is replaced, for
 // such a program alone, by one that is.
 type TargetModules struct {

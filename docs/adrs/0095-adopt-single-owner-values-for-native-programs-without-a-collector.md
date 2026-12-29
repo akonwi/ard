@@ -1,0 +1,469 @@
+# 0095: Adopt single-owner values for native programs without a collector
+
+## Status
+
+Proposed. A project can turn the collector off, and its program then frees
+its values as their owners finish with them. No kind of value is known to be
+left unfreed; the test programs under `compiler/native/testdata/nogc` each
+exit with a handful of objects allocated. A fiber that never finishes keeps
+what it holds, as a goroutine does.
+
+Implemented so far:
+
+- `[native] collector = false` in `ard.toml` turns the collector off for a
+  project. A native build of that project fails on any violation of the move
+  and borrow rules, and the program it produces never runs a collection.
+- Such a program frees a value when the binding that owns it is bound or
+  assigned again, when a field or pointee holding it is replaced, and when
+  the owning function returns. A binding that gave its value up frees
+  nothing. A list or map also releases its old storage when it grows, and
+  frees an element that is overwritten or deleted. A value that is made and
+  never bound, such as a list built in an argument, is freed when its
+  statement is done. A closure's environment is freed with the function value
+  that holds it, along with what it captured if the closure outlived the call
+  that made it. `let xs = &mut []` owns the cell it makes.
+- A binding declared in a block is freed when the block ends, and it is an
+  error for anything that outlasts the block to still borrow it. Two kinds of
+  binding wait for the function to return instead: one in a block whose
+  value is a pointer, a function value, or a value read where the block
+  holds it, any of which may refer to the binding; and one that deferred
+  work mentions. Leaving a loop with `break` skips the end of its block, so
+  what the pass held is freed when the function returns.
+- A trait value or an `Any` made from a new value, or from one that is taken
+  along with it, owns that value and frees it. One made from a value that is
+  only lent, as when a binding is passed to a parameter of a trait type,
+  refers to the value where it is and frees nothing.
+- A function used where one returning nothing is expected is wrapped in an
+  adapter the compiler makes. The adapter follows the same rule: it borrows
+  the function it adapts unless that function is new or is taken with it.
+- The value of `try`, of a conditional, or of a block is freed when its
+  statement is done if nothing takes it. `try` on a result that a binding
+  holds takes the result when its error owns storage, because a failure
+  returns that error to the caller.
+- A channel counts the values that refer to it. Copying one of them adds to
+  the count and freeing one takes away; the last one frees the channel and
+  whatever was sent on it and never received. This is the only count kept at
+  run time besides the counted type.
+- In a function with deferred work, a binding is freed when it is bound
+  again, unless deferred work mentions it. Deferred work sees a binding as it
+  was when the `defer` statement ran, so such a binding keeps the value of
+  every pass through a loop until the function returns.
+- Printing frees the strings it builds.
+
+- `own` parameters and `move` arguments are parsed, formatted, and checked
+  against each other in every program: a binding passed to an `own` parameter
+  must be written `move name`, and `move` may mark nothing else. This covers
+  functions, methods, closures, trait methods, and function types.
+- `.copy()` works on the Go and native targets and in the interpreter. The Go
+  target copies by reflection at run time; the native target generates a
+  copier per type.
+- The move rules and the borrow rules are checked: a value used after it was
+  moved, a borrow stored or kept by a closure that outlives the call, a
+  borrow of a local returned from its function, and a value moved, changed,
+  or borrowed again while a borrow of it is still in use. A borrow counts as
+  in use up to its last use, not to the end of its scope, and borrows of
+  different fields of one value do not conflict.
+- In a project that turns the collector off, a value can be changed in place
+  through the `mut` binding that holds it: a list, map, or optional
+  operation that changes its subject, and a `fn mut` method, on the binding or
+  on a field reached from it. A closure that does so captures the binding
+  itself. The change counts as a write for the borrow rules, so it is an
+  error while a borrow of the value, or a loop over it, is still in use. A
+  project that keeps the collector still needs a `&mut` pointer (ADR 0073).
+- A pointer can be borrowed from like any other binding. A borrow made
+  through the pointer `p` (`&p.items`, a loop over `p.items`, a copy of `p`,
+  or a borrow returned by a call `p` was passed to) is a loan of `p` as well
+  as of what `p` borrowed. While it is in use nothing may be changed through
+  `p`, and if it is for writing nothing may be read through `p` either.
+  Passing `p` to a `&T` parameter only reads through it. Binding `p` to
+  another pointer ends the loans made through the old one.
+- `ard ownership` measures existing code against the rules, and
+  `ard ownership --check` reports violations. Neither affects a build.
+
+## Context
+
+The experimental native target compiles Ard without the Go toolchain or the Go
+runtime. Go's garbage collector goes with them, so the target needs its own
+answer for when memory is freed. Its first version uses a conservative
+mark-sweep collector as a stand-in.
+
+Ard's current semantics assume a collector:
+
+- A pointer can outlive the storage it was taken from. ADR 0073 states that Ard
+  has no borrow checker and that `&mut T` is not exclusive.
+- List and map copies share storage (ADR 0057), and slices are shared views
+  (ADR 0058).
+- Closures capture `mut` bindings as shared slots.
+- Pointers cross `async::start` freely (ADR 0033).
+- Values can form cycles.
+
+The first goal for the native target was no tracing collector and, as far as
+possible, no runtime cost for memory management. Three models were compared:
+
+| Model | Language change | Runtime cost |
+| --- | --- | --- |
+| Tracing collector | None | Pauses, higher peak memory, stack scanning |
+| Reference counting everywhere | None; cycles leak | A count update on most pointer copies |
+| Single ownership with checked borrows | Large | None |
+
+Measuring existing projects against single ownership (see Measurement) showed
+how much code the model rejects, and benchmarks showed the collector is not
+the cost it was assumed to be: with the native collector, 9 of 11 benchmark
+programs run faster than on the Go target, and peak memory is between level
+with Go's and about twice it, apart from programs with very many fibers. The goal was therefore revised on 2026-12-24. The collector
+stays, on three conditions:
+
+- Ard keeps its semantics, or improves on the parts that only mirror Go.
+- Native programs match or exceed the Go target's performance.
+- The collector is the default, and the language has enough features to manage
+  memory by hand and to turn the collector off.
+
+Single ownership is how the third condition is met.
+
+Go interoperability is not a constraint on this decision. The native target
+excludes Go, so Go-returned pointers and Go callees that retain arguments are
+out of scope.
+
+## Decision
+
+A native program is collected by default and keeps Ard's current semantics:
+ADR 0057 and ADR 0073 apply unchanged, and nothing below is enforced.
+
+A native program may turn the collector off. The switch is a project setting
+in `ard.toml`, so it covers the whole program, dependencies included:
+
+```toml
+[native]
+collector = false
+```
+
+In such a program every value
+has exactly one owner and is freed when its owner goes out of scope. `&T` and
+`&mut T` become borrows that the checker proves cannot outlive the storage
+they point at. There are no lifetime annotations. The rest of this section
+describes a program without a collector.
+
+A program that satisfies these rules is meant to behave the same with the
+collector on: once a list has one owner, whether two bindings would have
+shared its storage can no longer be observed.
+
+### Values
+
+Structs, lists, maps, tuples, `Maybe`, `Result`, and unions are values owned by
+the binding, field, or element that holds them.
+
+Lists and maps stop sharing storage between copies. This is the "list and map
+value semantics" work ADR 0073 deferred, and it lifts that ADR's restriction:
+in-place operations such as `push` are allowed on a `mut` binding, and a
+`fn mut` method can be called on one.
+
+```ard
+mut names: [Str] = []
+names.push("ada")
+```
+
+`Str` is immutable, so a copy can never be observed to differ from its source.
+`Str` values copy implicitly, and so does any value that holds strings but no
+list, map, or other storage. The copy is a real one: where such a value is
+read out of the binding, field, or collection that keeps it and bound,
+stored, returned, or given to an `own` parameter, the taker gets bytes of its
+own. Each string therefore has one owner and is freed with it. Reading a
+string in place, such as passing it to a parameter that is not `own`, copies
+nothing.
+
+A value whose type is a type parameter moves, like one that owns storage: a
+generic function is checked once for every type it may be used with.
+
+### Moves and copies
+
+A value read out of a list or a map with `at` or `get` still belongs to the
+collection. It can be read in place, but keeping it, by binding, storing, or
+returning it, needs `.copy()`.
+
+Binding, storing, or returning a value that owns storage moves it when that is
+the binding's last use. Any other use is an error until the program writes
+`.copy()`.
+
+```ard
+let a = [1, 2]
+let b = a          // last use of a: moved
+let c = b.copy()   // b is still used below
+b.size()
+```
+
+`.copy()` is a method the compiler provides. It makes a deep copy, and exists
+on a type when every part of the type can be copied:
+
+| Type | `.copy()` |
+| --- | --- |
+| Lists, maps, structs, tuples, unions, `Maybe`, `Result`, `own T` | Yes, when their contents can be copied |
+| Numbers, `Bool`, `Str`, enums | Yes; it returns the value |
+| `&T`, `&mut T`, function values, `Any`, trait values, slices, Go types, the counted type | No |
+
+Channels are handles to shared queues and copy implicitly: a copy of a value
+that holds a channel holds the same channel.
+
+Called on a pointer, `.copy()` copies the value it points at. A type that
+declares its own method named `copy` keeps that method.
+
+Generic code may copy a value whose type is, or holds, one of its type
+parameters. Whether the copy exists is decided where the generic code is
+used: a call, a function reference, or a method call that puts a type with no
+copy in that parameter's place is an error at that use, and the error points
+at the copy too. The requirement follows calls, so a generic function that
+passes its own type parameter to one that copies requires the same of its
+callers. Nothing is written in the signature; Ard has no constraints on type
+parameters, and this decision does not add any.
+
+```ard
+fn twice(value: $T) [$T] {
+  [value.copy(), value.copy()]
+}
+
+twice([1])            // [[1], [1]]
+twice(fn() Int { 1 }) // error: fn() Int cannot be copied, and `twice`
+                      //        copies a value of $T
+```
+
+### Parameters
+
+A parameter borrows its argument. The caller keeps the value, and the callee
+may read it but may not store it, return it, or pass it to a parameter that
+takes ownership.
+
+A parameter declared `own` takes ownership of its argument. The marker goes
+before the parameter's name, which keeps it apart from the `own T` type. At
+the call, the caller writes `move` before a binding it gives up, or passes a
+copy or a new value.
+
+```ard
+fn total(xs: [Int]) Int { ... }          // reads: the caller keeps xs
+fn keep(mut self, own xs: [Int]) { ... } // stores: the caller gives xs up
+
+bag.keep(move names)    // names is gone after this call
+bag.keep(names.copy())  // names is still usable
+bag.keep(["ada"])       // a new value needs no marker
+```
+
+A function type marks the same thing before the parameter's type, since its
+parameters have no names. Two function types that differ in `own` are
+different types: a function that keeps its argument cannot stand in for one
+that only reads it, or the reverse. A closure parameter written without a
+type takes `own` from the function type it is checked against.
+
+```ard
+fn apply(f: fn(own [Int]) Int) Int { ... }
+
+apply(fn(own xs: [Int]) Int { xs.size() })
+apply(fn(xs) { xs.size() })   // xs is own, from apply's signature
+```
+
+What a call does to its arguments is therefore visible in the signature and
+at the call, and never depends on the function's body.
+
+A method borrows its receiver: `fn` reads it and `fn mut` writes it. A method
+cannot move `self` or a field out of it.
+
+A call that returns a borrow cannot be given a value made in its own
+arguments, because that value is gone when the statement ends; the value has
+to be bound to a name first.
+
+A value cannot be moved out of storage the binding does not own outright: a
+parameter that is not `own`, a field of another binding, the target of a
+pointer, a module binding, the element a `for` loop is visiting, or a
+closure's capture. Those need `.copy()`. A name bound by a pattern is part of
+the matched value, so moving it moves the matched binding.
+
+A match on a value nothing holds, such as the result of a call, owns that
+value. Each name a pattern binds owns the part it names and may give it
+away, and the arm that runs frees whatever its pattern did not name.
+
+### Borrows
+
+A borrow may be a parameter or a local. A function may return a borrow derived
+from one of its parameters, and the result is then tied to that argument.
+
+A borrow may not be stored in a struct field, a union, a collection, a module
+binding, or `Any`, and a closure that outlives the call that created it may not
+capture one.
+
+While a `&mut` borrow is live, nothing else may read or write the storage it
+points at. This reverses ADR 0073's statement that `&mut T` is not exclusive.
+
+`&mut T{...}` remains legal as a borrow of a fresh local value. It can be
+passed down but not returned.
+
+### Heap placement
+
+There is no required spelling for an owning pointer. A function that creates a
+value returns the value. The compiler places a value on the heap where the type
+needs it: a field that makes a type contain itself, and a trait value.
+
+`own T` is available to place a value on the heap deliberately, for example a
+large struct that is moved often. An `own T` is still single-owner and is freed
+with its holder. It changes where the bytes live, not who may keep them.
+
+### Closures and fibers
+
+A closure that is called before the function it was passed to returns may
+capture borrows and `mut` bindings as it does today.
+
+A function-typed parameter follows the parameter rule: unless it is declared
+`own`, its closure stays within the call. This holds for declared functions,
+function types, and trait methods, so a callback passed to `map` or `each`
+needs no annotation. The checker rejects a body that stores a closure
+parameter that is not `own`. A struct field of function type always owns its
+closure.
+
+```ard
+fn each(xs: [Int], f: fn(Int)) { ... }                 // f stays in the call
+fn on_click(mut self, own handler: fn(Event)) { ... }  // handler is kept
+```
+
+A function value has one owner, like any value that owns storage: it moves
+where it is taken and cannot be copied.
+
+A closure that is stored, returned, passed to an `own` parameter, or started
+as a fiber owns what it captures. A captured `mut` binding moves into it, so the creator and any other
+closure can no longer use that binding.
+
+Fibers share no memory. `async::start` moves its captures and channels move the
+values sent through them.
+
+### Shared and graph-shaped data
+
+Two tools are provided, chosen per data structure:
+
+- **Handle tables.** One owner holds every element in a table and everything
+  else stores an id. A stale id reads as `none`.
+- **An opt-in counted type**, with a non-owning companion for back-links. The
+  names `Shared<T>` and `Weak<T>` are placeholders. Because a counted value can
+  have several holders, exclusivity cannot be proven for it at compile time:
+  writes go through a scoped access that panics if another access to the same
+  value is open. Counted values that hold each other are never freed. A counted
+  value stays on the fiber that created it.
+
+### Scope
+
+These rules apply to native programs that turn the collector off. Collected
+native programs and projects that target `go` keep ADR 0057 and ADR 0073
+unchanged.
+
+`own` parameters, `move` arguments, and `.copy()` are accepted everywhere. In
+a collected program the two markers change nothing, and `.copy()` returns a value that shares no storage with its
+source. `own T` and the counted type belong to programs without a collector.
+
+Building one source tree for both targets is not a goal. A project picks a
+target.
+
+## Measurement
+
+`ard ownership <file.ard>...` reports the constructs these rules reject or
+require rewriting. It reads AIR and changes nothing about compilation. Run over
+the non-test sources of five projects on 2026-12-24:
+
+| Rule | cooper (34,340 lines) | cooper examples (11,405) | dram (1,409) | migrate (780) | sql (220) | decode (226) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pointer stored in a field, union, or module binding | 160 | 80 | 1 | 0 | 6 | 0 |
+| Collection of pointers in a signature or local | 34 | 56 | 0 | 0 | 0 | 0 |
+| Outliving closure captures a pointer | 174 | 289 | 6 | 0 | 0 | 0 |
+| Fiber captures a pointer | 8 | 25 | 0 | 0 | 0 | 0 |
+| Pointer converted to `Any` | 51 | 1 | 3 | 0 | 0 | 1 |
+| Returns a pointer to a value it creates | 54 | 25 | 0 | 0 | 0 | 0 |
+| List or map read out of a field or pointer where it is taken | 78 | 4 | 8 | 1 | 0 | 0 |
+| By-value parameter the callee stores or returns | 40 | 3 | 4 | 0 | 0 | 2 |
+| Function value read out of a field where it is taken | 8 | 9 | 9 | 0 | 0 | 0 |
+
+The first five rows have no direct equivalent under the model. The next two
+and the last keep their meaning after a local edit.
+
+The by-value parameter row counts the functions that would declare that
+parameter `own`.
+
+Constructs the model accepts unchanged, in cooper's library: 1,098 pointer
+parameters, 45 closures that stay within the call, and 119 `&mut []` builders
+that become plain bindings.
+
+Reading the counts:
+
+- Cooper accounts for almost everything rejected. Its retained node tree stores
+  `&mut Node` in parents, children, and widgets, and 62 of its 174 flagged
+  closures capture `self`.
+- 23 of cooper's stored pointers, and all 6 in sql, point at Go types such as
+  `sync::Mutex` and `sql::DB`, which a native target does not have.
+- 21 of cooper's 174 closure findings are assumed: the closure is handed to a
+  function value or trait method the analysis cannot see into.
+- The report is flow-insensitive and infers how far each parameter travels
+  from function bodies. The checker described below is flow-sensitive and
+  reads `own` from signatures, so the two do not count the same things.
+
+The rules are enforced by `ard ownership <file.ard>... --check`, and by a
+native build of a project that turns the collector off. The projects measured
+were written before `own` existed, so each parameter a function keeps is
+reported. Over the top-level sources of three projects:
+
+| | cooper | dram | migrate |
+| --- | ---: | ---: | ---: |
+| Move rules, parameters own their arguments (the rule first proposed) | 418 | 34 | 10 |
+| Move rules, parameters borrow unless `own` | 149 | 13 | 1 |
+| Move and borrow rules | 728 | 42 | 10 |
+
+Of the 780 errors in the last row, 239 are a borrow stored in a field, a
+struct, or a collection; 177 are a parameter the function keeps, most of them
+function values, which declaring the parameter `own` fixes; 108 read a list,
+map, or function value out of a field or pointer into a binding; 69 are a
+borrow captured by a closure or fiber that outlives the call; 54 are a
+function returning a pointer to a value it creates; and 49 are a borrow
+converted to `Any`. Only 13 are a value read while it is borrowed for writing,
+nearly all of the form `let w = &mut x` followed by a read of `x`, which
+exists because a `mut` binding cannot be changed in place today.
+
+## Consequences
+
+- Existing programs keep working on the native target, because the collector
+  is the default.
+- A program without a collector needs no stack scanning and frees values at
+  scope exit.
+- The native target carries two memory models. The collector, the checker for
+  these rules, and the code that frees values all have to be maintained.
+- Fibers in a program without a collector can later run on several cores
+  without data races on Ard values. Collected programs do not get this.
+- Without a collector, list building gets shorter (the `&mut []` pattern
+  becomes a `mut` binding), every implicit copy of a list or map becomes
+  visible as `.copy()`, and programs built from pointer graphs must be
+  restructured around handle tables or use the counted type. Cooper is the
+  known case.
+- The checker gains move checking, borrow checking, and escape inference for
+  closures, with diagnostics for each.
+- A library that satisfies these rules can be used by both kinds of program.
+  A library that relies on the collector cannot be used without one.
+
+## Open questions
+
+- **A finer switch.** Whether the collector can be turned off for part of a
+  program, such as a module or a region of code, and what collected code may
+  then call in code written without one.
+- **Parameter and `&T`.** A parameter of type `T` and one of type `&T` both
+  let the callee read the caller's value. Whether both remain.
+- **Element access.** `list.at(i)` and `map.get(k)` hand out an element that
+  still belongs to its collection. The checker lets it be read in place and
+  requires `.copy()` to keep it. Whether these should return a borrow in
+  their type, rather than a value the checker treats specially, is open.
+- **Private state.** Dram and cooper hide state by storing a pointer in an
+  `Any` field. The replacement is a private field holding the state inline,
+  which Ard does not have.
+- **Slices.** `Slice<T>` is a shared view today. Under these rules it is a
+  borrow and inherits their restrictions.
+- **`mut Trait` values.** They hold a hidden `&mut T`. They become either a
+  borrow or an owning value.
+- **Standard library shape** of the handle table and the counted type.
+- **Deferred work and panics.** Whether values are dropped when a panic
+  unwinds.
+
+## Related
+
+- `docs/adrs/0020-support-recursive-struct-fields-through-indirection.md`
+- `docs/adrs/0033-async-is-goroutines-and-channels.md`
+- `docs/adrs/0057-separate-binding-mutability-from-reference-values.md`
+- `docs/adrs/0058-represent-list-slices-as-fixed-length-shared-views.md`
+- `docs/adrs/0073-adopt-explicit-pointer-types.md`

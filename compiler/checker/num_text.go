@@ -6,7 +6,7 @@ import (
 	"github.com/akonwi/ard/compiler/parse"
 )
 
-// Numbers as text (ADR 0110): `T::parse(text)` reads a number of type T,
+// Numbers as text (ADR 0114): `T::parse(text)` reads a number of type T,
 // and `T::format(value, ...)` writes one in a base or with a set count of
 // digits after the point.
 

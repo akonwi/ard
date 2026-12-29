@@ -5971,7 +5971,7 @@ func fieldAssignmentSubject(subject checker.Expression) checker.Expression {
 // markFieldWriteRootSlot marks the local whose inline storage a write
 // modifies as a captured slot, so closures write the binding rather than a
 // copy of it (ADR 0073). The write is a field assignment, or an operation
-// that changes a value in place where it is held (ADR 0090): a mutating
+// that changes a value in place where it is held (ADR 0095): a mutating
 // method, or a list, map, or optional operation that changes its subject.
 func (fl *functionLowerer) markFieldWriteRootSlot(target *Expr) {
 	local, ok := referencePlaceRootLocal(target)

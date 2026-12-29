@@ -56,7 +56,7 @@ func parseOwnershipArgs(args []string) (ownershipArgs, error) {
 }
 
 // reportOwnership prints what a single-owner memory model would reject or
-// require rewriting in the programs rooted at args.Inputs (ADR 0090). It is a
+// require rewriting in the programs rooted at args.Inputs (ADR 0095). It is a
 // measurement: each program is checked as usual and nothing is rejected.
 func reportOwnership(out io.Writer, args ownershipArgs) error {
 	collector := ownership.NewCollector(ownership.Options{})
@@ -102,7 +102,7 @@ func ownershipProject(loaded *frontend.LoadResult) ownership.Project {
 }
 
 // checkOwnership prints the places the programs rooted at args.Inputs break
-// the move rules of ADR 0090 and returns how many there are.
+// the move rules of ADR 0095 and returns how many there are.
 func checkOwnership(out io.Writer, args ownershipArgs) (int, error) {
 	seen := map[ownership.Diagnostic]bool{}
 	var found []ownership.Diagnostic

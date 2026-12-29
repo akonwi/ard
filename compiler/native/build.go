@@ -29,7 +29,7 @@ type BuildOptions struct {
 	// Debug builds without optimization and with debug information.
 	Debug bool
 	// NoCollector builds a program that never runs the garbage collector,
-	// for a project that turns it off (ADR 0090).
+	// for a project that turns it off (ADR 0095).
 	NoCollector bool
 	// Drops makes the program free its values as the plan says. It is only
 	// meaningful together with NoCollector.

@@ -36,7 +36,7 @@ type CheckOptions struct {
 	// LSP) must set this.
 	HasParseErrors bool
 	// SingleOwnerValues checks the module as part of a project that turns
-	// the native collector off (ADR 0090), which a project's ard.toml
+	// the native collector off (ADR 0095), which a project's ard.toml
 	// otherwise decides. A value may then be changed in place through a
 	// `mut` binding that holds it.
 	SingleOwnerValues bool

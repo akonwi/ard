@@ -97,7 +97,7 @@ func loadOptionsFor(inputPath string, buildOptions checker.BuildOptions) fronten
 // loadNativeProgram checks a program for the native target, where `use go:`
 // resolves against the target's built-in host packages instead of the Go
 // toolchain. A project that turns the collector off is also held to the
-// ownership rules of ADR 0090; violations are written to diagnosticsOut.
+// ownership rules of ADR 0095; violations are written to diagnosticsOut.
 func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions checker.BuildOptions) (*nativeProgram, error) {
 	loaded, err := frontend.LoadModuleWithOptions(inputPath, nativeLoadOptions(buildOptions))
 	if err != nil {

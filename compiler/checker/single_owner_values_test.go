@@ -24,7 +24,7 @@ impl Counter {
 `
 
 // In a project that turns the native collector off, every value has one
-// owner (ADR 0090), so a value may be changed in place through the `mut`
+// owner (ADR 0095), so a value may be changed in place through the `mut`
 // binding that holds it. Elsewhere that takes a `&mut` pointer (ADR 0073).
 func TestSingleOwnerValuesChangeInPlace(t *testing.T) {
 	const pointer = "Mutating method requires a writable pointer"

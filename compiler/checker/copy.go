@@ -11,7 +11,7 @@ import (
 const copyMethodName = "copy"
 
 // Copy is `value.copy()`: a deep copy of Subject that shares no storage with
-// it (ADR 0090). The compiler provides it for every type whose parts can all
+// it (ADR 0095). The compiler provides it for every type whose parts can all
 // be copied; a method a type declares under the same name takes its place.
 type Copy struct {
 	Subject Expression

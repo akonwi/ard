@@ -918,7 +918,7 @@ type referenceReceiverDiagnostic struct {
 	Span            SourceSpan
 	DeclarationSpan *SourceSpan
 	// SingleOwner is set in a project whose values have one owner
-	// (ADR 0090), where a `mut` binding is enough to change its value.
+	// (ADR 0095), where a `mut` binding is enough to change its value.
 	SingleOwner bool
 }
 
@@ -1120,7 +1120,7 @@ func (d argumentBindingDiagnostic) build() Diagnostic {
 }
 
 // ownershipMarkerDiagnostic reports a call whose `move` markers disagree with
-// the `own` parameters of the function it calls (ADR 0090).
+// the `own` parameters of the function it calls (ADR 0095).
 type ownershipMarkerDiagnostic struct {
 	// Missing is set when a binding is passed to an `own` parameter without
 	// `move`; otherwise `move` marks an argument for a parameter that does
