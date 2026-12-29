@@ -579,11 +579,29 @@ func (l *lowerer) lowerUnboxedLocalWrite(fn air.Function, local air.LocalID, ul 
 					Tok: token.ASSIGN,
 					Rhs: []ast.Expr{zero, l.ident("false")},
 				})
-			} else {
+			} else if _, srcUnboxed := l.unboxedLocalForExpr(value); value.Kind == air.ExprMakeMaybeSome || srcUnboxed {
 				assignStmts = append(assignStmts, &ast.AssignStmt{
 					Lhs: []ast.Expr{l.ident(ul.valName), l.ident(ul.tagName)},
 					Tok: token.ASSIGN,
 					Rhs: []ast.Expr{m.value, m.cond},
+				})
+			} else {
+				zero, err := l.selfTypedZeroValueExpr(ul.elemID)
+				if err != nil {
+					return nil, err
+				}
+				assignStmts = append(assignStmts, &ast.IfStmt{
+					Cond: m.cond,
+					Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
+						Lhs: []ast.Expr{l.ident(ul.valName), l.ident(ul.tagName)},
+						Tok: token.ASSIGN,
+						Rhs: []ast.Expr{m.value, l.ident("true")},
+					}}},
+					Else: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
+						Lhs: []ast.Expr{l.ident(ul.valName), l.ident(ul.tagName)},
+						Tok: token.ASSIGN,
+						Rhs: []ast.Expr{zero, l.ident("false")},
+					}}},
 				})
 			}
 		} else {
@@ -652,7 +670,7 @@ func (l *lowerer) lowerUnboxedLocalWrite(fn air.Function, local air.LocalID, ul 
 						Rhs: []ast.Expr{r.value, l.ident("nil")},
 					})
 				}
-			} else {
+			} else if value.Kind == air.ExprMakeResultErr {
 				errExpr := l.goErrorValueExpr(ul.errID, r.errExpr)
 				if ul.isVoid {
 					assignStmts = append(assignStmts, &ast.AssignStmt{
@@ -669,6 +687,41 @@ func (l *lowerer) lowerUnboxedLocalWrite(fn air.Function, local air.LocalID, ul 
 						Lhs: []ast.Expr{l.ident(ul.valName), l.ident(ul.tagName)},
 						Tok: token.ASSIGN,
 						Rhs: []ast.Expr{zero, errExpr},
+					})
+				}
+			} else {
+				errExpr := l.goErrorValueExpr(ul.errID, r.errExpr)
+				if ul.isVoid {
+					assignStmts = append(assignStmts, &ast.IfStmt{
+						Cond: r.okCond,
+						Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
+							Lhs: []ast.Expr{l.ident(ul.tagName)},
+							Tok: token.ASSIGN,
+							Rhs: []ast.Expr{l.ident("nil")},
+						}}},
+						Else: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
+							Lhs: []ast.Expr{l.ident(ul.tagName)},
+							Tok: token.ASSIGN,
+							Rhs: []ast.Expr{errExpr},
+						}}},
+					})
+				} else {
+					zero, err := l.selfTypedZeroValueExpr(ul.elemID)
+					if err != nil {
+						return nil, err
+					}
+					assignStmts = append(assignStmts, &ast.IfStmt{
+						Cond: r.okCond,
+						Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
+							Lhs: []ast.Expr{l.ident(ul.valName), l.ident(ul.tagName)},
+							Tok: token.ASSIGN,
+							Rhs: []ast.Expr{r.value, l.ident("nil")},
+						}}},
+						Else: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{
+							Lhs: []ast.Expr{l.ident(ul.valName), l.ident(ul.tagName)},
+							Tok: token.ASSIGN,
+							Rhs: []ast.Expr{zero, errExpr},
+						}}},
 					})
 				}
 			}

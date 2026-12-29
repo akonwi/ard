@@ -118,12 +118,18 @@ fn escaped_via_eq(a: Int?, b: Int?) Bool {
   x == y
 }
 
+fn list_at_local(items: [Item], idx: Int) Int {
+  let found = items.at(idx)
+  found.or(Item { name: "", value: -7 }).value
+}
+
 fn main() {
   let items = [Item { name: "a", value: 10 }, Item { name: "b", value: 20 }]
   fmt::Println(find_item(items, "b").or(Item { name: "", value: -1 }).value, find_item(items, "z").is_none())
   fmt::Println(maybe_local_or(items, "a"), maybe_local_or(items, "z"))
   fmt::Println(maybe_local_match(items, "b"), maybe_local_match(items, "z"))
   fmt::Println(maybe_local_copy_return(items, "a").or(Item { name: "", value: -1 }).value, maybe_local_copy_return(items, "z").is_none())
+  fmt::Println(list_at_local(items, 1), list_at_local(items, 99))
   fmt::Println(parse_num_local("9"), parse_num_local("xx"))
   fmt::Println(parse_num_local_try("4").or(-1), parse_num_local_try("xx").is_err())
   fmt::Println(result_str_local(true), result_str_local(false))
@@ -140,6 +146,7 @@ func TestGoTargetUnboxLocalsBehavior(t *testing.T) {
 10 -1
 40 -1
 10 true
+20 -7
 10 -1
 12 true
 42 bad
@@ -160,6 +167,7 @@ func TestGoTargetUnboxLocalsAvoidsWrappers(t *testing.T) {
 		"MaybeLocalOr",
 		"MaybeLocalMatch",
 		"MaybeLocalCopyReturn",
+		"ListAtLocal",
 		"ParseNumLocal",
 		"ParseNumLocalTry",
 		"ResultStrLocal",
