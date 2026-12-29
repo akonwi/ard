@@ -170,12 +170,80 @@ compiler.
 
 ### Where the code lives
 
-The compiler is an Ard package of its own, and the release CLI in `cli/`
-depends on it by path. Other Ard programs depend on it the same way to
-embed the interpreter. A Git dependency must be a repository root today,
-so stage 1's plan settles where the package sits and how a Git dependency
-reaches it: a manifest at the repository root, or dependencies that name a
-directory.
+The compiler is an Ard package of its own, `ard_compiler`, and the release
+CLI in `cli/` depends on it by path. Other Ard programs depend on it the
+same way to embed the interpreter. A Git dependency must be a repository
+root today, so Git dependencies gain a field naming a directory in the
+repository:
+
+```toml
+[dependencies]
+compiler = { git = "https://github.com/akonwi/ard.git", commit = "...", dir = "compiler" }
+```
+
+The package is not named `ard`, because `ard/` is the standard library's
+import root. Each stage adds its modules to the package, beside the Go code
+it replaces, so `compiler/` holds both until the port ends. An Ard package
+keeps its Go dependencies in a `go.mod` at its root, and `compiler/go.mod`
+is the Go compiler's module today. Stage 1's plan checks that the two can
+share it. If they cannot, the Ard modules start in a sibling directory and
+move into `compiler/` when the last Go stage is deleted.
+
+When self-hosting is complete, the repository looks like this:
+
+```text
+ard/
+├── compiler/                 Ard package ard_compiler: the compiler as a library
+│   ├── ard.toml, ard.lock
+│   ├── go.mod, go.sum        Go libraries the compiler calls (golang.org/x/tools, ...)
+│   ├── ard_compiler.ard      root module: check, build, format and embed, for programs
+│   ├── parse/                lexer, parser, syntax tree, highlighting
+│   ├── format/               canonical formatting
+│   ├── project/              manifest, lock file, dependencies, module loading, platforms
+│   ├── check/                type checking; use go: and use c: resolution
+│   ├── diagnostics/          diagnostics and their rendering
+│   ├── air/                  AIR types, and lowering checked modules to AIR
+│   ├── go_target/            lowering AIR to Go source
+│   ├── interp/               AIR to bytecode, the VM, and the host layer
+│   ├── build/                Go toolchain, compiling and linking, C compiler, C imports, cache
+│   ├── lsp/                  language server
+│   ├── std/                  standard library source (ard/*), embedded
+│   └── runtime/              Go source copied into generated programs, embedded; tested with go test
+├── cli/                      Ard package ard_cli: the ard binary
+│   ├── main.ard, commands.ard, watch.ard, guide.ard, ...
+│   ├── guide/                the guide's Markdown, embedded; the website reads it here
+│   └── skill/                copy of skills/ard/SKILL.md, embedded
+├── tests/                    Ard package: shared fixtures and their runner
+├── docs/adrs/
+├── examples/
+├── skills/ard/SKILL.md
+├── scripts/
+├── tree-sitter-ard/
+├── website/
+└── zed-plugin/
+```
+
+| Go package today | Ard module at the end |
+|---|---|
+| `parse` | `parse` |
+| `formatter` | `format` |
+| `manifest`, `platform`, project and lock-file loading in `checker`, `frontend` | `project` |
+| `checker` (type checking) | `check` |
+| `diagnostics` | `diagnostics` |
+| `air` | `air` |
+| `go`, `goname` | `go_target` |
+| `interp` | `interp` |
+| `toolchain`, `gobuild`, `ctoolchain`, `cimport`, `ardcache` | `build` |
+| `lsp`, `lsp/analysis` | `lsp` |
+| `std_lib` | `std` |
+| `runtime` | `runtime` (stays Go) |
+| `cli`, `guide`, `skill`, `version`, `main.go` | `cli/` |
+| `samples` | `examples/` and `tests/` |
+
+The only Go left in the repository is `compiler/runtime/`, which is the Go
+target's code rather than the compiler's. Files embedded by a package must
+be inside it, which is why the runtime and the standard library sit in
+`compiler/`, and the guide and the skill in `cli/`.
 
 ## Consequences
 
@@ -201,6 +269,9 @@ directory.
   compiler later, if a Go host needs one.
 - The `compiler/vX.Y.Z` Go module loses packages as they are ported. Ard
   stops tagging it when stage 2 lands.
+- The guide's Markdown moves from `compiler/guide/docs` to `cli/guide`, so
+  the website's content path moves with it. The repository structure in
+  `AGENTS.md` follows the layout as each stage lands.
 
 ## Alternatives Considered
 
