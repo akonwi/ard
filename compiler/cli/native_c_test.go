@@ -248,6 +248,30 @@ fn main() {
 	}
 }
 
+// A library pkg-config knows is found and linked with its flags.
+func TestNativeCallsALibraryPkgConfigKnows(t *testing.T) {
+	requireNativeC(t)
+	if err := exec.Command("pkg-config", "--exists", "zlib").Run(); err != nil {
+		t.Skip("no pkg-config, or no zlib for it")
+	}
+	eachCollector(t, func(t *testing.T, withoutCollector bool) {
+		mainPath := writeNativeCProject(t, "\n[c.zlib]\npkg_config = \"zlib\"\n", withoutCollector, map[string]string{
+			"main.ard": `use ard/c
+use ard/io
+use c:zlib
+
+fn main() {
+  let version = c::string(zlib::zlibVersion()).or("")
+  io::print("{version.size() > 0} {zlib::crc32(0, c::null(), 0)}")
+}
+`,
+		})
+		if got, want := runNativeCProject(t, mainPath), "true 0\n"; got != want {
+			t.Fatalf("output = %q, want %q", got, want)
+		}
+	})
+}
+
 // What the checker warns of on C's types (ADR 0135) reaches a native
 // build, since the checker is the one both targets share.
 func TestNativeBuildsWarnOfCsTypes(t *testing.T) {
