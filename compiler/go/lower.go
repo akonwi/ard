@@ -8139,11 +8139,12 @@ func (l *lowerer) lowerListPush(fn air.Function, expr air.Expr) (loweredExpr, er
 // lowerMutationTarget lowers the receiver of a built-in method that writes
 // to it in place, such as push, prepend, and Maybe set and clear, to a place
 // operand. The checker accepts a mutable reference, or a field reached through
-// one, as such a receiver. A reference lowers to a dereference, which is a
-// place even when the reference comes from a call (#600, #601).
+// one, as such a receiver; the field may be a Go struct's (#678). A reference
+// lowers to a dereference, which is a place even when the reference comes
+// from a call (#600, #601).
 func (l *lowerer) lowerMutationTarget(fn air.Function, target *air.Expr, method string) (operand, error) {
 	switch target.Kind {
-	case air.ExprLoadLocal, air.ExprLoadGlobal, air.ExprGetField:
+	case air.ExprLoadLocal, air.ExprLoadGlobal, air.ExprGetField, air.ExprForeignFieldAccess:
 	default:
 		if !l.isReferenceType(target.Type) {
 			return operand{}, fmt.Errorf("%s requires a variable, field, or mutable reference target", method)

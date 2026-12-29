@@ -713,6 +713,46 @@ prepend later value
 	}
 }
 
+// push and prepend accept a list field of a Go struct reached through a
+// mutable Go pointer, as the checker does: from a local, from a call (once,
+// before the value), and through a field of an Ard struct (#678).
+func TestGoTargetListPushPrependForeignFieldReceivers(t *testing.T) {
+	got := runGoTargetSourceStdout(t, `use go:fmt
+use go:net/http
+`+evaluationOrderHelpers+`
+struct Holder {
+  request: &mut http::Request,
+}
+
+fn request(label: Str, r: &mut http::Request) &mut http::Request {
+  fmt::Println(label)
+  r
+}
+
+fn main() {
+  mut r = &mut http::Request{}
+  let pushed = r.TransferEncoding.push(now_str("push value", "gzip"))
+  fmt::Println(r.TransferEncoding, pushed)
+  let through = request("request", r).TransferEncoding.push(later_str("later value", "br").or(""))
+  fmt::Println(r.TransferEncoding, through)
+  let h = &mut Holder{request: r}
+  let front = h.request.TransferEncoding.prepend(now_str("prepend value", "chunked"))
+  fmt::Println(r.TransferEncoding, front)
+}
+`)
+	want := `push value
+[gzip] 1
+request
+later value
+[gzip br] 2
+prepend value
+[chunked gzip br] 3
+`
+	if got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+}
+
 // Maybe set and clear accept a call returning a mutable Maybe reference as
 // their receiver. The receiver is evaluated once, before the value, and the
 // mutation reaches the original variable.
