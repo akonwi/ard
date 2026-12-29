@@ -1,0 +1,43 @@
+// Text forms of tokens and syntax trees, for comparing the Ard parser with
+// the Go one (ADR 0095).
+
+use compiler/parse/lexer
+use compiler/parse/token
+use go:strconv
+use go:strings
+
+// tokens renders the tokens and errors of source one per line, as the Go
+// lexer's parse.DumpTokens does.
+fn tokens(source: Str) Str {
+  let tokens, errors = lexer::scan(source)
+  let out = &mut strings::Builder{}
+  for t in tokens {
+    out.WriteString("{t.line}:{t.column} {token::name(t.kind)} {strconv::Quote(t.text)}")
+    if t.form != token::Form::quoted {
+      let form = match t.form {
+        token::Form::quoted => 0,
+        token::Form::raw_single_line => 1,
+        token::Form::raw_multiline => 2,
+      }
+      out.WriteString(" form={form}")
+    }
+    if t.source_length != 0 {
+      out.WriteString(" len={t.source_length}")
+    }
+    if t.end_line != 0 or t.end_column != 0 {
+      out.WriteString(" end={t.end_line}:{t.end_column}")
+    }
+    if t.err != "" {
+      out.WriteString(" err={strconv::Quote(t.err)}")
+    }
+    out.WriteString("\n")
+  }
+  for e in errors {
+    let start = e.location.start
+    let end = e.location.end
+    out.WriteString(
+      "error [{start.row}:{start.col}]-[{end.row}:{end.col}] {strconv::Quote(e.message)}\n",
+    )
+  }
+  out.String()
+}

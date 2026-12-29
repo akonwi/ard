@@ -1,0 +1,16 @@
+// The Ard compiler, written in Ard (ADR 0095).
+
+use compiler/parse/dump
+use compiler/parse/lexer
+
+// dump_tokens renders the tokens and lexer errors of source as text, the
+// same text as the Go lexer's parse.DumpTokens.
+fn dump_tokens(source: Str) Str {
+  dump::tokens(source)
+}
+
+// count_tokens lexes source and returns how many tokens it read.
+fn count_tokens(source: Str) Int {
+  let tokens, _ = lexer::scan(source)
+  tokens.size()
+}

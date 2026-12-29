@@ -1,0 +1,3 @@
+name = "compiler"
+ard = ">= 0.52.0"
+target = "go"

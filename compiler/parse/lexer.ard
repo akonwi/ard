@@ -1,0 +1,999 @@
+// The lexer turns source into tokens. It is a port of the Go lexer
+// (compiler/parse/lexer.go), and must produce the same tokens and errors
+// until the Go parser is deleted (ADR 0095).
+
+use compiler/parse/token
+use go:fmt
+use go:strconv
+use go:strings
+use go:unicode/utf8
+
+type Form = token::Form
+type Kind = token::Kind
+type Location = token::Location
+type ParseError = token::ParseError
+type Point = token::Point
+type Token = token::Token
+
+let nul: Byte = 0
+let newline: Byte = 10
+let double_quote: Byte = 34
+let single_quote: Byte = 39
+let backslash: Byte = 92
+
+// Char is a byte of source and where it is.
+struct Char {
+  raw: Byte,
+  index: Int,
+  line: Int,
+  col: Int,
+}
+
+impl Char {
+  fn is(r: Rune) Bool {
+    Rune::from(self.raw) == r
+  }
+
+  fn is_digit() Bool {
+    '0' <= Rune::from(self.raw) <= '9'
+  }
+
+  fn is_alpha() Bool {
+    let r = Rune::from(self.raw)
+    'a' <= r <= 'z' or 'A' <= r <= 'Z' or r == '_'
+  }
+
+  fn is_alpha_numeric() Bool {
+    self.is_alpha() or self.is_digit()
+  }
+
+  fn as_token(kind: Kind) Token {
+    Token::at(kind, self.line, self.col)
+  }
+
+  fn location() Location {
+    let point = Point{row: self.line, col: self.col}
+    Location{start: point, end: point}
+  }
+}
+
+// Interpolation is a string literal paused at `{` while the lexer reads
+// the interpolated expression.
+struct Interpolation {
+  form: Form,
+  // Braces opened inside the expression and not yet closed.
+  depth: Int,
+  raw: (&mut RawString)?,
+}
+
+// RawChunk is the source range of one string token of a raw string. The
+// token's text is decoded once the closing delimiter sets the margin.
+struct RawChunk {
+  token_index: Int,
+  start: Int,
+  end: Int,
+  ends_at_interpolation: Bool,
+}
+
+struct RawString {
+  form: Form,
+  opener: Char,
+  content_start: Int,
+  chunks: &mut [RawChunk],
+  margin: Str,
+  reported_line: &mut [Int: Bool],
+}
+
+struct Lexer {
+  text: Str,
+  source: [Byte],
+  line_starts: [Int],
+  tokens: &mut [Token],
+  errors: &mut [ParseError],
+  // Position in the source.
+  cursor: Int,
+  // Start of the identifier or number being read.
+  start: Int,
+  line: Int,
+  column: Int,
+  strings: &mut [Interpolation],
+}
+
+fn Lexer::new(text: Str) Lexer {
+  let source = text.bytes()
+  // Source averages about 4.5 bytes a token. Reserving room up front saves
+  // growing a large list repeatedly.
+  mut tokens = List::new<Token>()
+  Lexer{
+    text,
+    source,
+    line_starts: line_starts(source),
+    tokens: &mut tokens,
+    errors: &mut List::new<ParseError>(),
+    cursor: 0,
+    start: 0,
+    line: 1,
+    column: 1,
+    strings: &mut List::new<Interpolation>(),
+  }
+}
+
+// scan returns the tokens of text, ending with an eof token, and the errors
+// found while reading them.
+fn scan(text: Str) ([Token], [ParseError]) {
+  let lexer = &mut Lexer::new(text)
+  lexer.scan()
+  (lexer.tokens.*, lexer.errors.*)
+}
+
+fn line_starts(source: [Byte]) [Int] {
+  let starts = &mut [0]
+  mut index = 0
+  while index < source.size() {
+    let b = Rune::from(source.at(index).or(nul))
+    if b == '\r' {
+      if Rune::from(source.at(index + 1).or(nul)) == '\n' {
+        index =+ 1
+      }
+      starts.push(index + 1)
+    } else if b == '\n' {
+      starts.push(index + 1)
+    }
+    index =+ 1
+  }
+  starts.*
+}
+
+// put appends b to text. Writing to a strings.Builder cannot fail.
+fn put(text: &mut strings::Builder, b: Byte) {
+  let _ = text.WriteByte(b)
+}
+
+fn put_rune(text: &mut strings::Builder, r: Int32) {
+  let _ = text.WriteRune(r)
+}
+
+fn is_raw_indentation(text: Str) Bool {
+  mut only = true
+  for b in text.bytes() {
+    let r = Rune::from(b)
+    if r != ' ' and r != '\t' {
+      only = false
+    }
+  }
+  only
+}
+
+impl Lexer {
+  fn is_at_end() Bool {
+    self.cursor >= self.source.size()
+  }
+
+  fn has_more() Bool {
+    self.cursor < self.source.size()
+  }
+
+  fn byte_at(index: Int) Byte {
+    self.source.at(index).or(nul)
+  }
+
+  // byte_is reports whether the source has r at index.
+  fn byte_is(index: Int, r: Rune) Bool {
+    index >= 0 and index < self.source.size() and Rune::from(self.byte_at(index)) == r
+  }
+
+  fn slice(start: Int, end: Int) Str {
+    self.text.slice(start: start, end: end).or("")
+  }
+
+  fn peek() Char {
+    Char{
+      raw: self.byte_at(self.cursor),
+      index: self.cursor,
+      line: self.line,
+      col: self.column,
+    }
+  }
+
+  fn peek_is(r: Rune) Bool {
+    self.byte_is(self.cursor, r)
+  }
+
+  // advance consumes a byte and returns it. At the end of the source it
+  // consumes nothing.
+  fn mut advance() Char {
+    let current = self.peek()
+    if self.has_more() {
+      self.cursor =+ 1
+      self.column =+ 1
+    }
+    current
+  }
+
+  fn mut advance_n(count: Int) {
+    for mut i = 0; i < count; i =+ 1 {
+      self.advance()
+    }
+  }
+
+  // match_next consumes the next byte when it is r.
+  fn mut match_next(r: Rune) Bool {
+    if self.peek_is(r) {
+      self.advance()
+      true
+    } else {
+      false
+    }
+  }
+
+  fn mut push(token: Token) {
+    self.tokens.push(token)
+  }
+
+  fn mut add_error(location: Location, message: Str) {
+    self.errors.push(ParseError{location, message})
+  }
+
+  fn mut current_depth_change(change: Int) Bool {
+    let last = self.strings.size() - 1
+    match self.strings.at(last) {
+      interpolation => {
+        mut updated = interpolation
+        updated.depth = interpolation.depth + change
+        self.strings.set(last, updated)
+        true
+      },
+      _ => false,
+    }
+  }
+
+  fn mut scan() {
+    while self.has_more() {
+      self.take()
+    }
+    self.push(Token::at(Kind::eof, 0, 0))
+  }
+
+  // single pushes a token that is the one byte at current.
+  fn mut single(current: Char, kind: Kind) {
+    self.push(current.as_token(kind))
+  }
+
+  // take reads the bytes at the cursor and pushes the tokens they make, if
+  // any: spaces make none.
+  fn mut take() {
+    let current = self.advance()
+    match Rune::from(current.raw) {
+      '\n' => {
+        self.single(current, Kind::new_line)
+        self.line =+ 1
+        self.column = 1
+      },
+      ' ' => (),
+      '\t' => (),
+      '\r' => (),
+      '(' => self.single(current, Kind::left_paren),
+      ')' => self.single(current, Kind::right_paren),
+      '{' => {
+        self.current_depth_change(1)
+        self.single(current, Kind::left_brace)
+      },
+      '}' => self.close_brace(current),
+      '[' => self.single(current, Kind::left_bracket),
+      ']' => self.single(current, Kind::right_bracket),
+      ';' => self.single(current, Kind::semicolon),
+      ',' => self.single(current, Kind::comma),
+      '.' => {
+        if self.match_next('.') {
+          if self.match_next('.') {
+            mut token = current.as_token(Kind::ellipsis)
+            token.source_length = 3
+            self.push(token)
+          } else {
+            self.single(current, Kind::dot_dot)
+          }
+        } else {
+          self.single(current, Kind::dot)
+        }
+      },
+      '?' => self.single(current, Kind::question_mark),
+      '|' => self.single(current, Kind::pipe),
+      '@' => self.single(current, Kind::at_sign),
+      '&' => self.single(current, Kind::ampersand),
+      '#' => self.single(current, Kind::hash),
+      '^' => self.single(current, Kind::caret),
+      '~' => self.single(current, Kind::tilde),
+      '$' => {
+        if self.has_more() and self.peek().is_alpha() {
+          self.start = self.cursor - 1
+          self.push(self.take_identifier())
+        } else {
+          self.single(current, Kind::dollar)
+        }
+      },
+      '!' => {
+        if self.match_next('=') {
+          self.single(current, Kind::bang_equal)
+        } else {
+          self.single(current, Kind::bang)
+        }
+      },
+      '+' => self.single(current, Kind::plus),
+      '*' => self.single(current, Kind::star),
+      '/' => {
+        if self.match_next('/') {
+          self.push(self.comment(current))
+        } else {
+          self.single(current, Kind::slash)
+        }
+      },
+      '%' => self.single(current, Kind::percent),
+      ':' => {
+        if self.match_next(':') {
+          self.single(current, Kind::colon_colon)
+        } else {
+          self.single(current, Kind::colon)
+        }
+      },
+      '>' => {
+        if self.match_next('=') {
+          self.single(current, Kind::greater_than_equal)
+        } else {
+          self.single(current, Kind::greater_than)
+        }
+      },
+      '<' => {
+        if self.match_next('=') {
+          self.single(current, Kind::less_than_equal)
+        } else {
+          self.single(current, Kind::less_than)
+        }
+      },
+      '-' => {
+        if self.match_next('>') {
+          self.single(current, Kind::thin_arrow)
+        } else {
+          self.single(current, Kind::minus)
+        }
+      },
+      '=' => {
+        match {
+          self.match_next('>') => self.single(current, Kind::fat_arrow),
+          self.match_next('=') => self.single(current, Kind::equal_equal),
+          self.match_next('+') => self.single(current, Kind::increment),
+          self.match_next('-') => self.single(current, Kind::decrement),
+          _ => self.single(current, Kind::equal),
+        }
+      },
+      '"' => self.take_string(current),
+      '`' => self.take_raw_string(current),
+      '\'' => self.push(self.take_rune(current)),
+      '\\' => {
+        if self.in_quoted_interpolation() and self.peek_is('"') {
+          self.push(self.take_escaped_template_string(current))
+        } else {
+          self.add_unexpected_character(current)
+        }
+      },
+      _ => {
+        match {
+          current.is_alpha() => {
+            match self.take_path(current) {
+              path => self.push(path),
+              _ => {
+                self.start = self.cursor - 1
+                self.push(self.take_identifier())
+              },
+            }
+          },
+          current.is_digit() => {
+            self.start = self.cursor - 1
+            self.push(self.take_number())
+          },
+          _ => self.add_unexpected_character(current),
+        }
+      },
+    }
+  }
+
+  fn in_quoted_interpolation() Bool {
+    match self.strings.at(self.strings.size() - 1) {
+      interpolation => interpolation.form == Form::quoted,
+      _ => false,
+    }
+  }
+
+  // close_brace reads `}`, which may close an interpolated expression and
+  // resume the string it was in.
+  fn mut close_brace(current: Char) {
+    let last = self.strings.size() - 1
+    match self.strings.at(last) {
+      interpolation => {
+        if interpolation.depth > 0 {
+          self.current_depth_change(-1)
+          self.single(current, Kind::right_brace)
+        } else {
+          mut closing = current.as_token(Kind::expr_close)
+          closing.source_length = 1
+          self.push(closing)
+          self.strings.* = match self.strings.slice(end: last) {
+            kept => kept.to_list(),
+            _ => List::new<Interpolation>(),
+          }
+          let resume = Char{
+            raw: nul,
+            index: self.cursor,
+            line: self.line,
+            col: self.column,
+          }
+          match interpolation.raw {
+            raw => self.take_raw_string_segment(raw, resume),
+            _ => self.take_string(resume),
+          }
+        }
+      },
+      _ => self.single(current, Kind::right_brace),
+    }
+  }
+
+  fn mut add_unexpected_character(start: Char) {
+    let value, width = utf8::DecodeRuneInString(self.text.slice(start: start.index).or(""))
+    if value == utf8::RuneError and width == 1 {
+      self.add_error(start.location(), fmt::Sprintf("Invalid UTF-8 byte 0x%02X", start.raw))
+    } else {
+      self.advance_n(width - 1)
+      mut location = start.location()
+      location.end.col = location.end.col + width - 1
+      self.add_error(location, fmt::Sprintf("Unexpected character %q", value))
+    }
+  }
+
+  fn mut comment(start: Char) Token {
+    while self.has_more() and not self.peek_is('\n') {
+      self.advance()
+    }
+    mut token = start.as_token(Kind::comment)
+    token.text = self.slice(start.index, self.cursor)
+    token
+  }
+
+  // take_escape reads the escape sequence at the cursor, without consuming
+  // it, as Go's strconv.UnquoteChar does inside a literal quoted by quote.
+  // It returns the escaped rune and the number of bytes it spans.
+  fn take_escape(quote: Byte) (Int32, Int)? {
+    match self.peek_is('\\') {
+      true => {
+        let input = self.text.slice(start: self.cursor).or("")
+        match strconv::UnquoteChar(input, quote) {
+          ok(result) => {
+            let value, _, tail = result
+            Maybe::new((value, input.size() - tail.size()))
+          },
+          err => Maybe::new(),
+        }
+      },
+      false => Maybe::new(),
+    }
+  }
+
+  // take_string reads a quoted string, or the rest of one after an
+  // interpolated expression, and pushes its tokens.
+  fn mut take_string(start: Char) {
+    let text = &mut strings::Builder{}
+    mut last = start
+    mut consumed_any = start.raw != nul
+    mut in_string = true
+    mut paused = false
+    while in_string and self.has_more() {
+      let current = self.peek()
+      if (current.is('{') or current.is('}')) and self.byte_at(self.cursor + 1) == current.raw and self.cursor + 1 < self.source.size() {
+        // A doubled brace is one literal brace. Check it before
+        // interpolation, so `{{` does not open an expression.
+        put(text, current.raw)
+        last = self.advance()
+        last = self.advance()
+        consumed_any = true
+      } else if current.is('\\') {
+        match self.take_escape(double_quote) {
+          escape => {
+            let value, consumed = escape
+            put_rune(text, value)
+            for mut i = 0; i < consumed; i =+ 1 {
+              last = self.advance()
+            }
+            consumed_any = true
+          },
+          _ => {
+            last = self.advance()
+            consumed_any = true
+            if self.has_more() {
+              let escaped = self.advance()
+              last = escaped
+              if escaped.is('{') or escaped.is('}') {
+                // Legacy brace escapes are still accepted. The formatter
+                // writes them as doubled braces.
+                put(text, escaped.raw)
+              } else {
+                // An unknown escape keeps both bytes.
+                put(text, backslash)
+                put(text, escaped.raw)
+              }
+            }
+          },
+        }
+      } else if current.is('{') {
+        // The string's end is the last byte consumed, not one before the
+        // `{`, which may start a new line.
+        mut token = start.as_token(Kind::string)
+        token.text = text.String()
+        if consumed_any {
+          token.end_line = last.line
+          token.end_column = last.col
+        }
+        self.push(token)
+        let open = self.advance()
+        self.push(open.as_token(Kind::expr_open))
+        self.strings.push(
+          Interpolation{
+            form: Form::quoted,
+            depth: 0,
+            raw: Maybe::new(),
+          },
+        )
+        in_string = false
+        paused = true
+      } else if current.is('"') {
+        last = self.advance()
+        consumed_any = true
+        in_string = false
+      } else if current.is('\n') {
+        put(text, current.raw)
+        last = self.advance()
+        consumed_any = true
+        self.line =+ 1
+        self.column = 1
+      } else {
+        put(text, current.raw)
+        last = self.advance()
+        consumed_any = true
+      }
+    }
+    if not paused {
+      mut token = start.as_token(Kind::string)
+      token.text = text.String()
+      if consumed_any {
+        token.end_line = last.line
+        token.end_column = last.col
+      }
+      self.push(token)
+    }
+  }
+
+  fn mut take_raw_string(start: Char) {
+    mut seen: [Int: Bool] = [:]
+    let state = &mut RawString{
+      form: Form::raw_single_line,
+      opener: start,
+      content_start: self.cursor,
+      chunks: &mut List::new<RawChunk>(),
+      margin: "",
+      reported_line: &mut seen,
+    }
+    if self.peek_is('\n') or self.peek_is('\r') {
+      state.form = Form::raw_multiline
+      self.advance_raw_newline()
+      state.content_start = self.cursor
+    }
+    self.take_raw_string_segment(state, start)
+  }
+
+  fn mut take_raw_string_segment(state: &mut RawString, token_start: Char) {
+    let raw_start = self.cursor
+    mut done = false
+    while (not done) and self.has_more() {
+      let current = self.peek()
+      if current.is('`') {
+        mut content_end = current.index
+        if state.form == Form::raw_multiline {
+          let line_start = self.physical_line_start(current.index)
+          let prefix = self.slice(line_start, current.index)
+          if is_raw_indentation(prefix) {
+            state.margin = prefix
+            content_end = self.trim_boundary_newline(line_start, state.content_start)
+          } else {
+            self.add_error(
+              current.location(),
+              "Closing backtick for a multiline raw string must be preceded only by indentation",
+            )
+          }
+        }
+        let closing = self.advance()
+        self.append_raw_chunk(
+          state,
+          token_start,
+          raw_start,
+          content_end,
+          false,
+          Point{row: closing.line, col: closing.col},
+        )
+        self.finalize_raw_string(state)
+        done = true
+      } else if (current.is('{') or current.is('}')) and self.cursor + 1 < self.source.size() and self.byte_at(self.cursor + 1) == current.raw {
+        self.advance_n(2)
+      } else if current.is('{') {
+        let end = self.point_before(current.index, token_start)
+        self.append_raw_chunk(state, token_start, raw_start, current.index, true, end)
+        let opening = self.advance()
+        mut open = opening.as_token(Kind::expr_open)
+        open.source_length = 1
+        self.push(open)
+        self.strings.push(
+          Interpolation{
+            form: state.form,
+            depth: 0,
+            raw: Maybe::new(state),
+          },
+        )
+        done = true
+      } else if current.is('\n') or current.is('\r') {
+        if state.form == Form::raw_single_line and not state.reported_line.has(current.line) {
+          state.reported_line.set(current.line, true)
+          self.add_error(
+            current.location(),
+            "Single-line raw strings cannot contain physical newlines; put a newline immediately after the opening backtick",
+          )
+        }
+        self.advance_raw_newline()
+      } else {
+        self.advance()
+      }
+    }
+    if not done {
+      let end = self.point_before(self.cursor, token_start)
+      self.append_raw_chunk(state, token_start, raw_start, self.cursor, false, end)
+      self.finalize_raw_string(state)
+      self.add_error(
+        Location{start: state.opener.location().start, end},
+        "Unterminated raw string literal",
+      )
+    }
+  }
+
+  fn mut append_raw_chunk(
+    state: &mut RawString,
+    token_start: Char,
+    start: Int,
+    end: Int,
+    ends_at_interpolation: Bool,
+    source_end: Point,
+  ) {
+    mut token = token_start.as_token(Kind::string)
+    token.form = state.form
+    token.end_line = source_end.row
+    token.end_column = source_end.col
+    let token_index = self.tokens.size()
+    self.push(token)
+    let chunk_end = match end < start {
+      true => start,
+      false => end,
+    }
+    state.chunks.push(
+      RawChunk{
+        token_index,
+        start,
+        end: chunk_end,
+        ends_at_interpolation,
+      },
+    )
+  }
+
+  fn mut finalize_raw_string(state: &mut RawString) {
+    for chunk in state.chunks.* {
+      match self.tokens.at(chunk.token_index) {
+        token => {
+          mut decoded = token
+          decoded.text = self.decode_raw_chunk(state, chunk)
+          self.tokens.set(chunk.token_index, decoded)
+        },
+        _ => (),
+      }
+    }
+  }
+
+  fn mut decode_raw_chunk(state: &mut RawString, chunk: RawChunk) Str {
+    let value = &mut strings::Builder{}
+    mut index = chunk.start
+    while index < chunk.end {
+      mut skip_line = false
+      if state.form == Form::raw_multiline and self.is_physical_line_start(index) {
+        mut line_end = index
+        while line_end < chunk.end and (not self.byte_is(line_end, '\n')) and (not self.byte_is(line_end, '\r')) {
+          line_end =+ 1
+        }
+        let line_text = self.slice(index, line_end)
+        let ends_before_interpolation = line_end == chunk.end and chunk.ends_at_interpolation
+        let blank = strings::Trim(line_text, " \t").size() == 0
+        if line_end > index and blank and (not ends_before_interpolation) {
+          index = line_end
+          skip_line = true
+        } else if state.margin != "" {
+          if line_text.starts_with(state.margin) {
+            index =+ state.margin.size()
+          } else if (not blank) or ends_before_interpolation {
+            let point = self.point_at(index)
+            if not state.reported_line.has(point.row) {
+              state.reported_line.set(point.row, true)
+              mut end = point
+              if line_text.size() > 0 {
+                end.col = end.col + line_text.size() - 1
+              }
+              self.add_error(
+                Location{start: point, end},
+                "Raw string content must begin with the closing delimiter margin",
+              )
+            }
+          }
+        }
+      }
+      if (not skip_line) and index < chunk.end {
+        let current = self.byte_at(index)
+        if self.byte_is(index, '\r') {
+          if index + 1 < chunk.end and self.byte_is(index + 1, '\n') {
+            index =+ 1
+          }
+          put(value, newline)
+          index =+ 1
+        } else if self.byte_is(index, '\n') {
+          put(value, newline)
+          index =+ 1
+        } else if (self.byte_is(index, '{') or self.byte_is(index, '}')) and index + 1 < chunk.end and self.byte_at(index + 1) == current {
+          put(value, current)
+          index =+ 2
+        } else {
+          put(value, current)
+          index =+ 1
+        }
+      }
+    }
+    value.String()
+  }
+
+  fn mut advance_raw_newline() {
+    if self.has_more() {
+      if self.peek_is('\r') {
+        self.advance()
+        if self.peek_is('\n') {
+          self.advance()
+        }
+      } else {
+        self.advance()
+      }
+      self.line =+ 1
+      self.column = 1
+    }
+  }
+
+  fn physical_line_start(index: Int) Int {
+    mut start = index
+    while start > 0 and (not self.byte_is(start - 1, '\n')) and (not self.byte_is(start - 1, '\r')) {
+      start =- 1
+    }
+    start
+  }
+
+  fn is_physical_line_start(index: Int) Bool {
+    index == 0 or self.byte_is(index - 1, '\n') or self.byte_is(index - 1, '\r')
+  }
+
+  fn point_at(index: Int) Point {
+    mut low = 0
+    mut high = self.line_starts.size()
+    while low + 1 < high {
+      let middle = low + (high - low) / 2
+      if self.line_starts.at(middle).or(0) <= index {
+        low = middle
+      } else {
+        high = middle
+      }
+    }
+    Point{row: low + 1, col: index - self.line_starts.at(low).or(0) + 1}
+  }
+
+  fn point_before(index: Int, fallback: Char) Point {
+    match index <= 0 {
+      true => Point{row: fallback.line, col: fallback.col},
+      false => self.point_at(index - 1),
+    }
+  }
+
+  fn trim_boundary_newline(line_start: Int, content_start: Int) Int {
+    mut end = line_start
+    if end <= content_start {
+      content_start
+    } else {
+      if self.byte_is(end - 1, '\n') {
+        end =- 1
+        if end > content_start and self.byte_is(end - 1, '\r') {
+          end =- 1
+        }
+      } else if self.byte_is(end - 1, '\r') {
+        end =- 1
+      }
+      match end < content_start {
+        true => content_start,
+        false => end,
+      }
+    }
+  }
+
+  fn mut take_rune(start: Char) Token {
+    let text = &mut strings::Builder{}
+    mut closed = false
+    mut stopped = false
+    while (not closed) and (not stopped) and self.has_more() {
+      let current = self.peek()
+      if current.is('\\') {
+        match self.take_escape(single_quote) {
+          escape => {
+            let value, consumed = escape
+            put_rune(text, value)
+            self.advance_n(consumed)
+          },
+          _ => {
+            self.advance()
+            if not self.has_more() {
+              put(text, backslash)
+              stopped = true
+            } else {
+              let escaped = self.advance()
+              if escaped.is('"') {
+                put(text, double_quote)
+              } else {
+                put(text, backslash)
+                put(text, escaped.raw)
+              }
+            }
+          },
+        }
+      } else if current.is('\'') {
+        self.advance()
+        closed = true
+      } else if current.is('\n') {
+        stopped = true
+      } else {
+        put(text, current.raw)
+        self.advance()
+      }
+    }
+    mut token = start.as_token(Kind::rune)
+    token.text = text.String()
+    token.source_length = self.column - start.col
+    if not closed {
+      token.err = "Unterminated rune literal"
+    }
+    token
+  }
+
+  // take_escaped_template_string reads a string literal inside an
+  // interpolated expression, written with escaped quotes so it does not end
+  // the outer string, as in "{wrap(\"arg\")}".
+  fn mut take_escaped_template_string(start: Char) Token {
+    mut last = self.advance()
+    let text = &mut strings::Builder{}
+    mut done = false
+    while (not done) and self.has_more() {
+      let current = self.peek()
+      if current.is('\\') {
+        if self.byte_is(self.cursor + 1, '"') {
+          self.advance()
+          last = self.advance()
+          done = true
+        } else {
+          match self.take_escape(double_quote) {
+            escape => {
+              let value, consumed = escape
+              put_rune(text, value)
+              for mut i = 0; i < consumed; i =+ 1 {
+                last = self.advance()
+              }
+            },
+            _ => {
+              last = self.advance()
+              if not self.has_more() {
+                put(text, backslash)
+                done = true
+              } else {
+                let escaped = self.advance()
+                last = escaped
+                put(text, backslash)
+                put(text, escaped.raw)
+              }
+            },
+          }
+        }
+      } else if current.is('\n') {
+        put(text, current.raw)
+        last = self.advance()
+        self.line =+ 1
+        self.column = 1
+      } else {
+        put(text, current.raw)
+        last = self.advance()
+      }
+    }
+    mut token = start.as_token(Kind::string)
+    token.text = text.String()
+    token.end_line = last.line
+    token.end_column = last.col
+    token
+  }
+
+  // take_path reads an import path, which follows `use`.
+  fn mut take_path(start: Char) Token? {
+    let after_use = match self.tokens.at(self.tokens.size() - 1) {
+      previous => previous.kind == Kind::kw_use,
+      _ => false,
+    }
+    if not after_use {
+      Maybe::new()
+    } else {
+      while self.has_more() and self.is_path_byte(self.peek()) {
+        self.advance()
+      }
+      mut token = start.as_token(Kind::path)
+      token.text = self.slice(start.index, self.cursor)
+      Maybe::new(token)
+    }
+  }
+
+  fn is_path_byte(c: Char) Bool {
+    c.is_alpha_numeric() or c.is('/') or c.is('.') or c.is('-') or c.is(':') or c.is('~')
+  }
+
+  fn mut take_identifier() Token {
+    let column = self.column - 1
+    while self.has_more() and self.peek().is_alpha_numeric() {
+      self.advance()
+    }
+    let text = self.slice(self.start, self.cursor)
+    match token::keyword(text) {
+      kind => {
+        mut keyword = Token::at(kind, self.line, column)
+        if kind == Kind::kw_true or kind == Kind::kw_false {
+          keyword.text = text
+        }
+        keyword
+      },
+      _ => {
+        mut identifier = Token::at(Kind::identifier, self.line, column)
+        identifier.text = text
+        identifier
+      },
+    }
+  }
+
+  fn mut take_number() Token {
+    let column = self.column - 1
+    mut done = false
+    while (not done) and self.has_more() {
+      let current = self.peek()
+      if current.is('.') {
+        // A decimal point needs a digit after it. A trailing period is a
+        // token of its own.
+        let next = self.cursor + 1
+        if next >= self.source.size() or not '0' <= Rune::from(self.byte_at(next)) <= '9' {
+          done = true
+        } else {
+          self.advance()
+        }
+      } else if (not current.is('_')) and not current.is_digit() {
+        done = true
+      } else {
+        self.advance()
+      }
+    }
+    mut number = Token::at(Kind::number, self.line, column)
+    number.text = self.slice(self.start, self.cursor)
+    number
+  }
+}
