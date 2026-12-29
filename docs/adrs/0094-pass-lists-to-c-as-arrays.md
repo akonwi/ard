@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted
 
 ## Context
 
@@ -31,17 +31,21 @@ that memory holds no Go pointers.
 
 ### A list where C takes `T *`
 
-Where a C parameter is `T *`, Ard accepts a list of `T` as well as `&mut T`:
+Where a C parameter is `T *`, Ard accepts a list of `T`, `&mut [T]`, `&mut T`
+or a `c::Pointer`:
 
 ```ard
-use c:ffi/host
+use c:ffi/maths
 
-let panes: [Float64] = [0.0, 0.0, 120.0, 40.0]
-host::nt_set_glass(1, panes)
+// double sum(const double *xs, int n);
+let xs = [1.0, 2.0, 3.5]
+maths::sum(xs, 3)   // 6.5
 ```
 
-- **`[T]` is copied** into a new C array for the call, as a `Str` is, so C
-  never writes to a list Ard thinks is unchanged. Use it for input arrays.
+- **`[T]` is copied** for the call, as a `Str` is, so C never writes to a
+  list Ard thinks is unchanged. Use it for input arrays. A list literal takes
+  the C element type, as a lone number does: `[3, 1, 2]` passes as
+  `[Int32]` where C takes `int *`.
 - **`&mut [T]` is passed in place.** C reads and writes the list's own
   elements during the call, as with `&mut T`. Use it for buffers C fills:
 
@@ -53,14 +57,18 @@ host::nt_set_glass(1, panes)
 
   C cannot change the list's length, and must not keep the pointer after
   the call returns, which cgo forbids.
+- A read-only reference, `&T` or `&[T]`, does not pass: C may write through
+  any `T *`, since cgo does not keep `const`.
 - The count is an ordinary argument: Ard does not guess which parameter
   holds it. A list too long for the count's C type is the program's to
   check, as with any integer conversion.
-- An empty list passes a pointer C must not read. `c::null()` passes NULL
-  where C allows it.
+- An empty list passes a pointer C must not read. A `c::Pointer`, such as
+  an array C allocated, passes as it is, and `c::null()` passes NULL where C
+  allows it.
 - `T` must be a type C can hold without Go pointers: a number, `Bool`, a C
   struct from a `use c:` import, or `c::Pointer`. A `[Str]`, a list of Ard
-  structs, or a list of lists is an error at the call.
+  structs, or a list of lists is an error at the call, as is a list of
+  another number type: `[Int]` does not pass where C takes `int *`.
 
 ### Reading an array from C
 
@@ -68,11 +76,15 @@ host::nt_set_glass(1, panes)
 a new list, as `c::string(p, length)` copies bytes:
 
 ```ard
-let ids = c::list<Int64>(native::nt_selected_ids(&mut count), Int::from(count))
+// double *make_range(int n);
+let range = maths::make_range(4)
+let values = c::list<Float64>(range, 4)   // [0.0, 1.0, 2.0, 3.0]
+c::free(range)
 ```
 
 It panics when `p` is NULL and `count` is not zero, or when `count` is
-negative. As with strings, nothing is freed implicitly.
+negative. As with strings, nothing is freed implicitly. Its type argument
+must be a type C can hold, as above; `c::list<Str>` is an error.
 
 ### Exports
 
@@ -94,10 +106,20 @@ count. It takes a `c::Pointer` and an integer and copies with `c::list`.
   lists directly.
 - A `[T]` argument costs one copy per call. A program that passes the same
   large array often can pass `&mut` to share it instead.
-- The checker gains one case for C calls: a `T *` parameter accepts
-  `&mut T`, `[T]` or `&mut [T]`. The generated Go binding keeps its `*T`
-  parameter; the call passes `&value`, a copy's first element, or the list's
-  own first element.
+- The generated Go binding takes a `T *` parameter as a type parameter
+  constrained by `ard/c`'s `Array[E]` (`*E | []E | *[]E | C_Pointer`), as
+  `char *` already takes `Chars`. Its `CArray` helper passes a value's or a
+  `&mut` list's own memory, and a copy of a plain list; cgo allows Go memory
+  with no Go pointers in it for the length of the call. The checker needs no
+  new rule for the call: Go's constraint decides what passes. It only words
+  the error for ard/c's constraints in Ard's terms, rejects read-only
+  references, which Go sees as the same `*T`, binds a list literal's type to
+  a list of the element type so the call's argument check checks the literal
+  against it, and checks `c::list`'s type argument, which no Go constraint
+  can express.
+- A C function with a `T *` parameter is generic in Go, so it can no longer
+  be used as a function value, as one with a `char *` parameter already
+  could not.
 
 ## Alternatives considered
 

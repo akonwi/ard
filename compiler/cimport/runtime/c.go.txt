@@ -79,6 +79,50 @@ func C_string(p C_Pointer, length ...int) (string, bool) {
 // C_free calls C's free.
 func C_free(p C_Pointer) { C.free(unsafe.Pointer(p)) }
 
+// Array is what a T * parameter takes, for an element type E that C can
+// hold (ADR 0094): one value (&mut T), a list copied for the call ([T]), a
+// list C reads and writes in place (&mut [T]), or a pointer.
+type Array[E any] interface{ *E | []E | *[]E | C_Pointer }
+
+// CArray is v as a T *. An empty list is a pointer C must not read.
+func CArray[E any, T Array[E]](v T) unsafe.Pointer {
+	switch v := any(v).(type) {
+	case *E:
+		return unsafe.Pointer(v)
+	case []E:
+		if len(v) == 0 {
+			return unsafe.Pointer(new(E))
+		}
+		copied := make([]E, len(v))
+		copy(copied, v)
+		return unsafe.Pointer(&copied[0])
+	case *[]E:
+		if len(*v) == 0 {
+			return unsafe.Pointer(new(E))
+		}
+		return unsafe.Pointer(unsafe.SliceData(*v))
+	case C_Pointer:
+		return unsafe.Pointer(v)
+	}
+	panic("ard/c: unreachable array argument")
+}
+
+// C_list copies count elements of the C array at p into a new list. It
+// panics on a negative count, or on NULL with a count other than zero.
+func C_list[T any](p C_Pointer, count int) []T {
+	switch {
+	case count < 0:
+		panic("ard/c: c::list with a negative count")
+	case count == 0:
+		return []T{}
+	case p == nil:
+		panic("ard/c: c::list of NULL with a count other than zero")
+	}
+	out := make([]T, count)
+	copy(out, unsafe.Slice((*T)(p), count))
+	return out
+}
+
 // C_Handle keeps an Ard value alive and stands for it in C. Its identity is
 // an address no memory is behind, reserved for it alone and never reused,
 // so C can hold it as a void * context or a uintptr_t, Go holds it as a

@@ -1703,9 +1703,20 @@ type goConstraintDiagnostic struct {
 	Span          SourceSpan
 	LegacyMessage string
 	Unvalidated   bool
+	// Expected, when set, says in Ard's terms what the constraint accepts,
+	// for ard/c's own constraints, which Ard code never names.
+	Expected string
 }
 
 func (d goConstraintDiagnostic) build() Diagnostic {
+	if d.Expected != "" {
+		diagnostic := newLabeledDiagnostic(Error, d.LegacyMessage, "Incorrect argument type", "", DiagnosticLabel{
+			Span:    d.Span,
+			Message: fmt.Sprintf("expected %s, but found `%s`", d.Expected, formatTypeForDisplay(d.Argument)),
+		})
+		diagnostic.Code = DiagnosticCodeIncorrectArgumentType
+		return diagnostic
+	}
 	message := fmt.Sprintf("`%s` does not satisfy Go constraint `%s`", d.Argument, d.Constraint)
 	if d.Unvalidated {
 		message = fmt.Sprintf("`%s` cannot be validated against Go constraint `%s`", d.Argument, d.Constraint)
