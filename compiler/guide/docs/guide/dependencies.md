@@ -77,10 +77,11 @@ ard add github.com/akonwi/cooper@76f7c1b as tui
 ard add github.com/akonwi/cooper@latest
 ```
 
-To add a package in a directory of a GitHub repository, add the directory to the path:
+To add a package in a directory of a repository, add the directory to a GitHub path, or name it with `--dir` for any source:
 
 ```sh
 ard add github.com/example/mono/pkgs/greet@v1.0.0
+ard add https://git.example.com/mono.git@v1.0.0 --dir pkgs/greet
 ```
 
 `ard add`:

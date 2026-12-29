@@ -698,18 +698,20 @@ func relockGitCommand(dep DependencyInfo) string {
 	if ref == "" {
 		ref = "<ref>"
 	}
-	source := dep.Git
+	source, dirFlag := dep.Git, ""
 	if dep.Dir != "" {
-		// `ard add` names a directory only in the GitHub shorthand.
+		// GitHub sources name the directory in the shorthand, others with --dir.
 		if repo, ok := strings.CutPrefix(CanonicalGitSource(dep.Git), "https://github.com/"); ok {
 			source = "github.com/" + strings.TrimSuffix(repo, ".git") + "/" + dep.Dir
+		} else {
+			dirFlag = " --dir " + dep.Dir
 		}
 	}
 	command := fmt.Sprintf("ard add %s@%s", source, ref)
 	if dep.Name != "" && dep.Alias != "" && dep.Name != dep.Alias {
 		command += " as " + dep.Alias
 	}
-	return command
+	return command + dirFlag
 }
 
 // pruneUnreachablePackages drops locked packages no longer reachable from the

@@ -203,10 +203,11 @@ fn root_command(argv: [Str], dispatch: fn([Str], [Str])) &mut cobra::Command {
       Example: "  ard test --filter parser\n  ard test --watch",
     },
     &mut cobra::Command{
-      Use: "add <git-source@ref> [as alias]",
+      Use: "add <git-source@ref> [as alias] [--dir path]",
       GroupID: "deps",
       Short: "Add or update a Git dependency",
-      Example: "  ard add github.com/akonwi/cooper@latest",
+      Long: "Add or update a Git dependency. Use --dir for a package in a directory of the repository.",
+      Example: "  ard add github.com/akonwi/cooper@latest\n  ard add https://git.example.com/mono.git@v1 --dir pkgs/greet",
     },
     &mut cobra::Command{
       Use: "update [alias...]",

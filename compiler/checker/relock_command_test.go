@@ -19,3 +19,11 @@ func TestRelockGitCommandNamesPackageDirectory(t *testing.T) {
 		}
 	}
 }
+
+// Other hosts name the directory with --dir.
+func TestRelockGitCommandNamesDirectoryWithFlag(t *testing.T) {
+	dep := DependencyInfo{Alias: "greet", Name: "greet", Git: "https://git.example.com/mono.git", Tag: "v1", Dir: "pkgs/greet"}
+	if got, want := relockGitCommand(dep), "ard add https://git.example.com/mono.git@v1 --dir pkgs/greet"; got != want {
+		t.Fatalf("relockGitCommand = %q, want %q", got, want)
+	}
+}

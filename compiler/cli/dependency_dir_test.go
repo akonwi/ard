@@ -195,3 +195,43 @@ func TestAddGitDependencyMovesPackagesInSameRepository(t *testing.T) {
 		t.Fatalf("verify after add: %v", err)
 	}
 }
+
+// --dir names the package directory for any Git source.
+func TestDependencyFromAddArgsDirFlag(t *testing.T) {
+	cases := []struct {
+		args            []string
+		git, dir, alias string
+		aliasOverride   string
+	}{
+		{[]string{"https://git.example.com/mono.git@v1", "--dir", "pkgs/greet"}, "https://git.example.com/mono.git", "pkgs/greet", "greet", ""},
+		{[]string{"--dir=pkgs/greet/", "git@git.example.com:mono.git@v1", "as", "hi"}, "git@git.example.com:mono.git", "pkgs/greet", "greet", "hi"},
+		{[]string{"https://git.example.com/mono.git@v1", "as", "hi", "--dir", "./pkgs/greet"}, "https://git.example.com/mono.git", "pkgs/greet", "greet", "hi"},
+		{[]string{"github.com/akonwi/ard@v1", "--dir", "compiler"}, "https://github.com/akonwi/ard.git", "compiler", "compiler", ""},
+		{[]string{"github.com/akonwi/ard/compiler@v1"}, "https://github.com/akonwi/ard.git", "compiler", "compiler", ""},
+	}
+	for _, tc := range cases {
+		dep, aliasOverride, err := dependencyFromAddArgs(tc.args)
+		if err != nil {
+			t.Errorf("%v: %v", tc.args, err)
+			continue
+		}
+		if dep.Git != tc.git || dep.Dir != tc.dir || dep.Alias != tc.alias || dep.Tag != "v1" || aliasOverride != tc.aliasOverride {
+			t.Errorf("%v: dep = %+v, alias override %q", tc.args, dep, aliasOverride)
+		}
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"https://git.example.com/mono.git@v1", "--dir"}, "usage: ard add"},
+		{[]string{"https://git.example.com/mono.git@v1", "--dir", "a", "--dir", "b"}, "usage: ard add"},
+		{[]string{"https://git.example.com/mono.git@v1", "--dir", "../x"}, "inside the repository"},
+		{[]string{"github.com/akonwi/ard/compiler@v1", "--dir", "compiler"}, "both in the source and with --dir"},
+		{[]string{"https://git.example.com/mono.git@v1", "--verbose"}, "usage: ard add"},
+	} {
+		if _, _, err := dependencyFromAddArgs(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: error = %v, want it to mention %q", tc.args, err, tc.want)
+		}
+	}
+}

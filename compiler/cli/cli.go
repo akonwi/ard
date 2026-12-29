@@ -352,7 +352,8 @@ Commands:
                                       Build a program (--release keeps Go debug sections)
   test [path] [--filter <pattern>] [--fail-fast] [--race] [--no-source-map]
        [--cc <command>]               Run Ard tests
-  add <git-source@ref> [as alias]    Add or update a Git dependency and lock it
+  add <git-source@ref> [as alias] [--dir path]
+                                     Add or update a Git dependency and lock it
   update [alias...]                  Update Git dependencies to their latest commit
   remove <alias>                     Remove a direct dependency
   deps fetch                         Restore locked Git dependencies into the cache
@@ -374,15 +375,34 @@ Flags:
 }
 
 func runAddCommand(args []string) error {
-	spec, aliasOverride, err := parseAddCommandArgs(args)
-	if err != nil {
-		return err
-	}
-	dep, err := dependencyFromAddSpec(spec)
+	dep, aliasOverride, err := dependencyFromAddArgs(args)
 	if err != nil {
 		return err
 	}
 	return addGitDependency(dep, aliasOverride)
+}
+
+// dependencyFromAddArgs returns the dependency `ard add` arguments name and
+// the alias given with `as`, if any.
+func dependencyFromAddArgs(args []string) (checker.DependencyInfo, string, error) {
+	spec, aliasOverride, dir, err := parseAddCommandArgs(args)
+	if err != nil {
+		return checker.DependencyInfo{}, "", err
+	}
+	dep, err := dependencyFromAddSpec(spec)
+	if err != nil {
+		return checker.DependencyInfo{}, "", err
+	}
+	if dir != "" {
+		if dep.Dir != "" {
+			return checker.DependencyInfo{}, "", fmt.Errorf("the package directory is given both in the source and with --dir")
+		}
+		if dep.Dir, err = manifest.CleanDependencyDir(dir); err != nil {
+			return checker.DependencyInfo{}, "", err
+		}
+		dep.Alias = path.Base(dep.Dir)
+	}
+	return dep, aliasOverride, nil
 }
 
 // addGitDependency resolves dep's ref, writes it to ard.toml and locks it.
@@ -477,17 +497,43 @@ func dependencyAliasesForGit(deps map[string]checker.DependencyInfo, git string,
 	return aliases
 }
 
-func parseAddCommandArgs(args []string) (string, string, error) {
-	if len(args) < 1 {
-		return "", "", fmt.Errorf("usage: ard add <github.com/owner/repo@tag|commit|latest> [as alias]")
+const addUsage = "usage: ard add <git-source@tag|commit|latest> [as alias] [--dir path]"
+
+// parseAddCommandArgs returns the source, the alias given with `as` and the
+// directory given with --dir. --dir may appear anywhere.
+func parseAddCommandArgs(args []string) (string, string, string, error) {
+	usage := fmt.Errorf("%s", addUsage)
+	rest := []string{}
+	dir, dirGiven := "", false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		value, isDir := strings.CutPrefix(arg, "--dir=")
+		if arg == "--dir" {
+			if i+1 == len(args) {
+				return "", "", "", usage
+			}
+			i++
+			value, isDir = args[i], true
+		}
+		if isDir {
+			if dirGiven || strings.TrimSpace(value) == "" {
+				return "", "", "", usage
+			}
+			dir, dirGiven = value, true
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			return "", "", "", usage
+		}
+		rest = append(rest, arg)
 	}
-	if len(args) == 1 {
-		return args[0], "", nil
+	switch {
+	case len(rest) == 1:
+		return rest[0], "", dir, nil
+	case len(rest) == 3 && rest[1] == "as" && strings.TrimSpace(rest[2]) != "":
+		return rest[0], strings.TrimSpace(rest[2]), dir, nil
 	}
-	if len(args) == 3 && args[1] == "as" && strings.TrimSpace(args[2]) != "" {
-		return args[0], strings.TrimSpace(args[2]), nil
-	}
-	return "", "", fmt.Errorf("usage: ard add <github.com/owner/repo@tag|commit|latest> [as alias]")
+	return "", "", "", usage
 }
 
 func runRemoveCommand(args []string) error {
