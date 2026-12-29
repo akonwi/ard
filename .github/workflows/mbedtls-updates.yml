@@ -1,7 +1,7 @@
 name: Mbed TLS updates
 
 # `ard/tls` and `ard/crypto/aead` are over a vendored Mbed TLS
-# (compiler/native/mbedtls, ADR 0130). This checks each week whether a newer
+# (compiler/native/mbedtls, ADR 0134). This checks each week whether a newer
 # release of the same branch is out, and fails when one is, so that it is
 # vendored with scripts/vendor-mbedtls.sh and shipped in a patch release
 # when it fixes something the configuration builds in.

@@ -4,7 +4,7 @@ A TLS 1.3 client written in Ard for the native target (`tls13.ard`), built on
 `ard/crypto` and `ard/net`. It shows that a protocol like TLS can be written
 in Ard, down to the record layer, the key schedule and certificate checking.
 
-Until Mbed TLS replaced it (ADR 0130), this was `ard/tls`. It is not part of
+Until Mbed TLS replaced it (ADR 0134), this was `ard/tls`. It is not part of
 the standard library, and nobody whose job is breaking TLS has reviewed it. For
 real connections use `ard/tls`.
 

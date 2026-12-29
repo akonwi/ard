@@ -198,12 +198,12 @@ to sign in with before an `@`, is refused.
 
 ### https
 
-An address that begins `https://` is reached over TLS 1.3. The server has
-to show a certificate for the host asked that one of the machine's trusted
-certificates vouches for, and the request fails if it does not; nothing
-turns that off. Which certificates are trusted, and what a server has to
-speak, is in [`ard/tls`](/stdlib/tls): the one thing to know here is that a
-server with nothing newer than TLS 1.2 is refused.
+An address that begins `https://` is reached over TLS 1.3, or 1.2 with a
+server that has nothing newer. The server has to show a certificate for the
+host asked that one of the machine's trusted certificates vouches for, and
+the request fails if it does not; nothing turns that off. Which
+certificates are trusted, and what a server has to speak, is in
+[`ard/tls`](/stdlib/tls).
 
 ```ard
 match http::get("https://example.com/") {

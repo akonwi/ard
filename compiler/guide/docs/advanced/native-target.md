@@ -224,6 +224,5 @@ asks.
   on the Go target for now.
 - [`#init`](/guide/functions/#running-setup-before-main) functions, which
   the Go target runs before `main`. A program with one is refused.
-- TLS older than 1.3, and TLS as a server: [`ard/tls`](/stdlib/tls/) is a
-  client of TLS 1.3. A server that speaks nothing newer than TLS 1.2 is
-  refused.
+- TLS older than 1.2, and TLS as a server: [`ard/tls`](/stdlib/tls/) is a
+  client of TLS 1.3 and 1.2.

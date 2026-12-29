@@ -1,12 +1,14 @@
 ---
 title: ard/crypto
-description: Hashes, ciphers, key exchange, signatures and certificates, written in Ard.
+description: Hashes, ciphers, key exchange, signatures and certificates.
 ---
 
-The modules under `ard/crypto` are what [`ard/tls`](/stdlib/tls/) is made
-of, and can be used on their own. They are part of the
-[native target](/advanced/native-target/), and are written in Ard: the one
-thing that is not is `rand`, which asks the system.
+The modules under `ard/crypto` are part of the
+[native target](/advanced/native-target/), and are written in Ard, but for
+two: `rand` asks the system, and `aead` is over
+[Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/), as
+[`ard/tls`](/stdlib/tls/) is. `ard/tls` uses `x509` to read the
+certificates the machine trusts, and Mbed TLS for the rest.
 
 | | |
 |---|---|
@@ -19,9 +21,11 @@ thing that is not is `rand`, which asks the system.
 | [`ard/crypto/rsa`](#signatures), [`ard/crypto/ecdsa`](#signatures) | signatures checked |
 | [`ard/crypto/x509`](#certificates) | certificates read and checked |
 
-`chacha20`, `poly1305`, `aes` and `modular` are the parts those are built
-from. Each is a module that can be imported, and each says in its source
-why it is not what to reach for first.
+`chacha20`, `poly1305`, `aes` and `modular` are parts to build with: the
+signatures are built from `modular`, and `chacha20`, `poly1305`
+and `aes` are kept for a program that needs one alone. Each is a module
+that can be imported, and each says in its source why it is not what to
+reach for first.
 
 Bytes are written as text, and read back, with
 [`ard/encoding`](/stdlib/encoding/).
@@ -128,6 +132,11 @@ bit of what was sealed is not what it was.
 **A nonce is 12 bytes and is used once with a key.** A count of the
 messages sealed serves. Two messages sealed with one key and one nonce
 give each other away, and give away what makes the tags.
+
+Sealing and opening are Mbed TLS's, built into a program that uses
+`aead` from source. It uses the processor's own AES instructions where
+there are any, and takes the same time whatever the key is where there are
+not.
 
 ## Sharing a secret
 
@@ -238,6 +247,8 @@ give, which ends a program here.
 
 Certificates are held to x509-limbo, as above, and
 [`ard/tls`](/stdlib/tls/#what-it-is-held-to) to BoringSSL's test runner.
+What `ard/tls` checks of a server's certificate is Mbed TLS's checking, not
+`x509::verify`.
 
 The suites are fetched when the tests are run, at the versions Go's own
 tests use, and are passed over where there is no network to fetch them.
@@ -247,15 +258,15 @@ tests use, and are passed over where there is no network to fetch them.
 How long a computation takes can tell someone who can time it closely
 about the secret it worked on.
 
-- **ChaCha20-Poly1305, X25519, the hashes, HMAC and `hmac::equal`** take
+- **`aead`** is Mbed TLS's, which takes the same time whatever the key is.
+- **ChaCha20, Poly1305, X25519, the hashes, HMAC and `hmac::equal`** take
   the same steps whatever the key is.
-- **AES** looks bytes up in tables, and where a lookup lands depends on the
-  key. On the same machine, someone timing many encryptions can learn of
-  it. A processor's own AES instructions do not have the fault, and Ard has
-  no way to reach them yet.
+- **`aes`**, the block cipher on its own, looks bytes up in tables, and
+  where a lookup lands depends on the key. On the same machine, someone
+  timing many encryptions can learn of it. `aead` is not built on it.
 - **RSA and ECDSA** here only check signatures, which is done with numbers
   everyone knows, so their timing tells nothing. That is also why they do
   not sign: the arithmetic under them is not fit for a private key.
 
-None of this has been looked over by anyone whose work is to break such
-things.
+None of what is written in Ard has been looked over by anyone whose work
+is to break such things.
