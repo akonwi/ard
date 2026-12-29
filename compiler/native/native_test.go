@@ -1553,46 +1553,71 @@ func TestProgramsWithoutCollector(t *testing.T) {
 		t.Fatalf("found %d programs, want %d", len(sources), programs)
 	}
 	for _, path := range sources {
-		name := strings.TrimSuffix(filepath.Base(path), ".ard")
-		for _, debug := range []bool{true, false} {
-			mode := "release"
-			if debug {
-				mode = "debug"
-			}
-			t.Run(name+"/"+mode, func(t *testing.T) {
-				skipWithoutSockets(t, name)
-				alongside(t, name)
-				source, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want, err := os.ReadFile(strings.TrimSuffix(path, ".ard") + ".out")
-				if err != nil {
-					t.Fatal(err)
-				}
-				binary := filepath.Join(t.TempDir(), "program")
-				buildWithoutCollector(t, string(source), BuildOptions{Output: binary, Debug: debug})
-				cmd := exec.Command(binary)
-				cmd.Dir = filepath.Dir(binary)
-				cmd.Env = virtualTime("ARD_GC_TRACE=1")
-				var stdout, stderr bytes.Buffer
-				cmd.Stdout = &stdout
-				cmd.Stderr = &stderr
-				if err := cmd.Run(); err != nil {
-					t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
-				}
-				if stdout.String() != string(want) {
-					t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-				}
-				var collections, live int
-				if _, err := fmt.Sscanf(stderr.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
-					t.Fatalf("stderr = %q: %v", stderr.String(), err)
-				}
-				if collections != 0 || live > liveAtExit {
-					t.Fatalf("%d collections and %d objects live at exit, want 0 and at most %d", collections, live, liveAtExit)
-				}
-			})
+		runWithoutCollector(t, path, liveAtExit)
+	}
+}
+
+// ownedCases are the programs under testdata/cases that are also built
+// with the collector off: those that test the modules written in Ard that
+// a program without a collector is as likely to use as one with it.
+var ownedCases = []string{"hashes", "ciphers", "key_exchange", "encodings", "random"}
+
+// TestCasesWithoutCollector builds the programs ownedCases names the way
+// TestProgramsWithoutCollector builds its own, and expects of each what it
+// writes with the collector on, and nothing left allocated.
+func TestCasesWithoutCollector(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	for _, name := range ownedCases {
+		runWithoutCollector(t, filepath.Join("testdata", "cases", name+".ard"), 8)
+	}
+}
+
+// runWithoutCollector builds the program at path with the collector off,
+// for debugging and for release, and expects what the file beside it says
+// it writes, no collections, and at most liveAtExit objects still
+// allocated when it exits.
+func runWithoutCollector(t *testing.T, path string, liveAtExit int) {
+	name := strings.TrimSuffix(filepath.Base(path), ".ard")
+	for _, debug := range []bool{true, false} {
+		mode := "release"
+		if debug {
+			mode = "debug"
 		}
+		t.Run(name+"/"+mode, func(t *testing.T) {
+			skipWithoutSockets(t, name)
+			alongside(t, name)
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(strings.TrimSuffix(path, ".ard") + ".out")
+			if err != nil {
+				t.Fatal(err)
+			}
+			binary := filepath.Join(t.TempDir(), "program")
+			buildWithoutCollector(t, string(source), BuildOptions{Output: binary, Debug: debug})
+			cmd := exec.Command(binary)
+			cmd.Dir = filepath.Dir(binary)
+			cmd.Env = virtualTime("ARD_GC_TRACE=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+			}
+			if stdout.String() != string(want) {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+			}
+			var collections, live int
+			if _, err := fmt.Sscanf(stderr.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
+				t.Fatalf("stderr = %q: %v", stderr.String(), err)
+			}
+			if collections != 0 || live > liveAtExit {
+				t.Fatalf("%d collections and %d objects live at exit, want 0 and at most %d", collections, live, liveAtExit)
+			}
+		})
 	}
 }
 

@@ -12,7 +12,7 @@ fn sum(hash: sha2::Hash, key: [Byte], message: [Byte]) [Byte] {
   // A key longer than a block is hashed down to one that fits.
   let short = match key.size() > block {
     true => hash.sum(key),
-    false => key,
+    false => key.copy(),
   }
   let inner = &mut hash.new()
   let outer_pad: &mut [Byte] = &mut []

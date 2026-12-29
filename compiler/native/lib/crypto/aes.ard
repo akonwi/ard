@@ -596,17 +596,16 @@ fn new(key: [Byte]) Cipher {
 impl Cipher {
   // A block of four words encrypted.
   fn encrypt_words(block: [Uint32; 4]) [Uint32; 4] {
-    let keys = self.keys
-    mut s0 = block[0] ^ keys[0]
-    mut s1 = block[1] ^ keys[1]
-    mut s2 = block[2] ^ keys[2]
-    mut s3 = block[3] ^ keys[3]
+    mut s0 = block[0] ^ self.keys[0]
+    mut s1 = block[1] ^ self.keys[1]
+    mut s2 = block[2] ^ self.keys[2]
+    mut s3 = block[3] ^ self.keys[3]
     mut at = 4
     for round in 2..self.rounds {
-      let t0 = mix(s0, 24) ^ rotr(mix(s1, 16), 8) ^ rotr(mix(s2, 8), 16) ^ rotr(mix(s3, 0), 24) ^ keys[at]
-      let t1 = mix(s1, 24) ^ rotr(mix(s2, 16), 8) ^ rotr(mix(s3, 8), 16) ^ rotr(mix(s0, 0), 24) ^ keys[at + 1]
-      let t2 = mix(s2, 24) ^ rotr(mix(s3, 16), 8) ^ rotr(mix(s0, 8), 16) ^ rotr(mix(s1, 0), 24) ^ keys[at + 2]
-      let t3 = mix(s3, 24) ^ rotr(mix(s0, 16), 8) ^ rotr(mix(s1, 8), 16) ^ rotr(mix(s2, 0), 24) ^ keys[at + 3]
+      let t0 = mix(s0, 24) ^ rotr(mix(s1, 16), 8) ^ rotr(mix(s2, 8), 16) ^ rotr(mix(s3, 0), 24) ^ self.keys[at]
+      let t1 = mix(s1, 24) ^ rotr(mix(s2, 16), 8) ^ rotr(mix(s3, 8), 16) ^ rotr(mix(s0, 0), 24) ^ self.keys[at + 1]
+      let t2 = mix(s2, 24) ^ rotr(mix(s3, 16), 8) ^ rotr(mix(s0, 8), 16) ^ rotr(mix(s1, 0), 24) ^ self.keys[at + 2]
+      let t3 = mix(s3, 24) ^ rotr(mix(s0, 16), 8) ^ rotr(mix(s1, 8), 16) ^ rotr(mix(s2, 0), 24) ^ self.keys[at + 3]
       s0 = t0
       s1 = t1
       s2 = t2
@@ -615,10 +614,10 @@ impl Cipher {
     }
     // The last round does not mix the columns.
     [
-      sub(s0, 24) << 24 | sub(s1, 16) << 16 | sub(s2, 8) << 8 | sub(s3, 0) ^ keys[at],
-      sub(s1, 24) << 24 | sub(s2, 16) << 16 | sub(s3, 8) << 8 | sub(s0, 0) ^ keys[at + 1],
-      sub(s2, 24) << 24 | sub(s3, 16) << 16 | sub(s0, 8) << 8 | sub(s1, 0) ^ keys[at + 2],
-      sub(s3, 24) << 24 | sub(s0, 16) << 16 | sub(s1, 8) << 8 | sub(s2, 0) ^ keys[at + 3],
+      sub(s0, 24) << 24 | sub(s1, 16) << 16 | sub(s2, 8) << 8 | sub(s3, 0) ^ self.keys[at],
+      sub(s1, 24) << 24 | sub(s2, 16) << 16 | sub(s3, 8) << 8 | sub(s0, 0) ^ self.keys[at + 1],
+      sub(s2, 24) << 24 | sub(s3, 16) << 16 | sub(s0, 8) << 8 | sub(s1, 0) ^ self.keys[at + 2],
+      sub(s3, 24) << 24 | sub(s0, 16) << 16 | sub(s1, 8) << 8 | sub(s2, 0) ^ self.keys[at + 3],
     ]
   }
 

@@ -54,7 +54,7 @@ impl Cipher {
       Cipher::chacha20_poly1305 => {
         Key{
           cipher: self,
-          bytes: bytes,
+          bytes: bytes.copy(),
           block: aes::Cipher{rounds: 0, keys: []},
           low: [],
           high: [],
@@ -90,7 +90,7 @@ impl Cipher {
         }
         Key{
           cipher: self,
-          bytes: bytes,
+          bytes: bytes.copy(),
           block: block,
           low: low.*,
           high: high.*,
