@@ -1,0 +1,56 @@
+use ard/crypto/hmac
+use ard/crypto/sha2
+
+// HKDF (RFC 5869): keys made from a secret that is not itself fit to be
+// one, such as what two sides agreed on over a key exchange.
+//
+//   let key = hkdf::derive(sha2::Hash::sha256, secret, salt, "a label".bytes(), 32)
+//
+// `extract` makes a key of the hash's size from the secret, and `expand`
+// makes as many bytes as are asked for from that key. `info` says what the
+// bytes are for, so that keys for two uses are not the same key.
+
+// A key of the hash's size from a secret and a salt, which may be empty.
+fn extract(hash: sha2::Hash, salt: [Byte], secret: [Byte]) [Byte] {
+  if salt.size() == 0 {
+    // No salt is a salt of zeros, as long as a digest.
+    let zeros: &mut [Byte] = &mut []
+    for i in 1..hash.size() {
+      zeros.push(0)
+    }
+    hmac::sum(hash, zeros.*, secret)
+  } else {
+    hmac::sum(hash, salt, secret)
+  }
+}
+
+// `size` bytes from a key that `extract` made. A key gives at most 255
+// digests' worth, and asking for more ends the program.
+fn expand(hash: sha2::Hash, key: [Byte], info: [Byte], size: Int) [Byte] {
+  if size > 255 * hash.size() {
+    panic("hkdf: {size} bytes is more than a key gives")
+  }
+  let out: &mut [Byte] = &mut []
+  mut last: [Byte] = []
+  mut counter = 1
+  while out.size() < size {
+    let message: &mut [Byte] = &mut []
+    message.append(last)
+    message.append(info)
+    message.push(Byte::fit(counter))
+    last = hmac::sum(hash, key, message.*)
+    let wanted = size - out.size()
+    if wanted < last.size() {
+      out.append(last, end: wanted)
+    } else {
+      out.append(last)
+    }
+    counter =+ 1
+  }
+  out.*
+}
+
+// `size` bytes from a secret: `extract` and then `expand`.
+fn derive(hash: sha2::Hash, secret: [Byte], salt: [Byte], info: [Byte], size: Int) [Byte] {
+  expand(hash, extract(hash, salt, secret), info, size)
+}

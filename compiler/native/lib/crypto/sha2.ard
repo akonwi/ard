@@ -1,0 +1,477 @@
+// The hashes of SHA-2: SHA-256, SHA-384 and SHA-512 (FIPS 180-4).
+//
+// A hash of what is at hand:
+//
+//   let digest = sha2::sha256("abc".bytes())
+//
+// and of what comes a piece at a time:
+//
+//   let hasher = &mut sha2::Hash::sha256.new()
+//   hasher.write(first)
+//   hasher.write(second)
+//   let digest = hasher.sum()
+//
+// `sum` leaves the hasher as it was, so more may be written and the sum
+// taken again, as a protocol that hashes all it has said so far does.
+
+// The constants of FIPS 180-4: one for each round, and what each hash
+// starts from.
+private let k256: [Uint32; 64] = [
+  0x428a2f98,
+  0x71374491,
+  0xb5c0fbcf,
+  0xe9b5dba5,
+  0x3956c25b,
+  0x59f111f1,
+  0x923f82a4,
+  0xab1c5ed5,
+  0xd807aa98,
+  0x12835b01,
+  0x243185be,
+  0x550c7dc3,
+  0x72be5d74,
+  0x80deb1fe,
+  0x9bdc06a7,
+  0xc19bf174,
+  0xe49b69c1,
+  0xefbe4786,
+  0x0fc19dc6,
+  0x240ca1cc,
+  0x2de92c6f,
+  0x4a7484aa,
+  0x5cb0a9dc,
+  0x76f988da,
+  0x983e5152,
+  0xa831c66d,
+  0xb00327c8,
+  0xbf597fc7,
+  0xc6e00bf3,
+  0xd5a79147,
+  0x06ca6351,
+  0x14292967,
+  0x27b70a85,
+  0x2e1b2138,
+  0x4d2c6dfc,
+  0x53380d13,
+  0x650a7354,
+  0x766a0abb,
+  0x81c2c92e,
+  0x92722c85,
+  0xa2bfe8a1,
+  0xa81a664b,
+  0xc24b8b70,
+  0xc76c51a3,
+  0xd192e819,
+  0xd6990624,
+  0xf40e3585,
+  0x106aa070,
+  0x19a4c116,
+  0x1e376c08,
+  0x2748774c,
+  0x34b0bcb5,
+  0x391c0cb3,
+  0x4ed8aa4a,
+  0x5b9cca4f,
+  0x682e6ff3,
+  0x748f82ee,
+  0x78a5636f,
+  0x84c87814,
+  0x8cc70208,
+  0x90befffa,
+  0xa4506ceb,
+  0xbef9a3f7,
+  0xc67178f2,
+]
+
+private let k512: [Uint64; 80] = [
+  0x428a2f98d728ae22,
+  0x7137449123ef65cd,
+  0xb5c0fbcfec4d3b2f,
+  0xe9b5dba58189dbbc,
+  0x3956c25bf348b538,
+  0x59f111f1b605d019,
+  0x923f82a4af194f9b,
+  0xab1c5ed5da6d8118,
+  0xd807aa98a3030242,
+  0x12835b0145706fbe,
+  0x243185be4ee4b28c,
+  0x550c7dc3d5ffb4e2,
+  0x72be5d74f27b896f,
+  0x80deb1fe3b1696b1,
+  0x9bdc06a725c71235,
+  0xc19bf174cf692694,
+  0xe49b69c19ef14ad2,
+  0xefbe4786384f25e3,
+  0x0fc19dc68b8cd5b5,
+  0x240ca1cc77ac9c65,
+  0x2de92c6f592b0275,
+  0x4a7484aa6ea6e483,
+  0x5cb0a9dcbd41fbd4,
+  0x76f988da831153b5,
+  0x983e5152ee66dfab,
+  0xa831c66d2db43210,
+  0xb00327c898fb213f,
+  0xbf597fc7beef0ee4,
+  0xc6e00bf33da88fc2,
+  0xd5a79147930aa725,
+  0x06ca6351e003826f,
+  0x142929670a0e6e70,
+  0x27b70a8546d22ffc,
+  0x2e1b21385c26c926,
+  0x4d2c6dfc5ac42aed,
+  0x53380d139d95b3df,
+  0x650a73548baf63de,
+  0x766a0abb3c77b2a8,
+  0x81c2c92e47edaee6,
+  0x92722c851482353b,
+  0xa2bfe8a14cf10364,
+  0xa81a664bbc423001,
+  0xc24b8b70d0f89791,
+  0xc76c51a30654be30,
+  0xd192e819d6ef5218,
+  0xd69906245565a910,
+  0xf40e35855771202a,
+  0x106aa07032bbd1b8,
+  0x19a4c116b8d2d0c8,
+  0x1e376c085141ab53,
+  0x2748774cdf8eeb99,
+  0x34b0bcb5e19b48a8,
+  0x391c0cb3c5c95a63,
+  0x4ed8aa4ae3418acb,
+  0x5b9cca4f7763e373,
+  0x682e6ff3d6b2b8a3,
+  0x748f82ee5defb2fc,
+  0x78a5636f43172f60,
+  0x84c87814a1f0ab72,
+  0x8cc702081a6439ec,
+  0x90befffa23631e28,
+  0xa4506cebde82bde9,
+  0xbef9a3f7b2c67915,
+  0xc67178f2e372532b,
+  0xca273eceea26619c,
+  0xd186b8c721c0c207,
+  0xeada7dd6cde0eb1e,
+  0xf57d4f7fee6ed178,
+  0x06f067aa72176fba,
+  0x0a637dc5a2c898a6,
+  0x113f9804bef90dae,
+  0x1b710b35131c471b,
+  0x28db77f523047d84,
+  0x32caab7b40c72493,
+  0x3c9ebe0a15c9bebc,
+  0x431d67c49c100d4c,
+  0x4cc5d4becb3e42b6,
+  0x597f299cfc657e2a,
+  0x5fcb6fab3ad6faec,
+  0x6c44198c4a475817,
+]
+
+private let start256: [Uint32; 8] = [
+  0x6a09e667,
+  0xbb67ae85,
+  0x3c6ef372,
+  0xa54ff53a,
+  0x510e527f,
+  0x9b05688c,
+  0x1f83d9ab,
+  0x5be0cd19,
+]
+
+private let start384: [Uint64; 8] = [
+  0xcbbb9d5dc1059ed8,
+  0x629a292a367cd507,
+  0x9159015a3070dd17,
+  0x152fecd8f70e5939,
+  0x67332667ffc00b31,
+  0x8eb44a8768581511,
+  0xdb0c2e0d64f98fa7,
+  0x47b5481dbefa4fa4,
+]
+
+private let start512: [Uint64; 8] = [
+  0x6a09e667f3bcc908,
+  0xbb67ae8584caa73b,
+  0x3c6ef372fe94f82b,
+  0xa54ff53a5f1d36f1,
+  0x510e527fade682d1,
+  0x9b05688c2b3e6c1f,
+  0x1f83d9abfb41bd6b,
+  0x5be0cd19137e2179,
+]
+
+// One of the hashes, for what is told which to use.
+enum Hash {
+  sha256,
+  sha384,
+  sha512,
+}
+
+impl Hash {
+  // The bytes in a digest.
+  fn size() Int {
+    match self {
+      Hash::sha256 => 32,
+      Hash::sha384 => 48,
+      Hash::sha512 => 64,
+    }
+  }
+
+  // The bytes in a block, which is what the hash takes in at a time.
+  fn block() Int {
+    match self {
+      Hash::sha256 => 64,
+      _ => 128,
+    }
+  }
+
+  // A hasher that nothing has been written to.
+  fn new() Hasher {
+    Hasher{
+      hash: self,
+      narrow: start256,
+      wide: match self {
+        Hash::sha384 => start384,
+        _ => start512,
+      },
+      pending: [],
+      total: 0,
+    }
+  }
+
+  // The digest of `data`.
+  fn sum(data: [Byte]) [Byte] {
+    let hasher = &mut self.new()
+    hasher.write(data)
+    hasher.sum()
+  }
+}
+
+// The SHA-256 digest of `data`, 32 bytes.
+fn sha256(data: [Byte]) [Byte] {
+  Hash::sha256.sum(data)
+}
+
+// The SHA-384 digest of `data`, 48 bytes.
+fn sha384(data: [Byte]) [Byte] {
+  Hash::sha384.sum(data)
+}
+
+// The SHA-512 digest of `data`, 64 bytes.
+fn sha512(data: [Byte]) [Byte] {
+  Hash::sha512.sum(data)
+}
+
+// A hash in the making.
+struct Hasher {
+  hash: Hash,
+  // The state of SHA-256, and that of the two wider hashes. One is used.
+  narrow: [Uint32; 8],
+  wide: [Uint64; 8],
+  // What has been written and does not fill a block yet.
+  pending: [Byte],
+  // How many bytes have been written.
+  total: Int,
+}
+
+impl Hasher {
+  // Takes more of what is being hashed.
+  fn mut write(data: [Byte]) {
+    let block = self.hash.block()
+    let count = data.size()
+    self.total =+ count
+    mut at = 0
+    if self.pending.size() > 0 {
+      // What was left over is filled to a block first, if there is enough.
+      let room = block - self.pending.size()
+      at = match count < room {
+        true => count,
+        false => room,
+      }
+      self.pending.append(data, end: at)
+      if self.pending.size() == block {
+        self.take(self.pending, 0)
+        self.pending.truncate()
+      }
+    }
+    while count - at >= block {
+      self.take(data, at)
+      at =+ block
+    }
+    if at < count {
+      self.pending.append(data, start: at)
+    }
+  }
+
+  // Takes in the block of `data` that begins at `at`.
+  private fn mut take(data: [Byte], at: Int) {
+    match self.hash {
+      Hash::sha256 => compress256(&mut self.narrow, data, at),
+      _ => compress512(&mut self.wide, data, at),
+    }
+  }
+
+  // The digest of all that has been written. The hasher is left as it
+  // was.
+  fn sum() [Byte] {
+    let block = self.hash.block()
+    // What ends the message: a one bit, zeros to where the length goes,
+    // and the length in bits, which closes a block.
+    let last: &mut [Byte] = &mut []
+    last.append(self.pending)
+    last.push(0x80)
+    let length_size = block / 8
+    while (last.size() + length_size) % block != 0 {
+      last.push(0)
+    }
+    for i in 9..length_size {
+      last.push(0)
+    }
+    let bits = Uint64::fit(self.total) << 3
+    for mut shift = 56; shift >= 0; shift =- 8 {
+      last.push(Byte::fit(bits >> shift))
+    }
+
+    let digest: &mut [Byte] = &mut []
+    match self.hash {
+      Hash::sha256 => {
+        mut state = self.narrow
+        mut at = 0
+        while at < last.size() {
+          compress256(&mut state, last.*, at)
+          at =+ block
+        }
+        for word in state {
+          digest.push(Byte::fit(word >> 24))
+          digest.push(Byte::fit(word >> 16))
+          digest.push(Byte::fit(word >> 8))
+          digest.push(Byte::fit(word))
+        }
+      },
+      _ => {
+        mut state = self.wide
+        mut at = 0
+        while at < last.size() {
+          compress512(&mut state, last.*, at)
+          at =+ block
+        }
+        let words = self.hash.size() / 8
+        for i in 0..words - 1 {
+          for mut shift = 56; shift >= 0; shift =- 8 {
+            digest.push(Byte::fit(state[i] >> shift))
+          }
+        }
+      },
+    }
+    digest.*
+  }
+}
+
+private fn rotr32(x: Uint32, n: Int) Uint32 {
+  x >> n | x << (32 - n)
+}
+
+private fn rotr64(x: Uint64, n: Int) Uint64 {
+  x >> n | x << (64 - n)
+}
+
+// Takes one block of 64 bytes into the state of SHA-256.
+private fn compress256(state: &mut [Uint32; 8], data: [Byte], at: Int) {
+  // The words of the block and those made from them, sixteen at a time:
+  // each is made from four of the sixteen before it.
+  mut w: [Uint32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  mut a = state[0]
+  mut b = state[1]
+  mut c = state[2]
+  mut d = state[3]
+  mut e = state[4]
+  mut f = state[5]
+  mut g = state[6]
+  mut h = state[7]
+  for i in 0..63 {
+    let slot = i & 15
+    if i < 16 {
+      let p = at + i * 4
+      w[slot] = Uint32::from(data[p]) << 24 | Uint32::from(data[p + 1]) << 16 | Uint32::from(data[p + 2]) << 8 | Uint32::from(data[p + 3])
+    } else {
+      let w15 = w[(i + 1) & 15]
+      let w2 = w[(i + 14) & 15]
+      let s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ w15 >> 3
+      let s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ w2 >> 10
+      w[slot] = w[slot] + s0 + w[(i + 9) & 15] + s1
+    }
+    let big1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+    let choice = e & f ^ ~e & g
+    let t1 = h + big1 + choice + k256[i] + w[slot]
+    let big0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+    let majority = a & b ^ a & c ^ b & c
+    let t2 = big0 + majority
+    h = g
+    g = f
+    f = e
+    e = d + t1
+    d = c
+    c = b
+    b = a
+    a = t1 + t2
+  }
+  state[0] = state[0] + a
+  state[1] = state[1] + b
+  state[2] = state[2] + c
+  state[3] = state[3] + d
+  state[4] = state[4] + e
+  state[5] = state[5] + f
+  state[6] = state[6] + g
+  state[7] = state[7] + h
+}
+
+// Takes one block of 128 bytes into the state of SHA-384 or SHA-512.
+private fn compress512(state: &mut [Uint64; 8], data: [Byte], at: Int) {
+  mut w: [Uint64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  mut a = state[0]
+  mut b = state[1]
+  mut c = state[2]
+  mut d = state[3]
+  mut e = state[4]
+  mut f = state[5]
+  mut g = state[6]
+  mut h = state[7]
+  for i in 0..79 {
+    let slot = i & 15
+    if i < 16 {
+      let p = at + i * 8
+      mut word: Uint64 = 0
+      for j in 0..7 {
+        word = word << 8 | Uint64::from(data[p + j])
+      }
+      w[slot] = word
+    } else {
+      let w15 = w[(i + 1) & 15]
+      let w2 = w[(i + 14) & 15]
+      let s0 = rotr64(w15, 1) ^ rotr64(w15, 8) ^ w15 >> 7
+      let s1 = rotr64(w2, 19) ^ rotr64(w2, 61) ^ w2 >> 6
+      w[slot] = w[slot] + s0 + w[(i + 9) & 15] + s1
+    }
+    let big1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)
+    let choice = e & f ^ ~e & g
+    let t1 = h + big1 + choice + k512[i] + w[slot]
+    let big0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)
+    let majority = a & b ^ a & c ^ b & c
+    let t2 = big0 + majority
+    h = g
+    g = f
+    f = e
+    e = d + t1
+    d = c
+    c = b
+    b = a
+    a = t1 + t2
+  }
+  state[0] = state[0] + a
+  state[1] = state[1] + b
+  state[2] = state[2] + c
+  state[3] = state[3] + d
+  state[4] = state[4] + e
+  state[5] = state[5] + f
+  state[6] = state[6] + g
+  state[7] = state[7] + h
+}

@@ -1,0 +1,115 @@
+use ard/crypto/hkdf
+use ard/crypto/hmac
+use ard/crypto/sha2
+use ard/encoding/hex
+use ard/io
+
+fn sample(n: Int, seed: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for mut i = 0; i < n; i =+ 1 {
+    out.push(Byte::fit(i * 7 + n + seed))
+  }
+  out.*
+}
+
+fn repeated(b: Byte, count: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for i in 1..count {
+    out.push(b)
+  }
+  out.*
+}
+
+// Every length up to 300, whole and a piece at a time, with each digest
+// hashed into one. The pieces are of a length that differs with the whole,
+// so that a block is filled from every place in it.
+fn sweep(hash: sha2::Hash) Str {
+  let all = &mut sha2::Hash::sha256.new()
+  mut agree = true
+  for n in 0..300 {
+    let data = sample(n, 0)
+    let whole = hash.sum(data)
+    let pieces = &mut hash.new()
+    let step = n % 13 + 1
+    mut at = 0
+    while at < n {
+      let end = match at + step > n {
+        true => n,
+        false => at + step,
+      }
+      let piece: &mut [Byte] = &mut []
+      piece.append(data, start: at, end: end)
+      pieces.write(piece.*)
+      // A sum part of the way leaves the hasher as it was.
+      let _ = pieces.sum()
+      at = end
+    }
+    if hex::encode(pieces.sum()) != hex::encode(whole) {
+      agree = false
+    }
+    all.write(whole)
+  }
+  "{agree} {hex::encode(all.sum())}"
+}
+
+// Keys, messages, salts and lengths of every size, each result hashed into
+// one.
+fn keyed(hash: sha2::Hash) Str {
+  let all = &mut sha2::Hash::sha256.new()
+  for n in 0..200 {
+    all.write(hmac::sum(hash, sample(n, 3), sample(n * 2, 5)))
+    all.write(hkdf::derive(hash, sample(n, 1), sample(n % 40, 2), sample(n % 7, 9), n * 3))
+  }
+  hex::encode(all.sum())
+}
+
+fn main() {
+  // FIPS 180-4's own examples.
+  io::print("sha256 abc: {hex::encode(sha2::sha256("abc".bytes()))}")
+  io::print("sha384 abc: {hex::encode(sha2::sha384("abc".bytes()))}")
+  io::print("sha512 abc: {hex::encode(sha2::sha512("abc".bytes()))}")
+  io::print("sha256 of nothing: {hex::encode(sha2::sha256([]))}")
+  io::print(
+    "sha256 of 56 bytes: {hex::encode(sha2::sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".bytes()))}",
+  )
+  io::print(
+    "sizes: {sha2::Hash::sha256.size()} {sha2::Hash::sha384.size()} {sha2::Hash::sha512.size()}",
+  )
+  for hash in [sha2::Hash::sha256, sha2::Hash::sha384, sha2::Hash::sha512] {
+    io::print("every length: {sweep(hash)}")
+  }
+
+  // RFC 4231, cases 1, 2 and 6: the last has a key longer than a block.
+  io::print(
+    "hmac 1: {hex::encode(hmac::sum(sha2::Hash::sha256, repeated(0x0b, 20), "Hi There".bytes()))}",
+  )
+  io::print(
+    "hmac 2: {hex::encode(hmac::sum(sha2::Hash::sha512, "Jefe".bytes(), "what do ya want for nothing?".bytes()))}",
+  )
+  io::print(
+    "hmac 6: {hex::encode(
+      hmac::sum(
+        sha2::Hash::sha384,
+        repeated(0xaa, 131),
+        "Test Using Larger Than Block-Size Key - Hash Key First".bytes(),
+      ),
+    )}",
+  )
+  io::print(
+    "tags: {hmac::equal([1, 2, 3], [1, 2, 3])} {hmac::equal([1, 2, 3], [1, 2, 4])} {hmac::equal([1, 2], [1, 2, 3])} {hmac::equal([], [])}",
+  )
+
+  // RFC 5869, cases 1 and 3: the last has no salt and nothing said of
+  // what the key is for.
+  let salt = hex::decode("000102030405060708090a0b0c").expect("a salt")
+  let info = hex::decode("f0f1f2f3f4f5f6f7f8f9").expect("what it is for")
+  let key = hkdf::extract(sha2::Hash::sha256, salt, repeated(0x0b, 22))
+  io::print("hkdf 1, the key: {hex::encode(key)}")
+  io::print("hkdf 1: {hex::encode(hkdf::expand(sha2::Hash::sha256, key, info, 42))}")
+  io::print(
+    "hkdf 3: {hex::encode(hkdf::derive(sha2::Hash::sha256, repeated(0x0b, 22), [], [], 42))}",
+  )
+  for hash in [sha2::Hash::sha256, sha2::Hash::sha384, sha2::Hash::sha512] {
+    io::print("every size: {keyed(hash)}")
+  }
+}
