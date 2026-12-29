@@ -1523,8 +1523,33 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 			}
 			return false
 		}
+	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet:
+		// A part of an element still belongs to the collection the
+		// element was read from, as the element does.
+		if root == e {
+			return false
+		}
+		m.expr(e.Target, "")
+		m.report("an element cannot be moved out of the collection it is read from",
+			"write `.copy()` on the part of it", air.SourcePos{}, "")
+		return true
 	default:
-		return false
+		if root == e {
+			return false
+		}
+		// A part of a value that is not bound. When the value is new, as
+		// what a call returned is, it is kept until the statement is done
+		// and the part is taken out of it there, as out of a temporary
+		// above. Any other, such as what was unwrapped from a binding's
+		// `Maybe`, still belongs where it was read from.
+		if m.at == e && m.fresh(root) && m.partUnder(e, root) {
+			m.emptied[e] = true
+			return false
+		}
+		m.expr(e.Target, "")
+		m.report("a part cannot be moved out of a value that nothing holds",
+			"write `.copy()` on the part, or bind the value to a name and borrow the part with `&`", air.SourcePos{}, "")
+		return true
 	}
 	m.expr(e.Target, "")
 	place := m.describe(e)
@@ -1544,6 +1569,22 @@ func (m *mover) partOf(e *air.Expr) bool {
 		e = e.Target
 	}
 	return e.Kind == air.ExprLoadLocal
+}
+
+// partUnder reports whether e names a part that lies in the value of root
+// itself: a field or an element, of a field or an element, with no pointer
+// on the way.
+func (m *mover) partUnder(e, root *air.Expr) bool {
+	for e != root {
+		if e.Kind != air.ExprGetField && e.Kind != air.ExprTupleElem {
+			return false
+		}
+		if e.Target == nil || m.a.types.isPointer(e.Target.Type) {
+			return false
+		}
+		e = e.Target
+	}
+	return true
 }
 
 // builder reports whether e reads a local the function bound once to a

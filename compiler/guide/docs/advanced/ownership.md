@@ -211,6 +211,12 @@ points at, a module-level binding, the item a plain `for` loop is on, or
 what a closure captured. Those need `.copy()`. A list or a map in a field
 can be taken whole by a `for own` loop, as above.
 
+A part of an element is the collection's as the element is, so
+`let items = bags[0].items` needs a copy too. A field of a value that a call
+just returned can be taken, since nothing else holds that value: in
+`let items = make_bag().items` the list is `items`'s, and the rest of the bag
+is freed when the statement is done.
+
 ## `map`, `and_then` and `map_err`
 
 The function given to `map`, `and_then` or `map_err` reads the value and

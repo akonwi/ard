@@ -370,6 +370,32 @@ func (c *fnCtx) holdAs(e *air.Expr, id air.TypeID, v Temp) error {
 	return nil
 }
 
+// heldPlace returns the address of a part of a temporary, a field of a
+// field of what a call returned, in the slot that keeps the temporary. It
+// is called after the part has been read, which is when the temporary was
+// put in its slot.
+func (c *fnCtx) heldPlace(e *air.Expr) (addr Temp, ok bool, err error) {
+	if slot, held := c.slotFor[e]; held {
+		return c.addrOf(slot.temp), true, nil
+	}
+	if (e.Kind != air.ExprGetField && e.Kind != air.ExprTupleElem) || e.Target == nil {
+		return NoTemp, false, nil
+	}
+	elem, isRef, err := c.referent(e.Target.Type)
+	if err != nil || isRef {
+		return NoTemp, false, err
+	}
+	base, ok, err := c.heldPlace(e.Target)
+	if err != nil || !ok {
+		return NoTemp, false, err
+	}
+	t, err := c.l.nt(elem)
+	if err != nil {
+		return NoTemp, false, err
+	}
+	return c.fieldAddr(base, t, e.Payload.(*air.FieldExprPayload).Field), true, nil
+}
+
 // releaseTemporaries frees the temporaries made since mark, the length of
 // the pending list when the statement began.
 func (c *fnCtx) releaseTemporaries(mark int) error {

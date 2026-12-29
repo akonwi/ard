@@ -30,6 +30,11 @@ func (c *fnCtx) expr(e *air.Expr) (Temp, error) {
 		// place there is cleared, so that value frees only the rest.
 		taken := c.copyOf(v)
 		at, ok, err := c.place(e)
+		if err == nil && !ok {
+			// The value is no binding's: it is a temporary, kept in a
+			// slot until the statement is done.
+			at, ok, err = c.heldPlace(e)
+		}
 		if err != nil || !ok {
 			return taken, err
 		}

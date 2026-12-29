@@ -564,6 +564,59 @@ fn main() {
 }`,
 		},
 		{
+			name: "a part of an element read cannot be kept",
+			body: `fn main() {
+  let bags = [Bag{items: [1]}]
+  let items = bags[0].items
+  let nested = [[Bag{items: [2]}]]
+  take(nested[0][0].items) + items.size() + bags.size()
+}`,
+			want: []string{
+				"3: an element cannot be moved out of the collection it is read from",
+				"5: an element cannot be moved out of the collection it is read from",
+			},
+		},
+		{
+			name: "a part of an element read can be kept as a copy or used in place",
+			body: `fn main() {
+  let bags = [Bag{items: [1]}]
+  let items = bags[0].items.copy()
+  items.size() + bags[0].items.size() + sum(bags[0].items)
+}`,
+		},
+		{
+			name: "a part of an element of a list that nothing holds cannot be kept",
+			body: `fn bags() [Bag] {
+  [Bag{items: [1]}]
+}
+
+fn main() {
+  let items = bags()[0].items
+  items.size()
+}`,
+			want: []string{"6: an element cannot be moved out of the collection it is read from"},
+		},
+		{
+			name: "a part of what was unwrapped cannot be kept",
+			body: `fn main() {
+  let found = Maybe::new(Bag{items: [1]})
+  let items = found.expect("a bag").items
+  items.size() + found.is_some().to_str().size()
+}`,
+			want: []string{"3: a part cannot be moved out of a value that nothing holds"},
+		},
+		{
+			name: "a part of a value that nothing holds can be kept as a copy or used in place",
+			body: `fn bag() Bag {
+  Bag{items: [1]}
+}
+
+fn main() {
+  let items = bag().items.copy()
+  items.size() + bag().items.size() + sum(bag().items)
+}`,
+		},
+		{
 			name: "a matched element cannot be moved",
 			body: `fn main() {
   let rows = [[1], [2]]
