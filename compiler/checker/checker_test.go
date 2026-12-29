@@ -963,6 +963,49 @@ func TestEqualityComparisons(t *testing.T) {
 			}, "\n"),
 		},
 		{
+			name: "untyped Maybe::new on left infers concrete nullable type from right",
+			input: strings.Join([]string{
+				`fn f(x: Str?) Bool { Maybe::new() != x }`,
+			}, "\n"),
+		},
+		{
+			name: "untyped Maybe::new on right infers concrete nullable type from left",
+			input: strings.Join([]string{
+				`fn f(x: Str?) Bool { x != Maybe::new() }`,
+			}, "\n"),
+		},
+		{
+			name: "untyped Maybe::new on left infers from typed Maybe::new on right",
+			input: strings.Join([]string{
+				`Maybe::new() == Maybe::new(1)`,
+			}, "\n"),
+		},
+		{
+			name: "untyped Maybe::new on left rejects non-comparable right nullable type",
+			input: strings.Join([]string{
+				`Maybe::new() == Maybe::new([1])`,
+			}, "\n"),
+			diagnostics: []checker.Diagnostic{
+				{Kind: checker.Error, Message: "Invalid: [Int]? == [Int]?"},
+			},
+		},
+		{
+			name: "two unconstrained Maybe::new constructors in equality are rejected",
+			input: strings.Join([]string{
+				`Maybe::new() == Maybe::new()`,
+			}, "\n"),
+			diagnostics: []checker.Diagnostic{
+				{Kind: checker.Error, Message: "Unresolved generic: $T"},
+			},
+		},
+		{
+			name: "untyped Maybe::new equality with generic nullable parameter succeeds",
+			input: strings.Join([]string{
+				`fn left_generic(x: $T?) Bool { Maybe::new() == x }`,
+				`fn right_generic(x: $T?) Bool { x == Maybe::new() }`,
+			}, "\n"),
+		},
+		{
 			name: "nullable list equality is rejected",
 			input: strings.Join([]string{
 				`let a: [Int] = [1]`,
