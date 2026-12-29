@@ -408,6 +408,9 @@ func typeFromGoWithMethods(t types.Type, includeMethods bool) (Type, string) {
 		return Any, ""
 	}
 	if alias, ok := t.(*types.Alias); ok {
+		if typed := cTypedPointerFromGo(alias); typed != nil {
+			return typed, ""
+		}
 		// A Go alias is the same type as its target, so aliases of named types
 		// (for example `ui.Style = vaxis.Style`) resolve through the aliased
 		// type to preserve type identity across packages.

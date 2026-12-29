@@ -1325,6 +1325,8 @@ func (l *lowerer) internGenericArgument(t checker.Type, intern func(checker.Type
 }
 
 func (l *lowerer) internForeignApplicationWithInterner(typ *checker.ForeignType, intern func(checker.Type) (TypeID, error)) (TypeID, error) {
+	// A typed C pointer is a c::Pointer past the checker (ADR 0135).
+	typ = typ.WithoutCPointee()
 	genericArgs := make([]TypeID, len(typ.TypeArgs))
 	for index, typeArg := range typ.TypeArgs {
 		typeID, err := l.internGenericArgument(typeArg, intern)

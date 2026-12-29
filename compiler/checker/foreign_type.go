@@ -37,8 +37,11 @@ type ForeignType struct {
 	PointerMethods            map[string]*FunctionDef
 	UnsupportedPointerMethods map[string]string
 	MethodsLoaded             bool
-	LoadFields                func() (map[string]Type, map[string]string)
-	LoadMethods               func(pointer bool) (map[string]*FunctionDef, map[string]string)
+	// CPointee is set for a typed C pointer (ADR 0135): a c::Pointer to a
+	// struct C does not complete, kept apart from pointers to other structs.
+	CPointee    *CPointee
+	LoadFields  func() (map[string]Type, map[string]string)
+	LoadMethods func(pointer bool) (map[string]*FunctionDef, map[string]string)
 }
 
 // ComparableTypeArgs identifies foreign generic parameters whose Go
@@ -72,6 +75,9 @@ func (f *ForeignType) String() string {
 	name := ardTypeName(f.Namespace, f.Name)
 	if f.Qualifier != "" {
 		name = f.Qualifier + "::" + name
+	}
+	if f.CPointee != nil {
+		name = f.CPointee.String()
 	}
 	if len(f.TypeArgs) > 0 {
 		name += "<"
@@ -140,7 +146,7 @@ func (f *ForeignType) equal(other Type) bool {
 		}
 		return false
 	}
-	if f.Target != o.Target || f.Namespace != o.Namespace || f.Name != o.Name || f.Pointer != o.Pointer || f.ReadOnly != o.ReadOnly || len(f.TypeArgs) != len(o.TypeArgs) {
+	if f.Target != o.Target || f.Namespace != o.Namespace || f.Name != o.Name || f.Pointer != o.Pointer || f.ReadOnly != o.ReadOnly || len(f.TypeArgs) != len(o.TypeArgs) || cPointeesDiffer(f, o) {
 		return false
 	}
 	for i := range f.TypeArgs {
@@ -274,6 +280,9 @@ func (f *ForeignType) PointerForm() *ForeignType {
 		return nil
 	}
 	pointer, _ := foreignNamedTypeFromGo(named, true, false).(*ForeignType)
+	if pointer != nil {
+		pointer.CPointee = f.CPointee
+	}
 	if pointer != nil && len(f.TypeArgs) > 0 {
 		pointer.TypeArgs = append([]Type(nil), f.TypeArgs...)
 		pointer.Fields = f.Fields
@@ -298,6 +307,9 @@ func (f *ForeignType) ValueForm() *ForeignType {
 		return nil
 	}
 	value, _ := foreignNamedTypeFromGo(named, false, false).(*ForeignType)
+	if value != nil {
+		value.CPointee = f.CPointee
+	}
 	return value
 }
 

@@ -11693,6 +11693,9 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						// metadata so targets can synthesize a wrapper only when a
 						// parameter projection genuinely requires one.
 						if def := goPkg.Functions[prop.Name]; def != nil {
+							if isCImportPath(goPkg.Path) {
+								def = withoutCTypedPointerParams(def)
+							}
 							return &ForeignValue{Target: "go", Namespace: goPkg.Path, Qualifier: goPkg.TypesName, Symbol: goSymbolName(goPkg.Path, prop.Name), ValueType: def, ForeignResultShape: def.ForeignResultShape}
 						}
 						if _, isGeneric := goPkg.Generics[prop.Name]; isGeneric {

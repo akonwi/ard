@@ -47,10 +47,11 @@ var cScalarTypes = map[string]string{
 }
 
 // cDeclaredType is the C type of an export's parameter or result as the
-// source writes it, before checking. cAlias is the module's name for ard/c.
+// source writes it, before checking. names are the module's names for ard/c
+// and its C imports.
 // The header C sources include is written from these, before the program
 // is checked, since checking compiles those sources.
-func cDeclaredType(t parse.DeclaredType, cAlias string) (string, bool) {
+func cDeclaredType(t parse.DeclaredType, names cImportNames) (string, bool) {
 	if t == nil || t.IsNullable() {
 		return "", false
 	}
@@ -63,7 +64,7 @@ func cDeclaredType(t parse.DeclaredType, cAlias string) (string, bool) {
 		if !t.Pointer || t.ReadOnly {
 			return "", false
 		}
-		inner, ok := cDeclaredType(t.Inner, cAlias)
+		inner, ok := cDeclaredType(t.Inner, names)
 		if !ok || strings.HasSuffix(inner, "*") {
 			return "", false
 		}
@@ -72,6 +73,12 @@ func cDeclaredType(t parse.DeclaredType, cAlias string) (string, bool) {
 		if c, ok := cScalarTypes[t.Name]; ok && len(t.TypeArgs) == 0 {
 			return c, true
 		}
+		if prefix, _, ok := strings.Cut(t.Name, "::"); ok && names.imports[prefix] && len(t.TypeArgs) == 0 {
+			// A type a C import declares that an export can take is a
+			// typed pointer, which C holds as any pointer (ADR 0135).
+			return "void *", true
+		}
+		cAlias := names.c
 		if cAlias == "" {
 			return "", false
 		}
@@ -130,14 +137,25 @@ func isReferenceResult(t parse.DeclaredType) bool {
 	return ok
 }
 
-// cAliasOf is the name a module imports ard/c under, if it does.
-func cAliasOf(program *parse.Program) string {
+// cImportNames are the names a module imports ard/c and its C imports
+// under.
+type cImportNames struct {
+	c       string
+	imports map[string]bool
+}
+
+// cAliasOf is the names a module imports ard/c and its C imports under.
+func cAliasOf(program *parse.Program) cImportNames {
+	names := cImportNames{imports: map[string]bool{}}
 	for _, imp := range program.Imports {
-		if imp.Path == CModulePath {
-			return imp.Name
+		switch {
+		case imp.Path == CModulePath:
+			names.c = imp.Name
+		case imp.Kind == parse.ImportKindC:
+			names.imports[imp.Name] = true
 		}
 	}
-	return ""
+	return names
 }
 
 // exportAttribute finds a declaration's #export attribute.
@@ -164,7 +182,7 @@ func exportName(attribute parse.Attribute, name string) string {
 
 // declaredExport is the export a top-level function declares, as the source
 // writes it, when its name and types are C's.
-func declaredExport(def *parse.FunctionDeclaration, cAlias string) (CExport, bool) {
+func declaredExport(def *parse.FunctionDeclaration, cAlias cImportNames) (CExport, bool) {
 	attribute, ok := exportAttribute(def.Attributes)
 	if !ok {
 		return CExport{}, false
@@ -403,7 +421,7 @@ func handleConversion(expected Type, actual Expression) (Expression, bool) {
 	switch {
 	case expected == Uintptr:
 		method = "uintptr"
-	case isCRuntimeType(expected, "Pointer"):
+	case isCRuntimeType(expected, "Pointer") && cTypedPointerOf(expected) == nil:
 		method = "pointer"
 	default:
 		return nil, false
@@ -494,6 +512,10 @@ func unsafePointerConversion(expected Type, actual Expression) (Expression, bool
 		return nil, false
 	}
 	if expected.equal(actual.Type()) {
+		return nil, false
+	}
+	// Pointers to two different C structs are not converted (ADR 0135).
+	if cTypedPointerOf(expected) != nil && cTypedPointerOf(actual.Type()) != nil {
 		return nil, false
 	}
 	return &ForeignScalarConvert{Value: actual, Target: expected}, true

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/akonwi/ard/compiler/checker"
+	"github.com/akonwi/ard/compiler/parse"
 )
 
 func TestCExports(t *testing.T) {
@@ -106,4 +107,28 @@ fn on_event() {}`,
 			},
 		},
 	})
+}
+
+// The header C sources include declares a type from a C import, a typed
+// pointer, as void *, from the source alone (ADR 0135).
+func TestDeclaredExportsTakeTypedPointersAsVoidPointers(t *testing.T) {
+	result := parse.Parse([]byte(`use ard/c
+use c:sqlite3
+use c:ffi/host as screen
+
+#export
+fn on_row(db: sqlite3::sqlite3, stmt: sqlite3::sqlite3_stmt, n: Int32) screen::window {
+  c::null()
+}
+`), "main.ard")
+	if len(result.Errors) > 0 {
+		t.Fatalf("parse: %v", result.Errors)
+	}
+	exports := checker.DeclaredExports(result.Program)
+	if len(exports) != 1 {
+		t.Fatalf("exports = %+v", exports)
+	}
+	if got, want := exports[0].Declaration(), "void * on_row(void *, void *, int32_t);"; got != want {
+		t.Fatalf("declaration = %q, want %q", got, want)
+	}
 }
