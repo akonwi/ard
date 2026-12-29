@@ -386,8 +386,6 @@ func limboUnrun(c limboCase) string {
 		return "whether a certificate was revoked is not asked"
 	case slices.Contains(c.Features, "max-chain-depth") || c.MaxChainDepth != nil:
 		return "how long a chain may be is not for the caller to say"
-	case slices.Contains(c.Features, "name-constraint-dn"):
-		return "limits on names that are not of hosts are not read"
 	case len(c.SignatureAlgorithms) != 0:
 		return "which signatures to take is not for the caller to say"
 	case len(c.KeyUsage) != 0 && !slices.Contains(c.KeyUsage, "digitalSignature"):
@@ -477,7 +475,7 @@ func TestX509Limbo(t *testing.T) {
 		t.Fatalf("the program gave %d answers to %d cases: %v\nit stopped at or after %s\nstderr:\n%s", len(answers), len(run), err, run[at].ID, stderr.String())
 	}
 
-	failed := 0
+	failed, taken, refused := 0, 0, 0
 	used := map[string]bool{}
 	for i, c := range run {
 		passed := answers[i] == "ok"
@@ -486,12 +484,14 @@ func TestX509Limbo(t *testing.T) {
 		}
 		if _, known := limboTaken[c.ID]; known && passed {
 			used[c.ID] = true
+			taken++
 			continue
 		}
 		// One that is refused is to be refused for the reason it is
 		// named with, and not for another.
-		if refused, known := limboRefused[c.ID]; known && !passed && strings.Contains(answers[i], refused.said) {
-			used[c.ID] = true
+		if refusal, name, known := limboRefusalOf(c.ID); known && !passed && strings.Contains(answers[i], refusal.said) {
+			used[name] = true
+			refused++
 			continue
 		}
 		failed++
@@ -511,19 +511,26 @@ func TestX509Limbo(t *testing.T) {
 			t.Errorf("%s is named as a difference, and is not one", id)
 		}
 	}
+	for prefix := range limboRefusedUnder {
+		if !used[prefix] {
+			t.Errorf("the cases under %s are named as differences, and none is one", prefix)
+		}
+	}
 	var reasons []string
 	for why, count := range unrun {
 		reasons = append(reasons, fmt.Sprintf("%d: %s", count, why))
 	}
 	sort.Strings(reasons)
-	t.Logf("%d cases run, %d failed, %d named as differences; not run:\n  %s", len(run), failed, len(used), strings.Join(reasons, "\n  "))
+	t.Logf("%d cases run, %d failed, %d named as differences (%d taken that are to fail, %d refused that are to pass); not run:\n  %s",
+		len(run), failed, taken+refused, taken, refused, strings.Join(reasons, "\n  "))
 }
 
 // limboTaken are the cases x509-limbo says are to fail that are taken
 // here, and limboRefused the ones it says are to pass that are refused,
-// each with why that is left so. Every case in limboTaken is one Go takes
-// too, and nearly all of them are rules the browsers have agreed among
-// themselves, over what the standard asks.
+// each with why that is left so. Under `x509::verify` is Mbed TLS, the
+// checking `ard/tls` does, and these are where Mbed TLS is not what
+// x509-limbo asks: it reads less of a certificate than the browsers have
+// agreed to, and it builds a way up a chain more simply.
 var limboTaken = map[string]string{}
 
 func init() {
@@ -531,49 +538,42 @@ func init() {
 		why   string
 		cases []string
 	}{
-		{why: "who signed a certificate is found by its name: the identifiers of keys are not read, and nothing is asked of them", cases: []string{
+		{why: "who signed a certificate is found by its name: key identifiers are not asked for or compared, nor held to not being critical", cases: []string{
+			"rfc5280::aki::critical-aki",
 			"rfc5280::aki::leaf-missing-aki",
 			"rfc5280::aki::intermediate-missing-aki",
 			"rfc5280::aki::cross-signed-root-missing-aki",
+			"rfc5280::ski::critical-ski",
 			"rfc5280::ski::root-missing-ski",
 			"rfc5280::ski::intermediate-missing-ski",
 			"webpki::aki::root-with-aki-missing-keyidentifier",
-			"webpki::aki::root-with-aki-authoritycertissuer",
-			"webpki::aki::root-with-aki-authoritycertserialnumber",
 			"webpki::aki::root-with-aki-all-fields",
 			"webpki::aki::root-with-aki-ski-mismatch",
 		}},
-		{why: "a limit is kept whether or not the certificate says it must be understood", cases: []string{
+		{why: "limits on names are not read, and one that does not say it has to be understood is passed over", cases: []string{
 			"rfc5280::nc::permitted-dns-match-noncritical",
+			"rfc5280::nc::not-allowed-in-ee-noncritical",
 		}},
 		{why: "what a certificate says of policies is not read where it does not say it has to be understood", cases: []string{
 			"rfc5280::pc::ica-noncritical-pc",
 		}},
-		{why: "a limit that begins with a dot is taken for the names under it, as it is by others", cases: []string{
-			"rfc5280::nc::invalid-dnsname-leading-period",
-		}},
 		{why: "whether the names are said to have to be understood, and whether there is a subject beside them, is not asked", cases: []string{
 			"rfc5280::san::noncritical-with-empty-subject",
 			"webpki::san::san-critical-with-nonempty-subject",
-			"rfc5280::ca-empty-subject",
 		}},
-		{why: "a name with `_` in it is taken: certificates in use have them", cases: []string{
-			"rfc5280::san::underscore-dns",
-		}},
-		{why: "the number a certificate was given is not read: roots in use have zero, and private ones long numbers", cases: []string{
+		{why: "the number a certificate was given is not asked about: roots in use have zero, and private ones long numbers", cases: []string{
 			"rfc5280::serial::too-long",
 			"rfc5280::serial::zero",
 		}},
-		{why: "a trusted certificate is not asked what it is for, only whether it is one that signs others", cases: []string{
+		{why: "a trusted certificate is not asked what it is for, nor whether it says it signs others in a way that has to be understood", cases: []string{
 			"rfc5280::root-non-critical-basic-constraints",
-			"rfc5280::root-inconsistent-ca-extensions",
 			"webpki::eku::root-has-eku",
 		}},
 		{why: "what a server shows may also be allowed to sign certificates: only whether it may sign a handshake is asked", cases: []string{
 			"rfc5280::leaf-ku-keycertsign",
 			"webpki::ee-basicconstraints-ca",
 		}},
-		{why: "the common name is not read, so nothing is asked of it", cases: []string{
+		{why: "where a certificate lists the names it is for, its common name is not compared with them", cases: []string{
 			"webpki::cn::ipv4-hex-mismatch",
 			"webpki::cn::ipv4-leading-zeros-mismatch",
 			"webpki::cn::ipv6-uppercase-mismatch",
@@ -584,17 +584,27 @@ func init() {
 			"webpki::cn::not-in-san",
 			"webpki::cn::case-mismatch",
 		}},
-		{why: "what a certificate is for is asked only so far as to know it may be a server's: one that says any use, or says none, may", cases: []string{
+		{why: "a certificate that lists no names it is for is taken for the one its common name is", cases: []string{
+			"webpki::san::no-san",
+			"bettertls::nameconstraints::tc736",
+		}},
+		{why: "a server's certificate that says it is for any use, or says nothing of its use, may be a server's", cases: []string{
 			"webpki::eku::ee-anyeku",
 			"webpki::eku::ee-critical-eku",
 			"webpki::eku::ee-without-eku",
 		}},
-		{why: "which names are ones anyone may register under is a list that is not kept here", cases: []string{
+		{why: "what a certificate between is for is not asked: one for mail alone may vouch for a server's", cases: []string{
+			"bettertls::pathbuilding::tc5",
+			"bettertls::pathbuilding::tc12",
+			"bettertls::pathbuilding::tc38",
+			"bettertls::pathbuilding::tc71",
+			"bettertls::pathbuilding::tc77",
+		}},
+		{why: "which names are ones anyone may register under is a list that is not kept", cases: []string{
 			"webpki::san::public-suffix-wildcard-san",
 		}},
-		{why: "the browsers' rules for how long a key is are not kept: an RSA key of 1024 bits or more is taken", cases: []string{
-			"webpki::forbidden-weak-rsa-key-in-root",
-			"webpki::forbidden-weak-rsa-in-leaf",
+		{why: "a certificate of an older version, which cannot say what it is for, is taken as a server's", cases: []string{
+			"webpki::v1-cert",
 		}},
 	} {
 		for _, id := range group.cases {
@@ -603,12 +613,90 @@ func init() {
 	}
 }
 
-var limboRefused = map[string]struct{ said, why string }{
-	// A server signs its part of a handshake with its certificate's key
-	// (RFC 8446, 4.4.2.2), and these are certificates whose keys are kept
-	// for signing other certificates.
-	"pathlen::validation-ignores-pathlen-in-leaf": {said: "x509: the certificate's key is not one to sign with", why: "the key is not one to sign a handshake with"},
-	"rfc5280::ca-as-leaf":                         {said: "x509: the certificate's key is not one to sign with", why: "the key is not one to sign a handshake with"},
+// limboRefusal is why a case that is to pass is refused: what the refusal
+// says, and why that is left so.
+type limboRefusal struct{ said, why string }
+
+var limboRefused = map[string]limboRefusal{}
+
+// limboRefusedUnder are refusals named for every case whose name begins
+// with the key, as a suite's cases are.
+var limboRefusedUnder = map[string]limboRefusal{
+	// BetterTLS's certificates that limit names all say the limit has to be
+	// understood, as RFC 5280 has it.
+	"bettertls::nameconstraints::": {said: unvouched, why: unreadLimits},
+}
+
+// What Mbed TLS says of a chain it found no way up, and why it finds none
+// through a certificate that limits names.
+const (
+	unvouched    = "x509: nothing this machine trusts vouches for the certificate of"
+	unreadLimits = "Mbed TLS cannot read a certificate whose limits on names say they have to be understood, and so finds no way up through one"
+)
+
+func init() {
+	for _, group := range []struct {
+		limboRefusal
+		cases []string
+	}{
+		{limboRefusal{said: unvouched, why: unreadLimits}, []string{
+			"rfc5280::nc::permitted-dns-match",
+			"rfc5280::nc::permitted-dns-match-more",
+			"rfc5280::nc::permitted-ipv4-match",
+			"rfc5280::nc::permitted-ipv6-match",
+			"rfc5280::nc::permitted-self-issued",
+			"rfc5280::nc::permitted-different-constraint-type",
+			"rfc5280::nc::excluded-different-constraint-type",
+			"rfc5280::nc::nc-forbids-alternate-chain-ica",
+			"rfc5280::nc::nc-forbids-same-chain-ica",
+			"rfc5280::nc::nc-forbids-othername-noop",
+			"webpki::nc::nc-permits-dns-san-pattern",
+		}},
+		{limboRefusal{said: unvouched, why: "Mbed TLS takes the first certificate it finds that signed one, and does not go back to try another when that way ends short of a trusted one"}, []string{
+			"bettertls::pathbuilding::tc2",
+			"bettertls::pathbuilding::tc23",
+			"bettertls::pathbuilding::tc30",
+			"bettertls::pathbuilding::tc32",
+			"bettertls::pathbuilding::tc56",
+			"bettertls::pathbuilding::tc58",
+			"bettertls::pathbuilding::tc59",
+		}},
+		{limboRefusal{said: "is signed, or holds a key, in a way that is not trusted", why: "Mbed TLS takes the first certificate it finds that signed one, and does not go back to try another when that one is signed with SHA-1"}, []string{
+			"bettertls::pathbuilding::tc35",
+			"bettertls::pathbuilding::tc60",
+		}},
+		{limboRefusal{said: unvouched, why: "Mbed TLS looks for the one that signed a certificate only after it in the chain, as a server is to send them, and the case has them in another order"}, []string{
+			"pathlen::intermediate-pathlen-may-increase",
+		}},
+		{limboRefusal{said: unvouched, why: "Mbed TLS counts a certificate its holder issued to itself against the limit of the one above it on how many may be below"}, []string{
+			"pathlen::self-issued-certs-pathlen",
+		}},
+		// A server signs its part of a handshake with its certificate's
+		// key (RFC 8446, 4.4.2.2), and these are certificates whose keys
+		// are kept for signing other certificates.
+		{limboRefusal{said: "x509: the certificate's key is not one to sign with", why: "the key is not one to sign a handshake with"}, []string{
+			"pathlen::validation-ignores-pathlen-in-leaf",
+			"rfc5280::ca-as-leaf",
+		}},
+	} {
+		for _, id := range group.cases {
+			limboRefused[id] = group.limboRefusal
+		}
+	}
+}
+
+// limboRefusalOf is why a case that is to pass is refused, if that is
+// named.
+func limboRefusalOf(id string) (limboRefusal, string, bool) {
+	if refused, known := limboRefused[id]; known {
+		return refused, id, true
+	}
+	for prefix, refused := range limboRefusedUnder {
+		if strings.HasPrefix(id, prefix) {
+			return refused, prefix, true
+		}
+	}
+	return limboRefusal{}, "", false
 }
 
 // bogoDiffers are the tests of BoringSSL's runner that do not go here as

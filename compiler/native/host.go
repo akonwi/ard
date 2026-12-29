@@ -212,6 +212,7 @@ var runtimeModuleFuncs = map[string]string{
 	"x25519_shared":       "ard_x25519_shared",
 	"ecdsa_verify":        "ard_ecdsa_verify",
 	"rsa_verify":          "ard_rsa_verify",
+	"x509_verify":         "ard_x509_verify",
 }
 
 // runtimePackage declares `ard/rt`. Only the target's own modules can

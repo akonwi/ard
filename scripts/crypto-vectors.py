@@ -582,7 +582,9 @@ def certificates():
     with open(os.path.join(CASES, "certificates.ard"), "w") as out:
         out.write(CERTIFICATES_PROGRAM.replace("CERTIFICATES\n", "\n".join(texts)))
 
-    nothing = "x509: nothing this machine trusts vouches for the certificate of"
+    # Mbed TLS says why it did not trust a chain, and not of which
+    # certificate, but where one above the first is out of date.
+    nothing = "x509: nothing this machine trusts vouches for the certificate of example.test"
     lines = [
         "common.test, for 2 names and 1 address, may sign: false; the one between may: true",
         "signed by the one above: true, and by itself: false",
@@ -599,22 +601,24 @@ def certificates():
         "another name: x509: the certificate is not for example.com",
         "the name it has in common, which does not count: x509: the certificate is not for common.test",
         "no name: x509: the certificate is not for ",
-        f"without the one between: {nothing} common.test",
+        f"without the one between: {nothing}",
         "no certificate: x509: no certificate was shown",
-        f"other roots: {nothing} the one between",
-        f"no roots: {nothing} the one between",
+        f"other roots: {nothing}",
+        f"no roots: {nothing}",
         "out of date: x509: the certificate is out of date",
         "not yet in date: x509: the certificate does not hold yet",
         "under one that is out of date: x509: the certificate of an old one between is out of date",
-        "signed by one that may not sign: x509: the certificate of common.test may not sign others",
-        "one deeper than is allowed: x509: the certificate of the one between has more below it than it allows",
+        f"signed by one that may not sign: {nothing}",
+        f"one deeper than is allowed: {nothing}",
         "for a client: x509: the certificate is not one for a server to show",
-        "with a limit that is not understood: x509: the certificate has a limit, 1.2.3.4.5, that is not understood",
-        "under one with such a limit: x509: the name *.wild.test is one the certificate of one with a limit does not let those below it have",
+        # Mbed TLS cannot read a certificate with a limit it does not
+        # understand, nor, so, one between that limits names.
+        "with a limit that is not understood: x509: the certificate could not be read",
+        f"under one with such a limit: {nothing}",
         "signed by itself and trusted: trusted",
-        f"signed by itself and not: {nothing} alone.test",
-        f"changed: {nothing} common.test",
-        f"changed: {nothing} common.test",
+        f"signed by itself and not: {nothing}",
+        f"changed: {nothing}",
+        f"changed: {nothing}",
         "asn1: a value that runs past the end",
         "x509: more after the signature than there is to be",
         "x509: what is signed is not a sequence",

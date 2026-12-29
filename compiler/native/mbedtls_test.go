@@ -43,6 +43,10 @@ fn main() {
   io::print("{key.seal([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [], []).size()}")
 }
 `, MbedTLSCrypto},
+		{"a certificate checked", `
+use ard/crypto/x509
+fn main() { let _ = x509::verify([], x509::roots(""), "example.com", 0) }
+`, MbedTLSX509},
 		{"a connection", `
 use ard/tls
 fn main() { let _ = tls::dial("example.com:443") }
@@ -96,6 +100,11 @@ func TestMbedTLSUnitsOfAPart(t *testing.T) {
 	}
 	if !has(crypto, "ard/crypto.c") || has(crypto, "ard/tls.c") {
 		t.Fatalf("crypto's glue: %v", crypto)
+	}
+	// Checking certificates takes Mbed TLS's X.509 and nothing of TLS.
+	certificates := tree.unitsFor(MbedTLSX509)
+	if !has(certificates, "ard/x509.c") || !has(certificates, "library/x509_crt.c") || has(certificates, "library/ssl_tls.c") {
+		t.Fatalf("X.509's units: %v", certificates)
 	}
 	for _, unit := range crypto {
 		if strings.HasPrefix(unit, "library/") {

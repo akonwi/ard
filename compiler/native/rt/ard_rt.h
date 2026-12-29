@@ -461,5 +461,6 @@ ard_list ard_x25519_shared(ard_list key, ard_list theirs);
 int64_t ard_ecdsa_verify(int64_t curve, ard_list public, ard_list digest, ard_list signature);
 int64_t ard_rsa_verify(int64_t pss, int64_t hash, ard_list modulus, ard_list exponent, ard_list digest,
                        ard_list signature);
+ard_str ard_x509_verify(ard_list shown, ard_list roots, ard_str host, int64_t now);
 
 #endif

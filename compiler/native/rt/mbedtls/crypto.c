@@ -12,6 +12,7 @@
 
 #include <pthread.h>
 #include <stdlib.h>
+#include <time.h>
 #ifndef _WIN32
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -38,6 +39,23 @@ ard_str ard_mbedtls_text(const char *text) {
   size_t len = strlen(text);
   if (len == 0) return (ard_str){(const uint8_t *)"", 0};
   return ard_str_dup((ard_str){(const uint8_t *)text, (int64_t)len});
+}
+
+static _Thread_local int pinned;
+static _Thread_local time_t pinned_time;
+
+void ard_mbedtls_pin_time(int64_t now) {
+  pinned_time = (time_t)now;
+  pinned = 1;
+}
+
+void ard_mbedtls_unpin_time(void) { pinned = 0; }
+
+// The time Mbed TLS reads (ard_crypto_config.h).
+time_t ard_mbedtls_time(time_t *now) {
+  time_t t = pinned ? pinned_time : time(NULL);
+  if (now) *now = t;
+  return t;
 }
 
 // Random bytes, for Mbed TLS, from the system's own source, as the

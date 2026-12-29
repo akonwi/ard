@@ -45,6 +45,9 @@ const (
 	// Crypto is `ard/crypto`: PSA, Mbed TLS's crypto, and nothing of X.509
 	// or TLS.
 	MbedTLSCrypto
+	// X509 is `x509::verify`: Mbed TLS's checking of certificates, and
+	// nothing of TLS.
+	MbedTLSX509
 	// TLS is all of it.
 	MbedTLSTLS
 )
@@ -59,6 +62,9 @@ func mbedtlsPartOf(symbol string) MbedTLSPart {
 		if strings.HasPrefix(symbol, prefix) {
 			return MbedTLSCrypto
 		}
+	}
+	if strings.HasPrefix(symbol, "ard_x509_") {
+		return MbedTLSX509
 	}
 	if strings.HasPrefix(symbol, "ard_tls_") {
 		return MbedTLSTLS
@@ -164,8 +170,8 @@ var mbedtlsHashUnits = []string{
 
 // unitsFor is the units a part of Mbed TLS compiles. Hash is
 // mbedtlsHashUnits; crypto is PSA and what it stands on, which is all of
-// tf-psa-crypto, with the glue of `ard/crypto`; TLS is every unit there
-// is.
+// tf-psa-crypto, with the glue of `ard/crypto`; X.509 is that and Mbed
+// TLS's certificates; TLS is every unit there is.
 func (t *mbedtlsTree) unitsFor(part MbedTLSPart) []string {
 	var units []string
 	for _, unit := range t.units {
@@ -175,6 +181,8 @@ func (t *mbedtlsTree) unitsFor(part MbedTLSPart) []string {
 			needs = MbedTLSHash
 		case unit == "ard/crypto.c", strings.HasPrefix(unit, "tf-psa-crypto/"):
 			needs = MbedTLSCrypto
+		case unit == "ard/x509.c", strings.HasPrefix(unit, "library/x509"):
+			needs = MbedTLSX509
 		default:
 			needs = MbedTLSTLS
 		}

@@ -51,6 +51,11 @@
 
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_HAVE_TIME_DATE
+/* The time is the runtime's (rt/mbedtls/crypto.c): the system's, but for
+ * while x509::verify checks certificates at the time it was given. */
+#include <time.h>
+time_t ard_mbedtls_time(time_t *now);
+#define MBEDTLS_PLATFORM_TIME_MACRO ard_mbedtls_time
 #define MBEDTLS_PLATFORM_C
 
 #define MBEDTLS_MD_C

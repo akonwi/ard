@@ -144,25 +144,6 @@ static int verified(tls_conn *conn) {
   return flags != 0 && flags != (uint32_t)-1;
 }
 
-void ard_mbedtls_untrusted(uint32_t flags, const char *host, char *out, size_t size) {
-  if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH) {
-    snprintf(out, size, "x509: the certificate is not for %s", host);
-  } else if (flags & MBEDTLS_X509_BADCERT_FUTURE) {
-    snprintf(out, size, "x509: the certificate does not hold yet");
-  } else if (flags & MBEDTLS_X509_BADCERT_EXPIRED) {
-    snprintf(out, size, "x509: the certificate is out of date");
-  } else if (flags & MBEDTLS_X509_BADCERT_KEY_USAGE) {
-    snprintf(out, size, "x509: the certificate's key is not one to sign with");
-  } else if (flags & MBEDTLS_X509_BADCERT_EXT_KEY_USAGE) {
-    snprintf(out, size, "x509: the certificate is not one for a server to show");
-  } else if (flags & (MBEDTLS_X509_BADCERT_BAD_MD | MBEDTLS_X509_BADCERT_BAD_PK | MBEDTLS_X509_BADCERT_BAD_KEY)) {
-    snprintf(out, size, "x509: the certificate of %s is signed, or holds a key, in a way that is not trusted", host);
-  } else {
-    // Not signed by one that is trusted, or by one that may not sign it.
-    snprintf(out, size, "x509: nothing this machine trusts vouches for the certificate of %s", host);
-  }
-}
-
 // Why the server's certificate was not trusted, from what Mbed TLS found.
 static void untrusted(tls_conn *conn) {
   char why[200];
