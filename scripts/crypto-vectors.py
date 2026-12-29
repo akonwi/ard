@@ -61,7 +61,7 @@ def hashes():
     tag = hmac.new(b"\xaa" * 131, b"Test Using Larger Than Block-Size Key - Hash Key First", "sha384").hexdigest()
     assert tag.startswith("4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c6")
     lines.append(f"hmac 6: {tag}")
-    lines.append("tags: true false false true")
+    lines.append("tags: true false false true false false")
 
     salt = bytes.fromhex("000102030405060708090a0b0c")
     info = bytes.fromhex("f0f1f2f3f4f5f6f7f8f9")
@@ -107,7 +107,77 @@ def encodings():
     ]
 
 
-TESTS = {"hashes": hashes, "encodings": encodings}
+def ciphers():
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+    from cryptography.hazmat.primitives.poly1305 import Poly1305
+
+    def chacha(key, nonce, counter, data):
+        # The package takes the count and the nonce as one, the count first.
+        full = counter.to_bytes(4, "little") + nonce
+        return Cipher(algorithms.ChaCha20(key, full), None).encryptor().update(data)
+
+    lines = []
+    key = bytes(range(32))
+    sunscreen = (
+        b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, "
+        b"sunscreen would be it."
+    )
+    block = chacha(key, bytes.fromhex("000000090000004a00000000"), 1, bytes(64))
+    assert block.hex().startswith("10f1e7e4d13b5915500fdd1fa32071c4")
+    lines.append(f"a block: {block.hex()}")
+    secret = chacha(key, bytes.fromhex("000000000000004a00000000"), 1, sunscreen)
+    assert secret.hex().startswith("6e2e359a2568f98041ba0728dd0d6981") and secret.hex().endswith("874d")
+    lines.append(f"the stream added: {secret.hex()}")
+    lines.append("and again: true")
+    tag = Poly1305.generate_tag(
+        bytes.fromhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"),
+        b"Cryptographic Forum Research Group",
+    )
+    assert tag.hex() == "a8061dc1305136c6c22b8baf0c0127a9"
+    lines.append(f"a tag: {tag.hex()}")
+    sealed = ChaCha20Poly1305(bytes(range(0x80, 0xA0))).encrypt(
+        bytes.fromhex("070000004041424344454647"), sunscreen, bytes.fromhex("50515253c0c1c2c3c4c5c6c7")
+    )
+    assert sealed.hex().endswith("1ae10b594f09e26a7e902ecbd0600691")
+    lines.append(f"sealed: {sealed.hex()}")
+
+    text = bytes.fromhex("00112233445566778899aabbccddeeff")
+    wanted = {
+        16: "69c4e0d86a7b0430d8cdb78070b4c55a",
+        24: "dda97ca4864cdfe06eaf70a0ec0d7191",
+        32: "8ea2b7ca516745bfeafc49904b496089",
+    }
+    for size in (16, 24, 32):
+        out = Cipher(algorithms.AES(bytes(range(size))), modes.ECB()).encryptor().update(text)
+        assert out.hex() == wanted[size]
+        lines.append(f"aes with {size * 8} bits: {out.hex()}")
+
+    out = AESGCM(bytes(16)).encrypt(bytes(12), bytes(16), b"")
+    assert out.hex() == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"
+    lines.append(f"gcm of zeros: {out.hex()}")
+    out = AESGCM(bytes.fromhex("feffe9928665731c6d6a8f9467308308")).encrypt(
+        bytes.fromhex("cafebabefacedbaddecaf888"),
+        bytes.fromhex(
+            "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+            "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255"
+        ),
+        b"",
+    )
+    assert out.hex().endswith("4d5c2af327cd64a62cf35abd2ba6fab4")
+    lines.append(f"gcm of four blocks: {out.hex()}")
+
+    for make, size in ((ChaCha20Poly1305, 32), (AESGCM, 16), (AESGCM, 32)):
+        every = hashlib.sha256()
+        for n in range(151):
+            every.update(make(sample(size, n)).encrypt(sample(12, n + 1), sample(n, 2), sample(n % 23, 3)))
+        lines.append(f"every length: true true {every.hexdigest()}")
+    lines.append("aead: what was sealed is shorter than its tag")
+    lines.append("aead: the message is not what was sealed")
+    return lines
+
+
+TESTS = {"hashes": hashes, "encodings": encodings, "ciphers": ciphers}
 
 if __name__ == "__main__":
     for name, lines in TESTS.items():

@@ -1,0 +1,145 @@
+// Poly1305 (RFC 8439): a tag of 16 bytes for a message under a key of 32
+// that is used for that message alone. `ard/crypto/aead` makes such a key
+// for each message; a key used for two gives itself away.
+//
+// The tag is the message, taken 16 bytes at a time as the terms of a
+// polynomial, worked out at the first half of the key in the numbers below
+// 2^130 - 5, with the second half of the key added at the end. The numbers
+// are kept as five parts of 26 bits, so that a product of two parts, and a
+// sum of five such, fits in 64 bits.
+
+private let part: Uint64 = 0x3ffffff
+
+// The word that four bytes make, the first of them the least.
+private fn word(data: [Byte], at: Int) Uint64 {
+  Uint64::from(data[at]) | Uint64::from(data[at + 1]) << 8 | Uint64::from(data[at + 2]) << 16 | Uint64::from(data[at + 3]) << 24
+}
+
+// The tag of `message` under a key of 32 bytes.
+fn tag(key: [Byte], message: [Byte]) [Byte] {
+  if key.size() != 32 {
+    panic("poly1305: a key is 32 bytes, and this one is {key.size()}")
+  }
+  // The point the polynomial is worked out at, with the bits the standard
+  // says are to be zero made so.
+  let r0 = word(key, 0) & 0x3ffffff
+  let r1 = (word(key, 0) >> 26 | word(key, 4) << 6) & 0x3ffff03
+  let r2 = (word(key, 4) >> 20 | word(key, 8) << 12) & 0x3ffc0ff
+  let r3 = (word(key, 8) >> 14 | word(key, 12) << 18) & 0x3f03fff
+  let r4 = word(key, 12) >> 8 & 0x00fffff
+  // 2^130 is 5 in these numbers, so what a product carries past the top
+  // comes back in at the bottom five times over.
+  let s1 = r1 * 5
+  let s2 = r2 * 5
+  let s3 = r3 * 5
+  let s4 = r4 * 5
+
+  mut h0: Uint64 = 0
+  mut h1: Uint64 = 0
+  mut h2: Uint64 = 0
+  mut h3: Uint64 = 0
+  mut h4: Uint64 = 0
+
+  let count = message.size()
+  // The last block when it is short: its bytes, a one, and zeros.
+  let last: &mut [Byte] = &mut []
+  mut at = 0
+  while at < count {
+    mut block = message
+    mut from = at
+    // A whole block has a one bit above its 128; a short one has it in the
+    // byte after its last.
+    mut high: Uint64 = 0x1000000
+    if count - at < 16 {
+      last.append(message, start: at)
+      last.push(1)
+      while last.size() < 16 {
+        last.push(0)
+      }
+      block = last.*
+      from = 0
+      high = 0
+    }
+    let t0 = word(block, from)
+    let t1 = word(block, from + 4)
+    let t2 = word(block, from + 8)
+    let t3 = word(block, from + 12)
+    h0 = h0 + t0 & part
+    h1 = h1 + (t0 >> 26 | t1 << 6) & part
+    h2 = h2 + (t1 >> 20 | t2 << 12) & part
+    h3 = h3 + (t2 >> 14 | t3 << 18) & part
+    h4 = h4 + (t3 >> 8 | high)
+
+    let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+    mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+    mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+    mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+    mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+    d1 = d1 + d0 >> 26
+    d2 = d2 + d1 >> 26
+    d3 = d3 + d2 >> 26
+    d4 = d4 + d3 >> 26
+    h0 = d0 & part + d4 >> 26 * 5
+    h1 = d1 & part + h0 >> 26
+    h0 = h0 & part
+    h2 = d2 & part
+    h3 = d3 & part
+    h4 = d4 & part
+    at =+ 16
+  }
+
+  // Each part is brought below 2^26, so that the whole is below 2^130.
+  h2 = h2 + h1 >> 26
+  h1 = h1 & part
+  h3 = h3 + h2 >> 26
+  h2 = h2 & part
+  h4 = h4 + h3 >> 26
+  h3 = h3 & part
+  h0 = h0 + h4 >> 26 * 5
+  h4 = h4 & part
+  h1 = h1 + h0 >> 26
+  h0 = h0 & part
+
+  // The whole may still be 2^130 - 5 or more. Taking that away is adding 5
+  // and dropping 2^130, and whether it was to be taken away shows in
+  // whether the top part went below zero. Both are worked out and one is
+  // kept, without a branch that would tell which.
+  mut g0 = h0 + 5
+  mut g1 = h1 + g0 >> 26
+  g0 = g0 & part
+  mut g2 = h2 + g1 >> 26
+  g1 = g1 & part
+  mut g3 = h3 + g2 >> 26
+  g2 = g2 & part
+  let g4 = h4 + g3 >> 26 - 0x4000000
+  g3 = g3 & part
+  let take = g4 >> 63 - 1
+  let keep = ~take
+  h0 = h0 & keep | g0 & take
+  h1 = h1 & keep | g1 & take
+  h2 = h2 & keep | g2 & take
+  h3 = h3 & keep | g3 & take
+  h4 = h4 & keep | g4 & take
+
+  // Four words of 32 bits from the five parts, and the second half of the
+  // key added to them.
+  let low: Uint64 = 0xffffffff
+  let w0 = (h0 | h1 << 26) & low
+  let w1 = (h1 >> 6 | h2 << 20) & low
+  let w2 = (h2 >> 12 | h3 << 14) & low
+  let w3 = (h3 >> 18 | h4 << 8) & low
+  let f0 = w0 + word(key, 16)
+  let f1 = w1 + word(key, 20) + f0 >> 32
+  let f2 = w2 + word(key, 24) + f1 >> 32
+  let f3 = w3 + word(key, 28) + f2 >> 32
+
+  let out: &mut [Byte] = &mut []
+  for f in [f0, f1, f2, f3] {
+    out.push(Byte::fit(f))
+    out.push(Byte::fit(f >> 8))
+    out.push(Byte::fit(f >> 16))
+    out.push(Byte::fit(f >> 24))
+  }
+  out.*
+}

@@ -1,0 +1,122 @@
+use ard/crypto/aead
+use ard/crypto/aes
+use ard/crypto/chacha20
+use ard/crypto/poly1305
+use ard/crypto/sha2
+use ard/encoding/hex
+use ard/io
+
+fn sample(n: Int, seed: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for mut i = 0; i < n; i =+ 1 {
+    out.push(Byte::fit(i * 7 + n + seed))
+  }
+  out.*
+}
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+// Messages of every length up to 150 sealed, with all that was sealed
+// hashed into one, and whether each opens again, and is refused with one
+// bit changed anywhere in it or with other extra beside it.
+fn sweep(cipher: aead::Cipher) Str {
+  let all = &mut sha2::Hash::sha256.new()
+  mut opens = true
+  mut refuses = true
+  for n in 0..150 {
+    let key = cipher.key(sample(cipher.key_size(), n))
+    let nonce = sample(12, n + 1)
+    let message = sample(n, 2)
+    let extra = sample(n % 23, 3)
+    let sealed = key.seal(nonce, message, extra)
+    all.write(sealed)
+    match key.open(nonce, sealed, extra) {
+      ok(back) => {
+        if hex::encode(back) != hex::encode(message) {
+          opens = false
+        }
+      },
+      err(e) => { opens = false },
+    }
+    let changed: &mut [Byte] = &mut []
+    changed.append(sealed)
+    let where = n * 5 % sealed.size()
+    changed[where] = changed[where] ^ Byte::fit(1 << (n % 8))
+    if key.open(nonce, changed.*, extra).is_ok() {
+      refuses = false
+    }
+    if key.open(nonce, sealed, sample(n % 23 + 1, 3)).is_ok() {
+      refuses = false
+    }
+    if key.open(sample(12, n + 2), sealed, extra).is_ok() {
+      refuses = false
+    }
+  }
+  "{opens} {refuses} {hex::encode(all.sum())}"
+}
+
+fn main() {
+  // RFC 8439: a block of the stream (2.3.2), a message with the stream
+  // added (2.4.2), a tag (2.5.2), and the two together (2.8.2).
+  let key = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+  let sunscreen = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+  io::print("a block: {hex::encode(chacha20::block(key, unhex("000000090000004a00000000"), 1))}")
+  let secret = chacha20::xor(key, unhex("000000000000004a00000000"), 1, sunscreen.bytes())
+  io::print("the stream added: {hex::encode(secret)}")
+  io::print(
+    "and again: {Str::from(chacha20::xor(key, unhex("000000000000004a00000000"), 1, secret)) == sunscreen}",
+  )
+  io::print(
+    "a tag: {hex::encode(
+      poly1305::tag(
+        unhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"),
+        "Cryptographic Forum Research Group".bytes(),
+      ),
+    )}",
+  )
+  let sealing = aead::Cipher::chacha20_poly1305.key(
+    unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"),
+  )
+  let nonce = unhex("070000004041424344454647")
+  let extra = unhex("50515253c0c1c2c3c4c5c6c7")
+  io::print("sealed: {hex::encode(sealing.seal(nonce, sunscreen.bytes(), extra))}")
+
+  // FIPS 197, appendix C: one block under a key of each length.
+  let block = unhex("00112233445566778899aabbccddeeff")
+  for size in [16, 24, 32] {
+    let aes_key: &mut [Byte] = &mut []
+    for i in 0..size - 1 {
+      aes_key.push(Byte::fit(i))
+    }
+    io::print("aes with {size * 8} bits: {hex::encode(aes::new(aes_key.*).encrypt(block))}")
+  }
+
+  // The second and third of the examples that came with AES-GCM: a block
+  // of zeros under a key of zeros, and four blocks under a key that is
+  // not.
+  let zeros = unhex("00000000000000000000000000000000")
+  io::print(
+    "gcm of zeros: {hex::encode(aead::Cipher::aes_128_gcm.key(zeros).seal(unhex("000000000000000000000000"), zeros, []))}",
+  )
+  io::print(
+    "gcm of four blocks: {hex::encode(
+      aead::Cipher::aes_128_gcm.key(
+        unhex("feffe9928665731c6d6a8f9467308308"),
+      ).seal(
+        unhex("cafebabefacedbaddecaf888"),
+        unhex(
+          "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255",
+        ),
+        [],
+      ),
+    )}",
+  )
+
+  for cipher in [aead::Cipher::chacha20_poly1305, aead::Cipher::aes_128_gcm, aead::Cipher::aes_256_gcm] {
+    io::print("every length: {sweep(cipher)}")
+  }
+  io::print(sealing.open(nonce, [1, 2, 3], extra).err().or("opened"))
+  io::print(sealing.open(nonce, sealing.seal(nonce, [], []), [1]).err().or("opened"))
+}

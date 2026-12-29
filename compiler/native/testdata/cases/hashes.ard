@@ -96,7 +96,7 @@ fn main() {
     )}",
   )
   io::print(
-    "tags: {hmac::equal([1, 2, 3], [1, 2, 3])} {hmac::equal([1, 2, 3], [1, 2, 4])} {hmac::equal([1, 2], [1, 2, 3])} {hmac::equal([], [])}",
+    "tags: {hmac::equal([1, 2, 3], [1, 2, 3])} {hmac::equal([1, 2, 3], [1, 2, 4])} {hmac::equal([1, 2], [1, 2, 3])} {hmac::equal([], [])} {hmac::equal([9, 2, 3], [1, 2, 3])} {hmac::equal([1, 7, 3], [1, 2, 3])}",
   )
 
   // RFC 5869, cases 1 and 3: the last has no salt and nothing said of

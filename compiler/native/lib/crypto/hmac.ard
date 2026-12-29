@@ -42,7 +42,7 @@ fn equal(a: [Byte], b: [Byte]) Bool {
   } else {
     mut differing: Byte = 0
     for byte, i in a {
-      differing = differing | byte ^ b[i]
+      differing = differing | (byte ^ b[i])
     }
     differing == 0
   }
