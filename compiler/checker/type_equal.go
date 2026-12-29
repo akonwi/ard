@@ -226,7 +226,7 @@ func equalTypesSeen(left Type, right Type, context *typeEqualContext) bool {
 		return false
 	case *ForeignType:
 		r, ok := right.(*ForeignType)
-		if !ok || l.Target != r.Target || l.Namespace != r.Namespace || l.Name != r.Name || l.Pointer != r.Pointer || l.ReadOnly != r.ReadOnly || len(l.TypeArgs) != len(r.TypeArgs) || cPointeesDiffer(l, r) {
+		if !ok || l.Target != r.Target || l.Namespace != r.Namespace || l.Name != r.Name || l.Pointer != r.Pointer || l.ReadOnly != r.ReadOnly || len(l.TypeArgs) != len(r.TypeArgs) || cPointeesConflict(l, r) {
 			return false
 		}
 		for i := range l.TypeArgs {

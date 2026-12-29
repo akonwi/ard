@@ -146,7 +146,7 @@ func (f *ForeignType) equal(other Type) bool {
 		}
 		return false
 	}
-	if f.Target != o.Target || f.Namespace != o.Namespace || f.Name != o.Name || f.Pointer != o.Pointer || f.ReadOnly != o.ReadOnly || len(f.TypeArgs) != len(o.TypeArgs) || cPointeesDiffer(f, o) {
+	if f.Target != o.Target || f.Namespace != o.Namespace || f.Name != o.Name || f.Pointer != o.Pointer || f.ReadOnly != o.ReadOnly || len(f.TypeArgs) != len(o.TypeArgs) || cPointeesConflict(f, o) {
 		return false
 	}
 	for i := range f.TypeArgs {

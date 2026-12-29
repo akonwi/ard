@@ -152,7 +152,9 @@ func (c *Checker) instantiateGoFunctionCall(modName, name string, goFn *types.Fu
 			c.addDiagnostic(goConstraintDiagnostic{Argument: args[i], Span: constraintSpan(i), LegacyMessage: legacy, Expected: cConstraintExpectation(constraint)}.build())
 			return nil, nil, false
 		}
-		if problem := cTypedPointerArgumentProblem(constraint, args[i]); problem != "" {
+		if problem, warning := cTypedPointerArgument(constraint, args[i]); warning {
+			c.addDiagnostic(cPointerMismatchDiagnostic{Problem: problem, Span: constraintSpan(i)}.build())
+		} else if problem != "" {
 			c.addDiagnostic(goConstraintDiagnostic{Argument: args[i], Span: constraintSpan(i), LegacyMessage: problem, Expected: cConstraintExpectation(constraint)}.build())
 			return nil, nil, false
 		}

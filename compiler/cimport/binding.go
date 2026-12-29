@@ -230,14 +230,20 @@ func (g *generator) structType(t *Type) (string, error) {
 }
 
 // fieldGoType is the Go type of a struct field, the same size as C's. A
-// pointer is a c::Pointer, so that C memory holds no Go pointer.
+// pointer is a c::Pointer, so that C memory holds no Go pointer, or a typed
+// pointer, which is one.
 func (g *generator) fieldGoType(t *Type) (string, error) {
 	switch t.Kind {
 	case Bool, Int, Float:
 		return scalarGoType(t), nil
 	case Struct:
 		return g.structType(t)
-	case Pointer, FuncPointer:
+	case Pointer:
+		if typed, ok := g.typedPointer(t.Elem); ok {
+			return typed, nil
+		}
+		return "ardc.C_Pointer", nil
+	case FuncPointer:
 		return "ardc.C_Pointer", nil
 	case Array:
 		elem, err := g.fieldGoType(t.Elem)
@@ -398,7 +404,12 @@ func (g *generator) result(t *Type) (goType string, conversion string, err error
 			return "", "", err
 		}
 		return goName, "*(*" + goName + ")(unsafe.Pointer(&r))", nil
-	case Pointer, FuncPointer:
+	case Pointer:
+		if typed, ok := g.typedPointer(t.Elem); ok {
+			return typed, "ardc.Wrap(unsafe.Pointer(r))", nil
+		}
+		return "ardc.C_Pointer", "ardc.Wrap(unsafe.Pointer(r))", nil
+	case FuncPointer:
 		return "ardc.C_Pointer", "ardc.Wrap(unsafe.Pointer(r))", nil
 	case Opaque:
 		return "", "", fmt.Errorf("C does not complete %s, so it cannot be returned by value", describeC(t))

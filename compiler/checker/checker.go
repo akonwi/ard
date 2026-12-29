@@ -2647,7 +2647,8 @@ func (c *Checker) resolveType(t parse.DeclaredType) Type {
 							return c.unresolvedType()
 						}
 					} else {
-						baseType = goType
+						// A typed C pointer written in source is declared (ADR 0135).
+						baseType = declaredCPointer(goType)
 					}
 					break
 				}
@@ -3087,6 +3088,9 @@ func mergeMatchResultType(c *Checker, current Type, next Type, loc parse.Locatio
 	}
 	merged, ok := commonResultType(current, next)
 	if ok {
+		if c.expectedExpr == nil {
+			c.warnCPointerJoin(current, next, loc)
+		}
 		return merged, true
 	}
 	if c.expectedExpr != nil && c.areCompatible(c.expectedExpr, current) && c.areCompatible(c.expectedExpr, next) {
@@ -4679,6 +4683,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 					c.addTypeMismatch(expectedType, value.Type(), s.Value.GetLocation())
 					return nil
 				}
+				c.warnCPointerMismatch(expectedType, value.Type(), s.Value.GetLocation())
 
 				return &Statement{
 					Stmt: &Reassignment{Target: &Variable{*target}, Value: value},
@@ -4790,6 +4795,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 					c.addTypeMismatch(fieldType, value.Type(), s.Value.GetLocation())
 					return nil
 				}
+				c.warnCPointerMismatch(fieldType, value.Type(), s.Value.GetLocation())
 
 				return &Statement{
 					Stmt: &Reassignment{Target: subject, Value: value},
@@ -5562,6 +5568,7 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 				hasError = true
 				continue
 			}
+			c.warnCPointerMismatch(expectedElementType, element.Type(), item.GetLocation())
 			elements[i] = element
 		}
 		if hasError {
@@ -5609,6 +5616,7 @@ func (c *Checker) checkList(declaredType Type, expr *parse.ListLiteral) *ListLit
 			elementType = element.Type()
 			elementSpan = item.GetLocation()
 		} else if merged, ok := commonResultType(elementType, element.Type()); ok {
+			c.warnCPointerJoin(elementType, element.Type(), item.GetLocation())
 			elementType = merged
 		} else {
 			c.addDiagnostic(homogeneousListMismatchDiagnostic{
@@ -6966,6 +6974,7 @@ func (c *Checker) validateForeignStructInstance(foreign *ForeignType, typeArgs [
 			c.addTypeMismatch(fieldType, value.Type(), property.Value.GetLocation())
 			continue
 		}
+		c.warnCPointerMismatch(fieldType, value.Type(), property.Value.GetLocation())
 		fields = append(fields, StructFieldValue{Name: goSymbolName(foreign.Namespace, name), Value: value})
 	}
 	return &ForeignStructInstance{Target: foreign.Target, Namespace: foreign.Namespace, Qualifier: foreign.Qualifier, Name: foreign.Name, Fields: fields, _type: foreign}
@@ -9489,7 +9498,7 @@ func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expressi
 				if referenceType != nil {
 					if _, _, mixed := mixedVoidMatchTypes(referenceType, block.Type()); mixed {
 						referenceType = Void
-					} else if merged, compatible := c.ifResultType(expectedType, referenceType, block.Type()); compatible {
+					} else if merged, compatible := c.ifResultType(expectedType, referenceType, block.Type(), bodyResultLocation(current.Body, current.GetLocation())); compatible {
 						referenceType = merged
 					} else {
 						referenceType = Void
@@ -9509,7 +9518,7 @@ func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expressi
 					}.build())
 					return nil
 				}
-				merged, compatible := c.ifResultType(expectedType, referenceType, block.Type())
+				merged, compatible := c.ifResultType(expectedType, referenceType, block.Type(), bodyResultLocation(current.Body, current.GetLocation()))
 				if !compatible {
 					c.addDiagnostic(branchTypeMismatchDiagnostic{
 						Expected:      referenceType,
@@ -9563,7 +9572,7 @@ func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expressi
 		} else if allowDiscard {
 			if _, _, mixed := mixedVoidMatchTypes(referenceType, body.Type()); mixed {
 				referenceType = Void
-			} else if merged, compatible := c.ifResultType(expectedType, referenceType, body.Type()); compatible {
+			} else if merged, compatible := c.ifResultType(expectedType, referenceType, body.Type(), bodyResultLocation(current.Body, current.GetLocation())); compatible {
 				referenceType = merged
 			} else {
 				referenceType = Void
@@ -9580,7 +9589,7 @@ func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expressi
 				}.build())
 				return nil
 			}
-			merged, compatible := c.ifResultType(expectedType, referenceType, body.Type())
+			merged, compatible := c.ifResultType(expectedType, referenceType, body.Type(), bodyResultLocation(current.Body, current.GetLocation()))
 			if !compatible {
 				c.addDiagnostic(branchTypeMismatchDiagnostic{
 					Expected:      referenceType,
@@ -9654,8 +9663,11 @@ func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expressi
 // produce different types, such as different members of a union or different
 // implementers of a trait, unify to an expected type both convert to, as match
 // arms do (see mergeMatchResultType).
-func (c *Checker) ifResultType(expected Type, current Type, next Type) (Type, bool) {
+func (c *Checker) ifResultType(expected Type, current Type, next Type, nextLocation parse.Location) (Type, bool) {
 	if merged, ok := commonResultType(current, next); ok {
+		if expected == nil {
+			c.warnCPointerJoin(current, next, nextLocation)
+		}
 		return merged, true
 	}
 	if expected != nil && c.areCompatible(expected, current) && c.areCompatible(expected, next) {
@@ -11232,6 +11244,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 							c.addIncorrectArgumentType(legacyMessage, effectiveFnDef.Parameters[i].Type, checkedArg.Type(), expr.GetLocation(), effectiveFnDef.Parameters[i], false)
 							return nil
 						}
+						c.warnCPointerMismatch(parameter.Type, checkedArg.Type(), expr.GetLocation())
 						args[i] = checkedArg
 					}
 				}
@@ -14797,6 +14810,9 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 			checkedArg = converted
 		}
 		paramType = solvedParamType
+		// A generic parameter bound by an earlier argument to a pointer to
+		// one C struct, given a pointer to another (ADR 0135).
+		c.warnCPointerMismatch(paramType, checkedArg.Type(), resolvedExprs[i].GetLocation())
 
 		// Check mutable-reference constraints if needed. A mutable parameter
 		// requires an addressable mutable place; a call-site `mut` marker no longer

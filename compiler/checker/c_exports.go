@@ -421,7 +421,7 @@ func handleConversion(expected Type, actual Expression) (Expression, bool) {
 	switch {
 	case expected == Uintptr:
 		method = "uintptr"
-	case isCRuntimeType(expected, "Pointer") && cTypedPointerOf(expected) == nil:
+	case isCRuntimeType(expected, "Pointer"):
 		method = "pointer"
 	default:
 		return nil, false

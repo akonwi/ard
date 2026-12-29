@@ -47,6 +47,11 @@ func commonResultType(a Type, b Type) (Type, bool) {
 		return a, true
 	}
 	if validationEqualTypes(a, b) {
+		// Pointers to different C structs, both typed by C, meet as
+		// c::Pointer (ADR 0135).
+		if _, _, differ := cPointerMismatch(a, b); differ {
+			return withoutCPointees(a), true
+		}
 		return a, true
 	}
 	if a == Void || b == Void {
