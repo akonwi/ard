@@ -2953,3 +2953,47 @@ func TestValidateRejectsForeignTypeTestOnStaticValue(t *testing.T) {
 		t.Fatalf("Validate error = %v, want a rejected dynamic type test", err)
 	}
 }
+
+func TestLowerMaybeEqualityWithUntypedConstructor(t *testing.T) {
+	program := lowerSource(t, `
+		fn left_none(x: Str?) Bool { Maybe::new() != x }
+		fn right_none(x: Str?) Bool { x != Maybe::new() }
+		fn left_none_with_val() Bool { Maybe::new() == Maybe::new(1) }
+	`)
+
+	typeName := func(id TypeID) string {
+		for _, info := range program.Types {
+			if info.ID == id {
+				return info.Name
+			}
+		}
+		return ""
+	}
+	assertOperands := func(fnName string, wantKind ExprKind, wantType string) {
+		t.Helper()
+		for _, fn := range program.Functions {
+			if fn.Name != fnName {
+				continue
+			}
+			expr := fn.Body.Result
+			if expr == nil || expr.Kind != wantKind {
+				t.Fatalf("%s result = %#v, want %v", fnName, expr, wantKind)
+			}
+			payload, ok := expr.Payload.(*BinaryExprPayload)
+			if !ok || payload == nil {
+				t.Fatalf("%s result payload = %#v, want *BinaryExprPayload", fnName, expr.Payload)
+			}
+			leftType := typeName(payload.Left.Type)
+			rightType := typeName(payload.Right.Type)
+			if leftType != wantType || rightType != wantType {
+				t.Fatalf("%s operand types = (%q, %q), want (%q, %q)", fnName, leftType, rightType, wantType, wantType)
+			}
+			return
+		}
+		t.Fatalf("missing lowered function %q", fnName)
+	}
+
+	assertOperands("left_none", ExprNotEq, "Str?")
+	assertOperands("right_none", ExprNotEq, "Str?")
+	assertOperands("left_none_with_val", ExprEq, "Int?")
+}

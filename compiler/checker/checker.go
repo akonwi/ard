@@ -10117,6 +10117,18 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					if leftIsMaybe && rightIsMaybe {
 						leftInner := leftMaybe.Of()
 						rightInner := rightMaybe.Of()
+						leftUnresolved := firstUnresolvedCallTypeVar(leftInner) != nil
+						rightUnresolved := firstUnresolvedCallTypeVar(rightInner) != nil
+						if leftUnresolved && !rightUnresolved {
+							bindInferredTypeVars(leftInner, rightInner)
+						} else if rightUnresolved && !leftUnresolved {
+							bindInferredTypeVars(rightInner, leftInner)
+						}
+						leftInner = derefType(leftMaybe.Of())
+						rightInner = derefType(rightMaybe.Of())
+						if c.rejectUnresolvedCallType(leftInner, s.Left.GetLocation()) || c.rejectUnresolvedCallType(rightInner, s.Right.GetLocation()) {
+							return nil
+						}
 						maybeEqualityCompatible := func(expected Type, actual Type) bool {
 							// Equality lowering has no coercion point, so the foreign
 							// scalar coercions do not apply here.
