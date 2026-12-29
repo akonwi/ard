@@ -753,6 +753,45 @@ prepend value
 	}
 }
 
+// Calling a function-typed field of a Go struct directly lowers as a field
+// read and function-value call rather than a foreign method call (#684).
+func TestGoTargetForeignFunctionFieldCall(t *testing.T) {
+	got := runGoTargetSourceStdout(t, `use go:fmt
+use go:net/http
+use go:net/url
+
+fn main() {
+  let t = &mut http::Transport{}
+  t.Proxy = fn(r: &mut http::Request) (&mut url::URL)!Error {
+    url::Parse("http://proxy.local")
+  }
+  match t.Proxy(&mut http::Request{}) {
+    ok(u) => fmt::Println(u.Host),
+    err(e) => fmt::Println(e),
+  }
+
+  let v = http::Transport{
+    Proxy: fn(r: &mut http::Request) (&mut url::URL)!Error {
+      url::Parse("http://value.local")
+    },
+  }
+  match v.Proxy(&mut http::Request{}) {
+    ok(u) => fmt::Println(u.Host),
+    err(e) => fmt::Println(e),
+  }
+
+  t.Proxy = fn(r: &mut http::Request) (&mut url::URL)!Error {
+    url::Parse("://bad")
+  }
+  fmt::Println(t.Proxy(&mut http::Request{}).is_err())
+}
+`)
+	want := "proxy.local\nvalue.local\ntrue\n"
+	if got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+}
+
 // Maybe set and clear accept a call returning a mutable Maybe reference as
 // their receiver. The receiver is evaluated once, before the value, and the
 // mutation reaches the original variable.
