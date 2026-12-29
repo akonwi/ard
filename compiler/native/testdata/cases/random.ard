@@ -1,0 +1,22 @@
+use ard/crypto/rand
+use ard/io
+
+fn main() {
+  // Two lots of random bytes are not the same, and neither is all zeros.
+  // Of 600 bytes about two are expected to agree, and about two to be zero.
+  let a = rand::bytes(600)
+  let b = rand::bytes(600)
+  mut same = 0
+  mut zero = 0
+  for byte, i in a {
+    if byte == b[i] {
+      same =+ 1
+    }
+    if byte == 0 {
+      zero =+ 1
+    }
+  }
+  io::print(
+    "{a.size()} {b.size()} {same < 30} {zero < 30} {rand::bytes(0).size()} {rand::bytes(1).size()}",
+  )
+}

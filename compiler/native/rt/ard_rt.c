@@ -33,6 +33,7 @@ _Noreturn void ard_panic_cstr(const char *message);
 #include <string.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -3262,6 +3263,33 @@ int64_t ard_clock_wall(void) {
   struct timespec t;
   clock_gettime(CLOCK_REALTIME, &t);
   return (int64_t)t.tv_sec * 1000000000 + (int64_t)t.tv_nsec + (int64_t)atomic_load(&time_skew);
+}
+
+// ard_random returns n bytes that cannot be guessed, from the system's
+// own source: what keys and nonces are made of. A system that has none to
+// give ends the program, since going on with bytes that can be guessed is
+// worse than stopping.
+ard_list ard_random(int64_t n) {
+  if (n <= 0) return (ard_list){NULL, 0, 0};
+  ard_list bytes = ard_list_make(n, n, 1, 1);
+  uint8_t *at = bytes.ptr;
+  size_t left = (size_t)n;
+  while (left > 0) {
+#ifdef _WIN32
+    // rand_s is the system's generator, four bytes a call.
+    unsigned int word;
+    size_t some = left < sizeof word ? left : sizeof word;
+    if (rand_s(&word) != 0) ard_panic_cstr("the system gave no random bytes");
+    memcpy(at, &word, some);
+#else
+    // getentropy gives at most 256 bytes a call.
+    size_t some = left < 256 ? left : 256;
+    if (getentropy(at, some) != 0) ard_panic_cstr("the system gave no random bytes");
+#endif
+    at += some;
+    left -= some;
+  }
+  return bytes;
 }
 
 // What the machine's zone is at a time: how far east of UTC, and its name.

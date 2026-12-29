@@ -217,6 +217,8 @@ void ard_test_virtual_time(void);
 // start of 1970 in UTC by the system's clock.
 int64_t ard_clock_monotonic(void);
 int64_t ard_clock_wall(void);
+// n bytes from the system's source of randomness, for keys and nonces.
+ard_list ard_random(int64_t n);
 // The machine's zone at a time given in seconds since 1970: the seconds it
 // is east of UTC, and its short name.
 int64_t ard_clock_local_offset(int64_t unix_seconds);

@@ -1,0 +1,136 @@
+use ard/list
+
+// Bytes written as text in base sixty-four (RFC 4648), four letters for
+// every three bytes.
+//
+//   base64::encode("hi!".bytes())   // "aGkh"
+//   base64::decode("aGkh")          // the three bytes
+//
+// `encode_url` and `decode_url` use the alphabet that is safe in an
+// address and a file's name, `-` and `_` for `+` and `/`, and no `=` to
+// fill the end out.
+
+private let standard = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+private let for_url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+private fn encoded(data: [Byte], alphabet: Str, pad: Bool) Str {
+  let letters = alphabet.bytes()
+  let out = &mut list::new<Byte>(cap: (data.size() + 2) / 3 * 4)
+  let count = data.size()
+  mut i = 0
+  while i + 2 < count {
+    let three = Int::from(data[i]) << 16 | Int::from(data[i + 1]) << 8 | Int::from(data[i + 2])
+    out.push(letters[three >> 18])
+    out.push(letters[three >> 12 & 63])
+    out.push(letters[three >> 6 & 63])
+    out.push(letters[three & 63])
+    i =+ 3
+  }
+  if count - i == 1 {
+    let one = Int::from(data[i]) << 16
+    out.push(letters[one >> 18])
+    out.push(letters[one >> 12 & 63])
+    if pad {
+      out.push('=')
+      out.push('=')
+    }
+  } else if count - i == 2 {
+    let two = Int::from(data[i]) << 16 | Int::from(data[i + 1]) << 8
+    out.push(letters[two >> 18])
+    out.push(letters[two >> 12 & 63])
+    out.push(letters[two >> 6 & 63])
+    if pad {
+      out.push('=')
+    }
+  }
+  Str::from(out.*)
+}
+
+// What a letter stands for, or -1 for one that is not of the alphabet.
+private fn value(b: Byte, url: Bool) Int {
+  if b >= 'A' and b <= 'Z' {
+    Int::from(b - 'A')
+  } else if b >= 'a' and b <= 'z' {
+    Int::from(b - 'a') + 26
+  } else if b >= '0' and b <= '9' {
+    Int::from(b - '0') + 52
+  } else if b == '-' and url or b == '+' and (not url) {
+    62
+  } else if b == '_' and url or b == '/' and (not url) {
+    63
+  } else {
+    -1
+  }
+}
+
+private fn decoded(text: Str, url: Bool) [Byte]!Str {
+  let letters = text.bytes()
+  let out = &mut list::new<Byte>(cap: letters.size() / 4 * 3)
+  // The letters taken so far that do not make three bytes yet, and how
+  // many they are.
+  mut held = 0
+  mut count = 0
+  mut padding = 0
+  mut problem = ""
+  for b, at in letters {
+    if problem != "" {
+      // Nothing more is read once something was wrong.
+    } else if b == '\n' or b == '\r' {
+      // Lines are how long text of this kind is kept, and say nothing.
+    } else if b == '=' {
+      padding =+ 1
+    } else if padding > 0 {
+      problem = "base64: a letter at {at} after the end"
+    } else {
+      let six = value(b, url)
+      if six < 0 {
+        problem = "base64: what is at {at} is not a letter of the alphabet"
+      } else {
+        held = held << 6 | six
+        count =+ 1
+        if count == 4 {
+          out.push(Byte::fit(held >> 16))
+          out.push(Byte::fit(held >> 8))
+          out.push(Byte::fit(held))
+          held = 0
+          count = 0
+        }
+      }
+    }
+  }
+  if problem != "" {
+    Result::err(problem)
+  } else if count == 1 or padding > 2 or padding > 0 and count + padding != 4 {
+    Result::err("base64: the text ends part of the way through")
+  } else {
+    if count == 2 {
+      out.push(Byte::fit(held >> 4))
+    } else if count == 3 {
+      out.push(Byte::fit(held >> 10))
+      out.push(Byte::fit(held >> 2))
+    }
+    Result::ok(out.*)
+  }
+}
+
+// The bytes as letters, with `=` filling the last four out.
+fn encode(data: [Byte]) Str {
+  encoded(data, standard, true)
+}
+
+// The bytes that letters stand for. Ends of lines among them are passed
+// over, and the `=` at the end may be left off.
+fn decode(text: Str) [Byte]!Str {
+  decoded(text, false)
+}
+
+// The bytes as letters that are safe in an address, with nothing filling
+// the end out.
+fn encode_url(data: [Byte]) Str {
+  encoded(data, for_url, false)
+}
+
+// The bytes that letters safe in an address stand for.
+fn decode_url(text: Str) [Byte]!Str {
+  decoded(text, true)
+}

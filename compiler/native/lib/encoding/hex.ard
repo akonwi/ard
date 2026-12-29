@@ -1,0 +1,59 @@
+use ard/list
+
+// Bytes written as text in base sixteen, two digits a byte.
+//
+//   hex::encode([0xde, 0xad])   // "dead"
+//   hex::decode("dead")         // the two bytes
+
+private let digits = "0123456789abcdef"
+
+// The bytes as digits of base sixteen, in small letters.
+fn encode(data: [Byte]) Str {
+  let letters = digits.bytes()
+  let out = &mut list::new<Byte>(cap: data.size() * 2)
+  for b in data {
+    out.push(letters[Int::from(b) >> 4])
+    out.push(letters[Int::from(b) & 15])
+  }
+  Str::from(out.*)
+}
+
+// What a digit stands for, or -1 for what is no digit.
+private fn value(b: Byte) Int {
+  if b >= '0' and b <= '9' {
+    Int::from(b - '0')
+  } else if b >= 'a' and b <= 'f' {
+    Int::from(b - 'a') + 10
+  } else if b >= 'A' and b <= 'F' {
+    Int::from(b - 'A') + 10
+  } else {
+    -1
+  }
+}
+
+// The bytes that digits of base sixteen stand for, in letters of either
+// case. It fails for an odd count of digits and for what is not a digit.
+fn decode(text: Str) [Byte]!Str {
+  let letters = text.bytes()
+  if letters.size() % 2 != 0 {
+    Result::err("hex: an odd count of digits")
+  } else {
+    let out = &mut list::new<Byte>(cap: letters.size() / 2)
+    mut bad = -1
+    for mut i = 0; i < letters.size() and bad < 0; i =+ 2 {
+      let high = value(letters[i])
+      let low = value(letters[i + 1])
+      if high < 0 {
+        bad = i
+      } else if low < 0 {
+        bad = i + 1
+      } else {
+        out.push(Byte::fit(high << 4 | low))
+      }
+    }
+    match bad < 0 {
+      true => Result::ok(out.*),
+      false => Result::err("hex: what is at {bad} is not a digit"),
+    }
+  }
+}

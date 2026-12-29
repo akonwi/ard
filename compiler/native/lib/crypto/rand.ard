@@ -1,0 +1,15 @@
+use ard/rt
+
+// Bytes that cannot be guessed, from the system's own source of
+// randomness: what keys and nonces are made of.
+//
+//   let key = rand::bytes(32)
+//
+// This is the one part of `ard/crypto` that is not written in Ard, since
+// only the system has anything unpredictable to give. A system with none
+// to give ends the program.
+
+// `count` random bytes.
+fn bytes(count: Int) [Byte] {
+  rt::random(count)
+}

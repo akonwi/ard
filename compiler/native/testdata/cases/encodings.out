@@ -1,0 +1,12 @@
+every length: true 8300a6d23063eb9b3ede4cff5ea4cb2b051e988d7558bc850295112d3dde59ce
+aGkh aGk= aA== [] -_8
+in lines: 68656c6c6f
+with no filling: 6869
+in capitals: deadbeef
+one letter: base64: the text ends part of the way through
+a letter after the end: base64: a letter at 3 after the end
+too much filling: base64: the text ends part of the way through
+the other alphabet: base64: what is at 0 is not a letter of the alphabet
+and the first in its place: base64: what is at 0 is not a letter of the alphabet
+an odd count: hex: an odd count of digits
+no digit: hex: what is at 3 is not a digit

@@ -1,0 +1,52 @@
+use ard/crypto/sha2
+use ard/encoding/base64
+use ard/encoding/hex
+use ard/io
+
+fn sample(n: Int, seed: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for mut i = 0; i < n; i =+ 1 {
+    out.push(Byte::fit(i * 37 + n + seed))
+  }
+  out.*
+}
+
+fn show(what: Str, result: [Byte]!Str) {
+  match result {
+    ok(data) => io::print("{what}: {hex::encode(data)}"),
+    err(e) => io::print("{what}: {e}"),
+  }
+}
+
+fn main() {
+  // Every length up to a hundred, written each way and read back, with
+  // all that was written hashed into one.
+  let all = &mut sha2::Hash::sha256.new()
+  mut round_trips = true
+  for n in 0..100 {
+    let data = sample(n, 1)
+    let a = base64::encode(data)
+    let b = base64::encode_url(data)
+    let c = hex::encode(data)
+    all.write(a.bytes())
+    all.write(b.bytes())
+    all.write(c.bytes())
+    if hex::encode(base64::decode(a).or([9])) != c or hex::encode(base64::decode_url(b).or([9])) != c or hex::encode(hex::decode(c).or([9])) != c {
+      round_trips = false
+    }
+  }
+  io::print("every length: {round_trips} {hex::encode(all.sum())}")
+  io::print(
+    "{base64::encode("hi!".bytes())} {base64::encode("hi".bytes())} {base64::encode("h".bytes())} [{base64::encode([])}] {base64::encode_url([0xfb, 0xff])}",
+  )
+  show("in lines", base64::decode("aGVs\nbG8=\r\n"))
+  show("with no filling", base64::decode("aGk"))
+  show("in capitals", hex::decode("DEADbeef"))
+  show("one letter", base64::decode("a"))
+  show("a letter after the end", base64::decode("aG=k"))
+  show("too much filling", base64::decode("a==="))
+  show("the other alphabet", base64::decode("-_-_"))
+  show("and the first in its place", base64::decode_url("+/+/"))
+  show("an odd count", hex::decode("abc"))
+  show("no digit", hex::decode("abcg"))
+}
