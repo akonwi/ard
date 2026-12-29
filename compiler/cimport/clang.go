@@ -85,6 +85,9 @@ func ResolveClang(ctx context.Context, req ClangRequest) (*ClangDecls, error) {
 	}
 	r := newClangReader(sizes)
 	r.index(unit)
+	for _, name := range req.Names {
+		r.requested[name] = true
+	}
 
 	decls := &Decls{
 		Functions: map[string]*Function{},
@@ -116,6 +119,7 @@ func ResolveClang(ctx context.Context, req ClangRequest) (*ClangDecls, error) {
 			var spellings []string
 			for _, param := range fn.Inner {
 				if param.Kind == "ParmVarDecl" {
+					r.param = true
 					function.Params = append(function.Params, r.resolve(param.Type.QualType))
 					spellings = append(spellings, param.Type.QualType)
 				}
@@ -171,7 +175,66 @@ func ResolveClang(ctx context.Context, req ClangRequest) (*ClangDecls, error) {
 	if err := c.unionSizes(r); err != nil {
 		return nil, err
 	}
+	r.typedPointerNames(decls)
 	return out, nil
+}
+
+// typedPointerNames adds, for each struct or union the declarations reach
+// only through a pointer, the typedef that has the struct's own name, as
+// `typedef struct sqlite3 sqlite3` does, so that Decls.TypedPointerName
+// names the typed pointer as C programs write it (ADR 0135). It is what
+// cgo's reader finds with a probe of its own.
+func (r *clangReader) typedPointerNames(decls *Decls) {
+	tags := map[string]bool{}
+	seen := map[*Type]bool{}
+	var walk func(t *Type)
+	walk = func(t *Type) {
+		if t == nil || seen[t] {
+			return
+		}
+		seen[t] = true
+		if t.Kind == Pointer {
+			elem := t.Elem
+			if elem != nil && elem.Kind == Pointer {
+				elem = elem.Elem
+			}
+			if elem != nil && elem.Kind == Opaque && elem.Tag != "" {
+				tags[elem.Tag] = true
+			}
+		}
+		walk(t.Elem)
+		for _, field := range t.Fields {
+			walk(field.Type)
+		}
+	}
+	for _, f := range decls.Functions {
+		for _, t := range f.Params {
+			walk(t)
+		}
+		walk(f.Result)
+	}
+	for _, t := range decls.Types {
+		walk(t)
+	}
+	for tag := range tags {
+		kind, name, _ := strings.Cut(tag, "_")
+		if _, taken := decls.Types[name]; taken {
+			continue
+		}
+		if decls.Functions[name] != nil || decls.Variables[name] != nil {
+			continue
+		}
+		if _, taken := decls.Constants[name]; taken {
+			continue
+		}
+		typedef := r.typedefs[name]
+		if typedef == nil {
+			continue
+		}
+		if target := r.typedefTarget(typedef); target != nil && target.TagUsed == kind && target.Name == name {
+			decls.Types[name] = r.named(name)
+		}
+	}
 }
 
 // macroTypes finds the type each name that is a macro for a type stands
@@ -246,7 +309,10 @@ var clangErrorLine = regexp.MustCompile(`(?m)^(?:\./)?([\w.-]+\.c):(\d+):\d+: (?
 // compiler was not asked to write; what it printed is complete, so that one
 // failure is not one.
 func (c *clangRun) run(args ...string) ([]byte, error) {
-	argv := append(append(append([]string(nil), c.req.Compiler[1:]...), c.req.CFlags...), args...)
+	// Files staged beside the probes are found by headers that include
+	// them in quotes, as ard_export.h is.
+	argv := append(append(append([]string(nil), c.req.Compiler[1:]...), c.req.CFlags...), "-iquote", ".")
+	argv = append(argv, args...)
 	cmd := exec.CommandContext(c.ctx, c.req.Compiler[0], argv...)
 	cmd.Dir = c.dir
 	var stdout, stderr bytes.Buffer
@@ -509,13 +575,21 @@ type clangReader struct {
 	// unions are the complete unions reached, by a spelling of each, whose
 	// sizes are asked for once every name is read.
 	unions map[string]*Type
+	// requested are the names the program uses. cgo names a typedef of an
+	// unnamed struct, union or enum by the typedef only when the program
+	// names it, and leaves the type unnamed otherwise.
+	requested map[string]bool
+	// param is set while the type of a function's parameter is read: cgo
+	// gives a typedef of a function pointer unnamed there, and named in a
+	// result or a field.
+	param bool
 }
 
 func newClangReader(sizes clangSizes) *clangReader {
 	return &clangReader{
 		sizes: sizes, typedefs: map[string]*clangNode{}, tags: map[string]*clangNode{},
 		byID: map[string]*clangNode{}, functions: map[string]*clangNode{}, variables: map[string]*clangNode{},
-		enumConstants: map[string]int64{}, records: map[string]*Type{}, unions: map[string]*Type{},
+		enumConstants: map[string]int64{}, records: map[string]*Type{}, unions: map[string]*Type{}, requested: map[string]bool{},
 	}
 }
 
@@ -646,6 +720,8 @@ func (r *clangReader) resolve(spelling string) *Type {
 }
 
 func (r *clangReader) read(spelling string) *Type {
+	param := r.param
+	r.param = false
 	if strings.Contains(spelling, "(*") || strings.Contains(spelling, "(^") {
 		return &Type{Kind: FuncPointer}
 	}
@@ -691,21 +767,37 @@ func (r *clangReader) read(spelling string) *Type {
 		return &Type{Kind: Opaque, Name: name}
 	}
 	if target := r.typedefTarget(typedef); target != nil {
-		if target.Name == "" {
-			return r.decl(target, name, name)
-		}
 		if target.Kind == "EnumDecl" {
+			// An enum keeps its typedef's name, named by the program or not.
 			return r.named(name)
+		}
+		if target.Name == "" {
+			if r.requested[name] {
+				return r.decl(target, name, name)
+			}
+			return r.unnamed(target, name)
 		}
 		return r.decl(target, target.TagUsed+" "+target.Name, target.TagUsed+"_"+target.Name)
 	}
 	inner := r.read(typedef.Type.QualType)
-	if inner.Kind == FuncPointer || inner.Kind == Pointer && inner.Elem.Kind == FuncPointer {
+	if param && inner.Kind == FuncPointer {
 		return inner
 	}
 	named := *inner
 	named.Name, named.Cgo = name, name
 	return &named
+}
+
+// unnamed is the Type of an unnamed struct, union or enum that the typedef
+// spelled names, left unnamed as cgo leaves it.
+func (r *clangReader) unnamed(decl *clangNode, spelled string) *Type {
+	key := "#" + decl.ID
+	if t, ok := r.records[key]; ok {
+		return t
+	}
+	t := r.decl(decl, spelled, key)
+	t.Name, t.Cgo = "", ""
+	return t
 }
 
 // decl is the Type of a struct, union or enum declaration, named as given.
@@ -723,6 +815,12 @@ func (r *clangReader) decl(decl *clangNode, name, cgo string) *Type {
 		return t
 	}
 	t := &Type{Kind: Opaque, Name: name, Cgo: cgo}
+	if decl != nil && decl.Name != "" {
+		// A struct or union with a tag: a pointer to it, when C does not
+		// complete it, is a typed pointer with the tag for identity
+		// (ADR 0135).
+		t.Tag = decl.TagUsed + "_" + decl.Name
+	}
 	r.records[cgo] = t
 	if decl == nil || !decl.CompleteDefinition {
 		return t

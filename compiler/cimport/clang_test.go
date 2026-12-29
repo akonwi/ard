@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -80,6 +81,9 @@ func view(d *Decls) map[string]string {
 	for name := range d.Unknown {
 		out[name] = "unknown"
 	}
+	if lines := TypedPointerView(d); lines != "\n" {
+		out[" typed pointers"] = lines
+	}
 	return out
 }
 
@@ -116,9 +120,13 @@ func declaredNames(header string) []string {
 			names = append(names, name)
 		}
 	}
+	header = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(header, "")
 	for _, line := range strings.Split(header, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
+		case (strings.HasPrefix(line, "struct ") || strings.HasPrefix(line, "union ")) && strings.HasSuffix(line, ";") && len(strings.Fields(line)) == 2:
+			fields := strings.Fields(strings.TrimSuffix(line, ";"))
+			add(fields[0] + "_" + fields[1])
 		case strings.HasPrefix(line, "// names: "):
 			for _, name := range strings.Fields(strings.TrimPrefix(line, "// names: ")) {
 				add(name)
@@ -172,6 +180,7 @@ func TestClangReadsWhatCgoReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	entries = append(entries, filepath.Join("testdata", "typed-pointers", "typed_pointers.h"))
 	for _, path := range entries {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -180,23 +189,56 @@ func TestClangReadsWhatCgoReads(t *testing.T) {
 		headers[filepath.Base(path)] = string(data)
 	}
 	for name, header := range headers {
-		t.Run(name, func(t *testing.T) {
-			names := declaredNames(header)
-			if name == "cimport_test.go testHeader" {
-				names = append(names, "nt_missing")
+		all := declaredNames(header)
+		if name == "cimport_test.go testHeader" {
+			all = append(all, "nt_missing")
+		}
+		// A program that names only functions, as most do, sees the types
+		// they take as cgo shows them unnamed.
+		var functions []string
+		for _, n := range all {
+			if regexp.MustCompile(`\b` + n + `\(`).MatchString(header) {
+				functions = append(functions, n)
 			}
-			fromCgo := cgoDecls(t, header, names...)
-			fromClang := clangDecls(t, []string{"clang"}, header, names...)
-			want, got := view(fromCgo), view(fromClang.Decls)
-			for _, n := range names {
-				if want[n] != got[n] {
-					t.Errorf("%s\n  cgo:   %s\n  clang: %s", n, want[n], got[n])
+		}
+		for mode, names := range map[string][]string{"every name": all, "functions": functions} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				fromCgo := cgoDecls(t, header, names...)
+				fromClang := clangDecls(t, []string{"clang"}, header, names...)
+				want, got := view(fromCgo), view(fromClang.Decls)
+				for _, n := range append(names, " typed pointers") {
+					if want[n] != got[n] {
+						t.Errorf("%s\n  cgo:   %s\n  clang: %s", n, want[n], got[n])
+					}
+					if why := fromCgo.Unknown[n]; why != "" && strings.Contains(why, "variadic") != strings.Contains(fromClang.Unknown[n], "variadic") {
+						t.Errorf("%s: cgo says %q, clang %q", n, why, fromClang.Unknown[n])
+					}
 				}
-				if why := fromCgo.Unknown[n]; why != "" && strings.Contains(why, "variadic") != strings.Contains(fromClang.Unknown[n], "variadic") {
-					t.Errorf("%s: cgo says %q, clang %q", n, why, fromClang.Unknown[n])
-				}
-			}
-		})
+			})
+		}
+	}
+}
+
+// The clang reader names typed pointers as the corpus every reader of
+// headers is held to says (ADR 0135).
+func TestClangReadsTheTypedPointerCorpus(t *testing.T) {
+	requireClang(t)
+	dir := filepath.Join("testdata", "typed-pointers")
+	header, err := os.ReadFile(filepath.Join(dir, "typed_pointers.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"store_open", "store_close", "tag_id", "widget_new", "blob_free", "store_first", "store_each", "point_move", "holder_size", "store_grid", "struct_holder"}
+	decls := clangDecls(t, []string{"clang"}, string(header), names...)
+	if len(decls.Unknown) > 0 {
+		t.Fatalf("Unknown = %v", decls.Unknown)
+	}
+	want, err := os.ReadFile(filepath.Join(dir, "expected.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := TypedPointerView(decls.Decls); got != string(want) {
+		t.Fatalf("view =\n%s\nwant\n%s", got, want)
 	}
 }
 
