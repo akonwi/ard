@@ -177,7 +177,46 @@ def ciphers():
     return lines
 
 
-TESTS = {"hashes": hashes, "encodings": encodings, "ciphers": ciphers}
+def key_exchange():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+
+    def public(key):
+        raw = serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        return X25519PrivateKey.from_private_bytes(key).public_key().public_bytes(*raw)
+
+    def shared(key, theirs):
+        return X25519PrivateKey.from_private_bytes(key).exchange(X25519PublicKey.from_public_bytes(theirs))
+
+    lines = []
+    once = shared(
+        bytes.fromhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"),
+        bytes.fromhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c"),
+    )
+    assert once.hex() == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"
+    lines.append(f"multiplied: {once.hex()}")
+    alice = bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    bob = bytes.fromhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    assert public(alice).hex() == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+    assert public(bob).hex() == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+    secret = shared(alice, public(bob))
+    assert secret.hex() == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+    lines.append(f"one side's public half: {public(alice).hex()}")
+    lines.append(f"the other's: {public(bob).hex()}")
+    lines.append(f"what one works out: {secret.hex()}")
+    lines.append(f"what the other does: {shared(bob, public(alice)).hex()}")
+    every = hashlib.sha256()
+    for n in range(1, 41):
+        mine, theirs = sample(32, n), sample(32, n + 100)
+        every.update(public(mine))
+        every.update(public(theirs))
+        every.update(shared(mine, public(theirs)))
+    lines.append(f"forty pairs: true {every.hexdigest()}")
+    lines.append("x25519: the other side's key gives a secret that is no secret")
+    return lines
+
+
+TESTS = {"hashes": hashes, "encodings": encodings, "ciphers": ciphers, "key_exchange": key_exchange}
 
 if __name__ == "__main__":
     for name, lines in TESTS.items():

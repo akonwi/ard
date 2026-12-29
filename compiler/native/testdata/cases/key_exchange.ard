@@ -1,0 +1,59 @@
+use ard/crypto/sha2
+use ard/crypto/x25519
+use ard/encoding/hex
+use ard/io
+
+fn sample(n: Int, seed: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for mut i = 0; i < n; i =+ 1 {
+    out.push(Byte::fit(i * 7 + n + seed))
+  }
+  out.*
+}
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+fn main() {
+  // RFC 7748: one multiplication (5.2), and two sides coming to the same
+  // secret (6.1).
+  let once = x25519::shared(
+    unhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"),
+    unhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c"),
+  )
+  io::print("multiplied: {hex::encode(once.expect("a secret"))}")
+  let alice = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+  let bob = unhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+  io::print("one side's public half: {hex::encode(x25519::public_key(alice))}")
+  io::print("the other's: {hex::encode(x25519::public_key(bob))}")
+  io::print(
+    "what one works out: {hex::encode(x25519::shared(alice, x25519::public_key(bob)).expect("a secret"))}",
+  )
+  io::print(
+    "what the other does: {hex::encode(x25519::shared(bob, x25519::public_key(alice)).expect("a secret"))}",
+  )
+
+  // Forty pairs of keys, with every public half and every secret hashed
+  // into one.
+  let all = &mut sha2::Hash::sha256.new()
+  mut agree = true
+  for n in 1..40 {
+    let mine = sample(32, n)
+    let theirs = sample(32, n + 100)
+    let my_half = x25519::public_key(mine)
+    let their_half = x25519::public_key(theirs)
+    let secret = x25519::shared(mine, their_half).expect("a secret")
+    if hex::encode(secret) != hex::encode(x25519::shared(theirs, my_half).expect("a secret")) {
+      agree = false
+    }
+    all.write(my_half)
+    all.write(their_half)
+    all.write(secret)
+  }
+  io::print("forty pairs: {agree} {hex::encode(all.sum())}")
+
+  // A public half that gives the same answer whatever the key.
+  let nothing = unhex("0000000000000000000000000000000000000000000000000000000000000000")
+  io::print(x25519::shared(alice, nothing).err().or("shared"))
+}
