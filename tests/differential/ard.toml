@@ -1,0 +1,9 @@
+name = "differential"
+ard = ">= 0.52.0"
+target = "go"
+
+[go.imports]
+goparse = "github.com/akonwi/ard/compiler/parse"
+
+[dependencies]
+compiler = { path = "../../compiler" }

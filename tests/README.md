@@ -36,3 +36,22 @@ be the same on every run and every platform.
 
 The first fixtures were converted from the Go tests in `compiler/`: each
 directory is named after the Go test the sources came from.
+
+# Comparing the Ard and Go implementations
+
+While a stage of the compiler exists in both Go and Ard (ADR 0095),
+`tests/differential` runs both on every `.ard` file under the given paths
+and reports the first place each file's results differ. It compares tokens
+today; syntax trees, parse errors and formatting follow as they are ported.
+
+From the repository root, with an `ard` built from this checkout:
+
+```sh
+(cd tests/differential && ard build main.ard --out /tmp/differential)
+/tmp/differential .                     # every .ard file in the repository
+/tmp/differential ../cooper ../nanotech  # other projects
+/tmp/differential --bench ../cooper     # time both lexers (performance gate)
+```
+
+`--bench` reports the median time of a pass over the files for each
+implementation, alternating between them, and the allocations of one pass.

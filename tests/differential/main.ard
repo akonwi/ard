@@ -1,0 +1,191 @@
+// Compares the Ard parser with the Go parser on every .ard file under the
+// given paths (ADR 0095, stage 1). Each implementation dumps what it read as
+// text, and the tool reports the first line where the dumps differ.
+//
+// Usage: differential [--bench] [path...]
+//
+// --bench times both lexers over the files instead, as the median of
+// repeated passes in this process.
+
+use compiler
+use go:fmt
+use go:goparse
+use go:io/fs
+use go:os
+use go:path/filepath
+use go:runtime
+use go:slices
+use go:strings
+use go:time
+
+struct Mismatch {
+  path: Str,
+  line: Int,
+  go_line: Str,
+  ard_line: Str,
+}
+
+// first_difference returns the first line where two dumps differ.
+fn first_difference(path: Str, want: Str, got: Str) Mismatch? {
+  if want == got {
+    Maybe::new()
+  } else {
+    let want_lines = strings::Split(want, "\n")
+    let got_lines = strings::Split(got, "\n")
+    mut index = 0
+    while want_lines.at(index).or("") == got_lines.at(index).or("") {
+      index =+ 1
+    }
+    Maybe::new(
+      Mismatch{
+        path,
+        line: index + 1,
+        go_line: want_lines.at(index).or("<end>"),
+        ard_line: got_lines.at(index).or("<end>"),
+      },
+    )
+  }
+}
+
+fn collect(root: Str, files: &mut [Str]) Void!Str {
+  let walk = filepath::WalkDir(root, fn(path: Str, entry: fs::DirEntry, err: Error) Void!Error {
+    let name = entry.Name()
+    if entry.IsDir() and path != root and (name == "ard-out" or name.starts_with(".")) {
+      Result::err(fs::SkipDir)
+    } else {
+      if (not entry.IsDir()) and name.ends_with(".ard") {
+        files.push(path)
+      }
+      Result::ok(())
+    }
+  })
+  match walk {
+    ok => Result::ok(()),
+    err(e) => Result::err("walking {root}: {e}"),
+  }
+}
+
+// timed runs pass once, after a collection, so every pass starts from the
+// same heap, and returns how long it took.
+fn timed(pass: fn() Int) time::Duration {
+  runtime::GC()
+  let start = time::Now()
+  let _ = pass()
+  time::Since(start)
+}
+
+// allocations runs pass once and returns how many allocations it made and
+// how many bytes they took.
+fn allocations(pass: fn() Int) (Uint64, Uint64) {
+  runtime::GC()
+  mut before = runtime::MemStats{}
+  runtime::ReadMemStats(&mut before)
+  let _ = pass()
+  mut after = runtime::MemStats{}
+  runtime::ReadMemStats(&mut after)
+  (after.Mallocs - before.Mallocs, after.TotalAlloc - before.TotalAlloc)
+}
+
+fn median(times: &mut [time::Duration]) time::Duration {
+  slices::Sort(times.*)
+  times.at(times.size() / 2).or(time::Duration::from(0))
+}
+
+fn bench(files: [Str]) {
+  let sources = &mut List::new<[Byte]>()
+  let texts = &mut List::new<Str>()
+  mut bytes = 0
+  for path in files {
+    let source = os::ReadFile(path).expect("read {path}")
+    sources.push(source)
+    texts.push(Str::from(source))
+    bytes =+ source.size()
+  }
+  let go_lexer = fn() Int {
+    mut count = 0
+    for source in sources.* {
+      count =+ goparse::CountTokens(source)
+    }
+    count
+  }
+  let ard_lexer = fn() Int {
+    mut count = 0
+    for text in texts.* {
+      count =+ compiler::count_tokens(text)
+    }
+    count
+  }
+  if go_lexer() != ard_lexer() {
+    fmt::Println("the lexers read different numbers of tokens")
+    os::Exit(1)
+  }
+  // Alternate the two, so drift in the machine's speed affects both.
+  let go_times = &mut List::new<time::Duration>()
+  let ard_times = &mut List::new<time::Duration>()
+  for mut round = 0; round < 41; round =+ 1 {
+    go_times.push(timed(go_lexer))
+    ard_times.push(timed(ard_lexer))
+  }
+  let go_time = median(go_times)
+  let ard_time = median(ard_times)
+  let ratio = Float64::fit(ard_time.Nanoseconds()) / Float64::fit(go_time.Nanoseconds())
+  fmt::Printf(
+    "lex %d files (%d bytes): go %v, ard %v, ard/go %.2f\n",
+    files.size(),
+    bytes,
+    go_time,
+    ard_time,
+    ratio,
+  )
+  let go_allocs, go_bytes = allocations(go_lexer)
+  let ard_allocs, ard_bytes = allocations(ard_lexer)
+  fmt::Printf(
+    "  allocations per pass: go %d (%d bytes), ard %d (%d bytes)\n",
+    go_allocs,
+    go_bytes,
+    ard_allocs,
+    ard_bytes,
+  )
+}
+
+fn main() {
+  mut args = os::Args.slice(start: 1).or(os::Args.slice(end: 0).expect("empty")).to_list()
+  let benchmark = args.at(0).or("") == "--bench"
+  if benchmark {
+    args = args.slice(start: 1).or(args.slice(end: 0).expect("empty")).to_list()
+  }
+  let roots = args
+  let files = &mut List::new<Str>()
+  for root in roots {
+    match collect(root, files) {
+      ok => (),
+      err(message) => {
+        fmt::Fprintln(os::Stderr, message)
+        os::Exit(2)
+      },
+    }
+  }
+  if benchmark {
+    bench(files.*)
+    os::Exit(0)
+  }
+  mut mismatches = 0
+  for path in files.* {
+    let source = os::ReadFile(path).expect("read {path}")
+    let want = goparse::DumpTokens(source)
+    let got = compiler::dump_tokens(Str::from(source))
+    match first_difference(path, want, got) {
+      mismatch => {
+        mismatches =+ 1
+        fmt::Println("{mismatch.path}: tokens differ at line {mismatch.line}")
+        fmt::Println("  go:  {mismatch.go_line}")
+        fmt::Println("  ard: {mismatch.ard_line}")
+      },
+      _ => (),
+    }
+  }
+  fmt::Println("{files.size()} files, {mismatches} with different tokens")
+  if mismatches > 0 {
+    os::Exit(1)
+  }
+}
