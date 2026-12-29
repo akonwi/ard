@@ -20,24 +20,25 @@ import (
 // is emitted once after the tree: each of its branches records the arm in a
 // selector, and the selector picks the arm's body.
 type matchLowering struct {
-	l            *lowerer
-	fn           air.Function
-	payload      *air.MatchExprPayload
-	subjects     []string
-	maybeSubject *loweredMaybe
-	resultType   air.TypeID
-	assignTarget ast.Expr
-	maybeReturn  air.TypeID
-	runs         []int
-	joinedArms   []int
-	selector     string
+	l             *lowerer
+	fn            air.Function
+	payload       *air.MatchExprPayload
+	subjects      []string
+	maybeSubject  *loweredMaybe
+	resultSubject *loweredResult
+	resultType    air.TypeID
+	assignTarget  ast.Expr
+	abiReturn     air.TypeID
+	runs          []int
+	joinedArms    []int
+	selector      string
 }
 
 func (l *lowerer) lowerMatch(fn air.Function, expr air.Expr) (loweredExpr, error) {
 	return l.lowerMatchWithDest(fn, expr, air.NoType)
 }
 
-func (l *lowerer) lowerMatchIntoMaybeReturn(fn air.Function, expr air.Expr, returnType air.TypeID) ([]ast.Stmt, error) {
+func (l *lowerer) lowerMatchIntoABIReturn(fn air.Function, expr air.Expr, returnType air.TypeID) ([]ast.Stmt, error) {
 	lowered, err := l.lowerMatchWithDest(fn, expr, returnType)
 	if err != nil {
 		return nil, err
@@ -45,12 +46,12 @@ func (l *lowerer) lowerMatchIntoMaybeReturn(fn air.Function, expr air.Expr, retu
 	return lowered.stmts, nil
 }
 
-func (l *lowerer) lowerMatchWithDest(fn air.Function, expr air.Expr, maybeReturn air.TypeID) (loweredExpr, error) {
+func (l *lowerer) lowerMatchWithDest(fn air.Function, expr air.Expr, abiReturn air.TypeID) (loweredExpr, error) {
 	payload := expr.MatchPayload()
 	if payload == nil {
 		return loweredExpr{}, fmt.Errorf("match is missing its payload")
 	}
-	m := &matchLowering{l: l, fn: fn, payload: payload, resultType: expr.Type, maybeReturn: maybeReturn, runs: make([]int, len(payload.Arms))}
+	m := &matchLowering{l: l, fn: fn, payload: payload, resultType: expr.Type, abiReturn: abiReturn, runs: make([]int, len(payload.Arms))}
 	air.WalkDecision(&payload.Tree, func(d *air.Decision) {
 		if d.Kind == air.DecisionRun {
 			m.runs[d.Arm]++
@@ -77,6 +78,33 @@ func (l *lowerer) lowerMatchWithDest(fn air.Function, expr air.Expr, maybeReturn
 					}
 					stmts = append(stmts, pair.stmts...)
 					m.maybeSubject = &pair
+					continue
+				}
+			}
+			if needValue, needErr, ok := m.unboxableResultSubject(); ok {
+				if pair, handled, err := l.tryLowerResultPair(fn, arg, needValue, needErr); err != nil {
+					return loweredExpr{}, err
+				} else if handled {
+					if needValue && arg.Kind == air.ExprMakeResultOk && pair.value != nil && !isPureIdent(pair.value) {
+						temp := l.nextTemp()
+						pair.stmts = append(pair.stmts, &ast.AssignStmt{
+							Lhs: []ast.Expr{l.ident(temp)},
+							Tok: token.DEFINE,
+							Rhs: []ast.Expr{pair.value},
+						})
+						pair.value = l.ident(temp)
+					}
+					if needErr && arg.Kind == air.ExprMakeResultErr && pair.errExpr != nil && !isPureIdent(pair.errExpr) {
+						temp := l.nextTemp()
+						pair.stmts = append(pair.stmts, &ast.AssignStmt{
+							Lhs: []ast.Expr{l.ident(temp)},
+							Tok: token.DEFINE,
+							Rhs: []ast.Expr{pair.errExpr},
+						})
+						pair.errExpr = l.ident(temp)
+					}
+					stmts = append(stmts, pair.stmts...)
+					m.resultSubject = &pair
 					continue
 				}
 			}
@@ -109,7 +137,7 @@ func (l *lowerer) lowerMatchWithDest(fn air.Function, expr air.Expr, maybeReturn
 	}
 
 	resultExpr := l.ident("nil")
-	if m.maybeReturn == air.NoType && !l.isVoidType(expr.Type) {
+	if m.abiReturn == air.NoType && !l.isVoidType(expr.Type) {
 		temp := l.nextTemp()
 		if l.typeUsesUnexportedGoName(expr.Type) {
 			witness := matchGoTypeWitness(payload, expr.Type)
@@ -136,7 +164,7 @@ func (l *lowerer) lowerMatchWithDest(fn air.Function, expr air.Expr, maybeReturn
 			m.joinedArms = append(m.joinedArms, arm)
 		}
 	}
-	if len(m.joinedArms) > 1 || (m.maybeReturn == air.NoType && len(m.joinedArms) == 1) {
+	if len(m.joinedArms) > 1 || (m.abiReturn == air.NoType && len(m.joinedArms) == 1) {
 		m.selector = l.nextTemp()
 		stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{l.ident(m.selector)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.BasicLit{Kind: token.INT, Value: "-1"}}})
 	}
@@ -159,7 +187,7 @@ func (l *lowerer) lowerMatchWithDest(fn air.Function, expr air.Expr, maybeReturn
 		stmts = append(stmts, &ast.BlockStmt{List: tree})
 	}
 
-	if m.maybeReturn != air.NoType && len(m.joinedArms) == 1 {
+	if m.abiReturn != air.NoType && len(m.joinedArms) == 1 {
 		// Every non-joined branch already returned directly, so falling through
 		// the tree means the lone joined arm runs unconditionally.
 		body, err := m.arm(m.joinedArms[0])
@@ -175,7 +203,7 @@ func (l *lowerer) lowerMatchWithDest(fn air.Function, expr air.Expr, maybeReturn
 			if err != nil {
 				return loweredExpr{}, err
 			}
-			if m.maybeReturn != air.NoType && i == len(m.joinedArms)-1 {
+			if m.abiReturn != air.NoType && i == len(m.joinedArms)-1 {
 				// Keep the final joined arm unconditional so Go sees a
 				// terminating statement at the end of the function.
 				chain = body
@@ -277,6 +305,57 @@ func (m *matchLowering) unboxableMaybeSubject() (needValue bool, ok bool) {
 		}
 	}
 	return someReads > 0, true
+}
+
+// unboxableResultSubject reports whether a lone match subject is only
+// inspected for Ok/Err and unwrapped via MatchVarResultOk/MatchVarResultErr,
+// so it can be lowered directly as an unboxed (err == nil, value, err) tuple
+// instead of runtime.Result.
+func (m *matchLowering) unboxableResultSubject() (needValue, needErr, ok bool) {
+	used := m.usedVars()
+	okReads := 0
+	errReads := 0
+	for i, v := range m.payload.Vars {
+		if v.Source != air.MatchVarSubject && m.isSubject0(v.Parent) {
+			switch v.Source {
+			case air.MatchVarResultOk:
+				if used[i] {
+					okReads++
+				}
+			case air.MatchVarResultErr:
+				if used[i] {
+					errReads++
+				}
+			default:
+				return false, false, false
+			}
+		}
+	}
+	valid := true
+	air.WalkDecision(&m.payload.Tree, func(d *air.Decision) {
+		if d.Kind != air.DecisionSwitch || !m.isSubject0(d.Var) {
+			return
+		}
+		for _, c := range d.Cases {
+			if c.Test.Kind != air.MatchTestResultOk && c.Test.Kind != air.MatchTestResultErr {
+				valid = false
+			}
+		}
+	})
+	if !valid {
+		return false, false, false
+	}
+	for arm, body := range m.payload.Arms {
+		if m.runs[arm] == 0 {
+			continue
+		}
+		for _, binding := range body.Bindings {
+			if m.isSubject0(binding.Var) {
+				return false, false, false
+			}
+		}
+	}
+	return okReads > 0, errReads > 0, true
 }
 
 // usedSubjects reports which subjects the tree tests or an arm binds.
@@ -476,8 +555,8 @@ func (m *matchLowering) arm(index int) ([]ast.Stmt, error) {
 	}
 	var body []ast.Stmt
 	var err error
-	if m.maybeReturn != air.NoType {
-		body, err = m.l.lowerMaybeReturnBlock(m.fn, arm.Body, m.maybeReturn)
+	if m.abiReturn != air.NoType {
+		body, err = m.l.lowerABIReturnBlock(m.fn, arm.Body, m.abiReturn)
 	} else {
 		body, err = m.l.lowerValueBlock(m.fn, arm.Body, m.resultType, m.assignTarget)
 	}
@@ -501,6 +580,14 @@ func (m *matchLowering) varExpr(id air.MatchVarID) (ast.Expr, error) {
 	}
 	if v.Source == air.MatchVarMaybeSome && m.maybeSubject != nil && m.isSubject0(v.Parent) {
 		return m.maybeSubject.value, nil
+	}
+	if m.resultSubject != nil && m.isSubject0(v.Parent) {
+		switch v.Source {
+		case air.MatchVarResultOk:
+			return m.resultSubject.value, nil
+		case air.MatchVarResultErr:
+			return m.resultSubject.errExpr, nil
+		}
 	}
 	parent, err := m.varExpr(v.Parent)
 	if err != nil {
@@ -561,6 +648,14 @@ func (m *matchLowering) test(id air.MatchVarID, test air.MatchTest) (ast.Expr, a
 			return m.maybeSubject.cond, nil, nil
 		case air.MatchTestMaybeNone:
 			return negateBoolExpr(m.maybeSubject.cond), nil, nil
+		}
+	}
+	if m.resultSubject != nil && m.isSubject0(id) {
+		switch test.Kind {
+		case air.MatchTestResultOk:
+			return m.resultSubject.okCond, nil, nil
+		case air.MatchTestResultErr:
+			return negateBoolExpr(m.resultSubject.okCond), nil, nil
 		}
 	}
 	value, err := m.varExpr(id)

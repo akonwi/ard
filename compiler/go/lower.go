@@ -57,6 +57,7 @@ type lowerer struct {
 	inlineClosures      map[air.FunctionID]bool
 	goMethodCollisions  map[string]bool
 	maybeCallSink       *maybeCallSink
+	resultCallSink      *resultCallSink
 	// promotedReceivers holds the non-mut methods emitted with a pointer
 	// receiver because their struct has a `fn mut` method (ADR 0086).
 	promotedReceivers map[air.FunctionID]bool
@@ -2067,38 +2068,7 @@ func (l *lowerer) lowerABIReturn(fn air.Function, expr air.Expr, returnType air.
 		}
 		return append(stmts, &ast.ReturnStmt{Results: results}), nil
 	case air.TypeResult:
-		switch expr.Kind {
-		case air.ExprMakeResultOk:
-			if expr.Target == nil {
-				return nil, fmt.Errorf("result ok missing target")
-			}
-			if l.isVoidType(info.Value) {
-				value, err := l.lowerExpr(fn, *expr.Target)
-				if err != nil {
-					return nil, err
-				}
-				return append(l.appendVoidValueEval(value.stmts, value.expr), &ast.ReturnStmt{Results: []ast.Expr{l.ident("nil")}}), nil
-			}
-			stmts, results, err := l.lowerABISuccessValue(fn, *expr.Target, info.Value)
-			if err != nil {
-				return nil, err
-			}
-			return append(stmts, &ast.ReturnStmt{Results: append(results, l.ident("nil"))}), nil
-		case air.ExprMakeResultErr:
-			if expr.Target == nil {
-				return nil, fmt.Errorf("result err missing target")
-			}
-			errValue, err := l.lowerExprWithExpectedType(fn, *expr.Target, info.Error)
-			if err != nil {
-				return nil, err
-			}
-			errExpr := l.goErrorValueExpr(info.Error, errValue.expr)
-			zeros, err := l.abiZeroValues(info.Value)
-			if err != nil {
-				return nil, err
-			}
-			return append(errValue.stmts, &ast.ReturnStmt{Results: append(zeros, errExpr)}), nil
-		}
+		return l.lowerResultABIReturn(fn, expr, returnType)
 	case air.TypeMaybe:
 		return l.lowerMaybeABIReturn(fn, expr, returnType)
 	}
@@ -2344,6 +2314,7 @@ func (l *lowerer) lowerGetField(fn air.Function, expr air.Expr) (loweredExpr, ai
 // differs from the call's concrete type's (see lowerInDeclaredLayout).
 func (l *lowerer) lowerCall(fn air.Function, expr air.Expr) (loweredExpr, air.TypeID, error) {
 	sink := l.takeMaybeCallSink()
+	resSink := l.takeResultCallSink()
 	payload := expr.CallPayload()
 	if payload == nil || !validFunctionID(l.program, payload.Function) {
 		return loweredExpr{}, air.NoType, fmt.Errorf("call has invalid function payload")
@@ -2361,6 +2332,9 @@ func (l *lowerer) lowerCall(fn air.Function, expr air.Expr) (loweredExpr, air.Ty
 	}
 	if l.abiReturnShapeAvailable(target.Signature.Return) && len(writeback) == 0 {
 		if captured, ok := sink.tryCapture(l, expr.Type, target.Signature.Return, stmts, call); ok {
+			return captured, air.NoType, nil
+		}
+		if captured, ok := resSink.tryCapture(l, expr.Type, target.Signature.Return, stmts, call); ok {
 			return captured, air.NoType, nil
 		}
 		lowered, err := l.packABICallResult(expr.Type, target.Signature.Return, stmts, call)
@@ -4363,6 +4337,7 @@ func (l *lowerer) materializeCallOperand(stmts []ast.Stmt, value ast.Expr) ([]as
 
 func (l *lowerer) lowerForeignCall(fn air.Function, expr air.Expr) (loweredExpr, error) {
 	sink := l.takeMaybeCallSink()
+	resSink := l.takeResultCallSink()
 	payload := expr.ForeignPayload()
 	if payload == nil {
 		return loweredExpr{}, fmt.Errorf("foreign call is missing its payload")
@@ -4408,8 +4383,14 @@ func (l *lowerer) lowerForeignCall(fn air.Function, expr air.Expr) (loweredExpr,
 			}
 			switch payload.ResultShape {
 			case air.ForeignResultValueError:
+				if captured, ok := resSink.tryCapture(l, expr.Type, expr.Type, stmts, call); ok {
+					return captured, nil
+				}
 				return l.lowerGoValueErrorResultCall(expr, stmts, call, info)
 			case air.ForeignResultErrorOnly:
+				if captured, ok := resSink.tryCapture(l, expr.Type, expr.Type, stmts, call); ok {
+					return captured, nil
+				}
 				return l.lowerGoErrorOnlyResultCall(expr, stmts, call)
 			}
 		case air.TypeMaybe:
@@ -4762,6 +4743,7 @@ func (l *lowerer) resultErrorReturnIfStmt(resultType ast.Expr, errName ast.Expr)
 
 func (l *lowerer) lowerForeignMethodCall(fn air.Function, expr air.Expr) (loweredExpr, error) {
 	sink := l.takeMaybeCallSink()
+	resSink := l.takeResultCallSink()
 	payload := expr.ForeignPayload()
 	if payload == nil {
 		return loweredExpr{}, fmt.Errorf("foreign method call is missing its payload")
@@ -4796,8 +4778,14 @@ func (l *lowerer) lowerForeignMethodCall(fn air.Function, expr air.Expr) (lowere
 			}
 			switch payload.ResultShape {
 			case air.ForeignResultValueError:
+				if captured, ok := resSink.tryCapture(l, expr.Type, expr.Type, stmts, call); ok {
+					return captured, nil
+				}
 				return l.lowerGoValueErrorResultCall(expr, stmts, call, info)
 			case air.ForeignResultErrorOnly:
+				if captured, ok := resSink.tryCapture(l, expr.Type, expr.Type, stmts, call); ok {
+					return captured, nil
+				}
 				return l.lowerGoErrorOnlyResultCall(expr, stmts, call)
 			}
 		}
@@ -6519,39 +6507,55 @@ func (l *lowerer) lowerResultOr(fn air.Function, expr air.Expr) (loweredExpr, er
 	if expr.Target == nil || len(expr.Args) != 1 {
 		return loweredExpr{}, fmt.Errorf("result or expects target and one arg")
 	}
-	target, err := l.lowerExpr(fn, *expr.Target)
-	if err != nil {
+	needValue := !l.isVoidType(expr.Type)
+	var stmts []ast.Stmt
+	var okCond, okValue ast.Expr
+	if r, ok, err := l.tryLowerResultPair(fn, *expr.Target, needValue, false); err != nil {
 		return loweredExpr{}, err
+	} else if ok {
+		stmts, okCond, okValue = r.stmts, r.okCond, r.value
+	} else {
+		target, err := l.lowerExpr(fn, *expr.Target)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		targetTemp := l.nextTemp()
+		targetDecls, err := l.declareTemp(expr.Target.Type, targetTemp)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		targetExpr := l.ident(targetTemp)
+		stmts = append(target.stmts, targetDecls...)
+		stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{targetExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{target.expr}})
+		okCond = &ast.SelectorExpr{X: targetExpr, Sel: l.ident("Ok")}
+		okValue = &ast.SelectorExpr{X: targetExpr, Sel: l.ident("Value")}
 	}
 	defaultValue, err := l.lowerExprWithExpectedType(fn, expr.Args[0], expr.Type)
 	if err != nil {
 		return loweredExpr{}, err
 	}
-	targetTemp := l.nextTemp()
-	targetDecls, err := l.declareTemp(expr.Target.Type, targetTemp)
-	if err != nil {
-		return loweredExpr{}, err
-	}
-	targetExpr := l.ident(targetTemp)
 	resultTemp := l.nextTemp()
 	resultDecls, err := l.declareTemp(expr.Type, resultTemp)
 	if err != nil {
 		return loweredExpr{}, err
 	}
 	resultExpr := l.ident(resultTemp)
-	// The target is evaluated into targetTemp before the branch; the default
-	// is evaluated only when the value is absent (ADR 0079).
+	// The target is evaluated before the branch; the default is evaluated only
+	// when the value is absent (ADR 0079).
 	if l.isVoidType(expr.Type) || isVoidExpr(defaultValue.expr) {
 		defaultValue = l.materializeVoidValue(defaultValue)
 	}
 	defaultBody := lazyOperandBody(defaultValue, &ast.AssignStmt{Lhs: []ast.Expr{resultExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{defaultValue.expr}})
-	stmts := target.stmts
-	stmts = append(stmts, targetDecls...)
-	stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{targetExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{target.expr}})
+	okBody := []ast.Stmt{}
+	if needValue {
+		okBody = []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{resultExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{okValue}}}
+	} else if okValue != nil {
+		okBody = l.appendVoidValueEval(okBody, okValue)
+	}
 	stmts = append(stmts, resultDecls...)
 	stmts = append(stmts, &ast.IfStmt{
-		Cond: &ast.SelectorExpr{X: targetExpr, Sel: l.ident("Ok")},
-		Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{resultExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.SelectorExpr{X: targetExpr, Sel: l.ident("Value")}}}}},
+		Cond: okCond,
+		Body: &ast.BlockStmt{List: okBody},
 		Else: &ast.BlockStmt{List: defaultBody},
 	})
 	return loweredExpr{stmts: stmts, expr: resultExpr}, nil
@@ -6759,6 +6763,11 @@ func (l *lowerer) lowerResultIsOk(fn air.Function, expr air.Expr) (loweredExpr, 
 	if expr.Target == nil {
 		return loweredExpr{}, fmt.Errorf("result is_ok missing target")
 	}
+	if r, ok, err := l.tryLowerResultPair(fn, *expr.Target, false, false); err != nil {
+		return loweredExpr{}, err
+	} else if ok {
+		return loweredExpr{stmts: r.stmts, expr: r.okCond}, nil
+	}
 	target, err := l.lowerExpr(fn, *expr.Target)
 	if err != nil {
 		return loweredExpr{}, err
@@ -6769,6 +6778,11 @@ func (l *lowerer) lowerResultIsOk(fn air.Function, expr air.Expr) (loweredExpr, 
 func (l *lowerer) lowerResultIsErr(fn air.Function, expr air.Expr) (loweredExpr, error) {
 	if expr.Target == nil {
 		return loweredExpr{}, fmt.Errorf("result is_err missing target")
+	}
+	if r, ok, err := l.tryLowerResultPair(fn, *expr.Target, false, false); err != nil {
+		return loweredExpr{}, err
+	} else if ok {
+		return loweredExpr{stmts: r.stmts, expr: negateBoolExpr(r.okCond)}, nil
 	}
 	target, err := l.lowerExpr(fn, *expr.Target)
 	if err != nil {
@@ -6984,33 +6998,44 @@ func (l *lowerer) lowerResultExpect(fn air.Function, expr air.Expr) (loweredExpr
 	if expr.Target == nil {
 		return loweredExpr{}, fmt.Errorf("result expect missing target")
 	}
-	target, err := l.lowerExpr(fn, *expr.Target)
-	if err != nil {
-		return loweredExpr{}, err
-	}
 	if len(expr.Args) != 1 {
 		return loweredExpr{}, fmt.Errorf("result expect expects one argument")
+	}
+	needValue := !l.isVoidType(expr.Type)
+	var stmts []ast.Stmt
+	var okCond, okValue, errVal ast.Expr
+	if r, ok, err := l.tryLowerResultPair(fn, *expr.Target, needValue, true); err != nil {
+		return loweredExpr{}, err
+	} else if ok {
+		stmts, okCond, okValue, errVal = r.stmts, r.okCond, r.value, r.errExpr
+	} else {
+		target, err := l.lowerExpr(fn, *expr.Target)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		resultTemp := l.nextTemp()
+		resultDecls, err := l.declareTemp(expr.Target.Type, resultTemp)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		resultExpr := l.ident(resultTemp)
+		stmts = append(target.stmts, resultDecls...)
+		stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{resultExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{target.expr}})
+		okCond = &ast.SelectorExpr{X: resultExpr, Sel: l.ident("Ok")}
+		okValue = &ast.SelectorExpr{X: resultExpr, Sel: l.ident("Value")}
+		errVal = &ast.SelectorExpr{X: resultExpr, Sel: l.ident("Err")}
 	}
 	message, err := l.lowerExpr(fn, expr.Args[0])
 	if err != nil {
 		return loweredExpr{}, err
 	}
-	resultTemp := l.nextTemp()
-	resultDecls, err := l.declareTemp(expr.Target.Type, resultTemp)
-	if err != nil {
-		return loweredExpr{}, err
-	}
-	resultExpr := l.ident(resultTemp)
-	panicMsg := &ast.BinaryExpr{X: message.expr, Op: token.ADD, Y: &ast.BinaryExpr{X: &ast.BasicLit{Kind: token.STRING, Value: `": "`}, Op: token.ADD, Y: &ast.CallExpr{Fun: l.qualified("fmt", "fmt", "Sprint"), Args: []ast.Expr{&ast.SelectorExpr{X: resultExpr, Sel: l.ident("Err")}}}}}
-	// The target is evaluated into resultTemp before the branch; the message
-	// is evaluated only when the value is an error (ADR 0079).
+	panicMsg := &ast.BinaryExpr{X: message.expr, Op: token.ADD, Y: &ast.BinaryExpr{X: &ast.BasicLit{Kind: token.STRING, Value: `": "`}, Op: token.ADD, Y: &ast.CallExpr{Fun: l.qualified("fmt", "fmt", "Sprint"), Args: []ast.Expr{errVal}}}}
+	// The target is evaluated before the branch; the message is evaluated only
+	// when the value is an error (ADR 0079).
 	panicBody := lazyOperandBody(message, &ast.ExprStmt{X: &ast.CallExpr{Fun: l.ident("panic"), Args: []ast.Expr{panicMsg}}})
-	stmts := target.stmts
-	stmts = append(stmts, resultDecls...)
-	stmts = append(stmts, &ast.AssignStmt{Lhs: []ast.Expr{resultExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{target.expr}})
-	if l.isVoidType(expr.Type) {
+	if !needValue {
 		stmts = append(stmts, &ast.IfStmt{
-			Cond: &ast.SelectorExpr{X: resultExpr, Sel: l.ident("Ok")},
+			Cond: okCond,
 			Body: &ast.BlockStmt{},
 			Else: &ast.BlockStmt{List: panicBody},
 		})
@@ -7023,8 +7048,8 @@ func (l *lowerer) lowerResultExpect(fn air.Function, expr air.Expr) (loweredExpr
 	}
 	stmts = append(stmts, decls...)
 	stmts = append(stmts, &ast.IfStmt{
-		Cond: &ast.SelectorExpr{X: resultExpr, Sel: l.ident("Ok")},
-		Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.SelectorExpr{X: resultExpr, Sel: l.ident("Value")}}}}},
+		Cond: okCond,
+		Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{okValue}}}},
 		Else: &ast.BlockStmt{List: panicBody},
 	})
 	return loweredExpr{stmts: stmts, expr: l.ident(temp)}, nil
@@ -7060,17 +7085,31 @@ func (l *lowerer) lowerTryResult(fn air.Function, expr air.Expr) (loweredExpr, e
 	if expr.Target == nil {
 		return loweredExpr{}, fmt.Errorf("try result missing target")
 	}
-	target, err := l.lowerExpr(fn, *expr.Target)
-	if err != nil {
+	needValue := !l.isVoidType(expr.Type)
+	var stmts []ast.Stmt
+	var okCond, value, errVal, rawErr, targetExpr ast.Expr
+	if r, ok, err := l.tryLowerResultPair(fn, *expr.Target, needValue, true); err != nil {
 		return loweredExpr{}, err
+	} else if ok {
+		stmts, okCond, value, errVal, rawErr = r.stmts, r.okCond, r.value, r.errExpr, r.rawErr
+	} else {
+		target, err := l.lowerExpr(fn, *expr.Target)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		targetTemp := l.nextTemp()
+		targetExpr = l.ident(targetTemp)
+		stmts, err = l.initializeTemp(target.stmts, expr.Target.Type, targetTemp, target.expr)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		okCond = selectorExpr(targetExpr, "Ok")
+		value = selectorExpr(targetExpr, "Value")
+		errVal = selectorExpr(targetExpr, "Err")
 	}
-	targetTemp := l.nextTemp()
-	targetExpr := l.ident(targetTemp)
-	stmts, err := l.initializeTemp(target.stmts, expr.Target.Type, targetTemp, target.expr)
-	if err != nil {
-		return loweredExpr{}, err
+	if value == nil {
+		value = l.voidValueExpr()
 	}
-	value := selectorExpr(targetExpr, "Value")
 	resultExpr, stmts, okBody, err := l.lowerTryValue(expr.Type, stmts, value, catchPayload != nil)
 	if err != nil {
 		return loweredExpr{}, err
@@ -7090,7 +7129,7 @@ func (l *lowerer) lowerTryResult(fn air.Function, expr air.Expr) (loweredExpr, e
 		}
 		errName := l.localName(fn, catchPayload.CatchLocal)
 		l.declaredLocals[catchPayload.CatchLocal] = true
-		errBind := &ast.AssignStmt{Lhs: []ast.Expr{l.ident(errName)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.SelectorExpr{X: targetExpr, Sel: l.ident("Err")}}}
+		errBind := &ast.AssignStmt{Lhs: []ast.Expr{l.ident(errName)}, Tok: token.DEFINE, Rhs: []ast.Expr{errVal}}
 		catchBody, err := l.lowerValueBlock(fn, catchPayload.Catch, fn.Signature.Return, catchTarget)
 		if err != nil {
 			return loweredExpr{}, err
@@ -7117,30 +7156,37 @@ func (l *lowerer) lowerTryResult(fn air.Function, expr air.Expr) (loweredExpr, e
 			if retInfo.Kind != air.TypeResult {
 				return loweredExpr{}, fmt.Errorf("cannot propagate Result try through non-Result ABI return")
 			}
-			errExpr := l.goErrorValueExpr(retInfo.Error, &ast.SelectorExpr{X: targetExpr, Sel: l.ident("Err")})
+			var errExpr ast.Expr
+			if rawErr != nil && l.resultUsesGoErrorABI(fn.Signature.Return) {
+				errExpr = rawErr
+			} else {
+				errExpr = l.goErrorValueExpr(retInfo.Error, errVal)
+			}
 			zeros, err := l.abiZeroValues(retInfo.Value)
 			if err != nil {
 				return loweredExpr{}, err
 			}
 			elseBody = []ast.Stmt{&ast.ReturnStmt{Results: append(zeros, errExpr)}}
 		} else {
-			returnExpr := ast.Expr(targetExpr)
-			if fn.Signature.Return != expr.Target.Type {
+			var returnExpr ast.Expr
+			if fn.Signature.Return == expr.Target.Type && targetExpr != nil {
+				returnExpr = targetExpr
+			} else {
 				returnType, err := l.goType(fn.Signature.Return)
 				if err != nil {
 					return loweredExpr{}, err
 				}
 				returnExpr = &ast.CompositeLit{Type: returnType, Elts: []ast.Expr{
-					&ast.KeyValueExpr{Key: l.ident("Err"), Value: &ast.SelectorExpr{X: targetExpr, Sel: l.ident("Err")}},
+					&ast.KeyValueExpr{Key: l.ident("Err"), Value: errVal},
 				}}
 			}
 			elseBody = []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{returnExpr}}}
 		}
 	}
 	if l.typeUsesUnexportedGoName(expr.Type) {
-		stmts = append(stmts, &ast.IfStmt{Cond: &ast.UnaryExpr{Op: token.NOT, X: selectorExpr(targetExpr, "Ok")}, Body: &ast.BlockStmt{List: elseBody}})
+		stmts = append(stmts, &ast.IfStmt{Cond: negateBoolExpr(okCond), Body: &ast.BlockStmt{List: elseBody}})
 	} else {
-		stmts = append(stmts, &ast.IfStmt{Cond: selectorExpr(targetExpr, "Ok"), Body: &ast.BlockStmt{List: okBody}, Else: &ast.BlockStmt{List: elseBody}})
+		stmts = append(stmts, &ast.IfStmt{Cond: okCond, Body: &ast.BlockStmt{List: okBody}, Else: &ast.BlockStmt{List: elseBody}})
 	}
 	return loweredExpr{stmts: stmts, expr: resultExpr}, nil
 }
@@ -7665,6 +7711,7 @@ func (l *lowerer) lowerInlineClosure(parent air.Function, expr air.Expr, closure
 
 func (l *lowerer) lowerCallClosure(fn air.Function, expr air.Expr) (loweredExpr, error) {
 	sink := l.takeMaybeCallSink()
+	resSink := l.takeResultCallSink()
 	if expr.Target == nil {
 		return loweredExpr{}, fmt.Errorf("call closure missing target")
 	}
@@ -7781,6 +7828,9 @@ func (l *lowerer) lowerCallClosure(fn air.Function, expr air.Expr) (loweredExpr,
 	}
 	if hasFunctionType && l.abiReturnShapeAvailable(targetInfo.Return) && len(writeback) == 0 {
 		if captured, ok := sink.tryCapture(l, expr.Type, targetInfo.Return, stmts, call); ok {
+			return captured, nil
+		}
+		if captured, ok := resSink.tryCapture(l, expr.Type, targetInfo.Return, stmts, call); ok {
 			return captured, nil
 		}
 		return l.packABICallResult(expr.Type, targetInfo.Return, stmts, call)
@@ -8669,6 +8719,7 @@ func (l *lowerer) lowerTraitReferenceProjection(fn air.Function, expr air.Expr) 
 
 func (l *lowerer) lowerTraitCall(fn air.Function, expr air.Expr) (loweredExpr, error) {
 	sink := l.takeMaybeCallSink()
+	resSink := l.takeResultCallSink()
 	if expr.Target == nil {
 		return loweredExpr{}, fmt.Errorf("trait call missing target")
 	}
@@ -8698,10 +8749,10 @@ func (l *lowerer) lowerTraitCall(fn air.Function, expr air.Expr) (loweredExpr, e
 	if !targetIsTraitObject {
 		return loweredExpr{}, fmt.Errorf("unsupported trait call %s.%s", trait.Name, method.Name)
 	}
-	return l.lowerNativeTraitInterfaceCall(fn, target, expr, sink)
+	return l.lowerNativeTraitInterfaceCall(fn, target, expr, sink, resSink)
 }
 
-func (l *lowerer) lowerNativeTraitInterfaceCall(fn air.Function, target loweredExpr, expr air.Expr, sink *maybeCallSink) (loweredExpr, error) {
+func (l *lowerer) lowerNativeTraitInterfaceCall(fn air.Function, target loweredExpr, expr air.Expr, sink *maybeCallSink, resSink *resultCallSink) (loweredExpr, error) {
 	payload := expr.TraitPayload()
 	if payload == nil {
 		return loweredExpr{}, fmt.Errorf("native trait call is missing its payload")
@@ -8736,6 +8787,9 @@ func (l *lowerer) lowerNativeTraitInterfaceCall(fn air.Function, target loweredE
 	call := &ast.CallExpr{Fun: &ast.SelectorExpr{X: ops[0].expr, Sel: l.ident(methodName)}, Args: operandExprs(ops[1:])}
 	if l.abiReturnShapeAvailable(method.Signature.Return) && len(writeback) == 0 {
 		if captured, ok := sink.tryCapture(l, expr.Type, method.Signature.Return, stmts, call); ok {
+			return captured, nil
+		}
+		if captured, ok := resSink.tryCapture(l, expr.Type, method.Signature.Return, stmts, call); ok {
 			return captured, nil
 		}
 		return l.packABICallResult(expr.Type, method.Signature.Return, stmts, call)

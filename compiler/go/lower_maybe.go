@@ -68,6 +68,13 @@ func negateBoolExpr(cond ast.Expr) ast.Expr {
 		if c.Op == token.NOT {
 			return c.X
 		}
+	case *ast.BinaryExpr:
+		if c.Op == token.EQL {
+			return &ast.BinaryExpr{X: c.X, Op: token.NEQ, Y: c.Y}
+		}
+		if c.Op == token.NEQ {
+			return &ast.BinaryExpr{X: c.X, Op: token.EQL, Y: c.Y}
+		}
 	}
 	return &ast.UnaryExpr{Op: token.NOT, X: &ast.ParenExpr{X: cond}}
 }
@@ -427,11 +434,11 @@ func (l *lowerer) lowerMaybeABIReturn(fn air.Function, expr air.Expr, returnType
 		return []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{zero, l.ident("false")}}}, nil
 	case air.ExprMatch:
 		if expr.Type == returnType {
-			return l.lowerMatchIntoMaybeReturn(fn, expr, returnType)
+			return l.lowerMatchIntoABIReturn(fn, expr, returnType)
 		}
 	case air.ExprIf:
 		if expr.Type == returnType {
-			return l.lowerIfIntoMaybeReturn(fn, expr, returnType)
+			return l.lowerIfIntoABIReturn(fn, expr, returnType)
 		}
 	case air.ExprListAtChecked:
 		if expr.Type == returnType {
@@ -513,7 +520,7 @@ func (l *lowerer) lowerMaybeABIReturn(fn air.Function, expr air.Expr, returnType
 	return append(stmts, returnStmts...), nil
 }
 
-func (l *lowerer) lowerMaybeReturnBlock(fn air.Function, block air.Block, returnType air.TypeID) ([]ast.Stmt, error) {
+func (l *lowerer) lowerABIReturnBlock(fn air.Function, block air.Block, returnType air.TypeID) ([]ast.Stmt, error) {
 	sourceFile := l.moduleSourceFile(fn.Module)
 	stmts := []ast.Stmt{}
 	for _, stmt := range block.Stmts {
@@ -526,7 +533,7 @@ func (l *lowerer) lowerMaybeReturnBlock(fn air.Function, block air.Block, return
 	}
 	if block.Result != nil {
 		resultStart := len(stmts)
-		ret, err := l.lowerMaybeABIReturn(fn, *block.Result, returnType)
+		ret, err := l.lowerABIReturn(fn, *block.Result, returnType)
 		if err != nil {
 			return nil, err
 		}
@@ -536,7 +543,7 @@ func (l *lowerer) lowerMaybeReturnBlock(fn air.Function, block air.Block, return
 	return stmts, nil
 }
 
-func (l *lowerer) lowerIfIntoMaybeReturn(fn air.Function, expr air.Expr, returnType air.TypeID) ([]ast.Stmt, error) {
+func (l *lowerer) lowerIfIntoABIReturn(fn air.Function, expr air.Expr, returnType air.TypeID) ([]ast.Stmt, error) {
 	payload := expr.IfPayload()
 	if payload == nil || payload.Condition == nil {
 		return nil, fmt.Errorf("if expression missing condition payload")
@@ -545,11 +552,11 @@ func (l *lowerer) lowerIfIntoMaybeReturn(fn air.Function, expr air.Expr, returnT
 	if err != nil {
 		return nil, err
 	}
-	thenBody, err := l.lowerMaybeReturnBlock(fn, payload.Then, returnType)
+	thenBody, err := l.lowerABIReturnBlock(fn, payload.Then, returnType)
 	if err != nil {
 		return nil, err
 	}
-	elseBody, err := l.lowerMaybeReturnBlock(fn, payload.Else, returnType)
+	elseBody, err := l.lowerABIReturnBlock(fn, payload.Else, returnType)
 	if err != nil {
 		return nil, err
 	}
