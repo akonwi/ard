@@ -1,0 +1,9 @@
+every size: f6276f5b36de0551b4713b94fe6bcc43e9d06e4385115c9f7cc7e9ca179a4244
+256 bits in 32 bytes
+one over a number: 0ad24f61595501d3270f4bc4aa801ae3a4fc4b63c24aec1d362987743c81b1be
+and their product: 0000000000000000000000000000000000000000000000000000000000000001
+one is one: true, and not zero: false true
+below: true, the modulus itself: false
+past it: modular: the number is not below the modulus
+modular: a modulus has to be odd and more than one
+false false true

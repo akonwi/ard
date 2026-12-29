@@ -1,0 +1,271 @@
+use ard/crypto/hmac
+use ard/crypto/modular
+use ard/crypto/sha2
+use ard/encoding/asn1
+
+// RSA signatures checked (RFC 8017): whether a signature over a digest is
+// the work of whoever holds the private half of a public key.
+//
+//   let key = try rsa::public_key(der)
+//   if key.verify(sha2::Hash::sha256, digest, signature) { ... }
+//
+// `verify` is for signatures made the older way, PKCS #1 v1.5, which is
+// how most certificates are signed, and `verify_pss` for those made with
+// PSS, which is what TLS 1.3 has a server sign with. Signing is not here:
+// it takes the private half, and arithmetic that takes the same time
+// whatever the key is.
+
+// The public half of a key: a modulus and an exponent, as bytes with the
+// greatest first.
+struct PublicKey {
+  modulus: [Byte],
+  exponent: [Byte],
+}
+
+// A key from DER: a SEQUENCE of the modulus and the exponent, which is
+// what the key of a certificate holds.
+fn public_key(der: [Byte]) PublicKey!Str {
+  let outer = &mut asn1::reader(der)
+  let fields = &mut asn1::reader(try outer.expect(asn1::sequence))
+  let modulus = try asn1::unsigned(try fields.expect(asn1::integer))
+  let exponent = try asn1::unsigned(try fields.expect(asn1::integer))
+  if not fields.done() or not outer.done() {
+    Result::err("rsa: a key with more in it than a modulus and an exponent")
+  } else if modulus.size() < 128 {
+    // Below 1024 bits a key can be broken, and nothing still signs with
+    // one that small.
+    Result::err("rsa: a key of {modulus.size() * 8} bits is too small to trust")
+  } else if modulus.size() > 1024 or exponent.size() > 4 {
+    // Checking takes longer the larger these are, and nothing honest
+    // makes them larger than this.
+    Result::err("rsa: a key too large to be worth checking")
+  } else {
+    Result::ok(PublicKey{modulus: modulus, exponent: exponent})
+  }
+}
+
+// What says which hash a digest is of, in a signature made the older
+// way: the DER that goes in front of the digest.
+private fn digest_info(hash: sha2::Hash) [Byte] {
+  match hash {
+    sha2::Hash::sha256 => {
+      [
+        0x30,
+        0x31,
+        0x30,
+        0x0d,
+        0x06,
+        0x09,
+        0x60,
+        0x86,
+        0x48,
+        0x01,
+        0x65,
+        0x03,
+        0x04,
+        0x02,
+        0x01,
+        0x05,
+        0x00,
+        0x04,
+        0x20,
+      ]
+    },
+    sha2::Hash::sha384 => {
+      [
+        0x30,
+        0x41,
+        0x30,
+        0x0d,
+        0x06,
+        0x09,
+        0x60,
+        0x86,
+        0x48,
+        0x01,
+        0x65,
+        0x03,
+        0x04,
+        0x02,
+        0x02,
+        0x05,
+        0x00,
+        0x04,
+        0x30,
+      ]
+    },
+    sha2::Hash::sha512 => {
+      [
+        0x30,
+        0x51,
+        0x30,
+        0x0d,
+        0x06,
+        0x09,
+        0x60,
+        0x86,
+        0x48,
+        0x01,
+        0x65,
+        0x03,
+        0x04,
+        0x02,
+        0x03,
+        0x05,
+        0x00,
+        0x04,
+        0x40,
+      ]
+    },
+  }
+}
+
+// As many bytes as asked for made from a seed: the hash of the seed and a
+// count, for each count in turn (MGF1).
+private fn mask(hash: sha2::Hash, seed: [Byte], size: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  mut counter = 0
+  while out.size() < size {
+    let hasher = &mut hash.new()
+    hasher.write(seed)
+    hasher.write(
+      [
+        Byte::fit(counter >> 24),
+        Byte::fit(counter >> 16),
+        Byte::fit(counter >> 8),
+        Byte::fit(counter),
+      ],
+    )
+    let block = hasher.sum()
+    let wanted = size - out.size()
+    if wanted < block.size() {
+      out.append(block, end: wanted)
+    } else {
+      out.append(block)
+    }
+    counter =+ 1
+  }
+  out.*
+}
+
+impl PublicKey {
+  // How many bytes a signature of this key is.
+  fn size() Int {
+    self.modulus.size()
+  }
+
+  // The signature raised to the key's exponent: what the signer put under
+  // it. Nothing is given for a signature that is not of the key's size or
+  // is not below its modulus.
+  private fn opened(signature: [Byte]) [Byte]? {
+    if signature.size() != self.size() {
+      Maybe::new()
+    } else {
+      match modular::new(self.modulus) {
+        ok(n) => {
+          match n.parse(signature) {
+            ok(s) => Maybe::new(n.bytes(n.pow(s, self.exponent))),
+            err(_) => Maybe::new(),
+          }
+        },
+        err(_) => Maybe::new(),
+      }
+    }
+  }
+
+  // Whether `signature` is this key's signature of `digest`, made the
+  // older way (PKCS #1 v1.5). `digest` is the hash of what was signed.
+  fn verify(hash: sha2::Hash, digest: [Byte], signature: [Byte]) Bool {
+    match self.opened(signature) {
+      found => {
+        // What a signature of this digest has under it is known to the
+        // byte, so it is built and the two are compared whole. Reading
+        // what was found instead is how forgeries have got through.
+        let prefix = digest_info(hash)
+        let size = self.size()
+        let padding = size - 3 - prefix.size() - digest.size()
+        if digest.size() != hash.size() or padding < 8 {
+          false
+        } else {
+          let wanted: &mut [Byte] = &mut [0, 1]
+          for i in 1..padding {
+            wanted.push(0xff)
+          }
+          wanted.push(0)
+          wanted.append(prefix)
+          wanted.append(digest)
+          hmac::equal(found, wanted.*)
+        }
+      },
+      _ => false,
+    }
+  }
+
+  // Whether `signature` is this key's signature of `digest`, made with
+  // PSS, with a salt as long as the digest and the same hash throughout,
+  // which is how TLS 1.3 has it.
+  fn verify_pss(hash: sha2::Hash, digest: [Byte], signature: [Byte]) Bool {
+    match self.opened(signature) {
+      found => self.pss(hash, digest, found),
+      _ => false,
+    }
+  }
+
+  // Whether what was found under a signature is what PSS puts there for
+  // this digest: a salt hidden behind a mask, and the hash of the digest
+  // with the salt.
+  private fn pss(hash: sha2::Hash, digest: [Byte], found: [Byte]) Bool {
+    let n = modular::new(self.modulus).expect("a modulus that was one a moment ago")
+    let bits = n.bits() - 1
+    let size = (bits + 7) / 8
+    let digest_size = hash.size()
+    let salt_size = digest_size
+    // What is found is as long as the modulus, which is a byte more than
+    // what was put there when the modulus's bits are one more than a
+    // whole number of bytes.
+    let skip = found.size() - size
+    mut good = digest.size() == digest_size and size >= digest_size + salt_size + 2 and found[found.size() - 1] == 0xbc
+    if good and skip == 1 and found[0] != 0 {
+      good = false
+    }
+    if not good {
+      false
+    } else {
+      let hidden_size = size - digest_size - 1
+      let hidden: &mut [Byte] = &mut []
+      hidden.append(found, start: skip, end: skip + hidden_size)
+      let inner: &mut [Byte] = &mut []
+      inner.append(found, start: skip + hidden_size, end: skip + hidden_size + digest_size)
+      // The bits above the modulus's are zero, before the mask and after.
+      let spare = 8 * size - bits
+      let top: Byte = Byte::fit(0xff >> spare)
+      if hidden[0] & ~top != 0 {
+        false
+      } else {
+        let cover = mask(hash, inner.*, hidden_size)
+        for i in 0..hidden_size - 1 {
+          hidden[i] = hidden[i] ^ cover[i]
+        }
+        hidden[0] = hidden[0] & top
+        // Zeros, a one, and the salt.
+        mut shaped = true
+        let zeros = hidden_size - salt_size - 1
+        for i in 0..zeros - 1 {
+          if hidden[i] != 0 {
+            shaped = false
+          }
+        }
+        if hidden[zeros] != 1 {
+          shaped = false
+        }
+        let hasher = &mut hash.new()
+        hasher.write([0, 0, 0, 0, 0, 0, 0, 0])
+        hasher.write(digest)
+        let salt: &mut [Byte] = &mut []
+        salt.append(hidden.*, start: zeros + 1)
+        hasher.write(salt.*)
+        shaped and hmac::equal(hasher.sum(), inner.*)
+      }
+    }
+  }
+}

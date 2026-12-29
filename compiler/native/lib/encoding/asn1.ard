@@ -1,0 +1,278 @@
+use ard/time
+
+// DER, the way certificates and keys are written: values one inside
+// another, each a tag that says what it is, a length, and its contents.
+//
+//   let outer = &mut asn1::reader(bytes)
+//   let fields = &mut asn1::reader(try outer.expect(asn1::sequence))
+//   let version = try asn1::int(try fields.expect(asn1::integer))
+//   let name = try asn1::text(try fields.expect(asn1::utf8))
+//
+// A reader goes over the values that lie one after another, and a value
+// that holds others is read with a reader of its own. Only what DER
+// allows is read: every length is written the one shortest way.
+
+// What a value is, as its tag says.
+let boolean = 0x01
+let integer = 0x02
+let bit_string = 0x03
+let octet_string = 0x04
+let null = 0x05
+let oid = 0x06
+let utf8 = 0x0c
+let printable = 0x13
+let ia5 = 0x16
+let utc_time = 0x17
+let generalized_time = 0x18
+let sequence = 0x30
+let set = 0x31
+
+// The tag of a value that is told by its place and a number: `[0]`,
+// `[1]` and so on. One that holds other values has `holds` true.
+fn context(number: Int, holds: Bool) Int {
+  match holds {
+    true => 0xa0 | number,
+    false => 0x80 | number,
+  }
+}
+
+// One value: its tag, its contents, and all of it with the tag and the
+// length in front, which is what a signature over it covers.
+struct Value {
+  tag: Int,
+  contents: [Byte],
+  whole: [Byte],
+}
+
+// Where a reader is in the bytes it goes over.
+struct Reader {
+  data: [Byte],
+  at: Int,
+}
+
+// A reader at the start of some bytes.
+fn reader(data: [Byte]) Reader {
+  Reader{data: data.copy(), at: 0}
+}
+
+impl Reader {
+  // Whether every value has been read.
+  fn done() Bool {
+    self.at >= self.data.size()
+  }
+
+  // The tag of the value that is next, or -1 when there is none.
+  fn peek() Int {
+    match self.done() {
+      true => -1,
+      false => Int::from(self.data[self.at]),
+    }
+  }
+
+  // The tag of the next value, how long its tag and length are, and how
+  // long its contents are.
+  private fn head() [Int]!Str {
+    let count = self.data.size()
+    let start = self.at
+    if start + 2 > count {
+      Result::err("asn1: the bytes end where a value was to begin")
+    } else {
+      let tag = Int::from(self.data[start])
+      let first = Int::from(self.data[start + 1])
+      mut length = first
+      mut header = 2
+      mut problem = ""
+      if tag & 0x1f == 0x1f {
+        problem = "asn1: a tag of more than one byte"
+      } else if first == 0x80 {
+        problem = "asn1: a value with no length given"
+      } else if first > 0x80 {
+        let more = first & 0x7f
+        if more > 4 or start + 2 + more > count {
+          problem = "asn1: a length that is too long"
+        } else {
+          length = 0
+          for i in 0..more - 1 {
+            length = length << 8 | Int::from(self.data[start + 2 + i])
+          }
+          header = 2 + more
+          // A length is written the one shortest way.
+          if length < 0x80 or self.data[start + 2] == 0 {
+            problem = "asn1: a length that is not written the shortest way"
+          }
+        }
+      }
+      if problem == "" and start + header + length > count {
+        problem = "asn1: a value that runs past the end"
+      }
+      match problem == "" {
+        true => Result::ok([tag, header, length]),
+        false => Result::err(problem),
+      }
+    }
+  }
+
+  // The next value, whatever it is.
+  fn mut next() Value!Str {
+    let found = try self.head()
+    let start = self.at
+    let end = start + found[1] + found[2]
+    let contents: &mut [Byte] = &mut []
+    contents.append(self.data, start: start + found[1], end: end)
+    let whole: &mut [Byte] = &mut []
+    whole.append(self.data, start: start, end: end)
+    self.at = end
+    Result::ok(
+      Value{
+        tag: found[0],
+        contents: contents.*,
+        whole: whole.*,
+      },
+    )
+  }
+
+  // The contents of the next value, which has to have this tag.
+  fn mut expect(tag: Int) [Byte]!Str {
+    let found = try self.head()
+    if found[0] != tag {
+      Result::err("asn1: a value with tag {tag} was to come next, and {found[0]} did")
+    } else {
+      let start = self.at + found[1]
+      let contents: &mut [Byte] = &mut []
+      contents.append(self.data, start: start, end: start + found[2])
+      self.at = start + found[2]
+      Result::ok(contents.*)
+    }
+  }
+}
+
+// The number that an INTEGER's contents stand for, when it is small.
+fn int(contents: [Byte]) Int!Str {
+  if contents.size() == 0 or contents.size() > 8 {
+    Result::err("asn1: a number of {contents.size()} bytes where a small one was to be")
+  } else {
+    mut value = 0
+    if contents[0] >= 0x80 {
+      value = -1
+    }
+    for b in contents {
+      value = value << 8 | Int::from(b)
+    }
+    Result::ok(value)
+  }
+}
+
+// The bytes of a number that is not negative, from an INTEGER's contents,
+// with the zero that keeps it from reading as negative taken off the
+// front. It fails for a negative number.
+fn unsigned(contents: [Byte]) [Byte]!Str {
+  if contents.size() == 0 {
+    Result::err("asn1: a number with no bytes")
+  } else if contents[0] >= 0x80 {
+    Result::err("asn1: a negative number where there cannot be one")
+  } else {
+    let out: &mut [Byte] = &mut []
+    mut start = 0
+    if contents[0] == 0 and contents.size() > 1 {
+      start = 1
+    }
+    out.append(contents, start: start)
+    Result::ok(out.*)
+  }
+}
+
+// The bytes of a BIT STRING whose bits are a whole number of bytes, which
+// a key or a signature is.
+fn bits(contents: [Byte]) [Byte]!Str {
+  if contents.size() == 0 or contents[0] != 0 {
+    Result::err("asn1: bits that are not a whole number of bytes")
+  } else {
+    let out: &mut [Byte] = &mut []
+    out.append(contents, start: 1)
+    Result::ok(out.*)
+  }
+}
+
+// An OBJECT IDENTIFIER as it is written, "1.2.840.113549.1.1.11".
+fn object(contents: [Byte]) Str!Str {
+  if contents.size() == 0 or contents[contents.size() - 1] >= 0x80 {
+    Result::err("asn1: an identifier that ends part of the way through")
+  } else {
+    mut text = ""
+    mut value = 0
+    mut first = true
+    for b in contents {
+      value = value << 7 | Int::from(b & 0x7f)
+      if b < 0x80 {
+        if first {
+          // The first number holds the first two: forty times one, and
+          // the other.
+          let top = match value >= 80 {
+            true => 2,
+            false => value / 40,
+          }
+          text = "{top}.{value - top * 40}"
+          first = false
+        } else {
+          text = "{text}.{value}"
+        }
+        value = 0
+      }
+    }
+    Result::ok(text)
+  }
+}
+
+// The text of a string of any of the kinds that hold text.
+fn text(contents: [Byte]) Str {
+  Str::from(contents)
+}
+
+// The digits at a place in a time, as a number, or -1.
+private fn digits(contents: [Byte], at: Int, count: Int) Int {
+  mut value = 0
+  for i in 0..count - 1 {
+    let b = contents[at + i]
+    if value >= 0 and b >= '0' and b <= '9' {
+      value = value * 10 + Int::from(b - '0')
+    } else {
+      value = -1
+    }
+  }
+  value
+}
+
+// The time a UTCTime or a GeneralizedTime says, in seconds since 1970.
+// Certificates write both in UTC with the seconds given, and nothing else
+// is read.
+fn seconds(tag: Int, contents: [Byte]) Int!Str {
+  // A UTCTime has two digits of the year, and a GeneralizedTime four.
+  let year_digits = match tag == utc_time {
+    true => 2,
+    false => 4,
+  }
+  if tag != utc_time and tag != generalized_time {
+    Result::err("asn1: a value with tag {tag} where a time was to be")
+  } else if contents.size() != year_digits + 11 or contents[contents.size() - 1] != 'Z' {
+    Result::err("asn1: a time that is not written as a certificate's is")
+  } else {
+    mut year = digits(contents, 0, year_digits)
+    let month = digits(contents, year_digits, 2)
+    let day = digits(contents, year_digits + 2, 2)
+    let hour = digits(contents, year_digits + 4, 2)
+    let minute = digits(contents, year_digits + 6, 2)
+    let second = digits(contents, year_digits + 8, 2)
+    if year < 0 or month < 1 or month > 12 or day < 1 or day > 31 or hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+      Result::err("asn1: a time that is no time")
+    } else {
+      if year_digits == 2 {
+        // Two digits are a year from 1950 to 2049.
+        year = match year >= 50 {
+          true => 1900 + year,
+          false => 2000 + year,
+        }
+      }
+      Result::ok(time::date(year, month, day, hour, minute, second).time().unix())
+    }
+  }
+}

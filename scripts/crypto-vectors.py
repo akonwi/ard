@@ -9,6 +9,12 @@ file this writes agrees with the standard and with Python both.
     python3 scripts/crypto-vectors.py
 
 writes compiler/native/testdata/cases/<name>.out for each test below.
+
+    python3 scripts/crypto-vectors.py --signatures
+
+writes the program that checks signatures, signatures.ard, with keys and
+signatures made now by OpenSSL. Those are different every time, so it is
+run when the test is to change and not otherwise.
 """
 
 import base64
@@ -216,9 +222,227 @@ def key_exchange():
     return lines
 
 
-TESTS = {"hashes": hashes, "encodings": encodings, "ciphers": ciphers, "key_exchange": key_exchange}
+SIGNATURES_PROGRAM = '''use ard/crypto/ecdsa
+use ard/crypto/rsa
+use ard/crypto/sha2
+use ard/encoding/hex
+use ard/io
+
+// Signatures made by OpenSSL, through Python's `cryptography`, with keys
+// made for this test. scripts/crypto-vectors.py --signatures writes this
+// file again, with other keys.
+struct Signed {
+  // "rsa", "rsa-pss", "p256" or "p384".
+  kind: Str,
+  hash: sha2::Hash,
+  // The public half of the key, as a certificate holds it.
+  key: Str,
+  message: Str,
+  signature: Str,
+}
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+// Whether a signature is taken for this key's over a digest.
+fn taken(signed: Signed, key: [Byte], digest: [Byte], signature: [Byte]) Bool {
+  match signed.kind {
+    "rsa" => match rsa::public_key(key) {
+      ok(public) => public.verify(signed.hash, digest, signature),
+      err(_) => false,
+    },
+    "rsa-pss" => match rsa::public_key(key) {
+      ok(public) => public.verify_pss(signed.hash, digest, signature),
+      err(_) => false,
+    },
+    "p256" => ecdsa::verify(ecdsa::Curve::p256, key, digest, signature),
+    _ => ecdsa::verify(ecdsa::Curve::p384, key, digest, signature),
+  }
+}
+
+// The bytes with one bit of the byte at `at` changed.
+fn changed(bytes: [Byte], at: Int) [Byte] {
+  let out: &mut [Byte] = &mut bytes.copy()
+  out[at] = out[at] ^ 0x10
+  out.*
+}
+
+fn check(signed: Signed) {
+  let key = unhex(signed.key)
+  let signature = unhex(signed.signature)
+  let digest = signed.hash.sum(signed.message.bytes())
+  let good = taken(signed, key, digest, signature)
+  // Nothing else is taken: not the signature, the digest or the key with
+  // a bit changed, at the start, the middle or the end; not a signature
+  // cut short or with a byte more.
+  mut refused = true
+  for at in [0, signature.size() / 2, signature.size() - 1] {
+    if taken(signed, key, digest, changed(signature, at)) {
+      refused = false
+    }
+  }
+  // A curve uses as much of a digest as its numbers are long, so the bit
+  // changed is within the first 32 bytes.
+  for at in [0, 31] {
+    if taken(signed, key, changed(digest, at), signature) {
+      refused = false
+    }
+  }
+  for at in [key.size() / 2, key.size() - 1] {
+    if taken(signed, changed(key, at), digest, signature) {
+      refused = false
+    }
+  }
+  let short: &mut [Byte] = &mut []
+  short.append(signature, end: signature.size() - 1)
+  let long: &mut [Byte] = &mut signature.copy()
+  long.push(0)
+  if taken(signed, key, digest, short.*) or taken(signed, key, digest, long.*) or taken(signed, key, digest, []) {
+    refused = false
+  }
+  io::print("{signed.kind} with a key of {key.size()} bytes: {good}, and nothing else taken: {refused}")
+}
+
+fn main() {
+  let all = [
+VECTORS  ]
+  for signed in all {
+    check(signed)
+  }
+
+  // A signature made the older way is not taken as one made with PSS, nor
+  // the other way about.
+  let old = all[0]
+  let pss = all[OTHER]
+  let old_key = rsa::public_key(unhex(old.key)).expect("a key")
+  let pss_key = rsa::public_key(unhex(pss.key)).expect("a key")
+  io::print(
+    "one way taken for the other: {old_key.verify_pss(old.hash, old.hash.sum(old.message.bytes()), unhex(old.signature))} {pss_key.verify(pss.hash, pss.hash.sum(pss.message.bytes()), unhex(pss.signature))}",
+  )
+  // A signature that is all ones is no number below the key's.
+  let ones: &mut [Byte] = &mut []
+  for i in 1..old_key.size() {
+    ones.push(0xff)
+  }
+  io::print("a signature past the key: {old_key.verify(old.hash, old.hash.sum(old.message.bytes()), ones.*)}")
+  // Zero is no part of a signature on a curve, though it would pass the
+  // arithmetic for any message.
+  let curve_key = unhex(all[CURVE].key)
+  io::print(
+    "zeros on a curve: {ecdsa::verify(ecdsa::Curve::p256, curve_key, sha2::sha256([]), [0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00])}",
+  )
+  io::print(
+    "a key too small: {rsa::public_key(unhex("SMALL")).err().or("taken")}",
+  )
+}
+'''
+
+
+def signatures():
+    """Writes the program that checks signatures, with keys made now."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+
+    hashers = {"sha256": hashes.SHA256(), "sha384": hashes.SHA384(), "sha512": hashes.SHA512()}
+    rows, lines = [], []
+
+    def row(kind, hash_name, key, message, signature):
+        rows.append(
+            f'    Signed{{\n      kind: "{kind}",\n      hash: sha2::Hash::{hash_name},\n'
+            f'      key: "{key.hex()}",\n      message: "{message}",\n      signature: "{signature.hex()}",\n    }},\n'
+        )
+        name = kind
+        lines.append(f"{name} with a key of {len(key)} bytes: true, and nothing else taken: true")
+
+    # The bits are chosen for where they fall: 1025 and 2047 leave a
+    # signature's top byte with one bit and with seven.
+    for bits, uses in (
+        (2048, (("rsa", "sha256"), ("rsa", "sha384"), ("rsa-pss", "sha256"), ("rsa-pss", "sha384"), ("rsa-pss", "sha512"))),
+        (1025, (("rsa", "sha256"), ("rsa-pss", "sha256"))),
+        (2047, (("rsa-pss", "sha384"),)),
+        (4096, (("rsa", "sha512"), ("rsa-pss", "sha256"))),
+    ):
+        key = rsa.generate_private_key(65537, bits)
+        public = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.PKCS1)
+        for kind, hash_name in uses:
+            h = hashers[hash_name]
+            message = f"signed with {kind} and {hash_name} by a key of {bits} bits"
+            pad = padding.PKCS1v15() if kind == "rsa" else padding.PSS(padding.MGF1(h), padding.PSS.DIGEST_LENGTH)
+            row(kind, hash_name, public, message, key.sign(message.encode(), pad, h))
+    curve_at = len(rows)
+    for curve, kind, uses in (
+        (ec.SECP256R1(), "p256", ("sha256", "sha384", "sha512")),
+        (ec.SECP384R1(), "p384", ("sha384", "sha256")),
+    ):
+        key = ec.generate_private_key(curve)
+        public = key.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        )
+        for hash_name in uses:
+            message = f"signed on {kind} with {hash_name}"
+            row(kind, hash_name, public, message, key.sign(message.encode(), ec.ECDSA(hashers[hash_name])))
+
+    program = SIGNATURES_PROGRAM.replace("VECTORS", "".join(rows)).replace("OTHER", "2").replace("CURVE", str(curve_at))
+    program = program.replace("SMALL", "3048024100" + "c0" + "00" * 62 + "01" + "0203010001")
+    with open(os.path.join(CASES, "signatures.ard"), "w") as out:
+        out.write(program)
+    lines += [
+        "one way taken for the other: false false",
+        "a signature past the key: false",
+        "zeros on a curve: false",
+        "a key too small: rsa: a key of 512 bits is too small to trust",
+    ]
+    with open(os.path.join(CASES, "signatures.out"), "w") as out:
+        out.write("\n".join(lines) + "\n")
+    print("wrote signatures.ard and signatures.out; format the program with `ard format`")
+
+
+def numbers():
+    every = hashlib.sha256()
+    for size in (1, 2, 3, 4, 5, 8, 9, 16, 31, 32, 33, 48, 64, 100, 256, 512):
+        for seed in range(1, 5):
+            raw = bytearray(sample(size, seed * 3))
+            raw[-1] |= 1
+            if size == 1 and raw[0] == 1:
+                raw[0] = 3
+            n = int.from_bytes(raw, "big")
+            length = (n.bit_length() + 7) // 8
+            a = int.from_bytes(sample(size + 3, seed), "big") % n
+            b = int.from_bytes(sample(size, seed + 50), "big") % n
+            e = int.from_bytes(sample(size % 40 + 1, seed + 9), "big")
+            for value in (a, b, a * b % n, (a + b) % n, (a - b) % n, (b - a) % n, pow(a, e, n), 65537 % n):
+                every.update(value.to_bytes(length, "big"))
+    p = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+    x = int.from_bytes(sample(32, 5), "big") % p
+    over = pow(x, p - 2, p)
+    return [
+        f"every size: {every.hexdigest()}",
+        "256 bits in 32 bytes",
+        f"one over a number: {over.to_bytes(32, 'big').hex()}",
+        f"and their product: {(x * over % p).to_bytes(32, 'big').hex()}",
+        "one is one: true, and not zero: false true",
+        "below: true, the modulus itself: false",
+        "past it: modular: the number is not below the modulus",
+        "modular: a modulus has to be odd and more than one",
+        "false false true",
+    ]
+
+
+TESTS = {
+    "hashes": hashes,
+    "encodings": encodings,
+    "ciphers": ciphers,
+    "key_exchange": key_exchange,
+    "numbers": numbers,
+}
 
 if __name__ == "__main__":
+    import sys
+
+    if "--signatures" in sys.argv:
+        signatures()
+        sys.exit(0)
     for name, lines in TESTS.items():
         with open(os.path.join(CASES, name + ".out"), "w") as out:
             out.write("\n".join(lines()) + "\n")

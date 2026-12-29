@@ -1,0 +1,67 @@
+use ard/crypto/modular
+use ard/crypto/sha2
+use ard/encoding/hex
+use ard/io
+
+fn sample(n: Int, seed: Int) [Byte] {
+  let out: &mut [Byte] = &mut []
+  for mut i = 0; i < n; i =+ 1 {
+    out.push(Byte::fit(i * 7 + n + seed))
+  }
+  out.*
+}
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+fn main() {
+  // Moduli of a byte and of thousands of bits, and for each a product, a
+  // sum, a difference each way, a power and a small number, all hashed
+  // into one.
+  let all = &mut sha2::Hash::sha256.new()
+  for size in [1, 2, 3, 4, 5, 8, 9, 16, 31, 32, 33, 48, 64, 100, 256, 512] {
+    for seed in 1..4 {
+      let bytes: &mut [Byte] = &mut sample(size, seed * 3)
+      let last = bytes.size() - 1
+      bytes[last] = bytes[last] | 1
+      if size == 1 and bytes[0] == 1 {
+        bytes[0] = 3
+      }
+      let n = modular::new(bytes.*).expect("a modulus")
+      let a = n.reduce(sample(size + 3, seed))
+      let b = n.reduce(sample(size, seed + 50))
+      all.write(n.bytes(a))
+      all.write(n.bytes(b))
+      all.write(n.bytes(n.mul(a, b)))
+      all.write(n.bytes(n.add(a, b)))
+      all.write(n.bytes(n.sub(a, b)))
+      all.write(n.bytes(n.sub(b, a)))
+      all.write(n.bytes(n.pow(a, sample(size % 40 + 1, seed + 9))))
+      all.write(n.bytes(n.small(65537)))
+    }
+  }
+  io::print("every size: {hex::encode(all.sum())}")
+
+  // The modulus of P-256, which is prime, so every number but zero has one
+  // over it.
+  let prime = unhex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+  let p = modular::new(prime).expect("a modulus")
+  let x = p.reduce(sample(32, 5))
+  io::print("{p.bits()} bits in {p.size()} bytes")
+  io::print("one over a number: {hex::encode(p.bytes(p.inverse(x)))}")
+  io::print("and their product: {hex::encode(p.bytes(p.mul(x, p.inverse(x))))}")
+  io::print(
+    "one is one: {p.equal(p.one(), p.small(1))}, and not zero: {p.is_zero(p.one())} {p.is_zero(p.zero())}",
+  )
+
+  // A number is read only if it is below the modulus, with zeros in front
+  // or without.
+  let below = unhex("00ffffffff00000001000000000000000000000000fffffffffffffffffffffffe")
+  io::print("below: {p.parse(below).is_ok()}, the modulus itself: {p.parse(prime).is_ok()}")
+  io::print("past it: {p.parse(sample(33, 1)).err().or("read")}")
+  io::print(modular::new([4]).err().or("made"))
+  io::print(
+    "{modular::new([0, 1]).is_ok()} {modular::new([]).is_ok()} {modular::new([0, 3]).is_ok()}",
+  )
+}

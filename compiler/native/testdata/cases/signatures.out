@@ -1,0 +1,19 @@
+rsa with a key of 270 bytes: true, and nothing else taken: true
+rsa with a key of 270 bytes: true, and nothing else taken: true
+rsa-pss with a key of 270 bytes: true, and nothing else taken: true
+rsa-pss with a key of 270 bytes: true, and nothing else taken: true
+rsa-pss with a key of 270 bytes: true, and nothing else taken: true
+rsa with a key of 140 bytes: true, and nothing else taken: true
+rsa-pss with a key of 140 bytes: true, and nothing else taken: true
+rsa-pss with a key of 269 bytes: true, and nothing else taken: true
+rsa with a key of 526 bytes: true, and nothing else taken: true
+rsa-pss with a key of 526 bytes: true, and nothing else taken: true
+p256 with a key of 65 bytes: true, and nothing else taken: true
+p256 with a key of 65 bytes: true, and nothing else taken: true
+p256 with a key of 65 bytes: true, and nothing else taken: true
+p384 with a key of 97 bytes: true, and nothing else taken: true
+p384 with a key of 97 bytes: true, and nothing else taken: true
+one way taken for the other: false false
+a signature past the key: false
+zeros on a curve: false
+a key too small: rsa: a key of 512 bits is too small to trust

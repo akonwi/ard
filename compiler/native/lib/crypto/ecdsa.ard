@@ -1,0 +1,308 @@
+use ard/crypto/modular
+use ard/encoding/asn1
+use ard/encoding/hex
+
+// ECDSA signatures checked (FIPS 186-4), on the curves P-256 and P-384:
+// whether a signature over a digest is the work of whoever holds the
+// private half of a public key.
+//
+//   if ecdsa::verify(ecdsa::Curve::p256, public_key, digest, signature) { ... }
+//
+// A public key is a point of the curve as certificates write it: a byte of
+// 4, then the two coordinates. A signature is the DER that certificates
+// and TLS carry, a SEQUENCE of two numbers. Signing is not here: it takes
+// the private half, and arithmetic that takes the same time whatever the
+// key is, which this is not.
+
+// One of the curves.
+enum Curve {
+  p256,
+  p384,
+}
+
+impl Curve {
+  // How many bytes a coordinate of a point is.
+  fn size() Int {
+    match self {
+      Curve::p256 => 32,
+      Curve::p384 => 48,
+    }
+  }
+}
+
+// A point of a curve, as three numbers that stand for the two of its
+// place: x is the first over the square of the third, and y the second
+// over its cube. Adding points this way needs no division until the end.
+// The point with a third number of zero is the one that adding leaves
+// unchanged.
+private struct Point {
+  x: [Uint64],
+  y: [Uint64],
+  z: [Uint64],
+}
+
+// What a curve is: the modulus its coordinates are below, how many points
+// it has, the constant of its equation y^2 = x^3 - 3x + b, and the point
+// that all the others are multiples of.
+private struct Shape {
+  p: modular::Modulus,
+  n: modular::Modulus,
+  b: [Uint64],
+  base: Point,
+  size: Int,
+}
+
+private fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits written here")
+}
+
+private fn shape(curve: Curve) Shape {
+  let digits = match curve {
+    Curve::p256 => {
+      [
+        "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+        "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+      ]
+    },
+    Curve::p384 => {
+      [
+        "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+        "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+        "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+        "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+      ]
+    },
+  }
+  let p = modular::new(unhex(digits[0])).expect("the curve's modulus")
+  let n = modular::new(unhex(digits[1])).expect("the curve's count")
+  let b = p.reduce(unhex(digits[2]))
+  let base = Point{
+    x: p.reduce(unhex(digits[3])),
+    y: p.reduce(unhex(digits[4])),
+    z: p.one(),
+  }
+  Shape{
+    p: p,
+    n: n,
+    b: b,
+    base: base,
+    size: curve.size(),
+  }
+}
+
+impl Shape {
+  // Twice a point.
+  private fn double(a: Point) Point {
+    let p = &self.p
+    if p.is_zero(a.z) {
+      Point{
+        x: a.x.copy(),
+        y: a.y.copy(),
+        z: a.z.copy(),
+      }
+    } else {
+      let delta = p.mul(a.z, a.z)
+      let gamma = p.mul(a.y, a.y)
+      let beta = p.mul(a.x, gamma)
+      let product = p.mul(p.sub(a.x, delta), p.add(a.x, delta))
+      let alpha = p.add(p.add(product, product), product)
+      let beta2 = p.add(beta, beta)
+      let beta4 = p.add(beta2, beta2)
+      let beta8 = p.add(beta4, beta4)
+      let x = p.sub(p.mul(alpha, alpha), beta8)
+      let yz = p.add(a.y, a.z)
+      let z = p.sub(p.sub(p.mul(yz, yz), gamma), delta)
+      let squared = p.mul(gamma, gamma)
+      let squared2 = p.add(squared, squared)
+      let squared4 = p.add(squared2, squared2)
+      let y = p.sub(p.mul(alpha, p.sub(beta4, x)), p.add(squared4, squared4))
+      Point{
+        x: x,
+        y: y,
+        z: z,
+      }
+    }
+  }
+
+  // The sum of two points.
+  private fn add(a: Point, b: Point) Point {
+    let p = &self.p
+    if p.is_zero(a.z) {
+      Point{
+        x: b.x.copy(),
+        y: b.y.copy(),
+        z: b.z.copy(),
+      }
+    } else if p.is_zero(b.z) {
+      Point{
+        x: a.x.copy(),
+        y: a.y.copy(),
+        z: a.z.copy(),
+      }
+    } else {
+      let z1z1 = p.mul(a.z, a.z)
+      let z2z2 = p.mul(b.z, b.z)
+      let u1 = p.mul(a.x, z2z2)
+      let u2 = p.mul(b.x, z1z1)
+      let s1 = p.mul(p.mul(a.y, b.z), z2z2)
+      let s2 = p.mul(p.mul(b.y, a.z), z1z1)
+      let h = p.sub(u2, u1)
+      let r = p.sub(s2, s1)
+      if p.is_zero(h) {
+        // The two are at the same x: the same point, which is doubled, or
+        // one and its opposite, whose sum is the point at no place.
+        if p.is_zero(r) {
+          self.double(a)
+        } else {
+          Point{
+            x: p.one(),
+            y: p.one(),
+            z: p.zero(),
+          }
+        }
+      } else {
+        let hh = p.mul(h, h)
+        let hhh = p.mul(h, hh)
+        let v = p.mul(u1, hh)
+        let x = p.sub(p.sub(p.mul(r, r), hhh), p.add(v, v))
+        let y = p.sub(p.mul(r, p.sub(v, x)), p.mul(s1, hhh))
+        let z = p.mul(p.mul(a.z, b.z), h)
+        Point{
+          x: x,
+          y: y,
+          z: z,
+        }
+      }
+    }
+  }
+
+  // Whether x and y are the place of a point of the curve.
+  private fn holds(x: [Uint64], y: [Uint64]) Bool {
+    let p = &self.p
+    let x3 = p.mul(p.mul(x, x), x)
+    let three_x = p.add(p.add(x, x), x)
+    p.equal(p.mul(y, y), p.add(p.sub(x3, three_x), self.b))
+  }
+
+  // `k` times the base point added to `l` times another, the two numbers
+  // given as bytes of the same length: one doubling for each bit, and one
+  // addition for each bit that either has set.
+  private fn combined(k: [Byte], l: [Byte], other: Point) Point {
+    let both = self.add(self.base, other)
+    mut sum = Point{
+      x: self.p.one(),
+      y: self.p.one(),
+      z: self.p.zero(),
+    }
+    for byte, i in k {
+      for mut bit = 7; bit >= 0; bit =- 1 {
+        sum = self.double(sum)
+        let from_k = byte >> bit & 1
+        let from_l = l[i] >> bit & 1
+        if from_k == 1 and from_l == 1 {
+          sum = self.add(sum, both)
+        } else if from_k == 1 {
+          sum = self.add(sum, self.base)
+        } else if from_l == 1 {
+          sum = self.add(sum, other)
+        }
+      }
+    }
+    sum
+  }
+}
+
+// Whether the two numbers `r` and `s`, as bytes with the greatest first,
+// are a signature of `digest` by the key whose public half is `public`.
+fn verify_numbers(curve: Curve, public: [Byte], digest: [Byte], r: [Byte], s: [Byte]) Bool {
+  let size = curve.size()
+  if public.size() != 1 + 2 * size or public[0] != 4 {
+    false
+  } else {
+    let c = shape(curve)
+    let x_bytes: &mut [Byte] = &mut []
+    x_bytes.append(public, start: 1, end: 1 + size)
+    let y_bytes: &mut [Byte] = &mut []
+    y_bytes.append(public, start: 1 + size)
+    match c.p.parse(x_bytes.*) {
+      ok(x) => {
+        match c.p.parse(y_bytes.*) {
+          ok(y) => {
+            match c.n.parse(r) {
+              ok(r_number) => {
+                match c.n.parse(s) {
+                  ok(s_number) => {
+                    if c.n.is_zero(r_number) or c.n.is_zero(s_number) or (not c.holds(x, y)) {
+                      false
+                    } else {
+                      // A digest longer than the curve's numbers has its first
+                      // bytes used.
+                      let used: &mut [Byte] = &mut []
+                      if digest.size() > size {
+                        used.append(digest, end: size)
+                      } else {
+                        used.append(digest)
+                      }
+                      let e = c.n.reduce(used.*)
+                      let w = c.n.inverse(s_number)
+                      let u1 = c.n.bytes(c.n.mul(e, w))
+                      let u2 = c.n.bytes(c.n.mul(r_number, w))
+                      let sum = c.combined(
+                        u1,
+                        u2,
+                        Point{
+                          x: x,
+                          y: y,
+                          z: c.p.one(),
+                        },
+                      )
+                      if c.p.is_zero(sum.z) {
+                        false
+                      } else {
+                        // The x of the sum, brought below the count of points,
+                        // is what r has to be.
+                        let over = c.p.inverse(sum.z)
+                        let place = c.p.bytes(c.p.mul(sum.x, c.p.mul(over, over)))
+                        c.n.equal(c.n.reduce(place), r_number)
+                      }
+                    }
+                  },
+                  err(_) => false,
+                }
+              },
+              err(_) => false,
+            }
+          },
+          err(_) => false,
+        }
+      },
+      err(_) => false,
+    }
+  }
+}
+
+// The two numbers of a signature written in DER.
+private fn numbers(signature: [Byte]) [[Byte]]!Str {
+  let outer = &mut asn1::reader(signature)
+  let fields = &mut asn1::reader(try outer.expect(asn1::sequence))
+  let r = try asn1::unsigned(try fields.expect(asn1::integer))
+  let s = try asn1::unsigned(try fields.expect(asn1::integer))
+  match fields.done() and outer.done() {
+    true => Result::ok([r, s]),
+    false => Result::err("ecdsa: a signature with more in it than two numbers"),
+  }
+}
+
+// Whether `signature`, as certificates and TLS write one, is a signature
+// of `digest` by the key whose public half is `public`. `digest` is the
+// hash of what was signed.
+fn verify(curve: Curve, public: [Byte], digest: [Byte], signature: [Byte]) Bool {
+  match numbers(signature) {
+    ok(pair) => verify_numbers(curve, public, digest, pair[0], pair[1]),
+    err(_) => false,
+  }
+}

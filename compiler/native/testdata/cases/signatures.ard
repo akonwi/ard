@@ -1,0 +1,236 @@
+use ard/crypto/ecdsa
+use ard/crypto/rsa
+use ard/crypto/sha2
+use ard/encoding/hex
+use ard/io
+
+// Signatures made by OpenSSL, through Python's `cryptography`, with keys
+// made for this test. scripts/crypto-vectors.py --signatures writes this
+// file again, with other keys.
+struct Signed {
+  // "rsa", "rsa-pss", "p256" or "p384".
+  kind: Str,
+  hash: sha2::Hash,
+  // The public half of the key, as a certificate holds it.
+  key: Str,
+  message: Str,
+  signature: Str,
+}
+
+fn unhex(text: Str) [Byte] {
+  hex::decode(text).expect("digits")
+}
+
+// Whether a signature is taken for this key's over a digest.
+fn taken(signed: Signed, key: [Byte], digest: [Byte], signature: [Byte]) Bool {
+  match signed.kind {
+    "rsa" => {
+      match rsa::public_key(key) {
+        ok(public) => public.verify(signed.hash, digest, signature),
+        err(_) => false,
+      }
+    },
+    "rsa-pss" => {
+      match rsa::public_key(key) {
+        ok(public) => public.verify_pss(signed.hash, digest, signature),
+        err(_) => false,
+      }
+    },
+    "p256" => ecdsa::verify(ecdsa::Curve::p256, key, digest, signature),
+    _ => ecdsa::verify(ecdsa::Curve::p384, key, digest, signature),
+  }
+}
+
+// The bytes with one bit of the byte at `at` changed.
+fn changed(bytes: [Byte], at: Int) [Byte] {
+  let out: &mut [Byte] = &mut bytes.copy()
+  out[at] = out[at] ^ 0x10
+  out.*
+}
+
+fn check(signed: Signed) {
+  let key = unhex(signed.key)
+  let signature = unhex(signed.signature)
+  let digest = signed.hash.sum(signed.message.bytes())
+  let good = taken(signed, key, digest, signature)
+  // Nothing else is taken: not the signature, the digest or the key with
+  // a bit changed, at the start, the middle or the end; not a signature
+  // cut short or with a byte more.
+  mut refused = true
+  for at in [0, signature.size() / 2, signature.size() - 1] {
+    if taken(signed, key, digest, changed(signature, at)) {
+      refused = false
+    }
+  }
+  // A curve uses as much of a digest as its numbers are long, so the bit
+  // changed is within the first 32 bytes.
+  for at in [0, 31] {
+    if taken(signed, key, changed(digest, at), signature) {
+      refused = false
+    }
+  }
+  for at in [key.size() / 2, key.size() - 1] {
+    if taken(signed, changed(key, at), digest, signature) {
+      refused = false
+    }
+  }
+  let short: &mut [Byte] = &mut []
+  short.append(signature, end: signature.size() - 1)
+  let long: &mut [Byte] = &mut signature.copy()
+  long.push(0)
+  if taken(signed, key, digest, short.*) or taken(signed, key, digest, long.*) or taken(signed, key, digest, []) {
+    refused = false
+  }
+  io::print(
+    "{signed.kind} with a key of {key.size()} bytes: {good}, and nothing else taken: {refused}",
+  )
+}
+
+fn main() {
+  let all = [
+    Signed{
+      kind: "rsa",
+      hash: sha2::Hash::sha256,
+      key: "3082010a02820101009b5f6d3989299fbdec52a711f19fd4a386fbcd96e0ab2db7246d2476766fa950c9599387defac7b03f887bbc84d7ecc8673eeabd062a81f273f485fa7389b75824f846124e7a9903e6d2af84d30eb7c60c7d454bdd56bddca3b60f6f816c44f1efb9f1231709341399ea02338a13f3e838758a13ce2ab9e56813b5e1c4b03b853ca900888113be0e59e2c1d6c556b93a72d87e3c0f54b05e5af229d9448a6ced2ffe9831866d8ce49393df0427c783e5825a57f877bc8828ddc067c75e0d2f991ec119e87306776040a4ea6c7c9c9cef036604c93f1636e389ec73dc94aa429125621ba4f25e3c139486978abba219299df2d1dc2252909643cc7826be7715cd0203010001",
+      message: "signed with rsa and sha256 by a key of 2048 bits",
+      signature: "79a3ad1bbe9712e3681eaa119875e6546e008eb66096c654817c5b11102bf74602221aa9c2ceb514990f7734199a2c7cc3123e51703f0674dcf8b86e69d7397be3171d6721f532513da83e23beee8cad979cc80b9525d3e5e8acb1f1438531a74c5a522a1210c034068aa36f6ae8d6bd33334db932cae8b0bddb39c47d83e7fb727d1bdd728ea1ef19169ad1051542e1688c57305fe72c26c5a8689a9a45c9a5df5614e3473b7dd7fee38790bd4a25d8c76ce5dc3c3ff526c47a9f2c8c70de9e223d706b28096d8aa6d36195fe5b4952dd2679e74efe218495748c920dc68d126964e629e2b0620adf349a8b3e8b11d871d4db530104c066e8c330a586531303",
+    },
+    Signed{
+      kind: "rsa",
+      hash: sha2::Hash::sha384,
+      key: "3082010a02820101009b5f6d3989299fbdec52a711f19fd4a386fbcd96e0ab2db7246d2476766fa950c9599387defac7b03f887bbc84d7ecc8673eeabd062a81f273f485fa7389b75824f846124e7a9903e6d2af84d30eb7c60c7d454bdd56bddca3b60f6f816c44f1efb9f1231709341399ea02338a13f3e838758a13ce2ab9e56813b5e1c4b03b853ca900888113be0e59e2c1d6c556b93a72d87e3c0f54b05e5af229d9448a6ced2ffe9831866d8ce49393df0427c783e5825a57f877bc8828ddc067c75e0d2f991ec119e87306776040a4ea6c7c9c9cef036604c93f1636e389ec73dc94aa429125621ba4f25e3c139486978abba219299df2d1dc2252909643cc7826be7715cd0203010001",
+      message: "signed with rsa and sha384 by a key of 2048 bits",
+      signature: "1ced437402bb6940e4937d364acb722b440972f65d5f11e29ec64bc8784cc8d5f979102a317e7aeb39e79fe0298c1a5afd61b28ae68f29419092c8640eca1b93c39997012425e597b7d5d05b69c37afcc8b2f785d3ba60554749ae43acffdaff23ce2e6e9652e70dc3583567be89143618dfa7227f067c2d23a6d4127ac558656cbbe559ddf75cbd5d48b9f3a4140b4c5913436a8f38a94e96c23f35887878b924924862d767fb617d5625db058f264bf22d2b995effca3f1022925ed3766a462bd575b467f8c4bdb6e14901fb2eba8e1dbbc3fa9ac0eb1bec9775bf6aff087c8b8465993944960e3500b7dfe9c3f781abfa673910700aa8a8a62a815820459b",
+    },
+    Signed{
+      kind: "rsa-pss",
+      hash: sha2::Hash::sha256,
+      key: "3082010a02820101009b5f6d3989299fbdec52a711f19fd4a386fbcd96e0ab2db7246d2476766fa950c9599387defac7b03f887bbc84d7ecc8673eeabd062a81f273f485fa7389b75824f846124e7a9903e6d2af84d30eb7c60c7d454bdd56bddca3b60f6f816c44f1efb9f1231709341399ea02338a13f3e838758a13ce2ab9e56813b5e1c4b03b853ca900888113be0e59e2c1d6c556b93a72d87e3c0f54b05e5af229d9448a6ced2ffe9831866d8ce49393df0427c783e5825a57f877bc8828ddc067c75e0d2f991ec119e87306776040a4ea6c7c9c9cef036604c93f1636e389ec73dc94aa429125621ba4f25e3c139486978abba219299df2d1dc2252909643cc7826be7715cd0203010001",
+      message: "signed with rsa-pss and sha256 by a key of 2048 bits",
+      signature: "8026d484a4a61521f64f0ec3a934623b0542e3a9244462915c2d5fa8518da7672a4e61bd6b928c0ed78e287e5d25a60e5ce3c97b548586557c28efe96603543eff168c0ad60edcdd4028b26d669c0ea0e42c79f299d8cd3110f4b090b73e53492dce5c2688757db1e6e258b759b0b54f50aa0423864eabb6f69f7b86aaa9d907b181736b4e4ff1cea14d764ab8879c4fe36de2786ebf698c72b551b280348b41c12b5167c97a0149b92ad286385f0f6da5564cf2df892e4497db8b23242499584df51953f5e512eb6e56cebbe91837d64db4af2b048433ea12b6faecc505763708abbc148bd996a9b6e018bf0d6cc1f48fe5f946a54d79f81273a785ca79eb76",
+    },
+    Signed{
+      kind: "rsa-pss",
+      hash: sha2::Hash::sha384,
+      key: "3082010a02820101009b5f6d3989299fbdec52a711f19fd4a386fbcd96e0ab2db7246d2476766fa950c9599387defac7b03f887bbc84d7ecc8673eeabd062a81f273f485fa7389b75824f846124e7a9903e6d2af84d30eb7c60c7d454bdd56bddca3b60f6f816c44f1efb9f1231709341399ea02338a13f3e838758a13ce2ab9e56813b5e1c4b03b853ca900888113be0e59e2c1d6c556b93a72d87e3c0f54b05e5af229d9448a6ced2ffe9831866d8ce49393df0427c783e5825a57f877bc8828ddc067c75e0d2f991ec119e87306776040a4ea6c7c9c9cef036604c93f1636e389ec73dc94aa429125621ba4f25e3c139486978abba219299df2d1dc2252909643cc7826be7715cd0203010001",
+      message: "signed with rsa-pss and sha384 by a key of 2048 bits",
+      signature: "7b0e0a68c068879b2355156becb65e2c1768b322401c6cf18eedc7408c18850042d62776c9ff193dcc51cb030a3ec829a659363c4da0dad6ffc92ad0df44b664479c4116aa41e0a5840919775eb3791509fad0ce9b5cfeeb183b006759e792afac3f1de683148cd3f9d15d5f6aba0aebaebf69972295129fabf10095418095956f37479fb3b4cdf18cf525a62685b7faa48af5b214f21acc3a3c71fa3b0433cc90996ec03474318212f4127055627b19d6b6bc74b4be313bde04caaf8f1e5a77a3bc6e6561434cd99040835da57aa38265b436436b66f4e908c2a6ea8cb0323b3b9757dc0fd6698fd525bb54bf4647d6ec8e2933daf5276f62dfb0ca9044b3cc",
+    },
+    Signed{
+      kind: "rsa-pss",
+      hash: sha2::Hash::sha512,
+      key: "3082010a02820101009b5f6d3989299fbdec52a711f19fd4a386fbcd96e0ab2db7246d2476766fa950c9599387defac7b03f887bbc84d7ecc8673eeabd062a81f273f485fa7389b75824f846124e7a9903e6d2af84d30eb7c60c7d454bdd56bddca3b60f6f816c44f1efb9f1231709341399ea02338a13f3e838758a13ce2ab9e56813b5e1c4b03b853ca900888113be0e59e2c1d6c556b93a72d87e3c0f54b05e5af229d9448a6ced2ffe9831866d8ce49393df0427c783e5825a57f877bc8828ddc067c75e0d2f991ec119e87306776040a4ea6c7c9c9cef036604c93f1636e389ec73dc94aa429125621ba4f25e3c139486978abba219299df2d1dc2252909643cc7826be7715cd0203010001",
+      message: "signed with rsa-pss and sha512 by a key of 2048 bits",
+      signature: "23398a1f0d18fedc97157f04d0c44c2708f692976799270e790decbf41fd71f94161c15042b9862a693357799bccfa70811ecd71b67fe0f811c1dfe968db5ab61da7db9837b4f1b3e931b56d31642ebd78b29f4a7d5eb825caf3ca739e50dc7b23fb67b676a2c701d447ab9f7554cf8128c4d83af000560af24dc32a182f6d4dc0890aee93654cfd944e5b3f31a007401ffac998cd046b4454c0e61d0292541a7007a06f78a09231f7317aa5732eabeb389d92529d1fd65771d76a6eee5fa1ddf5c25758104e47a6cfb9ed18fc3753b8585405fc39dfd7577b9a393c2c12252bb58137d50bdb6ea98d024c5af10837577d851c87fcecd20e7a77add43b1219bd",
+    },
+    Signed{
+      kind: "rsa",
+      hash: sha2::Hash::sha256,
+      key: "30818902818101ad5e83ce1d00042f8f4a29db4bf90989476f4bdd39f49a12ee0de4cebe200e10a0f60f707790aa5bed84d15c227304bdaaa36031f7a8aa98b5d70dfaa5d1b1da8568b4647ffe2ac49dd3853d35ab2fdb6f28c7121594ae5a533789769415677ebcbb31421423f597eb2bff3cba6222d55e3796011e094406f710eeb5ee0f10d70203010001",
+      message: "signed with rsa and sha256 by a key of 1025 bits",
+      signature: "01137a212049c3200311650b3bbb91c5198ef6d8b74894ffa184bc3a2beda46d5455c67e619d47a6410a3cf64e2013b0f988e5baf8eb11412649dab13fc7c99039459d14b4d8443ef30de7aed182b1913be0e70c208722839b65deda5f4501ff35104245ee7f89cb7c1739c019b2cf670f493583ea740da332d679d95200c9a4de",
+    },
+    Signed{
+      kind: "rsa-pss",
+      hash: sha2::Hash::sha256,
+      key: "30818902818101ad5e83ce1d00042f8f4a29db4bf90989476f4bdd39f49a12ee0de4cebe200e10a0f60f707790aa5bed84d15c227304bdaaa36031f7a8aa98b5d70dfaa5d1b1da8568b4647ffe2ac49dd3853d35ab2fdb6f28c7121594ae5a533789769415677ebcbb31421423f597eb2bff3cba6222d55e3796011e094406f710eeb5ee0f10d70203010001",
+      message: "signed with rsa-pss and sha256 by a key of 1025 bits",
+      signature: "012e22f305ba4f85843fc75197211cfa126f803f443abe883ca01b7ebc258ed182c1d10c56f37399bbd0f85f9af7dde2783b15090098d929350b1bf776e3f1ea7d917c59cb8859bcdf17f00e4b95b8d3ac190e8a0b9392ad6e929a8f9ea42f64f052a41f9c179ddbede9d84d73c39fb66d69d9dbbdffe1ad579b1ae2fcbcd9437c",
+    },
+    Signed{
+      kind: "rsa-pss",
+      hash: sha2::Hash::sha384,
+      key: "308201090282010065362d9112271ed06ac3c9beb3b28e5851d1f3eac16d55cd0a0bb5ec546d618bc4a51f4a305e969b9749a21de3b4523011a2f3409faaff8bb7622569d2c4ebe0f7b1f5337876070660f6b1a6d6045830db8a9615f86308fc5c79989bfaff047ed2c89945d1cdc89d6215c3dd59e3e2e53958ea8ae4313798e05905677a71351517447d9c900871426831ceb70b5271ecc0e2be4cd79defaf08be3de2988a1604dcb52910b21bf2ee21ecc53116e445dd7659dcd6d1e8ed698a816906ab0cd19be06b80ea238a65d2e8f132b1ea18d4f7015bc17973958400ce21c9fc538658d807f5315f31971d39b040735da8b00842552f54433135ef21e512ed9b8a6323470203010001",
+      message: "signed with rsa-pss and sha384 by a key of 2047 bits",
+      signature: "4b104908584bda9fca8e921cd4ed14d4ad2841996528df115e8058b00f64f0ea51a792d43d5dc248b9fe14541c1c246fec0795f5956c1721346e09b11adab6bb2f1bdd1fd84e568dae070e9496ca5c7cdb752b7699f089406f6a1b2ed1b8988a75bb46e004f9365b78572f98261f4e17a274256f0c56a596c043550e585ab3dfac4ccc2b8755368a1ee4cd25a0cc32aa8fd7b0d95f9470e2d1c79debd43816dba7e49e83d9039072635544f858b8a13e915c63dd3634282f1f8b32f22cb0c8d5549d368536e39f21ee263ef0b0d15b30b2c5a5982f4b85d67b4b946bb733258b61d891c05411caf6779daf7942c0932c169e39955271d54093d92e6652a8b60b",
+    },
+    Signed{
+      kind: "rsa",
+      hash: sha2::Hash::sha512,
+      key: "3082020a0282020100b23b1eb9e28aae3d19d494b6fc61e14a6b0417b9a04830ad3dbc829fda0d444d67304c22ab0118154c31689cdfde70681d2d6239a87be7d8c2b2e77cdb51a9154818d220fdfb6f94fe54696f61c6f564618ba7662268704a6455e0d15fbdf0c5fadeda9e6b57257771168274b91776adbd6c81bef39778f100b758304777d92ff02fad2e5558bef223639f8c5ff073a5d2f49ea329c8d59ef78039cfbb4e8cd0da6af8653160d9a97f912119260e6fc9c731b4d4c1dd9c538725687c08f08107605ae0a65ac2ede563827e8324cd44e044bd3a971d5b87faa04d71c190b9bba0ba817e34930594f7cfbe5951c462416a2cacd7cb0fa77fe2239b92bb522e0bd5065e8e3029655263d7213af456d31a09e46a5d4b841a98ba83d2323f4994ff18739f16a523b3e7935e38d9e1f8ca9b55ab23c077b7d2e96b99cc77ff957b438916c2d86143b856ca1d761128ae17e1e85b2916e16f39e3cdc710ea3efb440d39da6500ccda3359bb6bd655beda4a29038a2e594538cd403e5f229f37c6ae6da5345319f25ff764a59bb0caf985ba7a531b9321c7e976e5351a86ed239ed8cd782d69593cad4462a75f29ef691f4c36401782ac049390956ad45b08976c9e796c52cf7230262c769ff7e67b1eef40e04432a43c45eed793fabdd089728c9adf70ae1f80a51e8e1aa33cd6772d9501b02d6f2ee1682da161a2346d04e5952595f10203010001",
+      message: "signed with rsa and sha512 by a key of 4096 bits",
+      signature: "70cd38c625f608d5306a446738a7eb782c1c76e143db5dd69283c1d8bb103d40fcf306a11a8482b6f181a5687646e5eb278a4c3cdea59893677ff6f9ce5748e53dd56949b3203234a63fdced922cb3a8065f680d93b10df3138f47f4a8dda4e62294ede9c6655466a98e3d04d47e37ecdbf304d55f15c32f723e9783ddf76c9732f4b5e0bdc833467ccc1a6768c23385d7f2d69a678dc15e09d2c08eaf250a31871c791296f5af5aefeb7add89b61aacfe37bb77fcd145cd4176deea3aaec0be91d1857ea16533667d03bcc43372d8fa1bed92219c728c80de41a09afeb57a176243d43ac8eee74530e305b2f5d052908f8fbb3483d2865333cd9793e8a17237913984104fd2c04283c3526c707d6aebe703c2202d3f9cd0c6cba236094b6aea7a6a00aa358713ef33860a51218872117a3ac1664d774570445d4e4f0fdc00b715c5076fde67254d9038a8bc8e3b2b37249cc52838590cb3b365f4b931662818a81890146cb762cb54159bc404f131ac78e4125216cae29d2559bf047530b5b7ceffba533cd4ab4a81a4105300067655cfbf6839c63a37da9be339c8daa42ef9d8e364e5c409ad6d2ff7f19600483359d045253df8b770300f4e1a6090b5d056ebe18654b34d7e095f525dffc2da789bb39d0feab63ac1dd38c7c4ec8759749f346b6c79159e9080704afc235b8d4d89c38c89ebbf18ff066f64821e1729d97a",
+    },
+    Signed{
+      kind: "rsa-pss",
+      hash: sha2::Hash::sha256,
+      key: "3082020a0282020100b23b1eb9e28aae3d19d494b6fc61e14a6b0417b9a04830ad3dbc829fda0d444d67304c22ab0118154c31689cdfde70681d2d6239a87be7d8c2b2e77cdb51a9154818d220fdfb6f94fe54696f61c6f564618ba7662268704a6455e0d15fbdf0c5fadeda9e6b57257771168274b91776adbd6c81bef39778f100b758304777d92ff02fad2e5558bef223639f8c5ff073a5d2f49ea329c8d59ef78039cfbb4e8cd0da6af8653160d9a97f912119260e6fc9c731b4d4c1dd9c538725687c08f08107605ae0a65ac2ede563827e8324cd44e044bd3a971d5b87faa04d71c190b9bba0ba817e34930594f7cfbe5951c462416a2cacd7cb0fa77fe2239b92bb522e0bd5065e8e3029655263d7213af456d31a09e46a5d4b841a98ba83d2323f4994ff18739f16a523b3e7935e38d9e1f8ca9b55ab23c077b7d2e96b99cc77ff957b438916c2d86143b856ca1d761128ae17e1e85b2916e16f39e3cdc710ea3efb440d39da6500ccda3359bb6bd655beda4a29038a2e594538cd403e5f229f37c6ae6da5345319f25ff764a59bb0caf985ba7a531b9321c7e976e5351a86ed239ed8cd782d69593cad4462a75f29ef691f4c36401782ac049390956ad45b08976c9e796c52cf7230262c769ff7e67b1eef40e04432a43c45eed793fabdd089728c9adf70ae1f80a51e8e1aa33cd6772d9501b02d6f2ee1682da161a2346d04e5952595f10203010001",
+      message: "signed with rsa-pss and sha256 by a key of 4096 bits",
+      signature: "5520bc4d969c605bcda5886f6f9bb8fa12746091b88c66610547465848be7d620cfa3fbbb3752a3c753997a474dd364037ad56cb8a2fed72ac5a877d71d6c0aa5fb3fa070475e0177adbf7239d47c04abe82ef8e6431a5ae44db7e0e0a9c540866dfb4aebeb4f414ecb25d64ec7bc961b39eeb4bfafcb6c68c04729f57922a568f6d093eab0e1949172033c4ed72ab2bd5c717eb9c473426173c50460c6bd9fd6b1a3077551c97a8492729874e656e93e9fe9ac0b9c4f0528589acf04a4e6d4ab28c335f8bab2cf00728d1e19d2917c95198208f7587b5a722299fa47f74b87a7bd6331ce7d25609b5d4210e9b87813efbe97f5c2fbbbadf1d80bd51686d04732b4b4ee8ba7d779334198d3b05e6cb71d6ca920ff11ce326b8e2bb63e46b062d72c97a644f01a4ed7e9a7a7772f4c01a9c27600a01a2a19aa9d789da42f8c0edff66d2b5ba92762d2e39f817c5be0a3c479f350b2aa64fddb16f1115e9e63a8dd689c8482f3e7c4e37e54fa1a89044e575814b0d42bb80ecb53e9b85396e7fdf5a2d4aefd96fdecdae5a0e7fad6e632efb5185f3c097e86d30204bbe280342767fc4d4c2a6eebc873214f66f5844b947fe25a89ae3b798eef394fe42f7c766a9b5c8cde8b5c49d52927290db57f0b7bfee34f442a6b065bf050847839f28f82d2764ca8d590aa3c1078ecb6d8d4edae7ae7b5dccc12069b38bf44d30b0865546",
+    },
+    Signed{
+      kind: "p256",
+      hash: sha2::Hash::sha256,
+      key: "04b8f87517c75e6dd29ffad01743fe2435ae18f45c5eca55f573b942410cac552ab8674cb489fdce26dde407c736026b36ee7130df2fcad6aa1c4d347352ceec85",
+      message: "signed on p256 with sha256",
+      signature: "3046022100911e1cf6bf41e093666e632aac1b362c92d39917b8fabdc5d00fb15078658184022100a9c0bb0302b61d2b56d8a15b7e20c542fcc18b2fc112d47a2d7b4ae37462aaad",
+    },
+    Signed{
+      kind: "p256",
+      hash: sha2::Hash::sha384,
+      key: "04b8f87517c75e6dd29ffad01743fe2435ae18f45c5eca55f573b942410cac552ab8674cb489fdce26dde407c736026b36ee7130df2fcad6aa1c4d347352ceec85",
+      message: "signed on p256 with sha384",
+      signature: "304502206bd69bf5596a21df16c1e319b78c58d8bde42d7eac18ac6cd1db1744dde28f8f022100c228c7770ae26f136f0f91e5e822f2c0428cf0b1d077d4d920b2d78817d6fccc",
+    },
+    Signed{
+      kind: "p256",
+      hash: sha2::Hash::sha512,
+      key: "04b8f87517c75e6dd29ffad01743fe2435ae18f45c5eca55f573b942410cac552ab8674cb489fdce26dde407c736026b36ee7130df2fcad6aa1c4d347352ceec85",
+      message: "signed on p256 with sha512",
+      signature: "3045022100900d5644a39144497bacd3733820aebe6f1dee897d9eae0bd7e9da212909788e02201e0e79124cc22844851b611b22d53503ee67f1f2eda7b3a53fde64af4ed6a0c1",
+    },
+    Signed{
+      kind: "p384",
+      hash: sha2::Hash::sha384,
+      key: "044b6b30b6c2271cbccf64c1b29401094a27e8f0c96570213d06f38eacdc45ee8bd6443bb096c9f26f8a171602c02848dc6b8fd8c5b089895f9b73348e8dff36133cb13de0af0e31585c8a0c8acc40d4768d945588679b2333403e47364f40f08c",
+      message: "signed on p384 with sha384",
+      signature: "3065023100f73fb1c1ed1bc99ce6f525337c9411fa270ea9114057f4dd34fc548570a08d4e955fc041584b98115a9233eb4fced59302302b6a352794b12f8f050df8f020840313e6288d25e10d65cafc841a05ffd1df1b209f2e02ea2654f353e0a12ccd3418dd",
+    },
+    Signed{
+      kind: "p384",
+      hash: sha2::Hash::sha256,
+      key: "044b6b30b6c2271cbccf64c1b29401094a27e8f0c96570213d06f38eacdc45ee8bd6443bb096c9f26f8a171602c02848dc6b8fd8c5b089895f9b73348e8dff36133cb13de0af0e31585c8a0c8acc40d4768d945588679b2333403e47364f40f08c",
+      message: "signed on p384 with sha256",
+      signature: "30650231008e7eea77382675751ff5014a72b2cf4159a6587f074719e8d27b67d9c63bc488d5afb66c9591311bb3823ed54ecb01e702307c347bf2061ceef056eaa5728af3193fa5a90511a8af125d02b4ec4789ea746a72a83e4d810b536ac64ab70ab3f6c454",
+    },
+  ]
+  for signed in all {
+    check(signed)
+  }
+
+  // A signature made the older way is not taken as one made with PSS, nor
+  // the other way about.
+  let old = all[0]
+  let pss = all[2]
+  let old_key = rsa::public_key(unhex(old.key)).expect("a key")
+  let pss_key = rsa::public_key(unhex(pss.key)).expect("a key")
+  io::print(
+    "one way taken for the other: {old_key.verify_pss(old.hash, old.hash.sum(old.message.bytes()), unhex(old.signature))} {pss_key.verify(pss.hash, pss.hash.sum(pss.message.bytes()), unhex(pss.signature))}",
+  )
+  // A signature that is all ones is no number below the key's.
+  let ones: &mut [Byte] = &mut []
+  for i in 1..old_key.size() {
+    ones.push(0xff)
+  }
+  io::print(
+    "a signature past the key: {old_key.verify(old.hash, old.hash.sum(old.message.bytes()), ones.*)}",
+  )
+  // Zero is no part of a signature on a curve, though it would pass the
+  // arithmetic for any message.
+  let curve_key = unhex(all[10].key)
+  io::print(
+    "zeros on a curve: {ecdsa::verify(
+      ecdsa::Curve::p256,
+      curve_key,
+      sha2::sha256([]),
+      [0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00],
+    )}",
+  )
+  io::print(
+    "a key too small: {rsa::public_key(
+      unhex(
+        "3048024100c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010203010001",
+      ),
+    ).err().or("taken")}",
+  )
+}
