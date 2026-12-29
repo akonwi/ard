@@ -333,6 +333,10 @@ type Program struct {
 	EmbedSets []EmbedSet
 	Funcs     []*Func
 	Externs   []Extern
+	// CExterns are the functions of the C files made for the program's C
+	// imports, and C those files (ADR 0136).
+	CExterns []Extern
+	C        []*CUnit
 	// Init runs once before Entry, or the tests, to set the module-level
 	// bindings and call the #init functions.
 	Init string

@@ -479,6 +479,28 @@ func TestNativeTargetDoesNotFetchTheGoToolchain(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
+	withoutTheGoToolchain(t, "TestNativeTargetDoesNotFetchTheGoToolchain", map[string]string{
+		"main.ard":      "use ard/io\n\nfn main() {\n  io::print((1 + 1).to_str())\n}\n",
+		"main_test.ard": "use ard/testing\n\ntest fn adds() Void!Str {\n  testing::assert(1 + 1 == 2, \"sum\")\n}\n",
+	})
+}
+
+// A native project that calls C through `use c:` is too (ADR 0136): its
+// headers are read with clang, and its Go binding checked in process.
+func TestNativeCImportsDoNotFetchTheGoToolchain(t *testing.T) {
+	requireNativeC(t)
+	withoutTheGoToolchain(t, "TestNativeCImportsDoNotFetchTheGoToolchain", map[string]string{
+		"ffi/sum/sum.h": "int add(int a, int b);\nconst char *name(void);\n",
+		"ffi/sum/sum.c": "#include \"sum.h\"\nint add(int a, int b) { return a + b; }\nconst char *name(void) { return \"sum\"; }\n",
+		"main.ard":      "use ard/c\nuse ard/io\nuse c:ffi/sum\n\nfn main() {\n  io::print(\"{sum::add(1, 1)} {c::string(sum::name()).or(\"\")}\")\n}\n",
+		"main_test.ard": "use ard/testing\nuse c:ffi/sum\n\ntest fn adds() Void!Str {\n  testing::assert(sum::add(1, 1) == 2, \"sum\")\n}\n",
+	})
+}
+
+// withoutTheGoToolchain checks, builds and tests a native project made of
+// files in a process of the test named test that has no Go toolchain to
+// find, and fails if it asks for one.
+func withoutTheGoToolchain(t *testing.T, test string, files map[string]string) {
 	const projectVar = "ARD_TEST_NATIVE_PROJECT"
 	if root := os.Getenv(projectVar); root != "" {
 		t.Setenv("ARD_GOROOT", "")
@@ -505,9 +527,14 @@ func TestNativeTargetDoesNotFetchTheGoToolchain(t *testing.T) {
 
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "ard.toml"), []byte("name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"))
-	writeTestFile(t, filepath.Join(root, "main.ard"), []byte("use ard/io\n\nfn main() {\n  io::print((1 + 1).to_str())\n}\n"))
-	writeTestFile(t, filepath.Join(root, "main_test.ard"), []byte("use ard/testing\n\ntest fn adds() Void!Str {\n  testing::assert(1 + 1 == 2, \"sum\")\n}\n"))
-	cmd := exec.Command(os.Args[0], "-test.run=^TestNativeTargetDoesNotFetchTheGoToolchain$")
+	for name, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, []byte(content))
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+test+"$")
 	cmd.Env = append(os.Environ(), "ARD_CACHE_DIR="+t.TempDir(), projectVar+"="+root)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)

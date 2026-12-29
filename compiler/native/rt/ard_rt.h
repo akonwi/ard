@@ -463,4 +463,17 @@ int64_t ard_rsa_verify(int64_t pss, int64_t hash, ard_list modulus, ard_list exp
                        ard_list signature);
 ard_str ard_x509_verify(ard_list shown, ard_list roots, ard_str host, int64_t now);
 
+// ---- C imports (ADR 0136) ----
+// ard_c_call makes a call into a program's C, which the C file made for
+// each `use c:` import runs as call(frame). The calling fiber keeps its
+// worker for the call, and the worker counts as stopped meanwhile, so the
+// collector runs without waiting for C to return. C is handed nothing the
+// collector manages but what the fiber's own stack keeps alive.
+void ard_c_call(void (*call)(void *), void *frame);
+// c::free, and c::string, which is 0 for NULL and otherwise copies the
+// NUL-terminated string at p, or len bytes of it when has_len is set, into
+// *out.
+void ard_c_free(uint64_t p);
+uint8_t ard_c_string(uint64_t p, int64_t len, uint8_t has_len, ard_str *out);
+
 #endif

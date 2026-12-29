@@ -53,6 +53,7 @@ func EmitC(p *Program) ([]byte, error) {
 	e.line(`#include "ard_rt.h"`)
 	e.line("")
 	e.types()
+	e.cExterns()
 	for _, f := range p.Funcs {
 		e.line("%s;", e.prototype(f))
 	}
@@ -91,6 +92,7 @@ func EmitUnits(p *Program) (map[string][]byte, error) {
 	header.line(`#include "ard_rt.h"`)
 	header.line("")
 	header.types()
+	header.cExterns()
 	for _, g := range p.Globals {
 		if len(g.Funcs) > 0 {
 			header.line("extern void *const %s[];", g.Name)
@@ -374,6 +376,31 @@ func cDecl(t *Type, name string) string {
 		return "void *" + name
 	}
 	return cType(t) + " " + name
+}
+
+// cExterns declares the functions of the C files made for the program's C
+// imports (ADR 0136), which are defined in those files.
+func (e *cEmitter) cExterns() {
+	for _, x := range e.p.CExterns {
+		e.line("%s;", externPrototype(x))
+	}
+}
+
+// externPrototype is the C prototype of a function defined outside the
+// program's own C.
+func externPrototype(x Extern) string {
+	ret := "void"
+	if x.Sig.Ret != nil {
+		ret = cType(x.Sig.Ret)
+	}
+	params := make([]string, len(x.Sig.Params))
+	for i, t := range x.Sig.Params {
+		params[i] = cDecl(t, fmt.Sprintf("a%d", i))
+	}
+	if len(params) == 0 {
+		params = []string{"void"}
+	}
+	return fmt.Sprintf("%s %s(%s)", ret, x.Name, strings.Join(params, ", "))
 }
 
 func (e *cEmitter) prototype(f *Func) string {

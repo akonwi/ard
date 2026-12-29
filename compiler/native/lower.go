@@ -16,6 +16,11 @@ func Lower(program *air.Program) (*Program, error) {
 // LowerWithDrops lowers a program that frees its values as drops says,
 // instead of leaving them to the collector. A nil plan frees nothing.
 func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
+	return lowerProgram(program, drops, nil)
+}
+
+// lowerProgram lowers a program whose C imports are cimports.
+func lowerProgram(program *air.Program, drops *DropPlan, cimports *CImports) (*Program, error) {
 	if program == nil {
 		return nil, fmt.Errorf("native: nil program")
 	}
@@ -27,6 +32,7 @@ func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
 	}
 	l := newLowerer(program)
 	l.drops = drops
+	l.cimports = cimports
 	if err := l.lowerGlobals(); err != nil {
 		return nil, err
 	}
@@ -41,16 +47,23 @@ func LowerWithDrops(program *air.Program, drops *DropPlan) (*Program, error) {
 	if err := l.orderTypes(); err != nil {
 		return nil, err
 	}
+	l.out.C = l.cUnitsOut()
 	return l.out, nil
 }
 
 // refused names what a program asks for that this target does not do yet:
-// a function C calls (ADR 0092). Leaving it out without a word would build
-// a program that is wrong.
+// a function C calls (ADR 0092), and the C types of ADR 0092 it does not
+// hold yet (ADR 0136). Leaving either out without a word would build a
+// program that is wrong.
 func refused(program *air.Program) error {
 	for _, fn := range program.Functions {
 		if fn.Export != nil {
 			return fmt.Errorf("native: `#export` is not read on the native target yet: %s", fn.Name)
+		}
+	}
+	for i := range program.Types {
+		if why := cTypeRefusal(&program.Types[i]); why != "" {
+			return fmt.Errorf("native: %s", why)
 		}
 	}
 	return nil
@@ -60,6 +73,10 @@ func refused(program *air.Program) error {
 // of a main function. Each is a function of no parameters that returns
 // `Void!Str`, which the checker holds every test function to.
 func LowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan) (*Program, error) {
+	return lowerTests(program, tests, drops, nil)
+}
+
+func lowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan, cimports *CImports) (*Program, error) {
 	if program == nil {
 		return nil, fmt.Errorf("native: nil program")
 	}
@@ -68,6 +85,7 @@ func LowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan) (
 	}
 	l := newLowerer(program)
 	l.drops = drops
+	l.cimports = cimports
 	if err := l.lowerGlobals(); err != nil {
 		return nil, err
 	}
@@ -93,6 +111,7 @@ func LowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan) (
 	if err := l.orderTypes(); err != nil {
 		return nil, err
 	}
+	l.out.C = l.cUnitsOut()
 	return l.out, nil
 }
 
@@ -100,6 +119,12 @@ type lowerer struct {
 	air *air.Program
 	tt  *typeTable
 	out *Program
+
+	// cimports are the program's C imports, and cUnits and cFuncs the C
+	// files and functions its calls into them need (lower_c.go).
+	cimports *CImports
+	cUnits   map[string]*CUnit
+	cFuncs   map[string]string
 
 	i8, i16, i32, i64 *Type
 	u8, u16, u32, u64 *Type
@@ -213,6 +238,8 @@ func newLowerer(program *air.Program) *lowerer {
 		symbols:       map[string]int{},
 		blobs:         map[air.EmbeddedBlobID]string{},
 		embedSets:     map[air.EmbeddedSetID]string{},
+		cUnits:        map[string]*CUnit{},
+		cFuncs:        map[string]string{},
 	}
 	l.strT = &Type{Kind: KindStruct, Name: "ard_str", Runtime: true, Fields: []Field{{"ptr", l.ptr}, {"len", l.i64}}}
 	l.listT = &Type{Kind: KindStruct, Name: "ard_list", Runtime: true, Fields: []Field{{"ptr", l.ptr}, {"len", l.i64}, {"cap", l.i64}}}

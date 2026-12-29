@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"github.com/akonwi/ard/compiler/cimport"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -15,6 +16,12 @@ func (c *fnCtx) hostCall(e *air.Expr) (Temp, error) {
 	}
 	if p.Spread != nil {
 		return NoTemp, fmt.Errorf("native: spread arguments are not supported yet")
+	}
+	if p.Namespace == cimport.RuntimeModulePath {
+		return c.ardC(e, p)
+	}
+	if cimport.IsGoPath(p.Namespace) {
+		return c.cCall(e, p)
 	}
 	if p.Namespace == runtimePackagePath {
 		return c.runtimeModuleCall(e, p.Symbol)

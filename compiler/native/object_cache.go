@@ -148,7 +148,46 @@ func (c *objectCache) object(unit string, source []byte) (string, error) {
 		fmt.Fprintf(sum, "%s\x00", dir)
 	}
 	sum.Write(source)
-	kept := filepath.Join(c.dir, hex.EncodeToString(sum.Sum(nil))+".o")
+	return c.kept(sum.Sum(nil), unit, func(output string) error {
+		// The unit's C is given to the compiler as it stands, not as a file.
+		args := append(append([]string{}, c.args...), "-I", c.include)
+		for _, dir := range c.includes {
+			args = append(args, "-I", dir)
+		}
+		args = append(args, "-x", "c", "-c", "-", "-o", output)
+		return runCC(c.cc, os.TempDir(), args, source)
+	})
+}
+
+// fileObject returns the path of the object for the C file at path,
+// compiled where it is, so that what it includes beside itself is found.
+// What it includes from elsewhere is in the cache's common key: the C of
+// an import's directory is all of it (cbuild.go).
+func (c *objectCache) fileObject(path string) (string, error) {
+	source, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	compileTo := func(output string) error {
+		args := append(append([]string{}, c.args...), "-I", c.include, "-c", path, "-o", output)
+		return runCC(c.cc, filepath.Dir(path), args, nil)
+	}
+	if c.dir == "" {
+		sum := sha256.Sum256([]byte(path))
+		output := filepath.Join(c.work, hex.EncodeToString(sum[:8])+"-"+strings.TrimSuffix(filepath.Base(path), ".c")+".o")
+		return output, compileTo(output)
+	}
+	sum := sha256.New()
+	sum.Write(c.common)
+	fmt.Fprintf(sum, "%s\x00", path)
+	sum.Write(source)
+	return c.kept(sum.Sum(nil), path, compileTo)
+}
+
+// kept returns the kept object named by sum, compiling it with compileTo
+// when no build has before.
+func (c *objectCache) kept(sum []byte, unit string, compileTo func(output string) error) (string, error) {
+	kept := filepath.Join(c.dir, hex.EncodeToString(sum)+".o")
 	if _, err := os.Stat(kept); err == nil {
 		// Mark it used, so that it outlasts objects no build asks for.
 		now := time.Now()
@@ -162,13 +201,7 @@ func (c *objectCache) object(unit string, source []byte) (string, error) {
 		return "", err
 	}
 	partial.Close()
-	// The unit's C is given to the compiler as it stands, not as a file.
-	args := append(append([]string{}, c.args...), "-I", c.include)
-	for _, dir := range c.includes {
-		args = append(args, "-I", dir)
-	}
-	args = append(args, "-x", "c", "-c", "-", "-o", partial.Name())
-	if err := runCC(c.cc, os.TempDir(), args, source); err != nil {
+	if err := compileTo(partial.Name()); err != nil {
 		os.Remove(partial.Name())
 		return "", fmt.Errorf("%s: %w", unit, err)
 	}

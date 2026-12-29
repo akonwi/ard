@@ -7688,3 +7688,28 @@ uint8_t ard_embed_read_dir(const ard_embed_fs *fs, ard_str path, ard_list *out, 
   *out = list;
   return 1;
 }
+
+// ---------------------------------------------------------------------------
+// C imports (ADR 0136)
+// ---------------------------------------------------------------------------
+
+void ard_c_call(void (*call)(void *), void *frame) {
+  // A virtual clock stands still while C runs, as it does for any call
+  // that waits, and a program waiting on C is not deadlocked.
+  atomic_fetch_add(&calls_out, 1);
+  blocking(call, frame);
+  atomic_fetch_sub(&calls_out, 1);
+}
+
+void ard_c_free(uint64_t p) { free((void *)(uintptr_t)p); }
+
+uint8_t ard_c_string(uint64_t p, int64_t len, uint8_t has_len, ard_str *out) {
+  if (!p) return 0;
+  if (!has_len) {
+    *out = str_cstr((const char *)(uintptr_t)p);
+    return 1;
+  }
+  if (len < 0) ard_panic_cstr("ard/c: c::string with a negative length");
+  *out = str_new((const void *)(uintptr_t)p, len);
+  return 1;
+}

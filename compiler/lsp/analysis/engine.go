@@ -801,7 +801,7 @@ func (s *Snapshot) check(filePath string, relPath string, program *parse.Program
 	if projectInfo != nil && projectInfo.Target == nativeTarget {
 		// A project built for the native target has that target's modules
 		// and its stand-ins for Go packages, and no Go toolchain to ask.
-		options.GoResolver = native.NewHostResolver()
+		options.GoResolver = native.NewHostResolverFor(projectInfo.Platform, "")
 		options.TargetModules = native.Modules()
 	} else {
 		imports := checker.CollectForeignImports(moduleResolver, checker.GoImportScanEntry{Program: program, ModulePath: strings.TrimSuffix(relPath, ".ard")})

@@ -67,7 +67,7 @@ func RunTests(program *air.Program, tests []TestCase, options TestOptions) ([]Te
 	for i, test := range tests {
 		functions[i] = test.Function
 	}
-	lowered, err := LowerTests(program, functions, options.Build.Drops)
+	lowered, err := lowerTests(program, functions, options.Build.Drops, options.Build.CImports)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +83,7 @@ func RunTests(program *air.Program, tests []TestCase, options TestOptions) ([]Te
 	build := options.Build
 	build.Output = filepath.Join(dir, "tests")
 	build.mbedtls = lowered.MbedTLS
+	build.cUnits = lowered.C
 	if err := compile(files, build); err != nil {
 		return nil, err
 	}

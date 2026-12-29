@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1081,6 +1082,28 @@ func TestAnalyzeGoesByTheProjectsTarget(t *testing.T) {
 				t.Fatalf("diagnostics = %v, want one mentioning %q", fa.Diagnostics, tt.want)
 			}
 		})
+	}
+}
+
+// The editor checks a native project's C imports as a build does, reading
+// the headers with clang (ADR 0136): a name the header declares is known,
+// and one it does not is reported.
+func TestAnalyzeReadsANativeProjectsCImports(t *testing.T) {
+	if _, err := exec.LookPath("clang"); err != nil {
+		t.Skip("no clang")
+	}
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
+	root := writeProject(t, map[string]string{
+		"ard.toml":      manifest,
+		"ffi/sum/sum.h": "int add(int a, int b);\n",
+		"main.ard":      "use c:ffi/sum\n\nfn main() {\n  let n: Int32 = sum::add(1, 2)\n  sum::nowhere()\n}\n",
+	})
+	fa, err := NewWorkspace(NewEngine(root)).Snapshot().Analyze(filepath.Join(root, "main.ard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.Diagnostics) != 1 || !strings.Contains(fa.Diagnostics[0].Message, "nowhere") || fa.Diagnostics[0].Location().Start.Row != 5 {
+		t.Fatalf("diagnostics = %v, want one for sum::nowhere at line 5", fa.Diagnostics)
 	}
 }
 

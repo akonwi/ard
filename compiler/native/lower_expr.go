@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"github.com/akonwi/ard/compiler/cimport"
 	"strconv"
 
 	"github.com/akonwi/ard/compiler/air"
@@ -232,6 +233,13 @@ func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 		return c.embedded(e)
 	case air.ExprForeignCall:
 		return c.hostCall(e)
+	case air.ExprForeignValue:
+		if p, ok := e.Payload.(*air.ForeignExprPayload); ok && cimport.IsGoPath(p.Namespace) && p.Namespace != cimport.RuntimeModulePath && !p.Variable {
+			return c.cConstant(e, p)
+		}
+		return NoTemp, fmt.Errorf("native: foreign values are not available on the native target")
+	case air.ExprCFunctionAddress:
+		return NoTemp, fmt.Errorf("native: an Ard function is not passed to C as a function pointer on the native target yet")
 	case air.ExprMath:
 		return c.math(e)
 	case air.ExprStrOp:

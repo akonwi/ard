@@ -145,8 +145,19 @@ func (r *cResolver) prime(mr *checker.ModuleResolver, imports checker.ForeignImp
 		if r.uses[key] == nil {
 			r.uses[key] = map[string]bool{}
 		}
+		added := false
 		for _, name := range use.Names {
-			r.uses[key][name] = true
+			if !r.uses[key][name] {
+				r.uses[key][name] = true
+				added = true
+			}
+		}
+		// An import read for fewer names, as for another test file, is
+		// read again for all of them.
+		if result, ok := r.results[key]; ok && added {
+			delete(r.results, key)
+			delete(r.packages, result.path)
+			delete(r.imports.byPath, result.path)
 		}
 	}
 }

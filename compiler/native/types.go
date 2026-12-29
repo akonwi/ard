@@ -50,6 +50,13 @@ func newTypeTable(program *air.Program) *typeTable {
 		substs: map[substKey]air.TypeID{},
 	}
 	for i := range t.infos {
+		if isCPointer(&t.infos[i]) {
+			// A C pointer is held as a pointer-sized integer (ADR 0136),
+			// which every operation on a value already knows.
+			t.infos[i].Kind, t.infos[i].Name = air.TypeScalar, "Uintptr"
+		}
+	}
+	for i := range t.infos {
 		if key, ok := t.structuralKey(&t.infos[i]); ok {
 			if _, exists := t.byKey[key]; !exists {
 				t.byKey[key] = air.TypeID(i + 1)

@@ -39,12 +39,15 @@ type nativeProgram struct {
 	noCollector bool
 	// drops says what such a program frees and where.
 	drops *native.DropPlan
+	// cimports are its C imports, as checking it read them.
+	cimports *native.CImports
 }
 
 // buildOptions returns the options the program is built with.
 func (p *nativeProgram) buildOptions(options native.BuildOptions) native.BuildOptions {
 	options.NoCollector = p.noCollector
 	options.Drops = p.drops
+	options.CImports = p.cimports
 	return options
 }
 
@@ -62,10 +65,13 @@ func nativeCheckOptions(buildOptions checker.BuildOptions) checker.BuildOptions 
 // nativeLoadOptions are the options a program is checked with for the native
 // target: `use go:` resolves against the target's built-in host packages, and
 // `ard/` modules the target implements itself are found.
+// It also reads the headers of `use c:` imports for the platform the
+// program is built for (ADR 0136).
 func nativeLoadOptions(buildOptions checker.BuildOptions) frontend.LoadOptions {
+	build := nativeCheckOptions(buildOptions)
 	return frontend.LoadOptions{
-		Build:         nativeCheckOptions(buildOptions),
-		GoResolver:    native.NewHostResolver(),
+		Build:         build,
+		GoResolver:    native.NewHostResolverFor(build.Platform, ""),
 		TargetModules: native.Modules(),
 	}
 }
@@ -112,7 +118,8 @@ func loadOptionsFor(inputPath string, buildOptions checker.BuildOptions) fronten
 // toolchain. A project that turns the collector off is also held to the
 // ownership rules of ADR 0095; violations are written to diagnosticsOut.
 func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions checker.BuildOptions) (*nativeProgram, error) {
-	loaded, err := frontend.LoadModuleWithOptions(inputPath, nativeLoadOptions(buildOptions))
+	options := nativeLoadOptions(buildOptions)
+	loaded, err := frontend.LoadModuleWithOptions(inputPath, options)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +133,7 @@ func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions 
 	if err := validateEntrypoint(nil, inputPath, program); err != nil {
 		return nil, err
 	}
-	loadedProgram := &nativeProgram{program: program}
+	loadedProgram := &nativeProgram{program: program, cimports: options.GoResolver.(*native.HostResolver).CImports()}
 	if project := loaded.ProjectInfo; project != nil && project.NoCollector {
 		loadedProgram.noCollector = true
 		plan, err := enforceOwnership(diagnosticsOut, program, project.RootPath)
@@ -230,7 +237,8 @@ func runNativeTests(out io.Writer, diagnosticsOut io.Writer, args testArgs) (boo
 
 	// One set of the target's modules serves every file, so a module two
 	// files import is the same module to both.
-	options := checker.CheckOptions{GoResolver: native.NewHostResolver(), TargetModules: native.Modules()}
+	host := native.NewHostResolverFor(nativeCheckOptions(checker.BuildOptions{}).Platform, "")
+	options := checker.CheckOptions{GoResolver: host, TargetModules: native.Modules()}
 	var modules []checker.Module
 	var tests []discoveredTest
 	var collected []checker.Diagnostic
@@ -278,7 +286,7 @@ func runNativeTests(out io.Writer, diagnosticsOut io.Writer, args testArgs) (boo
 		cases[i] = native.TestCase{Name: test.name, Function: functions[i]}
 	}
 	// Tests are built the way `ard run` builds a program.
-	build := native.BuildOptions{}
+	build := native.BuildOptions{CImports: host.CImports()}
 	if project != nil && project.NoCollector {
 		plan, err := enforceOwnership(diagnosticsOut, program, project.RootPath)
 		if err != nil {

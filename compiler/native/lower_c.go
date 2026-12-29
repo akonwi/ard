@@ -1,0 +1,315 @@
+package native
+
+// Calls into the C of `use c:` imports, and `ard/c` (ADR 0136).
+//
+// The checker sees a C import as the Go package main's Go target calls C
+// through (cimport.GenerateBinding), so a call here is an AIR foreign call
+// to `C_<name>` in the import's Go package. The native target makes it a
+// call to a function of the import's own C file (cshim.go), which takes the
+// values as this target holds them and calls C's function as its header
+// declares it. A C pointer is a pointer-sized integer here, as every type
+// that is one in Ard (c::Pointer, and the typed pointers of ADR 0135, which
+// the checker gives AIR as c::Pointer) is held: newTypeTable makes it a
+// Uintptr.
+
+import (
+	"fmt"
+	"go/constant"
+	"go/types"
+	"sort"
+	"strings"
+
+	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/cimport"
+)
+
+// isCPointer reports whether a foreign type is ard/c's c::Pointer.
+func isCPointer(info *air.TypeInfo) bool {
+	return info.Kind == air.TypeForeignType && info.ForeignNamespace == cimport.RuntimeModulePath && info.ForeignSymbol == cimport.GoPrefix+"Pointer"
+}
+
+// cTypeRefusal is why a program that holds a C type this target does not
+// hold yet is refused, or "".
+func cTypeRefusal(info *air.TypeInfo) string {
+	if info.Kind != air.TypeForeignType {
+		return ""
+	}
+	switch {
+	case info.ForeignNamespace == cimport.RuntimeModulePath && info.ForeignSymbol == cimport.GoPrefix+"Handle":
+		return "c::Handle is not available on the native target yet"
+	case cimport.IsGoPath(info.ForeignNamespace) && info.ForeignNamespace != cimport.RuntimeModulePath:
+		name, _ := cimport.ArdName(info.ForeignSymbol)
+		if info.ForeignQualifier != "" {
+			name = info.ForeignQualifier + "::" + name
+		}
+		return fmt.Sprintf("C structs are not passed on the native target yet: %s", name)
+	}
+	return ""
+}
+
+// CUnit is the C file made for one C import: a function for each of the
+// import's functions the program calls.
+type CUnit struct {
+	Import *CImport
+	Funcs  []*CFunc
+}
+
+// CFunc is a function of a C import's own file that calls one C function,
+// taking and returning values as this target holds them.
+type CFunc struct {
+	// Sym is the function's name, and CName that of the C function it
+	// calls.
+	Sym, CName string
+	Params     []CArg
+	// Result is nil for none, and Pointer marks a C pointer, which is
+	// returned as an integer.
+	Result        *Type
+	ResultPointer bool
+}
+
+// CArgKind is how a value is passed to a C parameter.
+type CArgKind int
+
+const (
+	// CArgValue passes a number or a Bool as it is.
+	CArgValue CArgKind = iota
+	// CArgText passes a Str as a NUL-terminated copy, freed after the call.
+	CArgText
+	// CArgPointer passes a c::Pointer, held as an integer.
+	CArgPointer
+	// CArgRef passes the address a `&mut` reference holds.
+	CArgRef
+)
+
+// CArg is one parameter of a CFunc.
+type CArg struct {
+	Kind CArgKind
+	Type *Type
+	// Cast is the C spelling of a function-pointer parameter's type, which
+	// an integer is cast to; other pointers convert from void * unasked.
+	Cast string
+}
+
+// cCall lowers a call to a function of a C import.
+func (c *fnCtx) cCall(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
+	imp := c.l.cimports.Lookup(p.Namespace)
+	name, _ := cimport.ArdName(p.Symbol)
+	if imp == nil || imp.Decls == nil || imp.Decls.Functions[name] == nil {
+		return NoTemp, fmt.Errorf("native: no C function %s in %s", name, p.Namespace)
+	}
+	decl := imp.Decls.Functions[name]
+	fn, ok := imp.pkg.Scope().Lookup(p.Symbol).(*types.Func)
+	if !ok {
+		return NoTemp, fmt.Errorf("native: no Go binding for C function %s", name)
+	}
+	sig := fn.Type().(*types.Signature)
+	if len(decl.Params) != len(e.Args) || sig.Params().Len() != len(e.Args) {
+		return NoTemp, fmt.Errorf("native: C function %s takes %d arguments, not %d", name, len(decl.Params), len(e.Args))
+	}
+	ardName := imp.Name[strings.LastIndex(imp.Name, "/")+1:] + "::" + name
+	cf := &CFunc{CName: name}
+	args := make([]Temp, len(e.Args))
+	for i := range e.Args {
+		param := decl.Params[i]
+		arg := CArg{Kind: CArgValue}
+		// What the argument is, for a parameter the binding takes in more
+		// than one form (a char * or a T *), is the call's type argument.
+		form := e.Args[i].Type
+		if tp, ok := sig.Params().At(i).Type().(*types.TypeParam); ok {
+			if tp.Index() >= len(p.TypeArgs) {
+				return NoTemp, fmt.Errorf("native: C function %s has no type argument for parameter %d", name, i+1)
+			}
+			form = p.TypeArgs[tp.Index()]
+		}
+		id, err := c.cty(form)
+		if err != nil {
+			return NoTemp, err
+		}
+		info, err := c.l.tt.info(id)
+		if err != nil {
+			return NoTemp, err
+		}
+		switch {
+		case param.Kind == cimport.Struct || param.Kind == cimport.Opaque:
+			return NoTemp, fmt.Errorf("native: C structs are not passed on the native target yet: %s", ardName)
+		case info.Kind == air.TypeStr:
+			arg.Kind = CArgText
+		case info.Kind == air.TypeList || info.Kind == air.TypeSlice || info.Kind == air.TypeFixedArray:
+			return NoTemp, fmt.Errorf("native: lists are not passed to C on the native target yet (ADR 0094): %s", ardName)
+		case info.Kind == air.TypeReference:
+			if elem, err := c.l.tt.info(info.Elem); err == nil && (elem.Kind == air.TypeList || elem.Kind == air.TypeSlice) {
+				return NoTemp, fmt.Errorf("native: lists are not passed to C on the native target yet (ADR 0094): %s", ardName)
+			}
+			arg.Kind = CArgRef
+		case param.Kind == cimport.Pointer || param.Kind == cimport.FuncPointer:
+			arg.Kind = CArgPointer
+			spelling := imp.Decls.Params[name][i]
+			if param.Kind == cimport.FuncPointer || param.Elem != nil && param.Elem.Kind == cimport.FuncPointer || strings.Contains(spelling, "(*") {
+				arg.Cast = spelling
+			}
+		}
+		value, err := c.expr(&e.Args[i])
+		if err != nil {
+			return NoTemp, err
+		}
+		arg.Type = c.typeOf(value)
+		if arg.Kind == CArgRef && arg.Type != c.l.ptr {
+			return NoTemp, fmt.Errorf("native: C function %s: a reference held as %s", ardName, arg.Type)
+		}
+		args[i] = value
+		cf.Params = append(cf.Params, arg)
+	}
+	switch decl.Result.Kind {
+	case cimport.Void:
+	case cimport.Struct, cimport.Opaque, cimport.Array:
+		return NoTemp, fmt.Errorf("native: C structs are not returned on the native target yet: %s", ardName)
+	default:
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		cf.Result = t
+		cf.ResultPointer = decl.Result.Kind == cimport.Pointer || decl.Result.Kind == cimport.FuncPointer
+	}
+	sym := c.l.cFunc(imp, cf)
+	result := c.call(sym, cf.Result, args...)
+	if cf.Result == nil {
+		return c.zeroOf(e.Type)
+	}
+	return result, nil
+}
+
+// cFunc registers the C function a call needs, made once for each C
+// function and way of calling it, and returns its name.
+func (l *lowerer) cFunc(imp *CImport, f *CFunc) string {
+	key := imp.Path + "\x00" + f.key()
+	if sym, ok := l.cFuncs[key]; ok {
+		return sym
+	}
+	unit := l.cUnits[imp.Path]
+	if unit == nil {
+		unit = &CUnit{Import: imp}
+		l.cUnits[imp.Path] = unit
+	}
+	f.Sym = l.symbol("ard_c", fmt.Sprint(len(l.cUnits)), f.CName)
+	unit.Funcs = append(unit.Funcs, f)
+	l.cFuncs[key] = f.Sym
+	ext := Extern{Name: f.Sym}
+	for _, p := range f.Params {
+		ext.Sig.Params = append(ext.Sig.Params, p.Type)
+	}
+	ext.Sig.Ret = f.Result
+	l.out.CExterns = append(l.out.CExterns, ext)
+	return f.Sym
+}
+
+func (f *CFunc) key() string {
+	var b strings.Builder
+	b.WriteString(f.CName)
+	for _, p := range f.Params {
+		fmt.Fprintf(&b, "|%d:%s:%s", p.Kind, p.Type, p.Cast)
+	}
+	fmt.Fprintf(&b, "|%v:%v", f.Result, f.ResultPointer)
+	return b.String()
+}
+
+// cUnitsOut are the C files the program's calls need, in path order.
+func (l *lowerer) cUnitsOut() []*CUnit {
+	paths := make([]string, 0, len(l.cUnits))
+	for path := range l.cUnits {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	out := make([]*CUnit, len(paths))
+	for i, path := range paths {
+		out[i] = l.cUnits[path]
+	}
+	return out
+}
+
+// cConstant lowers a C import's constant: a macro or an enumerator.
+func (c *fnCtx) cConstant(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
+	imp := c.l.cimports.Lookup(p.Namespace)
+	name, _ := cimport.ArdName(p.Symbol)
+	if imp == nil || imp.Decls == nil {
+		return NoTemp, fmt.Errorf("native: no C import %s", p.Namespace)
+	}
+	value, ok := imp.Decls.Constants[name]
+	if !ok {
+		if imp.Decls.Functions[name] != nil {
+			return NoTemp, fmt.Errorf("native: a C function is not held as a value on the native target yet: %s", name)
+		}
+		return NoTemp, fmt.Errorf("native: %s is not a C constant this target reads", name)
+	}
+	t, err := c.ty(e.Type)
+	if err != nil {
+		return NoTemp, err
+	}
+	switch value.Value.Kind() {
+	case constant.String:
+		return c.constStr(constant.StringVal(value.Value)), nil
+	case constant.Float:
+		f, _ := constant.Float64Val(value.Value)
+		if t.IsFloat() {
+			dst := c.temp(t)
+			c.emit(Instr{Op: OpConstFloat, Dst: dst, Float: f})
+			return dst, nil
+		}
+	case constant.Int:
+		if t.IsFloat() {
+			f, _ := constant.Float64Val(value.Value)
+			dst := c.temp(t)
+			c.emit(Instr{Op: OpConstFloat, Dst: dst, Float: f})
+			return dst, nil
+		}
+		if n, ok := constant.Int64Val(value.Value); ok {
+			return c.constInt(t, n), nil
+		}
+		if n, ok := constant.Uint64Val(value.Value); ok {
+			return c.constInt(t, int64(n)), nil
+		}
+	}
+	return NoTemp, fmt.Errorf("native: C constant %s is not a %s", name, t)
+}
+
+// ardC lowers a call to a function of ard/c.
+func (c *fnCtx) ardC(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
+	name, _ := cimport.ArdName(p.Symbol)
+	args, err := c.exprs(e.Args, nil)
+	if err != nil {
+		return NoTemp, err
+	}
+	switch name {
+	case "null":
+		return c.constInt(c.l.u64, 0), nil
+	case "is_null":
+		return c.cmp(CmpEq, args[0], c.constInt(c.l.u64, 0)), nil
+	case "free":
+		c.rt("ard_c_free", args[0])
+		return c.zeroOf(e.Type)
+	case "string":
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		length, hasLength := c.constInt(c.l.i64, 0), c.constInt(c.l.u8, 0)
+		switch len(args) {
+		case 1:
+		case 2:
+			length, hasLength = args[1], c.constInt(c.l.u8, 1)
+		default:
+			return NoTemp, fmt.Errorf("native: c::string takes a pointer and at most one length")
+		}
+		text := c.zero(c.l.strT)
+		result := c.zero(t)
+		err = c.ifThen(c.rt("ard_c_string", args[0], length, hasLength, c.addrOf(text)), func() error {
+			return c.assign(result, c.some(t, text))
+		})
+		return result, err
+	case "list":
+		return NoTemp, fmt.Errorf("native: c::list is not available on the native target yet (ADR 0094)")
+	case "handle":
+		return NoTemp, fmt.Errorf("native: c::Handle is not available on the native target yet")
+	}
+	return NoTemp, fmt.Errorf("native: c::%s is not available on the native target", name)
+}

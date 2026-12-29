@@ -38,8 +38,14 @@ type BuildOptions struct {
 	// system doing the build.
 	Target platform.Platform
 
+	// CImports are the program's C imports, as the resolver that checked it
+	// read them (ADR 0136).
+	CImports *CImports
+
 	// mbedtls is how much of Mbed TLS the program is built with.
 	mbedtls MbedTLSPart
+	// cUnits are the C files made for the program's calls into C.
+	cUnits []*CUnit
 }
 
 // GenerateSources lowers a program and returns the files of its native
@@ -88,7 +94,7 @@ func Build(program *air.Program, options BuildOptions) error {
 	if options.Output == "" {
 		return fmt.Errorf("native: no output path")
 	}
-	lowered, err := LowerWithDrops(program, options.Drops)
+	lowered, err := lowerProgram(program, options.Drops, options.CImports)
 	if err != nil {
 		return err
 	}
@@ -97,6 +103,7 @@ func Build(program *air.Program, options BuildOptions) error {
 		return err
 	}
 	options.mbedtls = lowered.MbedTLS
+	options.cUnits = lowered.C
 	return compile(files, options)
 }
 
@@ -318,9 +325,23 @@ func compile(files map[string][]byte, options BuildOptions) error {
 			return err
 		}
 	}
+	var cLinkFlags []string
+	if len(options.CImports.All()) > 0 {
+		work := cache.work
+		if work == "" && cache.dir == "" {
+			return fmt.Errorf("native: no directory to build C imports in")
+		}
+		cObjects, flags, err := cImportObjects(cc, forTarget, options, work)
+		if err != nil {
+			return err
+		}
+		objects = append(objects, cObjects...)
+		cLinkFlags = flags
+	}
 	// The runtime runs fibers on several threads. The math library is its
 	// own on some systems and has to be named after what uses it.
 	link := append(append(slices.Clone(forTarget), "-pthread", "-o", output), objects...)
+	link = append(link, cLinkFlags...)
 	link = append(link, "-lm")
 	if options.system() == "windows" {
 		// Sockets, and the reading of the command line, are in libraries of
