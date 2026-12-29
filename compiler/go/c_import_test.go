@@ -542,3 +542,17 @@ func TestNestedHeaderChangesRebuild(t *testing.T) {
 		t.Fatalf("after editing a nested header, output = %q, want 2", got)
 	}
 }
+
+// A type from a failed import, as the type argument of a Go generic type
+// such as c::Handle, is reported once, where the import is, rather than
+// panicking on a parameter with no type.
+func TestAFailedImportAsAGoTypeArgumentIsReportedOnce(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"main.ard": "use ard/c\nuse capp/gone\n\nfn keep(h: c::Handle<gone::Thing>) {}\n\nfn main() {}\n",
+	})
+	out := checkCProject(t, mainPath)
+	if got := strings.Count(out, "error:"); got != 1 || !strings.Contains(out, "could not resolve module `capp/gone`") {
+		t.Fatalf("diagnostics =\n%s\nwant only the failed import", out)
+	}
+}

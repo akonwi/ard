@@ -104,7 +104,7 @@ func (c *Checker) reportLegacyPointerType(location parse.Location, inner Type) {
 	if inner == nil {
 		return
 	}
-	if typeVar, ok := inner.(*TypeVar); ok && typeVar.name == "unknown" {
+	if IsInvalid(inner) {
 		// An unresolved referent might be a trait, which keeps `mut`.
 		return
 	}

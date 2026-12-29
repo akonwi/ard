@@ -802,7 +802,9 @@ func TestContextualReturnTypeDoesNotOverrideArgumentInference(t *testing.T) {
 	}
 }
 
-func TestUnknownParameterTypeMethodLookupReportsDiagnostics(t *testing.T) {
+// A method call on a parameter whose type did not resolve neither panics nor
+// reports more than the type: the type is the error.
+func TestUnknownParameterTypeMethodLookupReportsOnlyTheType(t *testing.T) {
 	result := parse.Parse([]byte(strings.Join([]string{
 		`fn stringify(x: Missing) Str {`,
 		`  x.to_str()`,
@@ -824,8 +826,8 @@ func TestUnknownParameterTypeMethodLookupReportsDiagnostics(t *testing.T) {
 	if !strings.Contains(diagnostics, "Unrecognized type: Missing") {
 		t.Fatalf("diagnostics = %v, want unrecognized type diagnostic", c.Diagnostics())
 	}
-	if !strings.Contains(diagnostics, "Undefined: $unknown.to_str") {
-		t.Fatalf("diagnostics = %v, want undefined method diagnostic", c.Diagnostics())
+	if len(c.Diagnostics()) != 1 {
+		t.Fatalf("diagnostics = %v, want only the unrecognized type", c.Diagnostics())
 	}
 }
 func TestFunctions(t *testing.T) {
