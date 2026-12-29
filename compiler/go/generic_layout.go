@@ -145,7 +145,7 @@ func (l *lowerer) goLayoutType(c, view air.TypeID) (ast.Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &ast.IndexExpr{X: l.runtimeQualified("Maybe"), Index: elem}, nil
+		return &ast.StarExpr{X: elem}, nil
 	case air.TypeResult:
 		l.markRuntimeHelper("result")
 		value, err := l.goLayoutType(ci.Value, vi.Value)

@@ -3861,20 +3861,10 @@ func TestLowerProgramUsesRuntimeMaybeForRecursiveNullableFields(t *testing.T) {
 		if !ok || len(field.Names) != 1 || field.Names[0].Name != "Parent" {
 			return false
 		}
-		indexed, ok := field.Type.(*ast.IndexExpr)
-		return ok && astExprName(indexed.X) == "ard.Maybe" && astExprName(indexed.Index) == "Node"
-	}) {
-		t.Fatal("generated AST missing runtime Maybe recursive nullable field")
-	}
-	if astFilesContain(files, func(node ast.Node) bool {
-		field, ok := node.(*ast.Field)
-		if !ok || len(field.Names) != 1 || field.Names[0].Name != "Parent" {
-			return false
-		}
 		star, ok := field.Type.(*ast.StarExpr)
 		return ok && astExprName(star.X) == "Node"
 	}) {
-		t.Fatal("generated AST lowered recursive nullable field as pointer")
+		t.Fatal("generated AST missing pointer-backed recursive nullable field")
 	}
 }
 func TestLowerProgramUsesExpectedLocalTypeForMaybeNone(t *testing.T) {
@@ -3893,11 +3883,15 @@ func TestLowerProgramUsesExpectedLocalTypeForMaybeNone(t *testing.T) {
 	files := lowerProgramAST(t, program, Options{PackageName: "main"})
 	if !astFilesContain(files, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
-		if !ok || astCallName(call) != "ard.None" {
+		if !ok || len(call.Args) != 1 || astExprName(call.Args[0]) != "nil" {
 			return false
 		}
-		indexed, ok := call.Fun.(*ast.IndexExpr)
-		return ok && astExprName(indexed.Index) == "int"
+		paren, ok := call.Fun.(*ast.ParenExpr)
+		if !ok {
+			return false
+		}
+		star, ok := paren.X.(*ast.StarExpr)
+		return ok && astExprName(star.X) == "int"
 	}) {
 		t.Fatal("generated AST missing typed maybe none")
 	}

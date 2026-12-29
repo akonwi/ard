@@ -13,66 +13,66 @@ const (
 )
 
 func TestTryFloatToIntegerEndpoints(t *testing.T) {
-	if got := TryFloatToSigned[int64](twoPow63, 64); got.IsSome() {
+	if got := TryFloatToSigned[int64](twoPow63, 64); got != nil {
 		t.Errorf("2^63 must not convert to int64, got %v", got)
 	}
-	if got := TryFloatToSigned[int64](-twoPow63, 64); !got.IsSome() {
+	if got := TryFloatToSigned[int64](-twoPow63, 64); got == nil {
 		t.Error("-2^63 should convert to int64")
-	} else if v := got.Value(); v != math.MinInt64 {
+	} else if v := *got; v != math.MinInt64 {
 		t.Errorf("-2^63 should be MinInt64, got %d", v)
 	}
-	if got := TryFloatToUnsigned[uint64](twoPow64, 64); got.IsSome() {
+	if got := TryFloatToUnsigned[uint64](twoPow64, 64); got != nil {
 		t.Error("2^64 must not convert to uint64")
 	}
-	if got := TryFloatToSigned[int32](twoPow31, 32); got.IsSome() {
+	if got := TryFloatToSigned[int32](twoPow31, 32); got != nil {
 		t.Error("2^31 must not convert to int32")
 	}
 }
 
 func TestTryFloatToIntegerRejectsNonIntegral(t *testing.T) {
 	for _, value := range []float64{1.5, -0.5, math.NaN(), math.Inf(1), math.Inf(-1)} {
-		if got := TryFloatToSigned[int64](value, 64); got.IsSome() {
+		if got := TryFloatToSigned[int64](value, 64); got != nil {
 			t.Errorf("%v must not convert to int64", value)
 		}
 	}
-	if got := TryFloatToSigned[int64](math.Copysign(0, -1), 64); !got.IsSome() {
+	if got := TryFloatToSigned[int64](math.Copysign(0, -1), 64); got == nil {
 		t.Error("-0.0 should convert to 0")
 	}
-	if got := TryFloatToUnsigned[uint64](-1, 64); got.IsSome() {
+	if got := TryFloatToUnsigned[uint64](-1, 64); got != nil {
 		t.Error("-1 must not convert to uint64")
 	}
 }
 
 func TestTrySignedAcrossSignedness(t *testing.T) {
-	if got := TrySignedToUnsigned[uint8](-1, 8); got.IsSome() {
+	if got := TrySignedToUnsigned[uint8](-1, 8); got != nil {
 		t.Error("-1 must not convert to uint8")
 	}
-	if got := TrySignedToSigned[int8](127, 8); !got.IsSome() {
+	if got := TrySignedToSigned[int8](127, 8); got == nil {
 		t.Error("127 should convert to int8")
 	}
-	if got := TrySignedToSigned[int8](128, 8); got.IsSome() {
+	if got := TrySignedToSigned[int8](128, 8); got != nil {
 		t.Error("128 must not convert to int8")
 	}
-	if got := TryUnsignedToSigned[int64](math.MaxUint64, 64); got.IsSome() {
+	if got := TryUnsignedToSigned[int64](math.MaxUint64, 64); got != nil {
 		t.Error("MaxUint64 must not convert to int64")
 	}
-	if got := TryUnsignedToSigned[int64](math.MaxInt64, 64); !got.IsSome() {
+	if got := TryUnsignedToSigned[int64](math.MaxInt64, 64); got == nil {
 		t.Error("MaxInt64 should convert to int64")
 	}
 }
 
 func TestTryFloat64ToFloat32(t *testing.T) {
-	if got := TryFloat64ToFloat32[float32](0.1); !got.IsSome() {
+	if got := TryFloat64ToFloat32[float32](0.1); got == nil {
 		t.Error("0.1 should convert to float32 by rounding")
 	}
-	if got := TryFloat64ToFloat32[float32](1e39); got.IsSome() {
+	if got := TryFloat64ToFloat32[float32](1e39); got != nil {
 		t.Error("1e39 overflows float32 and must not convert")
 	}
-	if got := TryFloat64ToFloat32[float32](1e-50); !got.IsSome() {
+	if got := TryFloat64ToFloat32[float32](1e-50); got == nil {
 		t.Error("underflow to zero is still a conversion")
 	}
 	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
-		if got := TryFloat64ToFloat32[float32](value); !got.IsSome() {
+		if got := TryFloat64ToFloat32[float32](value); got == nil {
 			t.Errorf("%v should be preserved", value)
 		}
 	}
@@ -81,23 +81,23 @@ func TestTryFloat64ToFloat32(t *testing.T) {
 func TestTryRune(t *testing.T) {
 	valid := []int64{0, 'a', 0xD7FF, 0xE000, 0x10FFFF}
 	for _, value := range valid {
-		if got := TryRuneFromSigned(value); !got.IsSome() {
+		if got := TryRuneFromSigned(value); got == nil {
 			t.Errorf("%#x should be a valid scalar", value)
 		}
 	}
 	invalid := []int64{-1, 0xD800, 0xDFFF, 0x110000}
 	for _, value := range invalid {
-		if got := TryRuneFromSigned(value); got.IsSome() {
+		if got := TryRuneFromSigned(value); got != nil {
 			t.Errorf("%#x must not be a valid scalar", value)
 		}
 	}
-	if got := TryRuneFromUnsigned(math.MaxUint64); got.IsSome() {
+	if got := TryRuneFromUnsigned(math.MaxUint64); got != nil {
 		t.Error("MaxUint64 must not be a valid scalar")
 	}
-	if got := TryRuneFromFloat(65.5); got.IsSome() {
+	if got := TryRuneFromFloat(65.5); got != nil {
 		t.Error("a fractional value must not be a valid scalar")
 	}
-	if got := TryRuneFromFloat(65); !got.IsSome() {
+	if got := TryRuneFromFloat(65); got == nil {
 		t.Error("65.0 should be a valid scalar")
 	}
 }
