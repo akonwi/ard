@@ -6517,6 +6517,10 @@ func (c *Checker) primeGoResolver() {
 		// omitted resolver rather than panicking during import resolution.
 		c.options.GoResolver = nil
 	} else if c.options.GoResolver != nil && !ok {
+		if primer, ok := c.options.GoResolver.(ForeignImportPrimer); ok {
+			imports := CollectForeignImports(c.moduleResolver, GoImportScanEntry{Program: c.input, ModulePath: c.modulePath, Selected: true, Platform: c.targetPlatform()})
+			_ = primer.PrimeForeignImports(c.moduleResolver, imports)
+		}
 		return
 	}
 	if resolver != nil && resolver.primed {
