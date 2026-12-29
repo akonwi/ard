@@ -29,7 +29,7 @@ fn public_key(der: [Byte]) PublicKey!Str {
   let fields = &mut asn1::reader(try outer.expect(asn1::sequence))
   let modulus = try asn1::unsigned(try fields.expect(asn1::integer))
   let exponent = try asn1::unsigned(try fields.expect(asn1::integer))
-  if not fields.done() or not outer.done() {
+  if fields.done() == false or outer.done() == false {
     Result::err("rsa: a key with more in it than a modulus and an exponent")
   } else if modulus.size() < 128 {
     // Below 1024 bits a key can be broken, and nothing still signs with

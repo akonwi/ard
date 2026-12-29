@@ -1,0 +1,36 @@
+common.test, for 2 names and 1 address, may sign: false; the one between may: true
+signed by the one above: true, and by itself: false
+1 trusted
+a chain: trusted
+with others in it, out of order: trusted
+with the root shown too: trusted
+in capitals, with a dot after: trusted
+a name under a star: trusted
+two names under a star: x509: the certificate is not for a.b.wild.test
+the star's own name: x509: the certificate is not for wild.test
+an address: trusted
+another address: x509: the certificate is not for 127.0.0.2
+another name: x509: the certificate is not for example.com
+the name it has in common, which does not count: x509: the certificate is not for common.test
+no name: x509: the certificate is not for 
+without the one between: x509: nothing this machine trusts vouches for the certificate of common.test
+no certificate: x509: no certificate was shown
+other roots: x509: nothing this machine trusts vouches for the certificate of the one between
+no roots: x509: nothing this machine trusts vouches for the certificate of the one between
+out of date: x509: the certificate is out of date
+not yet in date: x509: the certificate does not hold yet
+under one that is out of date: x509: the certificate of an old one between is out of date
+signed by one that may not sign: x509: the certificate of common.test may not sign others
+one deeper than is allowed: x509: the certificate of the one between has more below it than it allows
+for a client: x509: the certificate is not one for a server to show
+with a limit that is not understood: x509: the certificate has a limit, 1.2.3.4.5, that is not understood
+under one with such a limit: x509: the certificate of one with a limit has a limit, 2.5.29.30, that is not understood
+signed by itself and trusted: trusted
+signed by itself and not: x509: nothing this machine trusts vouches for the certificate of alone.test
+changed: x509: nothing this machine trusts vouches for the certificate of common.test
+changed: x509: nothing this machine trusts vouches for the certificate of common.test
+asn1: a value that runs past the end
+x509: more after the signature than there is to be
+x509: what is signed is not a sequence
+asn1: the bytes end where a value was to begin
+0 true

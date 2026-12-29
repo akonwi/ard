@@ -1,0 +1,645 @@
+use ard/crypto/ecdsa
+use ard/crypto/hmac
+use ard/crypto/rsa
+use ard/crypto/sha2
+use ard/encoding/asn1
+use ard/encoding/pem
+use ard/env
+use ard/fs
+
+// X.509 certificates (RFC 5280): read, and checked against the ones a
+// machine trusts.
+//
+//   let roots = try x509::system_roots()
+//   let chain = [try x509::parse(leaf), try x509::parse(intermediate)]
+//   try x509::verify(chain, roots, "example.com", time::now().unix())
+//
+// A certificate says that a key belongs to a name, and is signed by
+// another certificate's key to say so. `verify` finds a way from the first
+// certificate of a chain up to one the machine trusts, each signed by the
+// next, every one of them in date and allowed to sign, and checks that the
+// first is for the name asked.
+//
+// What is not done: whether a certificate has been revoked is not asked,
+// and a certificate that limits the names those below it may be for
+// (name constraints) is refused when it says the limit must be understood.
+
+// How a key signs.
+enum Signing {
+  // RSA the older way, PKCS #1 v1.5.
+  rsa,
+  // RSA with PSS, the salt as long as the digest.
+  rsa_pss,
+  ecdsa,
+}
+
+// The identifiers this reads, as they are written.
+private let rsa_key = "1.2.840.113549.1.1.1"
+private let curve_key = "1.2.840.10045.2.1"
+private let curve_p256 = "1.2.840.10045.3.1.7"
+private let curve_p384 = "1.3.132.0.34"
+private let serves = "1.3.6.1.5.5.7.3.1"
+private let any_use = "2.5.29.37.0"
+
+// One certificate.
+struct Certificate {
+  // All of it, as it was given.
+  raw: [Byte],
+  // The part that is signed, the signature over it, and how it was made.
+  signed: [Byte],
+  signature: [Byte],
+  algorithm: Str,
+  // Who signed it and who it is for, each as the bytes of the name, which
+  // is how one certificate's subject is matched with another's issuer.
+  issuer: [Byte],
+  subject: [Byte],
+  // The common name of who it is for, to tell a person which it is.
+  name: Str,
+  // When it begins and ends to hold, in seconds since 1970.
+  not_before: Int,
+  not_after: Int,
+  // What kind of key it holds, the curve when it is on one, and the key.
+  key_kind: Str,
+  key_curve: Str,
+  key: [Byte],
+  // The names and the addresses it is for.
+  names: [Str],
+  addresses: [[Byte]],
+  // Whether it may sign other certificates, and how many that may sign in
+  // their turn may come below it: -1 for any number.
+  authority: Bool,
+  path_length: Int,
+  // What its key may be used for, when it says: bits as the standard
+  // numbers them, and the identifiers of wider uses.
+  has_usage: Bool,
+  usage: Int,
+  uses: [Str],
+  // An extension it says must be understood, and that is not.
+  unknown: Str,
+}
+
+// The identifier at the front of an AlgorithmIdentifier, and what follows
+// it when that is an identifier too, as the curve of a key is.
+private fn algorithm(contents: [Byte]) [Str]!Str {
+  let fields = &mut asn1::reader(contents)
+  let name = try asn1::object(try fields.expect(asn1::oid))
+  mut parameter = ""
+  if fields.peek() == asn1::oid {
+    parameter = try asn1::object(try fields.expect(asn1::oid))
+  }
+  Result::ok([name, parameter])
+}
+
+// The common name in a Name, or nothing when it has none.
+private fn common_name(contents: [Byte]) Str {
+  mut found = ""
+  let parts = &mut asn1::reader(contents)
+  mut reading = true
+  while reading and not parts.done() {
+    match parts.next() {
+      ok(part) => {
+        let pairs = &mut asn1::reader(part.contents)
+        while reading and not pairs.done() {
+          match pairs.next() {
+            ok(pair) => {
+              let fields = &mut asn1::reader(pair.contents)
+              match fields.next() {
+                ok(kind) => {
+                  if asn1::object(kind.contents).or("") == "2.5.4.3" {
+                    match fields.next() {
+                      ok(value) => { found = asn1::text(value.contents) },
+                      err(_) => { reading = false },
+                    }
+                  }
+                },
+                err(_) => { reading = false },
+              }
+            },
+            err(_) => { reading = false },
+          }
+        }
+      },
+      err(_) => { reading = false },
+    }
+  }
+  found
+}
+
+// A certificate from its DER.
+fn parse(der: [Byte]) Certificate!Str {
+  let outer = &mut asn1::reader(der)
+  let whole = &mut asn1::reader(try outer.expect(asn1::sequence))
+  let signed = try whole.next()
+  if signed.tag != asn1::sequence {
+    try Result::err("x509: what is signed is not a sequence")
+  }
+  let outer_algorithm = try whole.next()
+  let named = try algorithm(outer_algorithm.contents)
+  let signature = try asn1::bits(try whole.expect(asn1::bit_string))
+  if whole.done() == false or outer.done() == false {
+    try Result::err("x509: more after the signature than there is to be")
+  }
+
+  let fields = &mut asn1::reader(signed.contents)
+  mut version = 1
+  if fields.peek() == asn1::context(0, true) {
+    let inner = &mut asn1::reader(try fields.expect(asn1::context(0, true)))
+    version = (try asn1::int(try inner.expect(asn1::integer))) + 1
+  }
+  let serial = try fields.expect(asn1::integer)
+  let inner_algorithm = try fields.next()
+  if not hmac::equal(inner_algorithm.whole, outer_algorithm.whole) {
+    try Result::err("x509: the certificate says two ways it was signed")
+  }
+  let issuer = try fields.next()
+  let validity = &mut asn1::reader(try fields.expect(asn1::sequence))
+  let begins = try validity.next()
+  let ends = try validity.next()
+  let not_before = try asn1::seconds(begins.tag, begins.contents)
+  let not_after = try asn1::seconds(ends.tag, ends.contents)
+  let subject = try fields.next()
+
+  let key_info = &mut asn1::reader(try fields.expect(asn1::sequence))
+  let key_named = try algorithm(try key_info.expect(asn1::sequence))
+  let key = try asn1::bits(try key_info.expect(asn1::bit_string))
+
+  let names: &mut [Str] = &mut []
+  let addresses: &mut [[Byte]] = &mut []
+  let uses: &mut [Str] = &mut []
+  mut authority = false
+  mut path_length = -1
+  mut has_usage = false
+  mut usage = 0
+  mut unknown = ""
+
+  // The two identifiers that only the first versions had are passed over.
+  while fields.peek() == asn1::context(1, false) or fields.peek() == asn1::context(2, false) {
+    let _ = try fields.next()
+  }
+  if fields.peek() == asn1::context(3, true) {
+    if version < 3 {
+      try Result::err("x509: extensions in a certificate of version {version}")
+    }
+    let wrapper = &mut asn1::reader(try fields.expect(asn1::context(3, true)))
+    let extensions = &mut asn1::reader(try wrapper.expect(asn1::sequence))
+    while not extensions.done() {
+      let extension = &mut asn1::reader(try extensions.expect(asn1::sequence))
+      let kind = try asn1::object(try extension.expect(asn1::oid))
+      mut critical = false
+      if extension.peek() == asn1::boolean {
+        let flag = try extension.expect(asn1::boolean)
+        critical = flag.size() == 1 and flag[0] != 0
+      }
+      let value = try extension.expect(asn1::octet_string)
+      if kind == "2.5.29.19" {
+        // Whether it may sign certificates, and how many deep.
+        let outer_basic = &mut asn1::reader(value)
+        let basic = &mut asn1::reader(try outer_basic.expect(asn1::sequence))
+        if basic.peek() == asn1::boolean {
+          let flag = try basic.expect(asn1::boolean)
+          authority = flag.size() == 1 and flag[0] != 0
+        }
+        if basic.peek() == asn1::integer {
+          path_length = try asn1::int(try basic.expect(asn1::integer))
+        }
+      } else if kind == "2.5.29.15" {
+        // What the key may do: a bit for each use, the first the highest.
+        let outer_usage = &mut asn1::reader(value)
+        let bits = try outer_usage.expect(asn1::bit_string)
+        has_usage = true
+        if bits.size() > 1 {
+          usage = Int::from(bits[1]) << 8
+        }
+        if bits.size() > 2 {
+          usage = usage | Int::from(bits[2])
+        }
+      } else if kind == "2.5.29.37" {
+        let outer_uses = &mut asn1::reader(value)
+        let listed = &mut asn1::reader(try outer_uses.expect(asn1::sequence))
+        while not listed.done() {
+          uses.push(try asn1::object(try listed.expect(asn1::oid)))
+        }
+      } else if kind == "2.5.29.17" {
+        // The names it is for: of each, only those of hosts and the
+        // addresses are kept.
+        let outer_names = &mut asn1::reader(value)
+        let listed = &mut asn1::reader(try outer_names.expect(asn1::sequence))
+        while not listed.done() {
+          let entry = try listed.next()
+          if entry.tag == asn1::context(2, false) {
+            names.push(asn1::text(entry.contents).to_lower())
+          } else if entry.tag == asn1::context(7, false) {
+            addresses.push(entry.contents.copy())
+          }
+        }
+      } else if kind == "2.5.29.32" {
+        // The policies it was issued under say nothing of whether it is
+        // to be trusted here.
+      } else if critical and unknown == "" {
+        unknown = kind
+      }
+    }
+  }
+
+  Result::ok(
+    Certificate{
+      raw: der.copy(),
+      signed: signed.whole.copy(),
+      signature: signature,
+      algorithm: named[0],
+      issuer: issuer.whole.copy(),
+      subject: subject.whole.copy(),
+      name: common_name(subject.contents),
+      not_before: not_before,
+      not_after: not_after,
+      key_kind: key_named[0],
+      key_curve: key_named[1],
+      key: key,
+      names: names.*,
+      addresses: addresses.*,
+      authority: authority,
+      path_length: path_length,
+      has_usage: has_usage,
+      usage: usage,
+      uses: uses.*,
+      unknown: unknown,
+    },
+  )
+}
+
+// The four bytes of an address written as "127.0.0.1", or none when the
+// text is not one.
+private fn address_of(host: Str) [Byte] {
+  let out: &mut [Byte] = &mut []
+  let parts = Str::split(host, ".")
+  mut good = parts.size() == 4
+  for part in parts {
+    match Int::parse(part) {
+      n => {
+        if n < 0 or n > 255 or part.size() > 3 {
+          good = false
+        } else {
+          out.push(Byte::fit(n))
+        }
+      },
+      _ => { good = false },
+    }
+  }
+  if not good {
+    out.truncate()
+  }
+  out.*
+}
+
+// Whether a name a certificate is for covers a host. A name that begins
+// `*.` covers any one label in that place and no more.
+private fn covers(pattern: Str, host: Str) Bool {
+  if pattern.starts_with("*.") {
+    let rest = pattern.trim_prefix("*")
+    match host.index_of(".") {
+      dot => dot > 0 and host.slice(dot, host.size()).or("") == rest and rest.size() > 1,
+      _ => false,
+    }
+  } else {
+    pattern == host
+  }
+}
+
+impl Certificate {
+  // Whether the certificate is for a host: a name, or an address written
+  // as "127.0.0.1". Only the names it lists as its alternatives count;
+  // the common name does not, as browsers have it.
+  fn matches(host: Str) Bool {
+    let wanted = host.to_lower().trim_suffix(".")
+    let address = address_of(wanted)
+    mut found = false
+    if address.size() == 4 {
+      for listed in self.addresses {
+        if listed.size() == 4 and hmac::equal(listed, address) {
+          found = true
+        }
+      }
+    } else if wanted.size() > 0 {
+      for listed in self.names {
+        if covers(listed, wanted) {
+          found = true
+        }
+      }
+    }
+    found
+  }
+
+  // Whether the certificate holds at a time, in seconds since 1970.
+  fn in_date(now: Int) Bool {
+    now >= self.not_before and now <= self.not_after
+  }
+
+  // Whether `signature` is this certificate's key's over `message`.
+  fn check(signing: Signing, hash: sha2::Hash, message: [Byte], signature: [Byte]) Bool {
+    let digest = hash.sum(message)
+    match signing {
+      Signing::ecdsa => {
+        if self.key_kind != curve_key {
+          false
+        } else if self.key_curve == curve_p256 {
+          ecdsa::verify(ecdsa::Curve::p256, self.key, digest, signature)
+        } else if self.key_curve == curve_p384 {
+          ecdsa::verify(ecdsa::Curve::p384, self.key, digest, signature)
+        } else {
+          false
+        }
+      },
+      _ => {
+        if self.key_kind != rsa_key {
+          false
+        } else {
+          match rsa::public_key(self.key) {
+            ok(key) => {
+              match signing {
+                Signing::rsa => key.verify(hash, digest, signature),
+                _ => key.verify_pss(hash, digest, signature),
+              }
+            },
+            err(_) => false,
+          }
+        }
+      },
+    }
+  }
+
+  // Whether this certificate was signed by another's key.
+  fn signed_by(issuer: Certificate) Bool {
+    let how = self.algorithm
+    if how == "1.2.840.113549.1.1.11" {
+      issuer.check(Signing::rsa, sha2::Hash::sha256, self.signed, self.signature)
+    } else if how == "1.2.840.113549.1.1.12" {
+      issuer.check(Signing::rsa, sha2::Hash::sha384, self.signed, self.signature)
+    } else if how == "1.2.840.113549.1.1.13" {
+      issuer.check(Signing::rsa, sha2::Hash::sha512, self.signed, self.signature)
+    } else if how == "1.2.840.10045.4.3.2" {
+      issuer.check(Signing::ecdsa, sha2::Hash::sha256, self.signed, self.signature)
+    } else if how == "1.2.840.10045.4.3.3" {
+      issuer.check(Signing::ecdsa, sha2::Hash::sha384, self.signed, self.signature)
+    } else if how == "1.2.840.10045.4.3.4" {
+      issuer.check(Signing::ecdsa, sha2::Hash::sha512, self.signed, self.signature)
+    } else {
+      // SHA-1, which is broken, and kinds of key this does not have.
+      false
+    }
+  }
+
+  // Whether its key may sign certificates, where it says what its key may
+  // do.
+  private fn may_sign() Bool {
+    self.authority and (self.has_usage == false or self.usage & 0x0400 != 0)
+  }
+
+  // Whether it may be what a server shows, where it says what it is for.
+  private fn may_serve() Bool {
+    mut allowed = self.uses.size() == 0
+    for one in self.uses {
+      if one == serves or one == any_use {
+        allowed = true
+      }
+    }
+    allowed
+  }
+}
+
+// The certificates a machine trusts, each kept as it was read until one
+// is wanted.
+struct Roots {
+  subjects: [[Byte]],
+  certificates: [[Byte]],
+}
+
+// The subject of a certificate, without reading the rest of it.
+private fn subject_of(der: [Byte]) [Byte]!Str {
+  let outer = &mut asn1::reader(der)
+  let whole = &mut asn1::reader(try outer.expect(asn1::sequence))
+  let fields = &mut asn1::reader(try whole.expect(asn1::sequence))
+  if fields.peek() == asn1::context(0, true) {
+    let _ = try fields.next()
+  }
+  // The serial number, how it is signed, who signed it and when it holds
+  // come before who it is for.
+  for i in 1..4 {
+    let _ = try fields.next()
+  }
+  let subject = try fields.next()
+  Result::ok(subject.whole.copy())
+}
+
+// Certificates as ones to trust. One that cannot be read is left out.
+private fn trusting(ders: [[Byte]]) Roots {
+  let subjects: &mut [[Byte]] = &mut []
+  let certificates: &mut [[Byte]] = &mut []
+  for der in ders {
+    match subject_of(der) {
+      ok(subject) => {
+        subjects.push(subject)
+        certificates.push(der.copy())
+      },
+      err(_) => (),
+    }
+  }
+  Roots{subjects: subjects.*, certificates: certificates.*}
+}
+
+// The certificates in a text of PEM, as ones to trust.
+fn roots(text: Str) Roots {
+  let ders: &mut [[Byte]] = &mut []
+  for block in pem::decode(text) {
+    if block.label == "CERTIFICATE" {
+      ders.push(block.bytes.copy())
+    }
+  }
+  trusting(ders.*)
+}
+
+// Four bytes of a keychain as a number, the greatest first, or zero past
+// the end.
+private fn number(bytes: [Byte], at: Int) Int {
+  match at >= 0 and at + 4 <= bytes.size() {
+    true => {
+      Int::from(bytes[at]) << 24 | Int::from(bytes[at + 1]) << 16 | Int::from(bytes[at + 2]) << 8 | Int::from(bytes[at + 3])
+    },
+    false => 0,
+  }
+}
+
+// The certificates in one of a Mac's keychains, which is where it keeps
+// the ones it trusts: a file of tables, of which one holds certificates,
+// each record a header of fifteen numbers and then the certificate.
+private fn keychain(bytes: [Byte]) [[Byte]] {
+  let found: &mut [[Byte]] = &mut []
+  if bytes.size() >= 20 and bytes[0] == 'k' and bytes[1] == 'y' and bytes[2] == 'c' and bytes[3] == 'h' {
+    let schema = number(bytes, 12)
+    let tables = number(bytes, schema + 4)
+    for t in 0..tables - 1 {
+      let table = schema + number(bytes, schema + 8 + 4 * t)
+      // The table of certificates is the one numbered so.
+      if number(bytes, table + 4) == 0x80001000 {
+        let records = number(bytes, table + 24)
+        for r in 0..records - 1 {
+          let offset = number(bytes, table + 28 + 4 * r)
+          // A record that is not there has no offset.
+          if offset != 0 and offset % 4 == 0 {
+            let record = table + offset
+            let size = number(bytes, record + 16)
+            let start = record + 60
+            if size > 0 and start + size <= bytes.size() {
+              let der: &mut [Byte] = &mut []
+              der.append(bytes, start: start, end: start + size)
+              found.push(der.*)
+            }
+          }
+        }
+      }
+    }
+  }
+  found.*
+}
+
+// Where a Mac keeps the certificates it comes with.
+private let mac_roots = "/System/Library/Keychains/SystemRootCertificates.keychain"
+
+// Where other systems keep the certificates they trust, as one file of
+// PEM.
+private let bundles = [
+  "/etc/ssl/certs/ca-certificates.crt",
+  "/etc/pki/tls/certs/ca-bundle.crt",
+  "/etc/ssl/ca-bundle.pem",
+  "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+  "/etc/ssl/cert.pem",
+]
+
+// The certificates this machine trusts: the file of PEM that
+// `SSL_CERT_FILE` names when it is set; otherwise those a Mac comes with,
+// or the first there is of the files other systems keep.
+//
+// On a Mac these are the ones the system came with. One that was added to
+// a keychain since, as a company's own often is, is not among them, and
+// neither is it known here when one has been marked as not to be trusted.
+// `SSL_CERT_FILE` is the way to say which are.
+fn system_roots() Roots!Str {
+  match env::get("SSL_CERT_FILE") {
+    path => {
+      let text = try fs::read(path)
+      Result::ok(roots(text))
+    },
+    _ => {
+      mut found = roots("")
+      match fs::read_bytes(mac_roots) {
+        ok(bytes) => { found = trusting(keychain(bytes)) },
+        err(_) => (),
+      }
+      for path in bundles {
+        if found.certificates.size() == 0 {
+          match fs::read(path) {
+            ok(text) => { found = roots(text) },
+            err(_) => (),
+          }
+        }
+      }
+      match found.certificates.size() == 0 {
+        true => {
+          Result::err(
+            "x509: no certificates to trust were found; SSL_CERT_FILE can name a file of them",
+          )
+        },
+        false => Result::ok(found),
+      }
+    },
+  }
+}
+
+impl Roots {
+  // How many certificates there are.
+  fn size() Int {
+    self.certificates.size()
+  }
+}
+
+// Why nothing trusted vouches for a certificate, or "" when something
+// does: one of the roots signed it, or one of the chain did that is itself
+// vouched for.
+private fn unvouched(
+  current: Certificate,
+  chain: [Certificate],
+  trusted: Roots,
+  now: Int,
+  depth: Int,
+) Str {
+  mut why = "x509: nothing this machine trusts vouches for the certificate of {current.name}"
+  mut vouched = false
+  for subject, i in trusted.subjects {
+    if vouched == false and hmac::equal(subject, current.issuer) {
+      match parse(trusted.certificates[i]) {
+        ok(root) => {
+          if not root.in_date(now) {
+            why = "x509: the trusted certificate of {root.name} is out of date"
+          } else if current.signed_by(root) {
+            vouched = true
+          }
+        },
+        err(_) => (),
+      }
+    }
+  }
+  if vouched == false and depth < 8 {
+    for next in chain {
+      if vouched == false and hmac::equal(next.subject, current.issuer) and hmac::equal(next.raw, current.raw) == false {
+        if not next.in_date(now) {
+          why = "x509: the certificate of {next.name} is out of date"
+        } else if next.unknown != "" {
+          why = "x509: the certificate of {next.name} has a limit, {next.unknown}, that is not understood"
+        } else if not next.may_sign() {
+          why = "x509: the certificate of {next.name} may not sign others"
+        } else if next.path_length >= 0 and depth > next.path_length {
+          why = "x509: the certificate of {next.name} has more below it than it allows"
+        } else if current.signed_by(next) {
+          let above = unvouched(next, chain, trusted, now, depth + 1)
+          if above == "" {
+            vouched = true
+          } else {
+            why = above
+          }
+        }
+      }
+    }
+  }
+  match vouched {
+    true => "",
+    false => why,
+  }
+}
+
+// Checks that the first certificate of a chain is for `host`, holds at
+// `now`, in seconds since 1970, and is vouched for by one of `trusted`,
+// through the others of the chain where it takes them. The others may
+// come in any order, and those not needed are passed over.
+fn verify(chain: [Certificate], trusted: Roots, host: Str, now: Int) Void!Str {
+  if chain.size() == 0 {
+    Result::err("x509: no certificate was shown")
+  } else {
+    let leaf = chain[0]
+    if not leaf.matches(host) {
+      Result::err("x509: the certificate is not for {host}")
+    } else if now < leaf.not_before {
+      Result::err("x509: the certificate does not hold yet")
+    } else if now > leaf.not_after {
+      Result::err("x509: the certificate is out of date")
+    } else if leaf.unknown != "" {
+      Result::err("x509: the certificate has a limit, {leaf.unknown}, that is not understood")
+    } else if not leaf.may_serve() {
+      Result::err("x509: the certificate is not one for a server to show")
+    } else {
+      let why = unvouched(leaf, chain, trusted, now, 0)
+      match why == "" {
+        true => Result::ok(()),
+        false => Result::err(why),
+      }
+    }
+  }
+}

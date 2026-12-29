@@ -1560,7 +1560,7 @@ func TestProgramsWithoutCollector(t *testing.T) {
 // ownedCases are the programs under testdata/cases that are also built
 // with the collector off: those that test the modules written in Ard that
 // a program without a collector is as likely to use as one with it.
-var ownedCases = []string{"hashes", "ciphers", "key_exchange", "encodings", "random", "signatures", "numbers"}
+var ownedCases = []string{"hashes", "ciphers", "key_exchange", "encodings", "random", "signatures", "numbers", "certificates"}
 
 // TestCasesWithoutCollector builds the programs ownedCases names the way
 // TestProgramsWithoutCollector builds its own, and expects of each what it

@@ -1,0 +1,66 @@
+use ard/encoding/base64
+
+// PEM, the way certificates and keys are kept in files of text: a line
+// that says what begins, the bytes in base sixty-four, and a line that
+// says it has ended.
+//
+//   -----BEGIN CERTIFICATE-----
+//   MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5
+//   ...
+//   -----END CERTIFICATE-----
+//
+//   for block in pem::decode(text) {
+//     if block.label == "CERTIFICATE" { ... block.bytes ... }
+//   }
+
+// One thing a file of PEM holds: what it says it is, and its bytes.
+struct Block {
+  label: Str,
+  bytes: [Byte],
+}
+
+// Everything a text of PEM holds, in the order it is there. What is
+// written between one and the next, as notes often are, is passed over,
+// and so is one that does not end or whose bytes are not base sixty-four.
+fn decode(text: Str) [Block] {
+  let blocks: &mut [Block] = &mut []
+  mut label = ""
+  mut inside = false
+  let body: &mut [Byte] = &mut []
+  for raw in Str::split(text, "\n") {
+    let line = raw.trim()
+    if line.starts_with("-----BEGIN ") and line.ends_with("-----") {
+      label = line.trim_prefix("-----BEGIN ").trim_suffix("-----")
+      inside = true
+      body.truncate()
+    } else if inside and line == "-----END {label}-----" {
+      match base64::decode(Str::from(body.*)) {
+        ok(bytes) => blocks.push(Block{label: label, bytes: bytes}),
+        err(_) => (),
+      }
+      inside = false
+    } else if inside {
+      body.write(line)
+    }
+  }
+  blocks.*
+}
+
+// Bytes as a text of PEM, in lines of 64 letters.
+fn encode(label: Str, bytes: [Byte]) Str {
+  let letters = base64::encode(bytes)
+  let out: &mut [Byte] = &mut []
+  out.write("-----BEGIN {label}-----\n")
+  mut at = 0
+  while at < letters.size() {
+    let end = match at + 64 > letters.size() {
+      true => letters.size(),
+      false => at + 64,
+    }
+    out.write(letters.slice(at, end).or(""))
+    out.write("\n")
+    at = end
+  }
+  out.write("-----END {label}-----\n")
+  Str::from(out.*)
+}

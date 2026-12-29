@@ -15,6 +15,10 @@ writes compiler/native/testdata/cases/<name>.out for each test below.
 writes the program that checks signatures, signatures.ard, with keys and
 signatures made now by OpenSSL. Those are different every time, so it is
 run when the test is to change and not otherwise.
+
+    python3 scripts/crypto-vectors.py --certificates
+
+does the same for the program that checks certificates, certificates.ard.
 """
 
 import base64
@@ -429,6 +433,217 @@ def numbers():
     ]
 
 
+CERTIFICATES_PROGRAM = '''use ard/crypto/x509
+use ard/encoding/pem
+use ard/io
+
+// Certificates made for this test by scripts/crypto-vectors.py
+// --certificates, with OpenSSL through Python's `cryptography`. Each is
+// named for what it is; `now` below is a time at which all of them hold
+// but the two that are meant not to.
+CERTIFICATES
+let now = 1900000000
+
+fn read(text: Str) x509::Certificate {
+  let blocks = pem::decode(text)
+  x509::parse(blocks[0].bytes).expect("a certificate")
+}
+
+fn check(what: Str, chain: [x509::Certificate], trusted: x509::Roots, host: Str) {
+  match x509::verify(chain, trusted, host, now) {
+    ok(_) => io::print("{what}: trusted"),
+    err(e) => io::print("{what}: {e}"),
+  }
+}
+
+fn main() {
+  let trusted = x509::roots(root)
+  let the_leaf = read(leaf)
+  let middle = read(intermediate)
+  io::print(
+    "{the_leaf.name}, for {the_leaf.names.size()} names and {the_leaf.addresses.size()} address, may sign: {the_leaf.authority}; {middle.name} may: {middle.authority}",
+  )
+  io::print("signed by the one above: {the_leaf.signed_by(middle)}, and by itself: {the_leaf.signed_by(the_leaf)}")
+  io::print("{trusted.size()} trusted")
+
+  check("a chain", [read(leaf), read(intermediate)], trusted, "example.test")
+  check("with others in it, out of order", [read(leaf), read(other_root), read(low), read(intermediate)], trusted, "example.test")
+  check("with the root shown too", [read(leaf), read(intermediate), read(root)], trusted, "example.test")
+  check("in capitals, with a dot after", [read(leaf), read(intermediate)], trusted, "EXAMPLE.Test.")
+  check("a name under a star", [read(leaf), read(intermediate)], trusted, "a.wild.test")
+  check("two names under a star", [read(leaf), read(intermediate)], trusted, "a.b.wild.test")
+  check("the star's own name", [read(leaf), read(intermediate)], trusted, "wild.test")
+  check("an address", [read(leaf), read(intermediate)], trusted, "127.0.0.1")
+  check("another address", [read(leaf), read(intermediate)], trusted, "127.0.0.2")
+  check("another name", [read(leaf), read(intermediate)], trusted, "example.com")
+  check("the name it has in common, which does not count", [read(leaf), read(intermediate)], trusted, "common.test")
+  check("no name", [read(leaf), read(intermediate)], trusted, "")
+
+  check("without the one between", [read(leaf)], trusted, "example.test")
+  check("no certificate", [], trusted, "example.test")
+  check("other roots", [read(leaf), read(intermediate)], x509::roots(other_root), "example.test")
+  check("no roots", [read(leaf), read(intermediate)], x509::roots(""), "example.test")
+  check("out of date", [read(expired), read(intermediate)], trusted, "example.test")
+  check("not yet in date", [read(early), read(intermediate)], trusted, "example.test")
+  check("under one that is out of date", [read(under_old), read(old_intermediate)], trusted, "example.test")
+  check("signed by one that may not sign", [read(under_leaf), read(leaf), read(intermediate)], trusted, "example.test")
+  check("one deeper than is allowed", [read(deep), read(low), read(intermediate)], trusted, "example.test")
+  check("for a client", [read(client), read(intermediate)], trusted, "example.test")
+  check("with a limit that is not understood", [read(limited), read(intermediate)], trusted, "example.test")
+  check("under one with such a limit", [read(under_constrained), read(constrained)], trusted, "example.test")
+  check("signed by itself and trusted", [read(alone)], x509::roots(alone), "example.test")
+  check("signed by itself and not", [read(alone)], trusted, "example.test")
+
+  // One bit changed in what was signed, and in the signature.
+  let bytes = pem::decode(leaf)[0].bytes.copy()
+  for at in [bytes.size() / 2, bytes.size() - 3] {
+    let changed: &mut [Byte] = &mut bytes.copy()
+    changed[at] = changed[at] ^ 1
+    match x509::parse(changed.*) {
+      ok(forged) => check("changed", [forged, read(intermediate)], trusted, "example.test"),
+      err(e) => io::print("changed: {e}"),
+    }
+  }
+
+  // What is not a certificate.
+  let short: &mut [Byte] = &mut []
+  short.append(bytes, end: bytes.size() - 1)
+  io::print(x509::parse(short.*).err().or("read"))
+  let long: &mut [Byte] = &mut bytes.copy()
+  long.push(0)
+  io::print(x509::parse(long.*).err().or("read"))
+  io::print(x509::parse([0x30, 0x03, 0x02, 0x01, 0x05]).err().or("read"))
+  io::print(x509::parse([]).err().or("read"))
+  io::print("{pem::decode("nothing here").size()} {pem::decode(pem::encode("CERTIFICATE", bytes))[0].bytes.size() == bytes.size()}")
+}
+'''
+
+
+def certificates():
+    """Writes the program that checks certificates, with certificates made now."""
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
+
+    long_ago = datetime.datetime(2020, 1, 1)
+    far_off = datetime.datetime(2120, 1, 1)
+
+    def name(common):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common), x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Ard")])
+
+    def make(common, key, issuer, issuer_key, authority=False, path=None, sans=True, begins=long_ago, ends=far_off, extra=(), digest=None):
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(name(common))
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(begins)
+            .not_valid_after(ends)
+            .add_extension(x509.BasicConstraints(ca=authority, path_length=path), critical=True)
+        )
+        if authority:
+            usage = x509.KeyUsage(False, False, False, False, False, True, True, False, False)
+            builder = builder.add_extension(usage, critical=True)
+        elif sans:
+            listed = [
+                x509.DNSName("example.test"),
+                x509.DNSName("*.wild.test"),
+                x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+            ]
+            builder = builder.add_extension(x509.SubjectAlternativeName(listed), critical=False)
+        for extension, critical in extra:
+            builder = builder.add_extension(extension, critical=critical)
+        return builder.sign(issuer_key, digest or hashes.SHA256())
+
+    root_key = ec.generate_private_key(ec.SECP384R1())
+    other_key = ec.generate_private_key(ec.SECP256R1())
+    middle_key = rsa.generate_private_key(65537, 2048)
+    low_key = ec.generate_private_key(ec.SECP256R1())
+    leaf_key = ec.generate_private_key(ec.SECP256R1())
+    spare = ec.generate_private_key(ec.SECP256R1())
+
+    serve = x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH])
+    made = {}
+    made["root"] = make("the root", root_key, name("the root"), root_key, authority=True, digest=hashes.SHA384())
+    made["other_root"] = make("another root", other_key, name("another root"), other_key, authority=True)
+    made["intermediate"] = make("the one between", middle_key, name("the root"), root_key, authority=True, path=0, digest=hashes.SHA384())
+    made["leaf"] = make("common.test", leaf_key, name("the one between"), middle_key, extra=((serve, False),))
+    # One below the one between, which allows none below it to sign.
+    made["low"] = make("one too low", low_key, name("the one between"), middle_key, authority=True)
+    made["deep"] = make("deep.test", spare, name("one too low"), low_key)
+    made["expired"] = make("old.test", spare, name("the one between"), middle_key, ends=datetime.datetime(2021, 1, 1))
+    made["early"] = make("early.test", spare, name("the one between"), middle_key, begins=datetime.datetime(2100, 1, 1))
+    old_key = ec.generate_private_key(ec.SECP256R1())
+    made["old_intermediate"] = make("an old one between", old_key, name("the root"), root_key, authority=True, ends=datetime.datetime(2021, 1, 1), digest=hashes.SHA384())
+    made["under_old"] = make("under-old.test", spare, name("an old one between"), old_key)
+    made["under_leaf"] = make("under-leaf.test", spare, name("common.test"), leaf_key)
+    client = x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH])
+    made["client"] = make("client.test", spare, name("the one between"), middle_key, extra=((client, False),))
+    unknown = x509.UnrecognizedExtension(ObjectIdentifier("1.2.3.4.5"), b"\x05\x00")
+    made["limited"] = make("limited.test", spare, name("the one between"), middle_key, extra=((unknown, True),))
+    constrained_key = ec.generate_private_key(ec.SECP256R1())
+    constraint = x509.NameConstraints([x509.DNSName("example.test")], None)
+    made["constrained"] = make("one with a limit", constrained_key, name("the root"), root_key, authority=True, extra=((constraint, True),), digest=hashes.SHA384())
+    made["under_constrained"] = make("under-limit.test", spare, name("one with a limit"), constrained_key)
+    made["alone"] = make("alone.test", spare, name("alone.test"), spare)
+
+    texts = []
+    for label, certificate in made.items():
+        text = certificate.public_bytes(serialization.Encoding.PEM).decode().strip()
+        body = "\n".join("  " + line for line in text.split("\n"))
+        texts.append(f"let {label} = `\n{body}\n  `\n")
+    with open(os.path.join(CASES, "certificates.ard"), "w") as out:
+        out.write(CERTIFICATES_PROGRAM.replace("CERTIFICATES\n", "\n".join(texts)))
+
+    nothing = "x509: nothing this machine trusts vouches for the certificate of"
+    lines = [
+        "common.test, for 2 names and 1 address, may sign: false; the one between may: true",
+        "signed by the one above: true, and by itself: false",
+        "1 trusted",
+        "a chain: trusted",
+        "with others in it, out of order: trusted",
+        "with the root shown too: trusted",
+        "in capitals, with a dot after: trusted",
+        "a name under a star: trusted",
+        "two names under a star: x509: the certificate is not for a.b.wild.test",
+        "the star's own name: x509: the certificate is not for wild.test",
+        "an address: trusted",
+        "another address: x509: the certificate is not for 127.0.0.2",
+        "another name: x509: the certificate is not for example.com",
+        "the name it has in common, which does not count: x509: the certificate is not for common.test",
+        "no name: x509: the certificate is not for ",
+        f"without the one between: {nothing} common.test",
+        "no certificate: x509: no certificate was shown",
+        f"other roots: {nothing} the one between",
+        f"no roots: {nothing} the one between",
+        "out of date: x509: the certificate is out of date",
+        "not yet in date: x509: the certificate does not hold yet",
+        "under one that is out of date: x509: the certificate of an old one between is out of date",
+        "signed by one that may not sign: x509: the certificate of common.test may not sign others",
+        "one deeper than is allowed: x509: the certificate of the one between has more below it than it allows",
+        "for a client: x509: the certificate is not one for a server to show",
+        "with a limit that is not understood: x509: the certificate has a limit, 1.2.3.4.5, that is not understood",
+        "under one with such a limit: x509: the certificate of one with a limit has a limit, 2.5.29.30, that is not understood",
+        "signed by itself and trusted: trusted",
+        f"signed by itself and not: {nothing} alone.test",
+        f"changed: {nothing} common.test",
+        f"changed: {nothing} common.test",
+        "asn1: a value that runs past the end",
+        "x509: more after the signature than there is to be",
+        "x509: what is signed is not a sequence",
+        "asn1: the bytes end where a value was to begin",
+        "0 true",
+    ]
+    with open(os.path.join(CASES, "certificates.out"), "w") as out:
+        out.write("\n".join(lines) + "\n")
+    print("wrote certificates.ard and certificates.out; format the program with `ard format`")
+
+
 TESTS = {
     "hashes": hashes,
     "encodings": encodings,
@@ -442,6 +657,9 @@ if __name__ == "__main__":
 
     if "--signatures" in sys.argv:
         signatures()
+        sys.exit(0)
+    if "--certificates" in sys.argv:
+        certificates()
         sys.exit(0)
     for name, lines in TESTS.items():
         with open(os.path.join(CASES, name + ".out"), "w") as out:
