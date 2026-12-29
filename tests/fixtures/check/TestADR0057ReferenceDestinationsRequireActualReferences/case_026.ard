@@ -1,0 +1,15 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+let callback: fn(&mut Box) = fn(value: &mut Box) { value.set(2) }
+mut value = Box{value: 1}
+let reference = &mut value
+fn test_body_0() {
+callback(reference)
+}

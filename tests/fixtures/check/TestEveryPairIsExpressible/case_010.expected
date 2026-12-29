@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_010.ard:2:16
+  |
+2 |   let result = Int32::from(value)
+  |                ^^^^^^^^^^^^^^^^^^ `Int32` may not hold every `Int` value because `Int` may be 32 or 64 bits depending on the platform; use `Int32::try` for a checked conversion or `Int32::fit` to convert anyway

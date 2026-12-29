@@ -1,0 +1,58 @@
+use go:fmt
+
+fn result_at(xs: [Int], i: Int) Int!Str {
+  match xs.at(i) {
+    some(value) => Result::ok(value),
+    none => Result::err("out of range"),
+  }
+}
+
+fn maybe_fallback() Int {
+  fmt::Println("maybe fallback")
+  0
+}
+
+fn result_fallback() Int {
+  fmt::Println("result fallback")
+  0
+}
+
+fn main() {
+  let xs = [1, 2, 0]
+  mut i = 0
+  while xs.at(i).or(0) != 0 {
+    i =+ 1
+  }
+  fmt::Println("maybe or: {i}")
+
+  i = 0
+  while xs.at(i).expect("missing") != 0 {
+    i =+ 1
+  }
+  fmt::Println("maybe expect: {i}")
+
+  mut j = 0
+  while result_at(xs, j).or(0) != 0 {
+    j =+ 1
+  }
+  fmt::Println("result or: {j}")
+
+  mut k = 0
+  while result_at(xs, k).expect("missing") != 0 {
+    k =+ 1
+  }
+  fmt::Println("result expect: {k}")
+
+  let short = [1, 2]
+  mut n = 0
+  while short.at(n).or(maybe_fallback()) != 0 {
+    n =+ 1
+  }
+  fmt::Println("short maybe or: {n}")
+
+  mut p = 0
+  while result_at(short, p).or(result_fallback()) != 0 {
+    p =+ 1
+  }
+  fmt::Println("short result or: {p}")
+}

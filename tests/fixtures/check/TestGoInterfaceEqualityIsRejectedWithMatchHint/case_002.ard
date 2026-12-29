@@ -1,0 +1,6 @@
+use go:fmt
+use go:time
+
+fn not_january(value: fmt::Stringer) Bool {
+  time::January != value
+}

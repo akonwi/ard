@@ -1,0 +1,1 @@
+test fn invalid(name: Str) Void!Str { Result::ok(()) }

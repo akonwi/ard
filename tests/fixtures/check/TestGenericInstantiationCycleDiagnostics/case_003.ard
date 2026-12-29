@@ -1,0 +1,4 @@
+struct Cycle<$T, $U> {
+  swap: fn(Cycle<$U, $T>),
+  wrap: fn(Cycle<[$U], Int>),
+}

@@ -1,0 +1,3 @@
+let ok = a < b < c >> d
+let ok2 = a < b > c
+let ok3 = x < y and z > w

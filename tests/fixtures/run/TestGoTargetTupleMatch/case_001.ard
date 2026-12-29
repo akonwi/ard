@@ -1,0 +1,75 @@
+use go:fmt
+
+enum Dir { up, down }
+
+type Content = Str | Int
+
+fn fetch(code: Int) (Int, Str) {
+  (code, "body {code}")
+}
+
+fn add(left: Int!Str, right: Int!Str) Str {
+  match (left, right) {
+    (ok(a), ok(b)) => (a + b).to_str(),
+    (err(e), _) => "left {e}",
+    (_, err(e)) => "right {e}",
+  }
+}
+
+fn handle(code: Int) Str {
+  match fetch(code) {
+    (200, body) => body,
+    (404, _) => "not found",
+    (code, _) => "failed {code}",
+  }
+}
+
+fn same(left: Int?, right: Int?) Bool {
+  match (left, right) {
+    (some(a), some(b)) => a == b,
+    (none, none) => true,
+    _ => false,
+  }
+}
+
+fn classify(dir: Dir, flag: Bool, count: Int) Str {
+  match (dir, flag, count) {
+    (Dir::up, true, 0) => "up-true-zero",
+    (Dir::up, _, 1..9) => "up-small",
+    (Dir::down, false, _) => "down-false",
+    (_, _, n) => "other {n}",
+  }
+}
+
+fn nested(value: ((Int, Str), Content)) Str {
+  match value {
+    ((0, name), Str(text)) => "zero {name} {text}",
+    ((n, _), Int(i)) => "int {n} {i}",
+    (pair, _) => {
+      let first, second = pair
+      "pair {first} {second}"
+    },
+  }
+}
+
+fn item(n: Int, s: Str, c: Content) ((Int, Str), Content) {
+  ((n, s), c)
+}
+
+fn status(result: Int!Str) Str {
+  match result {
+    ok(200) => "ok",
+    ok(code) => "code {code}",
+    err("timeout") => "retry",
+    err(_) => "failed",
+  }
+}
+
+fn main() {
+  fmt::Println(add(Result::ok(1), Result::ok(2)), add(Result::err("x"), Result::err("y")), add(Result::ok(1), Result::err("z")))
+  fmt::Println(handle(200), handle(404), handle(500))
+  fmt::Println(same(Maybe::new(1), Maybe::new(1)), same(Maybe::new(1), Maybe::new(2)), same(Maybe::new(), Maybe::new()), same(Maybe::new(1), Maybe::new()))
+  fmt::Println(classify(Dir::up, true, 0), classify(Dir::up, true, 3), classify(Dir::down, false, 9), classify(Dir::down, true, 9))
+  fmt::Println(nested(item(0, "a", "b")), nested(item(1, "a", 2)), nested(item(3, "c", "d")))
+  fmt::Println(status(Result::ok(200)), status(Result::ok(5)), status(Result::err("timeout")), status(Result::err("boom")))
+}

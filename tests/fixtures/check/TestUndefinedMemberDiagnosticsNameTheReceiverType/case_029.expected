@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_029.ard:37:5
+   |
+37 |   r.nope()
+   |     ^^^^^^ `nope` is not defined for `io::Reader`

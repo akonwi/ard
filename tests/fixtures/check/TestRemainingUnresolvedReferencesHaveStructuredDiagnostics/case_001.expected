@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Unrecognized type
+ --> case_001.ard:1:12
+  |
+1 | let value: Missing = 1
+  |            ^^^^^^^ type `Missing` could not be resolved
+
+error: Unrecognized type
+ --> case_001.ard:1:12
+  |
+1 | let value: Missing = 1
+  |            ^^^^^^^ type `Missing` could not be resolved

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Duplicate enum variant
+ --> case_002.ard:1:1
+  |
+1 | enum Color {
+  | ^^^^^^^^^^^^ variant `Blue` is declared more than once

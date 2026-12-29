@@ -1,0 +1,15 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:4:15
+  |
+4 |   pair(value, 1)
+  |               ^ this argument has type `Int`
+ --> case_001.ard:4:8
+  |
+4 |   pair(value, 1)
+  |        ^^^^^ earlier argument establishes `$T` as `$W`
+ --> case_001.ard:1:19
+  |
+1 | fn pair(left: $T, right: $T) {}
+  |                   ^^^^^ parameter `right` requires `$W`

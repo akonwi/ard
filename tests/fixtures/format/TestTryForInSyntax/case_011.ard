@@ -1,0 +1,3 @@
+for name in try names() -> pkg::fallback {
+  n = n + 1
+}

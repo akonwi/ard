@@ -1,0 +1,5 @@
+exit 1
+--- stderr
+error: error formatting file case_015.ard - cannot format invalid Ard source:
+[0:0] Expected new line after '{'
+[0:0] Expected function declaration in trait block

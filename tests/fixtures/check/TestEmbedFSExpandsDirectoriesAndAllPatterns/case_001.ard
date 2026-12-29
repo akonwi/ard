@@ -1,0 +1,6 @@
+use ard/embed
+let normal = embed::fs(["public"])
+let complete = embed::fs(["all:public", "public/*.js"])
+fn read(path: Str) [Byte]!Error { normal.read_file(path) }
+fn read_text(path: Str) Str!Error { normal.read_text(path) }
+fn subset(path: Str) embed::FS!Error { normal.sub(path) }

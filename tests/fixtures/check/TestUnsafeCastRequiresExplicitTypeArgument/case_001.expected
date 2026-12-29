@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid function type arguments
+ --> case_001.ard:4:12
+  |
+4 | let text = unsafe::cast(value)
+  |            ^^^^^^^^^^^^^^^^^^^ expected 1 type argument(s), but found 0

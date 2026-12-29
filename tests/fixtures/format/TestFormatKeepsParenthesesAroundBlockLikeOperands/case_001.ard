@@ -1,0 +1,6 @@
+fn matches(target: Int, focus: Int?) Bool {
+  target == 1 or (match focus {
+    id => id == target,
+    _ => false,
+  })
+}

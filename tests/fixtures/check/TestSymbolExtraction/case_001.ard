@@ -1,0 +1,20 @@
+
+fn public_function() Int {
+    42
+}
+
+private fn private_function() Int {
+    24
+}
+
+struct PublicStruct {
+    field: Int
+}
+
+private struct PrivateStruct {
+    field: Str
+}
+
+let public_variable: Int = 100
+
+mut private_variable: Str = "secret"

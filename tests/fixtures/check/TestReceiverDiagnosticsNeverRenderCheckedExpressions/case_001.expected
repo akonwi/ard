@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Value is not callable
+ --> case_001.ard:37:3
+   |
+37 |   make_counter().label()
+   |   ^^^^^^^^^^^^^^^^^^^^^^ `Counter.label` is not a function
+   |
+   = Only functions and function-typed values can be called.

@@ -1,0 +1,5 @@
+fn apply(callback: fn($T) Int) {}
+				fn main() {
+					let callback: fn(&mut Int) Int = fn(value: &mut Int) Int { value }
+					apply(callback)
+				}

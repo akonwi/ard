@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Cannot assign to Go constant
+ --> case_001.ard:3:3
+  |
+3 |   time::Nanosecond = 1
+  |   ^^^^^^^^^^^^^^^^ Go constants are not assignable

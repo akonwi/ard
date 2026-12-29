@@ -1,0 +1,5 @@
+struct Box { value: Int }
+let box = Box{value: 1}
+fn test_body_0() {
+box.value = 2
+}

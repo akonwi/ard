@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unknown field
+ --> case_002.ard:3:17
+  |
+3 | User{name: "A", missing: 1}
+  |                 ^^^^^^^^^^ `missing` is not a field of this struct

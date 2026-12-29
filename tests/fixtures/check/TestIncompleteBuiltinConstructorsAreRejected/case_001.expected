@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_001.ard:1:13
+  |
+1 | let value = Maybe::new()
+  |             ^^^^^^^^^^^^ generic `$T` remains unresolved
+  |
+  = The generic type could not be inferred from this expression.

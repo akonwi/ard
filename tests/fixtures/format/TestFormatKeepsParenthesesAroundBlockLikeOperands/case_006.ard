@@ -1,0 +1,6 @@
+fn negate(focus: Int?) Int {
+  -(match focus {
+    id => id,
+    _ => 0,
+  })
+}

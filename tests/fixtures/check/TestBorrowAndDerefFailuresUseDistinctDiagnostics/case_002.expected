@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid dereference operand
+ --> case_002.ard:2:16
+  |
+2 | let snapshot = value.*
+  |                ^^^^^ `Int` is not a pointer
+  |
+  = `.*` removes one pointer layer, so its operand must be a pointer.

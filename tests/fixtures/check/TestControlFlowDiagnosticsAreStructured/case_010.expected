@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Value is not iterable
+ --> case_010.ard:2:14
+  |
+2 | for value in false {}
+  |              ^^^^^ values of type `Bool` cannot be iterated

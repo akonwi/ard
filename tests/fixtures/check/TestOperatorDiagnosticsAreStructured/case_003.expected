@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incompatible arithmetic operands
+ --> case_003.ard:2:5
+  |
+2 | 1 + "two"
+  |     ^^^^^ right operand has type `Str`
+ --> case_003.ard:2:1
+  |
+2 | 1 + "two"
+  | ^ left operand has type `Int`

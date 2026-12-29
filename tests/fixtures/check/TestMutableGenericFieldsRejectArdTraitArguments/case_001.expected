@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid struct type arguments
+ --> case_001.ard:16:16
+   |
+16 |   let holder = Holder<Widget>{value: root}
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^ invalid explicit type arguments for `Holder`

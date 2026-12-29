@@ -1,0 +1,3 @@
+private fn private_helper() Int {
+    42
+}

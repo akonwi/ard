@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_004.ard:2:9
+  |
+2 | test fn t() Void!Str { Result::ok(()) }
+  |         ^ `t` is declared again here
+ --> case_004.ard:1:9
+  |
+1 | test fn t() Void!Str { Result::ok(()) }
+  |         ^ first declared here

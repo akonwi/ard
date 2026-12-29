@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_109.ard:2:16
+  |
+2 |   let result = Uint8::from(value)
+  |                ^^^^^^^^^^^^^^^^^^ `Uint8` may not hold every `Int16` value; use `Uint8::try` for a checked conversion or `Uint8::fit` to convert anyway

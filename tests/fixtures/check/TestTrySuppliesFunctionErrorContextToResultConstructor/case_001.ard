@@ -1,0 +1,6 @@
+
+		fn work() Int!Str {
+			let value = try Result::ok(1)
+			Result::ok(value)
+		}
+	

@@ -1,0 +1,7 @@
+fn pick() Int {
+  if true {
+    1
+  } else {
+    "no"
+  }
+}

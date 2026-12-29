@@ -1,0 +1,7 @@
+--- file
+fn main() {
+  call(reference...)
+  call([1, 2]...)
+  call((mut values)...)
+  call(fixed, reference...)
+}

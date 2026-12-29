@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:5:18
+  |
+5 | Box<Str>{ value: 1 }
+  |                  ^ expected `Str`, but this expression has type `Int`

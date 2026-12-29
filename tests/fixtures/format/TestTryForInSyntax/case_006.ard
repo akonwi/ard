@@ -1,0 +1,5 @@
+for name in try get_names(fn() {
+  1
+}) {
+  n = n + 1
+}

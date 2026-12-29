@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:2:3
+  |
+2 |   false
+  |   ^^^^^ this expression has type `Bool`
+ --> case_001.ard:1:13
+  |
+1 | fn answer() Int {
+  |             ^^^ this return annotation requires `Int`

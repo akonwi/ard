@@ -1,0 +1,4 @@
+test fn my_test() Void!Str {
+  try testing::assert(true, "ok")
+  Result::ok(())
+}

@@ -1,0 +1,10 @@
+
+		fn inspect(value: $T) Bool { Result::ok(value).is_ok() }
+		fn identity(value: $T) $T { Result::ok(value).expect("value") }
+		fn consume(value: $T) { Result::ok(value) }
+		fn main() {
+			let inspected = inspect(1)
+			let identified: Int = identity(1)
+			consume(1)
+		}
+	

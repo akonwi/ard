@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid defer
+ --> case_005.ard:2:3
+  |
+2 |   defer {}
+  |   ^^^^^^^ add work to this deferred block or remove it

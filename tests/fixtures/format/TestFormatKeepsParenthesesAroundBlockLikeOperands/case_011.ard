@@ -1,0 +1,5 @@
+fn answer() Int {
+  (fn() Int {
+    1
+  })()
+}

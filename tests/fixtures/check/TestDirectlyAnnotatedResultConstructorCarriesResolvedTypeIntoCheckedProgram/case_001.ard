@@ -1,0 +1,6 @@
+
+		fn main() {
+			let ok_value: Void!Error = Result::ok(())
+			let err_value: Int!Void = Result::err(())
+		}
+	

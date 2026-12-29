@@ -1,0 +1,4 @@
+use go:sort
+fn test_body_0() {
+sort::Ints([3, 1, 2])
+}

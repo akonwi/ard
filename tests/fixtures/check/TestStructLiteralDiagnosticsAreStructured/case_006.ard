@@ -1,0 +1,4 @@
+struct Box<$T> {
+  value: $T
+}
+let b = Box<Str, Int>{value: "x"}

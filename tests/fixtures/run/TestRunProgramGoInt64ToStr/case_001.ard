@@ -1,0 +1,19 @@
+use go:time
+
+fn render_duration(value: &mut time::Duration) Str {
+  value.to_str()
+}
+
+fn main() {
+  let value: Int64 = time::Second.Nanoseconds()
+  if value.to_str() != "1000000000" {
+    panic("Int64.to_str mismatch")
+  }
+  if time::Second.to_str() != "1000000000" {
+    panic("time.Duration.to_str mismatch")
+  }
+  mut duration: time::Duration = time::Second
+  if render_duration(&mut duration) != "1000000000" {
+    panic("mut time.Duration.to_str mismatch")
+  }
+}

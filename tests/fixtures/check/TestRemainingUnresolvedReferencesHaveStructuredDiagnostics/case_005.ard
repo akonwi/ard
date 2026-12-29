@@ -1,0 +1,4 @@
+enum Color { red }
+fn test_body_0() {
+Color::missing
+}

@@ -1,0 +1,18 @@
+use go:os
+// signals
+#platform( unix )
+use go:syscall
+fn watched() [os::Signal] { [os::Interrupt] }
+#platform(unix,  darwin_arm64)
+fn watched() [os::Signal] { [os::Interrupt, syscall::SIGWINCH] }
+
+// Fallback size.
+let size: Int = 1
+#platform(windows)
+
+let size: Int = 2
+
+#platform(unix)
+impl Foo {
+  fn go() {}
+}

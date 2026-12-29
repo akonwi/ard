@@ -1,0 +1,90 @@
+use go:fmt
+use go:os
+use go:reflect
+use go:strconv
+
+struct Box {
+  value: Int,
+}
+
+struct Holder {
+  box: &mut Box,
+  n: Int,
+}
+
+fn bump(box: &mut Box) Int {
+  box.value = 5
+  0
+}
+
+fn set_int(n: &mut Int) Int {
+  n.* = 5
+  0
+}
+
+fn noop() Int {
+  0
+}
+
+struct Pair {
+  a: Int,
+  b: Int,
+}
+
+struct Opt {
+  a: Int,
+  b: Int?,
+}
+
+struct Label {
+  text: Str,
+}
+
+struct Callbacks {
+  callback: fn(Int) Int,
+}
+
+mut counter = 1
+
+let limit = 3
+
+fn take(a: Int, b: Int) Int {
+  a * 10 + b
+}
+
+fn bump_counter() Int {
+  counter = 5
+  0
+}
+
+fn overwrite(p: &Int) Int {
+  reflect::ValueOf(p).Elem().SetInt(Int64::from(5))
+  0
+}
+
+fn reset_args() Int {
+  os::Args = ["changed"]
+  0
+}
+
+fn swap(holder: &mut Callbacks) Int {
+  holder.callback = fn(x: Int) Int { x + 100 }
+  1
+}
+
+fn step(box: &mut Box) Int {
+  box.value = box.value + 1
+  3
+}
+
+fn relabel(label: &mut Label) Str {
+  label.text = "zz"
+  "zz"
+}
+
+fn main() {
+  counter = 1
+  let list = [counter, bump_counter()]
+  counter = 1
+  fmt::Println(list, counter + bump_counter())
+}

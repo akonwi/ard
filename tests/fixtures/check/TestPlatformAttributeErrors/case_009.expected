@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Platform signature mismatch
+ --> case_009.ard:4:1
+  |
+4 | fn f(b: Int) {}
+  | ^^^^^^^^^^^^^^^ Platform-specific declarations must have the same signature: `fn f(b: Int)` does not match `fn f(a: Int)`
+ --> case_009.ard:1:1
+  |
+1 | fn f(a: Int) {}
+  | ^^^^^^^^^^^^^^^ sibling declared here
+  |
+  = Platform-specific declarations must have the same signature: `fn f(b: Int)` does not match `fn f(a: Int)`

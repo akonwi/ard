@@ -1,0 +1,6 @@
+fn items() [Int] {
+  [
+    // first note
+    // second note
+  ]
+}

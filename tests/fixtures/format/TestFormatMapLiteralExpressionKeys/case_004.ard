@@ -1,0 +1,1 @@
+let m = [Color::red: 1, Point{x: 1}: 2, -1: 3, not done: 4]

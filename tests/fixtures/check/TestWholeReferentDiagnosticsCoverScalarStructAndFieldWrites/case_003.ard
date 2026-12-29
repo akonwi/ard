@@ -1,0 +1,7 @@
+struct Box { value: Int }
+struct Holder { current: &mut Box }
+mut value = Box{value: 1}
+let holder = &mut Holder{current: &mut value}
+fn test_body_0() {
+holder.current = Box{value: 2}
+}

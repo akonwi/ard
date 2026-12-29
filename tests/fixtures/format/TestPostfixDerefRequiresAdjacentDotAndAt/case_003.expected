@@ -1,0 +1,5 @@
+exit 1
+--- stderr
+error: error formatting file case_003.ard - cannot format invalid Ard source:
+[1:14] Unexpected token: at_sign
+[1:15] Expected new line after statement

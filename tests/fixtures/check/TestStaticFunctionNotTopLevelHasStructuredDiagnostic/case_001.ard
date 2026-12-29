@@ -1,0 +1,5 @@
+struct Box {}
+fn outer() {
+  fn Box::read() Int { 1 }
+  ()
+}

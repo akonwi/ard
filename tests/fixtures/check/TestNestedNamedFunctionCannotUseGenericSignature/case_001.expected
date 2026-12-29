@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Generic local function is not supported
+ --> case_001.ard:3:6
+  |
+3 | 					fn identity(value: $T) $T { value }
+  |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ local function signatures cannot contain generic parameters
+  |
+  = Nested named functions are closure values, and their signatures cannot contain generic parameters. Move this function to module scope.

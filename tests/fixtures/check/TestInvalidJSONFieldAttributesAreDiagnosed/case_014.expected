@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid #json omission
+ --> case_014.ard:3:3
+  |
+3 |   value: Str,
+  |   ^^^^^ #json(omit: none) requires a nullable field
+  |
+  = #json(omit: none) requires a nullable field

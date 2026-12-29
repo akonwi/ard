@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unsupported #json name
+ --> case_006.ard:2:15
+  |
+2 |   #json(name: "")
+  |               ^^ #json name cannot be represented by Go 1.27 JSON struct tags
+  |
+  = #json name cannot be represented by Go 1.27 JSON struct tags

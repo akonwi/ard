@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid implementation contract
+ --> case_002.ard:3:6
+  |
+3 | impl NotATrait for S {
+  |      ^^^^^^^^^^ `NotATrait` does not name a trait

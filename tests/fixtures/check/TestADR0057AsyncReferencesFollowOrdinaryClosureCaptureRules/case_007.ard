@@ -1,0 +1,17 @@
+use ard/async
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+fn test_body_0() {
+async::start(fn() {
+  mut value = Box{value: 1}
+  let reference = &mut value
+  reference.value = 2
+})
+}

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot embed "asset.txt"
+ --> case_001.ard:2:30
+  |
+2 | fn value() Str { embed::text("asset.txt") }
+  |                              ^^^^^^^^^^^ Cannot embed "asset.txt"
+  |
+  = inspect embedded resource: statat asset.txt: no such file or directory

@@ -1,0 +1,1 @@
+let c = value.map<Box<Int>>(wrap)

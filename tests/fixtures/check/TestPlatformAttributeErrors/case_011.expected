@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Missing type
+ --> case_011.ard:1:1
+  |
+1 | let size = 1
+  | ^^^^^^^^^^^^ Platform-specific `size` needs an explicit type, so every platform declares the same type
+  |
+  = Platform-specific `size` needs an explicit type, so every platform declares the same type

@@ -1,0 +1,17 @@
+use go:context
+
+fn make_cancel(cancel: context::CancelFunc) fn()? {
+  Maybe::new(cancel)
+}
+
+fn main() {
+  let ctx, cancel = context::WithCancel(context::Background())
+  match make_cancel(cancel) {
+    f => f(),
+    _ => panic("expected some"),
+  }
+  match ctx.Err() {
+    ok(_) => panic("expected context to be canceled"),
+    err(_) => {},
+  }
+}

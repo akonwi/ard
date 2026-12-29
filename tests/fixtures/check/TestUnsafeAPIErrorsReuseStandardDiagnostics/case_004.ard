@@ -1,0 +1,4 @@
+use ard/unsafe
+fn test_body_0() {
+unsafe::cast<Int>(source: 1)
+}

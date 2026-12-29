@@ -1,0 +1,8 @@
+struct S {
+  n: Int,
+}
+
+fn main() {
+  let s = &mut S{n: 1}
+  s.n = 2
+}

@@ -1,0 +1,5 @@
+use go:slices
+
+fn main() {
+  let sorted = slices::Sort
+}

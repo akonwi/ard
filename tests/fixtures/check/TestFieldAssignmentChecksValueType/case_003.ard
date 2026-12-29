@@ -1,0 +1,12 @@
+struct Inner {
+  n: Int,
+}
+
+struct Outer {
+  inner: Inner,
+}
+
+fn main() {
+  let o = &mut Outer{inner: Inner{n: 1}}
+  o.inner.n = "oops"
+}

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Value cannot be interpolated
+ --> case_001.ard:14:17
+   |
+14 | let message = "{failure}"
+   |                 ^^^^^^^ `Failure` cannot be converted to a string
+   |
+   = Interpolated values must support string conversion.

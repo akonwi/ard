@@ -1,0 +1,1 @@
+let m = Maybe::new<Box<Int>>()

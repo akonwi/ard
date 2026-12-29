@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_003.ard:1:18
+  |
+1 | fn f(n: Int) { n.to_f64() }
+  |                  ^^^^^^^^ `to_f64` has been removed; use `Float64::fit(value)` (ADR 0072)

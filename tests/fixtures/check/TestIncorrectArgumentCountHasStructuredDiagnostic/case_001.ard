@@ -1,0 +1,4 @@
+fn ping() {}
+fn test_body_0() {
+ping(1)
+}

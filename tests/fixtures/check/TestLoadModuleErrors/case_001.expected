@@ -1,0 +1,55 @@
+exit 1
+--- stderr
+error: Parse error
+ --> case_001.ard:1:16
+  |
+1 | fn broken( Int {  // missing parameter name
+  |                ^ Expected ':' after parameter name
+
+error: Parse error
+ --> case_001.ard:1:16
+  |
+1 | fn broken( Int {  // missing parameter name
+  |                ^ Expected ',' between parameters
+
+error: Parse error
+ --> case_001.ard:1:16
+  |
+1 | fn broken( Int {  // missing parameter name
+  |                ^ Expected parameter name
+
+error: Parse error
+ --> case_001.ard:1:19
+  |
+1 | fn broken( Int {  // missing parameter name
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^ Expected ':' after parameter name
+
+error: Parse error
+ --> case_001.ard:3:2
+  |
+3 | 	}
+  |         ^ Expected parameter name
+
+error: Parse error
+ --> case_001.ard:1:1
+  |
+1 | fn broken( Int {  // missing parameter name
+  | ^ Expected ':' after parameter name
+
+error: Parse error
+ --> case_001.ard:1:1
+  |
+1 | fn broken( Int {  // missing parameter name
+  | ^ Expected ')' to close parameter list
+
+error: Parse error
+ --> case_001.ard:1:1
+  |
+1 | fn broken( Int {  // missing parameter name
+  | ^ Expected a type
+
+error: Parse error
+ --> case_001.ard:1:1
+  |
+1 | fn broken( Int {  // missing parameter name
+  | ^ Expected '{'

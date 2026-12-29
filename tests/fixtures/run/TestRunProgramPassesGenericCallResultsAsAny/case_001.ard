@@ -1,0 +1,32 @@
+use go:fmt
+
+struct R {
+  n: Int,
+}
+
+struct Box<$T> {
+  items: [$T],
+}
+
+impl Box {
+  fn reports() [R] {
+    [R{n: 1}, R{n: 2}]
+  }
+}
+
+fn reports_for(seed: $T) [R] {
+  [R{n: 3}]
+}
+
+fn render(v: Any) Str {
+  fmt::Sprint(v)
+}
+
+fn main() {
+  let b = Box<Int>{items: []}
+  let direct = render(b.reports())
+  if not direct == "[\{1} \{2}]" { panic("method result = {direct}") }
+  let annotated: Any = reports_for(true)
+  let rendered = render(annotated)
+  if not rendered == "[\{3}]" { panic("function result = {rendered}") }
+}

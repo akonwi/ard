@@ -1,0 +1,6 @@
+fn describe(count: Int) Str {
+  match count {
+    0 => "none", // zero
+    _ => "many",
+  }
+}

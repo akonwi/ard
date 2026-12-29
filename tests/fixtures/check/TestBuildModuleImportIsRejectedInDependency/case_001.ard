@@ -1,0 +1,2 @@
+use ard/build
+fn version() Str { build::version }

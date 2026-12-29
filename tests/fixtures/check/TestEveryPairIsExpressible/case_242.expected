@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_242.ard:2:16
+  |
+2 |   let result = Uint::try(value)
+  |                ^^^^^^^^^^^^^^^^ use `Uint::from`

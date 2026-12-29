@@ -1,0 +1,8 @@
+--- file
+fn main() {
+  defer cleanup(value)
+  defer {
+    cleanup()
+    log("done")
+  }
+}

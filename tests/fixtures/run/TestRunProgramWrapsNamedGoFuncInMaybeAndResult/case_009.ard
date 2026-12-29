@@ -1,0 +1,12 @@
+use go:context
+
+fn make_cancel() context::CancelFunc {
+  let _, cancel = context::WithCancel(context::Background())
+  cancel
+}
+
+let global_cb: fn() = make_cancel()
+
+fn main() {
+  global_cb()
+}

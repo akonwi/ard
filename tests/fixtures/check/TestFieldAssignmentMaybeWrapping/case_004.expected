@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_004.ard:7:13
+  |
+7 |   s.label = 42
+  |             ^^ expected `Str`, but this expression has type `Int`

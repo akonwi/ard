@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Value destination requires dereference
+ --> case_006.ard:3:17
+  |
+3 | let copy: Int = reference
+  |                 ^^^^^^^^^ `&mut Int` is a pointer; this destination expects `Int`
+ --> case_006.ard:3:11
+  |
+3 | let copy: Int = reference
+  |           ^^^ this annotation requires `Int`
+  |
+  = Pointers preserve identity in value flow. Use `pointer.*` to make an explicit shallow copy.

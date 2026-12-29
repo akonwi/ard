@@ -1,0 +1,6 @@
+struct A<$T> {
+  next: fn(B<[$T]>),
+}
+struct B<$U> {
+  next: fn(A<$U>),
+}

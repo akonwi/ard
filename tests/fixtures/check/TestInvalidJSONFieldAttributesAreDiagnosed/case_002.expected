@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unknown #json argument
+ --> case_002.ard:2:9
+  |
+2 |   #json(rename: "value")
+  |         ^^^^^^ Unknown #json argument: rename
+  |
+  = Unknown #json argument: rename

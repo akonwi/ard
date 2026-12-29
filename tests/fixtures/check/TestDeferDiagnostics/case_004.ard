@@ -1,0 +1,12 @@
+fn close() Void!Str { Result::ok(()) }
+
+fn main() Void!Str {
+  defer {
+    let attempt = fn() Void!Str {
+      try close()
+      Result::ok(())
+    }
+    attempt()
+  }
+  Result::ok(())
+}

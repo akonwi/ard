@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined function
+ --> case_002.ard:2:1
+  |
+2 | missing()
+  | ^^^^^^^^^ `missing` is not defined in this scope

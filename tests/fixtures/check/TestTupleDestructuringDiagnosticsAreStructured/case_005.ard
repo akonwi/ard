@@ -1,0 +1,5 @@
+fn main() {
+  mut pair = (1, "a")
+  let pointer = &mut pair
+  let a, b = pointer
+}

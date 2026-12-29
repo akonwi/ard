@@ -1,0 +1,6 @@
+exit 1
+--- stderr
+error: error formatting file case_012.ard - cannot format invalid Ard source:
+[0:0] Expected ')' to close parameter list
+[0:0] Expected a type
+[0:0] Expected '{'

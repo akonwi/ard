@@ -1,0 +1,5 @@
+type Bad = { value: Str }
+
+fn ok() Int {
+  1
+}

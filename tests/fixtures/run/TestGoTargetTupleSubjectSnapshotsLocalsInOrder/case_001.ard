@@ -1,0 +1,15 @@
+use go:fmt
+
+fn main() {
+  mut x = 1
+  let change = fn() Int {
+    x = 2
+    0
+  }
+  let result = match (x, change()) {
+    (1, 0) => "snapshot",
+    (2, 0) => "mutated",
+    _ => "other",
+  }
+  fmt::Println(result, x)
+}

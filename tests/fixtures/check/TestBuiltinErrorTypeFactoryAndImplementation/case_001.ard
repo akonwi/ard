@@ -1,0 +1,40 @@
+struct ValidationError {
+  message: Str,
+}
+
+impl Error for ValidationError {
+  fn error() Str {
+    self.message
+  }
+}
+
+struct BothStringAndError {
+  label: Str,
+}
+
+impl BothStringAndError {
+  fn to_str() Str { "string" }
+}
+
+impl Error for BothStringAndError {
+  fn error() Str { "error" }
+}
+
+fn report(error: Error) Error {
+  error
+}
+
+fn validate(fail: Bool) Int!Error {
+  match fail {
+    true => Result::err(Error::new("invalid")),
+    false => Result::ok(1),
+  }
+}
+
+let simple: Error = Error::new("boom")
+let custom: Error = report(ValidationError{message: "bad"})
+let simple_message = "error: {simple}"
+let concrete_message = "error: {ValidationError{message: "bad"}}"
+let preferred_string = "{BothStringAndError{label: "both"}}"
+let widened_error: Error = BothStringAndError{label: "both"}
+let error_fallback = "{widened_error}"

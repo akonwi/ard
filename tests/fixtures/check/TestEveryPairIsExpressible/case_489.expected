@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_489.ard:2:16
+  |
+2 |   let result = Rune::fit(value)
+  |                ^^^^^^^^^^^^^^^^ `Rune` has no unchecked conversion; use `Rune::try`

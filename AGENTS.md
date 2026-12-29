@@ -24,6 +24,7 @@ This is a monorepo with the following top-level directories:
 - /docs: project-wide documentation; /docs/adrs holds the Architecture Decision Records
 - /examples: full example projects (vaxis-demo exercises the direct Go FFI against a real dependency)
 - /scripts: repo tooling (commit message validation, the manual LSP harness)
+- /tests: shared fixtures any compiler implementation must pass, and their runner (ADR 0095)
 - /tree-sitter-ard: tree-sitter grammar for Ard (used for the zed plugin and syntax highlighting)
 - /website: the documentation website built with Astro and Starlight as a static site
 - /zed-plugin: plugin for the Zed editor
@@ -47,6 +48,7 @@ All commands should be run from the `/compiler` directory:
 - Run package tests: `cd compiler && go test ./go` or `go test ./checker` or `go test ./formatter`
 - Run single test: `cd compiler && go test -run TestName ./[package]`
 - Verbose testing: `cd compiler && go test -v ./...`
+- Shared fixtures (ADR 0095): `cd compiler && go build -o /tmp/ard . && cd .. && /tmp/ard build tests/runner/main.ard --out /tmp/fixtures && /tmp/fixtures --ard /tmp/ard` (see `tests/README.md`; add `--update` to rewrite `.expected` files after an intended output change)
 - Validate the LSP end-to-end: `cd compiler && go build -o /tmp/ard-lsp-test . && cd .. && python3 scripts/lsp-harness.py` (manual stdio harness against `examples/vaxis-demo`; run after changes to the LSP transport, analysis engine, or checker semantics — see ADR 0043)
 
 ## Instructions

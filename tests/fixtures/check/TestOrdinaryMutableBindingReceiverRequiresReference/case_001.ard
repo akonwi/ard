@@ -1,0 +1,4 @@
+mut values = [1]
+fn test_body_0() {
+values.push(2)
+}

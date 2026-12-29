@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_010.ard - cannot format invalid Ard source:
+[1:25] Try catch handlers are not allowed in for-in iterables; handle the error before the loop

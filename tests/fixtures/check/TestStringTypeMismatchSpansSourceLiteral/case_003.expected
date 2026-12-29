@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_003.ard:1:18
+  |
+1 | let value: Int = "é"
+  |                  ^^^ this expression has type `Str`
+ --> case_003.ard:1:12
+  |
+1 | let value: Int = "é"
+  |            ^^^ this annotation requires `Int`

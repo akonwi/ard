@@ -1,0 +1,2 @@
+--- file
+let m = [Point{x: 1, y: 2}: "v", 2: "w"]

@@ -1,0 +1,9 @@
+struct S {
+  label: Str?,
+}
+
+fn main() {
+  let s = &mut S{label: "one"}
+  let name = "two"
+  s.label = name
+}

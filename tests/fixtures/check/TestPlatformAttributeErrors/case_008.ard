@@ -1,0 +1,4 @@
+fn f() Int { 1 }
+
+#platform(unix)
+fn f() Str { "a" }

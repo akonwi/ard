@@ -1,0 +1,3 @@
+struct P { x: Int }
+fn P::new() P { P{x: 1} }
+fn P::new() P { P{x: 2} }

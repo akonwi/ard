@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Write requires a writable place
+ --> case_007.ard:15:1
+   |
+15 | holder.item = &mut second
+   | ^^^^^^^^^^^ `holder.item` is not writable
+ --> case_007.ard:13:5
+   |
+13 | let holder = Holder{item: &mut first}
+   |     ^^^^^^ declared without `mut` here
+   |
+   = A field can be written through a `mut` binding or a `&mut` pointer.

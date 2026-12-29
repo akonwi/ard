@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:33:18
+   |
+33 | let value: Int = reader
+   |                  ^^^^^^ this expression has type `&User`
+ --> case_001.ard:33:12
+   |
+33 | let value: Int = reader
+   |            ^^^ this annotation requires `Int`

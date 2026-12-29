@@ -1,0 +1,5 @@
+use go:fmt
+
+fn main() {
+  fmt::Println("ok")
+}

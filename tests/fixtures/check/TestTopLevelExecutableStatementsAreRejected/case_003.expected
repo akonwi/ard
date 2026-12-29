@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Top-level statement
+ --> case_003.ard:2:1
+  |
+2 | counter = counter + 1
+  | ^^^^^^^^^^^^^^^^^^^^^ move this into `main` or another function
+  |
+  = Only declarations may appear at the top level of a module: `let`, `mut`, functions, types, traits, and impls. Program code runs from `fn main()`.

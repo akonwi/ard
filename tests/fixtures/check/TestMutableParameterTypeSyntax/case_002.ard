@@ -1,0 +1,12 @@
+struct S {
+  n: Int,
+}
+
+fn f(s: &mut S) {
+  s.n = 2
+}
+
+fn main() {
+  mut s = S{n: 1}
+  f(s)
+}

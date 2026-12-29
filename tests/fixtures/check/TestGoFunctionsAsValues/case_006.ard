@@ -1,0 +1,3 @@
+fn forward(call: fn(...Int), values: &mut [$T]) {
+  call(values...)
+}

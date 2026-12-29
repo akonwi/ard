@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid function type arguments
+ --> case_001.ard:2:1
+  |
+2 | Maybe::new<Int, Str>()
+  | ^^^^^^^^^^^^^^^^^^^^^^ expected 1 type argument(s), but found 2

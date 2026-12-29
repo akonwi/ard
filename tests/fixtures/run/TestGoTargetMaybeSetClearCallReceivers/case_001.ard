@@ -1,0 +1,36 @@
+use go:fmt
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn slot(label: Str, m: &mut Int?) &mut Int? {
+  fmt::Println(label)
+  m
+}
+
+fn main() {
+  mut m: Int? = Maybe::new()
+  slot("set target", &mut m).set(now("set value", 3))
+  fmt::Println(m.or(-1))
+  slot("later set target", &mut m).set(later("later set value", 4).or(0))
+  fmt::Println(m.or(-1))
+  slot("clear target", &mut m).clear()
+  fmt::Println(m.or(-1))
+}

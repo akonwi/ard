@@ -1,0 +1,7 @@
+fn ok() Void!Str {
+  Result::ok(())
+}
+
+fn main() {
+  let r = ok()
+}

@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Write requires a writable place
+ --> case_003.ard:34:1
+   |
+34 | box.value = 2
+   | ^^^^^^^^^ `box.value` is not writable
+ --> case_003.ard:32:5
+   |
+32 | let box = Box{value: 1}
+   |     ^^^ declared without `mut` here
+   |
+   = A field can be written through a `mut` binding or a `&mut` pointer.

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_003.ard:11:15
+   |
+11 |   o.inner.n = "oops"
+   |               ^^^^^^ expected `Int`, but this expression has type `Str`

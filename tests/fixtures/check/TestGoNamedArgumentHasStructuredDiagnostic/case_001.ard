@@ -1,0 +1,4 @@
+use go:fmt
+fn test_body_0() {
+fmt::Println(value: "hello")
+}

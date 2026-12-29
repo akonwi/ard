@@ -1,0 +1,5 @@
+use go:sort
+mut values = [3, 1, 2]
+fn test_body_0() {
+sort::Ints(&mut values)
+}

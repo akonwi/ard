@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:11:20
+   |
+11 | let error: Error = ValidationError{message: "bad"}
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this expression has type `ValidationError`
+ --> case_001.ard:11:12
+   |
+11 | let error: Error = ValidationError{message: "bad"}
+   |            ^^^^^ this annotation requires `Error`

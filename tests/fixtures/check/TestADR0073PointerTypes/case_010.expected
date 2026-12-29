@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Pointer to a trait
+ --> case_010.ard:32:16
+   |
+32 | fn show(view: &View) {}
+   |                ^^^^ `View` is a trait
+   |
+   = Trait values are not pointers. Use `mut View` for a trait value that may call mutating methods, or point to the concrete type instead.

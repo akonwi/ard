@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Recursive field has infinite size
+ --> case_003.ard:1:20
+  |
+1 | struct Chain<$T> { next: Chain<[$T]> }
+  |                    ^^^^ `Chain.next` creates an infinite-size recursive layout
+  |
+  = Put the recursive reference behind mut, list, map, nullable, trait, or function indirection.
+
+error: Generic instantiation cycle
+ --> case_003.ard:1:20
+  |
+1 | struct Chain<$T> { next: Chain<[$T]> }
+  |                    ^^^^ `Chain.next` participates in a cycle that grows type arguments
+  |
+  = Recursive generic applications must preserve a finite set of type arguments.

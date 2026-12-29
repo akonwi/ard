@@ -1,0 +1,6 @@
+struct Example {
+  #json(name: "wire", skip: true)
+  a: Str,
+  #json(name: "a")
+  b: Str,
+}

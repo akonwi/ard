@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate struct field
+ --> case_003.ard:2:54
+  |
+2 | let p = list::IntPartition{selected: [], others: [], selected: []}
+  |                                                      ^^^^^^^^ field `selected` is provided again here
+ --> case_003.ard:2:28
+  |
+2 | let p = list::IntPartition{selected: [], others: [], selected: []}
+  |                            ^^^^^^^^ first provided here

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Pointer parameter requires a pointer
+ --> case_022.ard:13:14
+   |
+13 | channel.send(value)
+   |              ^^^^^ found `Box`; this parameter requires `&mut Box`
+   |
+   = A pointer parameter accepts only a pointer. Pass an existing pointer or take one with `&` or `&mut`.

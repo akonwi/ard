@@ -1,0 +1,6 @@
+--- file
+fn main() {
+  let callable = (mut (fn() Int {
+    1
+  })).*
+}

@@ -1,0 +1,3 @@
+use ard/unsafe
+
+let nil = unsafe::is_nil(value: "hello")

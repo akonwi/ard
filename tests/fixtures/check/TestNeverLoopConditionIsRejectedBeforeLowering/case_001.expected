@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid while loop condition
+ --> case_001.ard:1:19
+  |
+1 | fn main() { while panic("stop") { () } }
+  |                   ^^^^^^^^^^^^^ expected `Bool`, but found `Never`

@@ -1,0 +1,1 @@
+let f = fn(a: Int b: Int) Int { a }

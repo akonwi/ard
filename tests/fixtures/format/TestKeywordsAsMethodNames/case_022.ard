@@ -1,0 +1,15 @@
+
+trait KeywordMethod {
+  fn else() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn else() Int { 42 }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.else()
+}

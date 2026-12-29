@@ -1,0 +1,2 @@
+#platform(linx)
+fn f() {}

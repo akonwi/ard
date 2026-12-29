@@ -1,0 +1,14 @@
+fn main() {
+  let snapshot = reference.*
+  let selected = reference.*.field
+  let field = reference.field.*
+  let sum = reference.* + value
+  let same = not reference.* == value
+  let shallow = (&mut value).*
+  let independent = &mut reference.*
+  let nested = reference.*.*
+  let loaded = load().*
+  let invoked = reference.*()
+  reader.deref()
+  Type::deref(value)
+}

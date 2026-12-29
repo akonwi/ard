@@ -1,0 +1,5 @@
+struct Config {
+  #go::yaml("value")
+  first: Str,
+  second: Int,
+}

@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Second fallback declaration
+ --> case_001.ard:3:1
+  |
+3 | fn value() Int { 2 }
+  | ^^^^^^^^^^^^^^^^^^^^ `value` already has a declaration without #platform; only one declaration can be the fallback for its platform-specific siblings
+ --> case_001.ard:1:1
+  |
+1 | fn value() Int { 1 }
+  | ^^^^^^^^^^^^^^^^^^^^ the fallback declaration
+  |
+  = `value` already has a declaration without #platform; only one declaration can be the fallback for its platform-specific siblings

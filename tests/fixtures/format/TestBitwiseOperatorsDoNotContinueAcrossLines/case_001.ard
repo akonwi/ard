@@ -1,0 +1,3 @@
+mut b = 1
+let a = 5
+&mut b

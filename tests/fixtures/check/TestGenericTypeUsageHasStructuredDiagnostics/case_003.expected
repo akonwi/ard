@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Missing type arguments
+ --> case_003.ard:4:19
+  |
+4 | fn consume(value: Box) {}
+  |                   ^^^ generic type `Box` requires type arguments

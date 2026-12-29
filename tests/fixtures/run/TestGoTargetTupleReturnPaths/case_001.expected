@@ -1,0 +1,8 @@
+--- stdout
+3 4 12
+1 var 1 var 2 generic 3 yes 1 var 4 other
+14 loaded true true
+-1 caught
+9 found 0 default 9 true
+1 custom true
+1 fine true

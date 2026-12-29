@@ -1,0 +1,15 @@
+use ard/unsafe
+use go:image
+use go:time
+
+fn main() {
+  let boxed: Any = image::Point{X: 3, Y: 4}
+  let point = unsafe::cast<image::Point>(boxed).expect("point")
+  if not point.X == 3 { panic("bad X") }
+  if unsafe::cast<image::Rectangle>(boxed).is_some() { panic("wrong type matched") }
+
+  let month: Any = time::January
+  let m = unsafe::cast<time::Month>(month).expect("month")
+  if not m == time::January { panic("bad month") }
+  if unsafe::cast<time::Weekday>(month).is_some() { panic("weekday matched month") }
+}

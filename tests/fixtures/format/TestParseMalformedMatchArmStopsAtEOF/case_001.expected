@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: error formatting file case_001.ard - cannot format invalid Ard source:
+[0:0] Expected ')' to close function call
+[0:0] Expected ')' to close function call
+[0:0] Expected '}' to close block
+[0:0] Expected '}' to close block
+[0:0] Unexpected token: eof
+[0:0] Expected function declaration in impl block

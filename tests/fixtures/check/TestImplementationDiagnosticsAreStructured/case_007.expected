@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Implementation receiver mutability mismatch
+ --> case_007.ard:6:3
+  |
+6 |   fn mut update() {}
+  |   ^^^^^^^^^^^^^^^^^^ `update` mutates its receiver
+  |
+  = Remove `mut` or declare `T.update` with a mutating receiver.

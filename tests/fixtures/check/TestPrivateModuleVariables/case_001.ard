@@ -1,0 +1,13 @@
+struct Config {}
+private let config = Config{}
+private struct Hidden {}
+private let hidden = Hidden{}
+private let label = "demo"
+private mut count = 0
+mut other_count = 0
+let visible = label
+fn read() Str {
+  let local = hidden
+  count = count + 1
+  label
+}

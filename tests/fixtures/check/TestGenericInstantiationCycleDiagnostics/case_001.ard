@@ -1,0 +1,3 @@
+struct Chain<$T> {
+  next: fn(Chain<[$T]>),
+}

@@ -1,0 +1,8 @@
+
+struct Person { age: Int }
+fn grow(person: &mut Person) { person.age =+ 1 }
+mut joe = Person{age: 20}
+let reference = &mut joe
+fn test_body_0() {
+grow(reference)
+}

@@ -1,0 +1,6 @@
+fn same(target: Int, focus: Int?) Bool {
+  target == (match focus {
+    id => id,
+    _ => 0,
+  })
+}

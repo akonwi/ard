@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_006.ard:2:5
+  |
+2 | let v = 2
+  |     ^ `v` is declared again here
+ --> case_006.ard:1:5
+  |
+1 | mut v = 1
+  |     ^ first declared here

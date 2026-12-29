@@ -1,0 +1,10 @@
+fn value() Int { 1 }
+
+fn value() Int { 2 }
+
+#platform(windows)
+fn value() Int { 3 }
+
+fn main() {
+  let v = value()
+}

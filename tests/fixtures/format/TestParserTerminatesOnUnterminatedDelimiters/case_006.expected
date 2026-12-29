@@ -1,0 +1,6 @@
+exit 1
+--- stderr
+error: error formatting file case_006.ard - cannot format invalid Ard source:
+[0:0] Expected ']' to close list
+[0:0] Expected '}' to close block
+[0:0] Expected '}' to close block

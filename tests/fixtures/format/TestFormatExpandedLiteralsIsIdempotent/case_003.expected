@@ -1,0 +1,10 @@
+--- file
+fn example() {
+  let value = module::Item{
+    first: 123456789,
+    second: 987654321,
+    third: 456789123,
+    fourth: 321987654,
+  }
+  let next = value
+}

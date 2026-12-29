@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid Go struct literal
+ --> case_007.ard:2:15
+  |
+2 | let d = time::Duration{}
+  |               ^^^^^^^^^^ this is not a valid Go struct literal form

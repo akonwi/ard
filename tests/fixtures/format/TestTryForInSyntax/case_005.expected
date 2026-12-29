@@ -1,0 +1,4 @@
+--- file
+for i in try start()..try end() {
+  n = n + 1
+}

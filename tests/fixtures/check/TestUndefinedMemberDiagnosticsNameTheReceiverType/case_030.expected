@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined field
+ --> case_030.ard:37:21
+   |
+37 |   (User{name: "b"}).missing
+   |                     ^^^^^^^ `missing` is not defined for `User`

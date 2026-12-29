@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid function type arguments
+ --> case_003.ard:21:16
+   |
+21 |   let holder = make<Widget>(view)
+   |                ^^^^^^^^^^^^^^^^^^ expected 1 type argument(s), but found 1

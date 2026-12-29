@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incompatible bitwise operands
+ --> case_008.ard:2:5
+  |
+2 | 1 & 1.5
+  |     ^^^ right operand has type `Float64`
+ --> case_008.ard:2:1
+  |
+2 | 1 & 1.5
+  | ^ left operand has type `Int`

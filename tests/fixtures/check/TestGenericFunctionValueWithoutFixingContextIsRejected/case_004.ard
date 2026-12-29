@@ -1,0 +1,5 @@
+fn same(x: $T) $T { x }
+
+			fn make() $T { panic("no value") }
+			fn call(f: fn() $R) $R { f() }
+			fn main() { let value = call(make) }

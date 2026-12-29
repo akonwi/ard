@@ -1,0 +1,4 @@
+--- file
+for i in 0..try count() {
+  n = n + 1
+}

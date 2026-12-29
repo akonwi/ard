@@ -1,0 +1,2 @@
+type Handler = fn() Str
+fn main() { Handler() }

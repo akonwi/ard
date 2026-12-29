@@ -1,0 +1,7 @@
+--- file
+impl Shape for P {
+  // methods
+  fn area() Int {
+    1
+  }
+}

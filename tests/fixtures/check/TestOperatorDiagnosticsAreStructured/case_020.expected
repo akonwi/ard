@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Invalid comparison
+ --> case_020.ard:2:7
+  |
+2 | "a" < "b" < "c"
+  |       ^^^ type `Str` does not support `<` ordering
+ --> case_020.ard:2:1
+  |
+2 | "a" < "b" < "c"
+  | ^^^ left operand also has type `Str`

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Unsupported arithmetic operand
+ --> case_007.ard:2:8
+  |
+2 | 10.0 % 3.0
+  |        ^^^ operator `%` cannot be applied to `Float64`
+ --> case_007.ard:2:1
+  |
+2 | 10.0 % 3.0
+  | ^^^^ left operand also has type `Float64`

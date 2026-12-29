@@ -1,0 +1,4 @@
+mut counter = 0
+let r = mut counter
+bump(mut counter)
+let fresh = mut Point{x: 1}

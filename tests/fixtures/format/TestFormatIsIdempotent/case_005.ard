@@ -1,0 +1,6 @@
+fn helper() Int {
+  1
+}
+test fn test_helper() Void!Str {
+  Result::ok(())
+}

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Missing platform
+ --> case_004.ard:1:1
+  |
+1 | #platform()
+  | ^^^^^^^^^^ #platform requires at least one platform name, such as unix or linux_amd64
+  |
+  = #platform requires at least one platform name, such as unix or linux_amd64

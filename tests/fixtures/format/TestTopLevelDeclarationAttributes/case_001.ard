@@ -1,0 +1,38 @@
+use ard/io
+#platform(unix)
+use go:syscall
+use go:os
+
+#platform(linux, darwin_arm64)
+fn watched() Int { 1 }
+
+#platform(windows)
+
+private fn hidden() {}
+
+#platform(unix)
+fn Point::new() Int { 1 }
+
+#platform(unix)
+let size: Int = 1
+
+#platform(unix)
+type Fd = Int
+
+#platform(unix)
+struct S {}
+
+#platform(unix)
+enum E { a }
+
+#platform(unix)
+trait T {}
+
+#platform(unix)
+impl S {}
+
+#platform(unix)
+impl T for S {}
+
+#platform(unix)
+test fn works() {}

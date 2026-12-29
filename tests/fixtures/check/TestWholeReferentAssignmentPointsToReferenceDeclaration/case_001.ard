@@ -1,0 +1,5 @@
+mut items = [1: 2]
+mut ref = &mut items
+fn test_body_0() {
+ref = [9: 9]
+}

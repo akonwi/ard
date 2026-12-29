@@ -1,0 +1,8 @@
+struct Box { value: Int }
+trait View {
+  fn value() Int
+}
+impl View for Box {
+  fn value() Int { self.value }
+}
+fn apply(f: fn(mut Box) Void) {}

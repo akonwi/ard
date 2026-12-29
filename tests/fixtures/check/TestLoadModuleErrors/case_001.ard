@@ -1,0 +1,3 @@
+fn broken( Int {  // missing parameter name
+	42
+	}

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_027.ard:38:5
+   |
+38 |   b.nope()
+   |     ^^^^^^ `nope` is not defined for `strings::Builder`

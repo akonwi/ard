@@ -1,0 +1,4 @@
+--- file
+struct Sender {
+  name: Str,
+}

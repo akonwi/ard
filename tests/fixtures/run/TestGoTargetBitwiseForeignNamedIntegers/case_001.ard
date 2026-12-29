@@ -1,0 +1,14 @@
+use go:fmt
+use go:os
+use go:time
+
+fn has(mode: os::FileMode, flag: os::FileMode) Bool {
+  mode & flag != 0
+}
+
+fn main() {
+  let mode = os::ModeDir | 493
+  fmt::Println(has(mode, os::ModeDir), has(mode, os::ModeSymlink))
+  fmt::Println(mode & os::ModePerm, mode & ~os::ModeDir)
+  fmt::Println(time::Second >> 1, time::Millisecond << 2)
+}

@@ -1,0 +1,33 @@
+use go:fmt
+
+fn loud(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn pair(label: Str) (Int, Int) {
+  fmt::Println(label)
+  (2, 3)
+}
+
+fn silent(label: Str) {
+  fmt::Println(label)
+}
+
+fn returned() (Int, (Int, Int)) {
+  (loud("return first", 1), pair("return second"))
+}
+
+fn main() {
+  let literal = (loud("literal first", 1), -1.5, pair("literal second"), loud("literal third", 4))
+  let a, ratio, inner, d = literal
+  let b, c = inner
+  fmt::Println(a, ratio, b, c, d)
+
+  let e, nested = returned()
+  let f, g = nested
+  fmt::Println(e, f, g)
+
+  let h, _, i = (loud("void first", 5), silent("void second"), loud("void third", 6))
+  fmt::Println(h, i)
+}

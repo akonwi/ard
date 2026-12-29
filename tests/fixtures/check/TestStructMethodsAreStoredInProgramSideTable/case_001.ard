@@ -1,0 +1,9 @@
+
+		struct Frame {}
+
+		impl Frame {
+			fn sub() Frame {
+				self
+			}
+		}
+	

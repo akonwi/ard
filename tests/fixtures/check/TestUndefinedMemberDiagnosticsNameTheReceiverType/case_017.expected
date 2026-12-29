@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_017.ard:38:11
+   |
+38 |   l.at(0).nope()
+   |           ^^^^^^ `nope` is not defined for `Int?`

@@ -1,0 +1,2 @@
+test fn t() Void!Str { Result::ok(()) }
+test fn t() Void!Str { Result::ok(()) }

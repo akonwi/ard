@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Pointer to a pointer
+ --> case_010.ard:12:18
+   |
+12 | let nested: &mut &mut Box = reference
+   |                  ^^^^^^^^ `&mut Box` is already a pointer
+   |
+   = Pointers to pointers are not supported. Copy a pointer by ordinary assignment.
+
+error: Pointer to a pointer
+ --> case_010.ard:12:18
+   |
+12 | let nested: &mut &mut Box = reference
+   |                  ^^^^^^^^ `&mut Box` is already a pointer
+   |
+   = Pointers to pointers are not supported. Copy a pointer by ordinary assignment.

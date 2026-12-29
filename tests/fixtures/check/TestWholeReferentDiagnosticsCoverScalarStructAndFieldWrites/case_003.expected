@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer slot requires a pointer
+ --> case_003.ard:6:1
+  |
+6 | holder.current = Box{value: 2}
+  | ^^^^^^^^^^^^^^ `holder.current` holds a pointer
+ --> case_003.ard:4:5
+  |
+4 | let holder = &mut Holder{current: &mut value}
+  |     ^^^^^^ this pointer slot was declared here
+  |
+  = `holder.current` holds a pointer. Assign another pointer, or replace the pointee with `holder.current.* = value`.

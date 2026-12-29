@@ -1,0 +1,6 @@
+exit 1
+--- stderr
+error: error formatting file case_001.ard - cannot format invalid Ard source:
+[3:1] Expected ',' or ')' after attribute argument
+[3:1] Expected ')' after attribute arguments
+[3:1] Expected field after attribute

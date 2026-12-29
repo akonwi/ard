@@ -1,0 +1,38 @@
+struct Box<$T> {
+  items: [$T],
+}
+
+impl Box {
+  fn mut forward(item: $T) {
+    touch(self, item)
+  }
+
+  fn mut forward_bound(item: $T) {
+    let ns: &mut Box<$T> = self
+    touch(ns, item)
+  }
+
+  fn count() Int {
+    size(self)
+  }
+
+  fn same() Box<$T> {
+    self
+  }
+}
+
+fn touch(b: &mut Box<$T>, item: $T) {
+  b.items.push(item)
+}
+
+fn size(b: Box<$T>) Int {
+  b.items.size()
+}
+
+fn main() {
+  let b = &mut Box<Str>{items: []}
+  b.forward("a")
+  b.forward_bound("b")
+  if not b.count() == 2 { panic("receiver writes were lost") }
+  if not b.same().items.at(1).or("") == "b" { panic("same() lost the receiver value") }
+}

@@ -1,0 +1,5 @@
+struct Secret {
+  #json(skip: true)
+  #go:yaml("value")
+  value: Str,
+}

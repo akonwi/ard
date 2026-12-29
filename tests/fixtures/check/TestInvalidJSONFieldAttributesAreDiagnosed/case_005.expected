@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid #json name
+ --> case_005.ard:2:15
+  |
+2 |   #json(name: true)
+  |               ^^^^ #json argument `name` must be a string
+  |
+  = #json argument `name` must be a string

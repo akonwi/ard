@@ -1,0 +1,6 @@
+use go:os
+
+#platform(unix)
+use go:syscall
+
+fn main() {}

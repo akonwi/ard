@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Cannot assign to immutable variable
+ --> case_003.ard:32:26
+   |
+32 | fn swap(box: &mut Box) { box = &mut Box{value: 0} }
+   |                          ^^^ cannot assign to `box`
+ --> case_003.ard:32:9
+   |
+32 | fn swap(box: &mut Box) { box = &mut Box{value: 0} }
+   |         ^^^ `box` was declared immutable here

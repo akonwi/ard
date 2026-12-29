@@ -1,0 +1,3 @@
+fn main() {
+  let f: fn(Int) = fn(n: Int) {}
+}

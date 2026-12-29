@@ -1,0 +1,4 @@
+
+		fn make() $T { panic("no value") }
+		fn helper() Str { make() }
+	

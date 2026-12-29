@@ -1,0 +1,3 @@
+
+struct Box<$T> { value: $T }
+fn wrap(value: $T) Box<$T> { Box<$T>{value: value} }

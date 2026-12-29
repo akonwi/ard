@@ -1,0 +1,4 @@
+fn key() [Int] {
+  [1]
+}
+let values = [key(): "one"]

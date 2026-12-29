@@ -1,0 +1,15 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_003.ard:5:11
+  |
+5 |   pair(1, words)
+  |           ^^^^^ this argument has type `[Str]`
+ --> case_003.ard:5:8
+  |
+5 |   pair(1, words)
+  |        ^ earlier argument establishes `$T` as `Int`
+ --> case_003.ard:1:20
+  |
+1 | fn pair(first: $T, rest: [$T]) {}
+  |                    ^^^^ parameter `rest` requires `[Int]`

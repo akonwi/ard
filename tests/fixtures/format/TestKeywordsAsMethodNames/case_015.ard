@@ -1,0 +1,15 @@
+
+trait KeywordMethod {
+  fn select() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn select() Int { 42 }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.select()
+}

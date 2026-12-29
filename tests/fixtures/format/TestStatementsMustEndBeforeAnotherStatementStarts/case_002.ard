@@ -1,0 +1,2 @@
+fn f() Bool { true }
+f() || true

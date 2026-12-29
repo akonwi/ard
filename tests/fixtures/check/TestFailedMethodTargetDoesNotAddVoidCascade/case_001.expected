@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined variable
+ --> case_001.ard:2:1
+  |
+2 | missing.foo()
+  | ^^^^^^^ `missing` is not defined in this scope

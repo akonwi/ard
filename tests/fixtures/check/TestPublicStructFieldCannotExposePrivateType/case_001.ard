@@ -1,0 +1,8 @@
+
+private struct Hidden {
+  value: Int,
+}
+
+struct Public {
+  hidden: Hidden?,
+}

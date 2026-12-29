@@ -1,0 +1,11 @@
+fn value() Int { "fallback" }
+
+#platform(unix)
+fn value() Int { "unix" }
+
+#platform(windows)
+fn value() Int { "windows" }
+
+fn main() {
+  let v = value()
+}

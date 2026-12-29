@@ -1,0 +1,10 @@
+
+		fn raw(key: Str) $T? { Maybe::new() }
+
+		fn outer() Bool {
+			let inner = fn() Bool {
+				raw<$T>("x").is_some()
+			}
+			true
+		}
+	

@@ -1,0 +1,97 @@
+use go:fmt
+use go:strings
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn silent(label: Str) {
+  fmt::Println(label)
+}
+
+fn take(a: Int, b: Int?, c: Int) Int {
+  a + b.or(0) + c
+}
+
+fn take_void(a: Int, b: Void) Int {
+  a
+}
+
+fn apply(a: Int, f: fn(Int) $T) $T {
+  f(a)
+}
+
+fn half(label: Str) fn(Int) Int? {
+  fmt::Println(label)
+  fn(n: Int) Int? { Maybe::new(n / 2) }
+}
+
+struct Counter {
+  base: Int,
+}
+
+impl Counter {
+  fn add(n: Int) Int {
+    self.base + n
+  }
+}
+
+trait Adder {
+  fn add_to(n: Int) Int
+}
+
+impl Adder for Counter {
+  fn add_to(n: Int) Int {
+    self.base + n
+  }
+}
+
+fn counter(label: Str) Counter {
+  fmt::Println(label)
+  Counter{base: 10}
+}
+
+fn adder(label: Str) Adder {
+  fmt::Println(label)
+  Counter{base: 20}
+}
+
+fn closure(label: Str) fn(Int) Int {
+  fmt::Println(label)
+  fn(n: Int) Int { n + 30 }
+}
+
+fn replacer(label: Str) &mut strings::Replacer {
+  fmt::Println(label)
+  strings::NewReplacer("a", "b")
+}
+
+fn main() {
+  let sum = take(now("call a", 1), later("call b", 2), now("call c", 3))
+  let voided = take_void(now("void a", 1), silent("void b"))
+  let applied = apply(now("adapted a", 8), half("adapted b")).or(0)
+  let method = counter("method receiver").add(later("method arg", 1).or(0))
+  let traited = adder("trait receiver").add_to(later("trait arg", 2).or(0))
+  let called = closure("closure callee")(later("closure arg", 3).or(0))
+  let pair = fn(a: Int, b: Int) Int { a + b }
+  let paired = pair(now("closure args a", 1), later("closure args b", 2).or(0))
+  let foreign = fmt::Sprint(now("foreign a", 1), later("foreign b", 2).or(0))
+  let replaced = replacer("foreign receiver").Replace(later_str("foreign arg", "abc").or(""))
+  fmt::Println(sum, voided, applied, method, traited, called, paired, foreign, replaced)
+}

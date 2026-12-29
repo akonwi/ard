@@ -1,0 +1,11 @@
+fn describe(count: Int) Str {
+  match count {
+    // Nothing yet.
+    0 => "none",
+    1 => "one",
+    // Two is a pair.
+    2 => "pair",
+    // Everything else.
+    _ => "many",
+  }
+}

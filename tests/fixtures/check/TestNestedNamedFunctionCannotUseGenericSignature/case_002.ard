@@ -1,0 +1,6 @@
+
+				fn outer(value: $T) $T {
+					fn read() $T { value }
+					read()
+				}
+			

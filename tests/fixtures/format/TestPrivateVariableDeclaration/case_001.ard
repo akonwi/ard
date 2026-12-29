@@ -1,0 +1,2 @@
+private let label = "demo"
+fn main() {}

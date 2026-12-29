@@ -1,0 +1,4 @@
+struct User {
+  #json(name: "a_very_long_external_name_that_pushes_the_attribute_past_the_canonical_formatter_line_width_for_this_field")
+  name: Str,
+}

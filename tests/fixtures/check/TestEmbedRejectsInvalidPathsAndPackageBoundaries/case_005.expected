@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot embed "../outside"
+ --> case_005.ard:2:26
+  |
+2 | let value = embed::bytes("../outside")
+  |                          ^^^^^^^^^^^^ Cannot embed "../outside"
+  |
+  = invalid embedded resource path: malformed file path "../outside": invalid path element ".."

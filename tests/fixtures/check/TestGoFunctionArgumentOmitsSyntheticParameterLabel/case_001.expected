@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:3:13
+  |
+3 | fmt::Fprint("hello")
+  |             ^^^^^^^ expected `io::Writer`, but this argument has type `Str`

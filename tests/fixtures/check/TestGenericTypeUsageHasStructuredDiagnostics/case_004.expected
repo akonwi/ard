@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Incorrect number of type arguments
+ --> case_004.ard:1:19
+  |
+1 | fn consume(value: Maybe) {}
+  |                   ^^^^^ expected 1 type arguments, but found 0

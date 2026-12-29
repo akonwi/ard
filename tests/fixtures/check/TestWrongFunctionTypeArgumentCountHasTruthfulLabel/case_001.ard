@@ -1,0 +1,4 @@
+fn choose(a: $A, b: $B) {}
+fn test_body_0() {
+choose<Int>(1, 2)
+}

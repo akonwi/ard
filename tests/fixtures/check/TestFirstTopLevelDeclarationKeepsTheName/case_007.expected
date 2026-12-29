@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_007.ard:2:8
+  |
+2 | struct S { m: [[Int]:Int] }
+  |        ^ `S` is declared again here
+ --> case_007.ard:1:8
+  |
+1 | struct S { x: Int }
+  |        ^ first declared here

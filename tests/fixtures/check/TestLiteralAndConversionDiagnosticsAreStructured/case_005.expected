@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Numeric literal overflow
+ --> case_005.ard:1:20
+  |
+1 | let value: Uint8 = -1
+  |                    ^^ this value cannot be represented as `Uint8`

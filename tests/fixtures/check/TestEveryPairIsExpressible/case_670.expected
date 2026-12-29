@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_670.ard:2:16
+  |
+2 |   let result = Float32::from(value)
+  |                ^^^^^^^^^^^^^^^^^^^^ `Float32` may not hold every `Float64` value; use `Float32::try` for a checked conversion or `Float32::fit` to convert anyway

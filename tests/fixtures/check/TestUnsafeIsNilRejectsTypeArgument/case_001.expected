@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid function type arguments
+ --> case_001.ard:3:11
+  |
+3 | let nil = unsafe::is_nil<Str>("hello")
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ type arguments are not accepted here

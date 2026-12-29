@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Missing type arguments
+ --> case_002.ard:4:14
+  |
+4 |   on_tap: fn(Node),
+  |              ^^^^ generic type `Node` requires type arguments
+
+error: Missing type arguments
+ --> case_002.ard:8:40
+  |
+8 |   let n = Node{value: 1, on_tap: fn(x: Node) {}}
+  |                                        ^^^^ generic type `Node` requires type arguments

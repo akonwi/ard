@@ -1,0 +1,5 @@
+type Length = Float64
+
+fn points(value: Float64) Length {
+  value
+}

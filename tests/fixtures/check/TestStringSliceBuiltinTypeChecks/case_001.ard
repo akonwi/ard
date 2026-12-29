@@ -1,0 +1,8 @@
+
+fn main() Bool {
+  let full: Str? = "hello".slice()
+  let tail: Str? = "hello".slice(start: 1)
+  let head: Str? = "hello".slice(end: 4)
+  let middle: Str? = "hello".slice(start: 1, end: 4)
+  full.is_some() and tail.is_some() and head.is_some() and middle.is_some()
+}

@@ -1,0 +1,23 @@
+exit 1
+--- stderr
+error: Value destination requires dereference
+ --> case_003.ard:3:65
+  |
+3 | 					let callback: fn(&mut Int) Int = fn(value: &mut Int) Int { value }
+  |                                                                                                    ^^^^^ `&mut Int` is a pointer; this destination expects `Int`
+ --> case_003.ard:3:59
+  |
+3 | 					let callback: fn(&mut Int) Int = fn(value: &mut Int) Int { value }
+  |                                                                                              ^^^ this return annotation requires `Int`
+  |
+  = Pointers preserve identity in value flow. Use `pointer.*` to make an explicit shallow copy.
+
+error: Incorrect argument type
+ --> case_003.ard:4:12
+  |
+4 | 					apply(callback)
+  |                                               ^^^^^^^^ this argument has type `fn(&mut Int) Int`
+ --> case_003.ard:1:10
+  |
+1 | fn apply(callback: fn($T) Int) {}
+  |          ^^^^^^^^ parameter `callback` requires `fn($T) Int`

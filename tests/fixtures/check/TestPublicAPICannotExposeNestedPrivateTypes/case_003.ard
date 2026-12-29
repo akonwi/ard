@@ -1,0 +1,4 @@
+
+private struct Hidden {}
+struct Box<$T> { value: $T }
+fn expose() Box<Hidden> { Box<Hidden>{value: Hidden{}} }

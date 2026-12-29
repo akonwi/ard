@@ -1,0 +1,5 @@
+struct Box {
+  size: ,
+}
+
+fn answer() Int { 42 }

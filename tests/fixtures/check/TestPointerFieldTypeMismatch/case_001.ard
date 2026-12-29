@@ -1,0 +1,4 @@
+struct Box { value: &mut Int }
+fn main() {
+  let box = Box{value: &1}
+}

@@ -1,0 +1,96 @@
+use go:fmt
+
+struct Span {
+  bounds: (Int, Int),
+  label: Str,
+}
+
+trait Shape {
+  fn area() Int
+}
+
+struct Square {
+  side: Int,
+}
+
+impl Shape for Square {
+  fn area() Int {
+    self.side * self.side
+  }
+}
+
+fn swap(pair: (Int, Str)) (Str, Int) {
+  let number, text = pair
+  (text, number)
+}
+
+fn widest(spans: [Span]) (Int, Str) {
+  mut width, label = (0, "")
+  for span in spans {
+    let start, end = span.bounds
+    if end - start > width {
+      width = end - start
+      label = span.label
+    }
+  }
+  (width, label)
+}
+
+fn nested() ((Int, Int), Str) {
+  ((1, 2), "nested")
+}
+
+fn shapes() (Shape, Int) {
+  (Square{side: 3}, 1)
+}
+
+fn loud(n: Int) (Int, Int) {
+  fmt::Println("loud", n)
+  (n, n + 1)
+}
+
+fn main() {
+  let text, number = swap((1, "a"))
+  fmt::Println(text, number)
+
+  let width, label = widest([Span{bounds: (0, 3), label: "x"}, Span{bounds: (2, 9), label: "y"}])
+  fmt::Println(width, label)
+
+  let inner, name = nested()
+  let one, two = inner
+  fmt::Println(one, two, name)
+
+  let shape, count = shapes()
+  fmt::Println(shape.area(), count)
+
+  // Each destructuring evaluates its value once, including when every
+  // element is discarded.
+  let _, _ = loud(1)
+  let a, _ = loud(2)
+  let a, b = (a + 1, "shadow")
+  let b, a = (a, b)
+  fmt::Println(a, b)
+
+  mut counter, status = (0, "start")
+  let bump = fn() {
+    counter = counter + 1
+    status = "bumped"
+  }
+  bump()
+  fmt::Println(counter, status)
+
+  mut target = (1, "one")
+  let pointer = &mut target
+  pointer.* = (2, "two")
+  let t1, t2 = target
+  fmt::Println(t1, t2)
+
+  let lookup: [Str: (Int, Int)] = ["a": (1, 2)]
+  let m1, m2 = lookup.get("a").expect("a")
+  let pairs: [(Int, Str)] = [(1, "p"), (2, "q")]
+  let p1, p2 = pairs.at(1).expect("second")
+  fmt::Println(m1, m2, p1, p2)
+
+  let any: Any = (1, "any")
+  fmt::Println(any)
+}

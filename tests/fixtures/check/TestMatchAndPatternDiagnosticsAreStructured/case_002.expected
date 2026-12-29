@@ -1,0 +1,12 @@
+--- stdout
+✅ No errors found
+--- stderr
+warning: Unreachable match arm
+ --> case_002.ard:4:3
+  |
+4 |   true => 2,
+  |   ^^^^ this arm can never run
+ --> case_002.ard:3:3
+  |
+3 |   true => 1,
+  |   ^^^^ every value it matches is matched here first

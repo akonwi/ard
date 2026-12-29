@@ -1,0 +1,3 @@
+fn probe(value: Byte) {
+  let result = Float64::try(value)
+}

@@ -1,0 +1,7 @@
+struct Marker<$T> {
+  value: Int,
+}
+
+fn main() {
+  let value = Maybe::new<Any>(Marker{value: 1})
+}

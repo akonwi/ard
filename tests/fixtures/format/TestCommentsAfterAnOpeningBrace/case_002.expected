@@ -1,0 +1,5 @@
+--- file
+let r = match {
+  // arms
+  _ => 2,
+}

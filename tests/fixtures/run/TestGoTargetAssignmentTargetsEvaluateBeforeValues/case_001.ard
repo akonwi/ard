@@ -1,0 +1,67 @@
+use go:fmt
+use go:net/http
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+struct Point {
+  x: Int,
+  y: Int,
+}
+
+struct Holder {
+  point: Point,
+  items: [Int],
+  label: Str?,
+}
+
+fn point(label: Str, p: &mut Point) &mut Point {
+  fmt::Println(label)
+  p
+}
+
+fn holder(label: Str, h: &mut Holder) &mut Holder {
+  fmt::Println(label)
+  h
+}
+
+fn number(label: Str, n: &mut Int) &mut Int {
+  fmt::Println(label)
+  n
+}
+
+fn request(label: Str, r: &mut http::Request) &mut http::Request {
+  fmt::Println(label)
+  r
+}
+
+fn main() {
+  let p = &mut Point{x: 1, y: 2}
+  point("field target", p).x = later("field value", 10).or(0)
+  let h = &mut Holder{point: Point{x: 0, y: 0}, items: [1], label: Maybe::new()}
+  holder("nested field target", h).point.y = later("nested field value", 20).or(0)
+  holder("push target", h).items.push(later("push value", 2).or(0))
+  holder("maybe set target", h).label.set(later_str("maybe set value", "set").or(""))
+  mut n = 1
+  number("pointee target", &mut n).* = later("pointee value", 5).or(0)
+  let req = &mut http::Request{Method: "GET"}
+  request("foreign field target", req).Method = later_str("foreign field value", "POST").or("")
+  fmt::Println(p.x, h.point.y, h.items, h.label.or(""), n, req.Method)
+}

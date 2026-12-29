@@ -1,0 +1,10 @@
+--- stdout
+✅ No errors found
+--- stderr
+warning: Redundant nullable Void
+ --> case_002.ard:1:12
+  |
+1 | let value: Maybe<Void> = Maybe::new()
+  |            ^^^^^ this optional type carries no value other than presence
+  |
+  = `Void?` distinguishes only absence from presence. Prefer `Bool` for a presence flag, or `Void` when absence is not meaningful.

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid variadic spread
+ --> case_005.ard:2:8
+  |
+2 |   call(values...)
+  |        ^^^^^^ the element ABI must be known before spread lowering

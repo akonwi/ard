@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid break
+ --> case_004.ard:2:1
+  |
+2 | break
+  | ^^^^^ `break` can only target an enclosing loop

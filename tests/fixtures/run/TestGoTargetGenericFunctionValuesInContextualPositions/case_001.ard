@@ -1,0 +1,45 @@
+use go:fmt
+
+fn same(x: $T) $T {
+  x
+}
+
+fn take(f: (fn(Int) Int)?) Int {
+  match f {
+    g => g(1),
+    _ => 0,
+  }
+}
+
+fn run(f: fn(Int)) {
+  f(3)
+}
+
+struct Opt {
+  f: (fn(Str) Str)?,
+}
+
+struct Box<$T> {
+  value: $T,
+}
+
+fn main() {
+  fmt::Println(take(same))
+  mut opt = Opt{f: same}
+  fmt::Println(opt.f.or(fn(s: Str) Str { "none" })("field"))
+  opt.f = same
+  fmt::Println(opt.f.or(fn(s: Str) Str { "none" })("assigned"))
+  let maybe: (fn(Int) Int)? = Maybe::new(same)
+  fmt::Println(maybe.or(fn(n: Int) Int { 0 })(2))
+  let boxed = Box<fn(Int) Int>{value: same}
+  fmt::Println(boxed.value(3))
+  let fns: [fn(Int) Int] = [same, same]
+  fmt::Println(fns.size())
+  let pair: (fn(Int) Int, Int) = (same, 4)
+  let (first, n) = pair
+  fmt::Println(first(n))
+  run(same)
+  let discard: fn(Int) Void = same
+  discard(5)
+  fmt::Println("done")
+}

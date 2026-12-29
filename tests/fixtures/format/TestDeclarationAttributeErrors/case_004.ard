@@ -1,0 +1,3 @@
+#platform(unix)
+// note
+fn main() {}

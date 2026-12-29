@@ -1,0 +1,4 @@
+use ard/unsafe
+
+let value: Any = "hello"
+let text = unsafe::cast(value)

@@ -1,0 +1,11 @@
+trait Widget {
+  fn render() Int
+}
+
+struct Holder<$T> {
+  value: &mut $T,
+}
+
+fn read(holder: Holder<Widget>) mut Widget {
+  holder.value
+}

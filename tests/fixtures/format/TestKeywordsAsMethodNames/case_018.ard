@@ -1,0 +1,15 @@
+
+trait KeywordMethod {
+  fn use() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn use() Int { 42 }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.use()
+}

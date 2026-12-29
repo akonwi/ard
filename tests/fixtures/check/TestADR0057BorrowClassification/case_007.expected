@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot take a pointer
+ --> case_007.ard:12:22
+   |
+12 | let reference = &mut make().inner
+   |                      ^^^^^^^^^^^^ this place has no addressable storage
+   |
+   = A selector on a temporary base has no stable storage to reference. Bind the base first.

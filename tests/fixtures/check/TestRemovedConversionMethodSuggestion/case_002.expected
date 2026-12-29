@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_002.ard:1:19
+  |
+1 | fn f(r: Rune) { r.to_int() }
+  |                   ^^^^^^^^ `to_int` has been removed; use `Int::from(value)` (ADR 0072)

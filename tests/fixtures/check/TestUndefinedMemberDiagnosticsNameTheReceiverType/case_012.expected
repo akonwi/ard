@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_012.ard:38:17
+   |
+38 |   u.name.size().nope()
+   |                 ^^^^^^ `nope` is not defined for `Int`

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: No JSON-representable fields
+ --> case_001.ard:1:8
+  |
+1 | struct Secret {
+  |        ^^^^^^ #json cannot skip every field in a non-empty struct
+  |
+  = #json cannot skip every field in a non-empty struct

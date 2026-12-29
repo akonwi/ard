@@ -1,0 +1,5 @@
+mut view = [2, 1].slice().expect("bounds")
+let writable = &mut view
+fn test_body_0() {
+writable.sort(fn(a, b) { a < b })
+}

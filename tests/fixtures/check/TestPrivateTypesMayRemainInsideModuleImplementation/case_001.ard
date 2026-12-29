@@ -1,0 +1,5 @@
+
+private struct Hidden {}
+private fn make_hidden() Hidden { Hidden{} }
+struct Public { value: Int }
+fn make_public() Public { Public{value: 1} }

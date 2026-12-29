@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unexpected list
+ --> case_005.ard:1:14
+  |
+1 | let x: Int = [1]
+  |              ^^ expected `Int`, but found a list

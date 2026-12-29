@@ -1,0 +1,4 @@
+--- file
+fn invoke(call: fn(Str, ...Str) Str) Str {
+  call("a", "b")
+}

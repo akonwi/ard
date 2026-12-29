@@ -1,0 +1,6 @@
+use go:os
+
+fn main() {
+  let lookup: fn(Str) Str? = os::LookupEnv
+  let home = lookup("HOME").or("")
+}

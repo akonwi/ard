@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Embedded resource path must be a static string
+ --> case_001.ard:3:26
+  |
+3 | let value = embed::bytes(path)
+  |                          ^^^^ Embedded resource path must be a static string
+  |
+  = use a non-interpolated string literal selected during checking

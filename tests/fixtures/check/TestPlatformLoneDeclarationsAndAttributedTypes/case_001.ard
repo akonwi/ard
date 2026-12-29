@@ -1,0 +1,14 @@
+#platform(unix)
+struct Fd { value: Int }
+
+#platform(unix)
+type Handle = Int
+
+#platform(windows)
+type Handle = Str
+
+#platform(unix)
+fn open() Fd { Fd{value: 1} }
+
+#platform(unix)
+test fn opens() Void!Str { Result::ok(()) }

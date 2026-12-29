@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid break
+ --> case_005.ard:1:13
+  |
+1 | fn main() { unsafe { break } }
+  |             ^^^^^^^^^^^^^^^ `break` cannot cross an unsafe block boundary

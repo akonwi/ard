@@ -1,0 +1,10 @@
+struct S {
+  label: Str?,
+}
+
+fn main() {
+  let a = &mut S{label: "one"}
+  let b = &mut S{label: "two"}
+  a.label = b.label
+  a.label = Maybe::new()
+}

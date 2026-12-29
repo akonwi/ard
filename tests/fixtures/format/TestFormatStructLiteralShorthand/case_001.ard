@@ -1,0 +1,3 @@
+fn make(name: Str, age: Int) Person {
+  Person{ name, age, employed: employed }
+}

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Empty list requires a type
+ --> case_001.ard:2:1
+  |
+2 | []
+  | ^ an empty list cannot infer its element type

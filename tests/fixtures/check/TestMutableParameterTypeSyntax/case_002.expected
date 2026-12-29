@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer parameter requires a pointer
+ --> case_002.ard:11:5
+   |
+11 |   f(s)
+   |     ^ found `S`; this parameter requires `&mut S`
+ --> case_002.ard:5:6
+  |
+5 | fn f(s: &mut S) {
+  |      ^ parameter `s` requires `&mut S`
+   |
+   = A pointer parameter accepts only a pointer. Pass an existing pointer or take one with `&` or `&mut`.

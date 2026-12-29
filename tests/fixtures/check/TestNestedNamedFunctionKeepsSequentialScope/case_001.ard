@@ -1,0 +1,6 @@
+
+				fn outer() Int {
+					inner()
+					fn inner() Int { 42 }
+				}
+			

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_022.ard:2:16
+  |
+2 |   let result = Uint16::from(value)
+  |                ^^^^^^^^^^^^^^^^^^^ `Uint16` may not hold every `Int` value because `Int` may be 32 or 64 bits depending on the platform; use `Uint16::try` for a checked conversion or `Uint16::fit` to convert anyway

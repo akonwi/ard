@@ -1,0 +1,14 @@
+struct FirstError { message: Str }
+struct SecondError { message: Str }
+
+impl Error for FirstError {
+  fn error() Str { self.message }
+}
+
+impl Error for SecondError {
+  fn error() Str { self.message }
+}
+
+type Failure = FirstError | SecondError
+let failure: Failure = FirstError{message: "failed"}
+let message = "{failure}"

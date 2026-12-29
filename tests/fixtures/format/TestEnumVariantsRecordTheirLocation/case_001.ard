@@ -1,0 +1,5 @@
+enum Code {
+  Ok = 0,
+  // the rest
+  Bad,
+}

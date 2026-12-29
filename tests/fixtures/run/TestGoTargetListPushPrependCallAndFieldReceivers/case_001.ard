@@ -1,0 +1,53 @@
+use go:fmt
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+struct Holder {
+  items: [Int],
+}
+
+fn holder(h: &mut Holder) &mut Holder {
+  fmt::Println("holder")
+  h
+}
+
+fn list(items: &mut [Int]) &mut [Int] {
+  fmt::Println("list")
+  items
+}
+
+fn main() {
+  let items = &mut [1]
+  let pushed = list(items).push(now("push value", 2))
+  fmt::Println(items, pushed)
+  let size = list(items).push(later("push later value", 3).or(0))
+  fmt::Println(items, size)
+  let h = &mut Holder{items: [1]}
+  let prepended = h.items.prepend(now("field prepend value", 0))
+  fmt::Println(h.items, prepended)
+  let through = holder(h).items.prepend(later("holder prepend value", -1).or(0))
+  fmt::Println(h.items, through)
+  let others = &mut [1]
+  let front = list(others).prepend(now("prepend value", 0))
+  fmt::Println(others, front)
+  list(others).prepend(later("prepend later value", -1).or(0))
+  fmt::Println(others)
+}

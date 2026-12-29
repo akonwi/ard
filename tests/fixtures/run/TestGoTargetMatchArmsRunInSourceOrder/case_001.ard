@@ -1,0 +1,29 @@
+use go:fmt
+
+enum Light { red, yellow, green }
+
+fn main() {
+  let n = 5
+  let overlap = match n {
+    1..10 => "range",
+    5 => "literal",
+    _ => "other",
+  }
+  let reversed = match n {
+    5 => "literal",
+    1..10 => "range",
+    _ => "other",
+  }
+  let ranges = match n {
+    0..9 => "first",
+    5..20 => "second",
+    _ => "other",
+  }
+  let light = Light::yellow
+  let catchall = match light {
+    Light::red => "stop",
+    _ => "slow",
+    Light::yellow => "unreachable",
+  }
+  fmt::Println(overlap, reversed, ranges, catchall)
+}

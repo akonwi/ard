@@ -1,0 +1,46 @@
+use go:fmt
+
+type Content = Str | Int
+
+fn maybe(value: Int?) Str {
+  match value {
+    _ => "none",
+    n => "some {n}",
+  }
+}
+
+fn result(value: Int!Str) Str {
+  match value {
+    err => "err {err}",
+    ok => "ok {ok}",
+  }
+}
+
+fn qualified(value: Int!Str) Str {
+  match value {
+    Result::ok(n) => "ok {n}",
+    Result::err(e) => "err {e}",
+  }
+}
+
+fn content(value: Content) Str {
+  match value {
+    Str => "str {it}",
+    Int => "int {it}",
+  }
+}
+
+fn explicit(value: Int?) Str {
+  match value {
+    some(n) => "some {n}",
+    none => "none",
+  }
+}
+
+fn main() {
+  fmt::Println(maybe(Maybe::new(1)), maybe(Maybe::new()))
+  fmt::Println(result(Result::ok(1)), result(Result::err("e")))
+  fmt::Println(qualified(Result::ok(2)), qualified(Result::err("f")))
+  fmt::Println(content("s"), content(3))
+  fmt::Println(explicit(Maybe::new(4)), explicit(Maybe::new()))
+}

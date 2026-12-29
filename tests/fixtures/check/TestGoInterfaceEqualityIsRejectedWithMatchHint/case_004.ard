@@ -1,0 +1,5 @@
+use go:os
+
+fn is_interrupt(sig: os::Signal) Bool {
+  sig == os::Interrupt
+}

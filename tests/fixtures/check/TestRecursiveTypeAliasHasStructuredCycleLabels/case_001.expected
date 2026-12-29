@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Recursive type alias
+ --> case_001.ard:2:10
+  |
+2 | type B = A
+  |          ^ `B` refers back to `A` here
+ --> case_001.ard:1:10
+  |
+1 | type A = B
+  |          ^ `A` refers to `B` here
+  |
+  = Type alias `A` eventually refers to itself.

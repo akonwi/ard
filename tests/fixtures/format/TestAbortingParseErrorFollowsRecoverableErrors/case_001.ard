@@ -1,0 +1,6 @@
+fn a() {
+  foo(x: 1, 2)
+}
+impl T for Int {
+  let x = 1
+}

@@ -1,0 +1,10 @@
+struct Box { value: Int }
+trait View {
+  fn value() Int
+}
+impl View for Box {
+  fn value() Int { self.value }
+}
+fn main() {
+  let box = mut Box{value: 1}
+}

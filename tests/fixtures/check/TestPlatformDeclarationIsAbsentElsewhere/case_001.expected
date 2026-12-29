@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined function
+ --> case_001.ard:5:14
+  |
+5 |   let mode = console_mode()
+  |              ^^^^^^^^^^^^^^ `console_mode` is not defined in this scope

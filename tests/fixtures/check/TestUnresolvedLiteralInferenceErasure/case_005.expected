@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_005.ard:15:8
+   |
+15 |   take(&mut Box{value: 1})
+   |        ^^^^^^^^^^^^^^^^^^ generic `$T` remains unresolved
+   |
+   = The generic type could not be inferred from this expression.

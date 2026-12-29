@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer slot requires a pointer
+ --> case_001.ard:4:1
+  |
+4 | reference = 2
+  | ^^^^^^^^^ `reference` holds a pointer
+ --> case_001.ard:2:5
+  |
+2 | mut reference = &mut value
+  |     ^^^^^^^^^ this pointer slot was declared here
+  |
+  = `reference` holds a pointer. Assign another pointer, or replace the pointee with `reference.* = value`.

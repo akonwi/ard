@@ -1,0 +1,11 @@
+struct Marker<$T> {
+  value: Int,
+}
+
+type Value = Marker<Int> | Str
+
+fn take(value: Value) {}
+
+fn main() {
+  take(Marker{value: 1})
+}

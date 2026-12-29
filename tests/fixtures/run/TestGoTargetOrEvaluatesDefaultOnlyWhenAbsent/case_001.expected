@@ -1,0 +1,33 @@
+--- stdout
+-- maybe or
+maybe or plain, absent
+maybe or setup, absent
+maybe or nested, absent
+maybe or nested default
+maybe or target, present
+maybe or target, absent
+maybe or target setup, absent
+1 2 1 3 4 5 6
+-- maybe or with try
+1
+maybe or try, absent
+7
+true
+maybe or failed try, absent
+true
+-- result or
+result or plain, err
+result or setup, err
+result or nested, err
+result or nested default
+result or target, ok
+result or target, err
+result or target setup, err
+1 2 1 3 4 5 6
+-- result or with try
+1
+result or try, err
+7
+-- void or
+maybe void or, absent
+result void or, err

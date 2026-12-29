@@ -1,0 +1,7 @@
+#platform(unix)
+use go:syscall
+use go:os
+
+fn main() {
+  os::Exit(syscall::SIGWINCH)
+}

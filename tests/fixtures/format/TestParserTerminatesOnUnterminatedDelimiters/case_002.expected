@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: error formatting file case_002.ard - cannot format invalid Ard source:
+[2:17] Expected name
+[0:0] Expected ':' after field name - assuming it
+[0:0] Unexpected token: eof
+[0:0] Expected '}' to close struct literal
+[0:0] Expected '}' to close block
+[0:0] Expected '}' to close block

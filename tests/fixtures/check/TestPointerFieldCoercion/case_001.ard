@@ -1,0 +1,7 @@
+
+struct Box { value: &Int }
+fn main() {
+  let value = &mut 1
+  let box = Box{value: value}
+  if box.value.* != 1 { panic("missing") }
+}

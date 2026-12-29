@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Cannot destructure a non-tuple value
+ --> case_002.ard:2:14
+  |
+2 |   let a, b = 1
+  |              ^ this is Int, not a tuple

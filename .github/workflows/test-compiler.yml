@@ -93,6 +93,38 @@ jobs:
         working-directory: compiler
         run: go test ./go -count=1
 
+  test-fixtures:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Use the runner's Go as Ard's pinned toolchain
+        # Must match toolchain.GoVersion; Ard rejects any other version.
+        run: echo "ARD_GOROOT=$(go env GOROOT)" >> "$GITHUB_ENV"
+
+      - name: Build Ard bootstrap
+        working-directory: compiler
+        run: go build -o "$RUNNER_TEMP/ard-bootstrap" .
+
+      - name: Build the release binary and the fixture runner
+        env:
+          GOWORK: "off"
+        run: |
+          (cd cli && "$RUNNER_TEMP/ard-bootstrap" deps fetch)
+          (cd compiler && "$RUNNER_TEMP/ard-bootstrap" build ../cli/main.ard --out "$RUNNER_TEMP/ard")
+          "$RUNNER_TEMP/ard-bootstrap" build tests/runner/main.ard --out "$RUNNER_TEMP/fixtures"
+
+      - name: Run the shared fixtures
+        run: "$RUNNER_TEMP/fixtures" --ard "$RUNNER_TEMP/ard"
+
   test-examples:
     runs-on: ubuntu-latest
 

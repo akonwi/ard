@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unrecognized type
+ --> case_001.ard:5:10
+  |
+5 |   extra: missing::Thing,
+  |          ^^^^^^^^^^^^^^^ type `missing::Thing` could not be resolved

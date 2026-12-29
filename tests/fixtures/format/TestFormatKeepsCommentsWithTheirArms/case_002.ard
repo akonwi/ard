@@ -1,0 +1,7 @@
+fn describe(flag: Bool) Str {
+  match flag {
+    true => "yes",
+    // Otherwise no.
+    false => "no",
+  }
+}

@@ -1,0 +1,17 @@
+trait First {
+  fn run()
+}
+trait Second {
+  fn run()
+}
+struct S {}
+impl First for S {
+  fn run() {}
+}
+impl Second for S {
+  fn run() {}
+}
+let value = S{}
+fn test_body_0() {
+value.run()
+}

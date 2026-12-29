@@ -1,0 +1,141 @@
+
+use go:fmt
+
+trait Describe {
+  fn describe() Str
+}
+
+trait Named {
+  fn name() Str
+}
+
+trait Titled {
+  fn name() Str
+}
+
+struct Counter {
+  name: Str,
+  count: Int,
+}
+
+impl Counter {
+  fn label() Str {
+    "{self.name}={self.count}"
+  }
+
+  fn copy() Counter {
+    self
+  }
+
+  fn snapshot() fn() Int {
+    fn() { self.count }
+  }
+
+  fn plus(n: Int) Int {
+    self.count + n
+  }
+
+  fn twice() Str {
+    self.label() + self.label()
+  }
+
+  fn via_function() Str {
+    describe_counter(self)
+  }
+
+  fn mut bump() {
+    self.count = self.count + 1
+  }
+
+  fn mut next() Int {
+    self.count = self.count + 1
+    self.count
+  }
+}
+
+impl Describe for Counter {
+  fn describe() Str {
+    "describe {self.name}={self.count}"
+  }
+}
+
+impl Named for Counter {
+  fn name() Str {
+    "named {self.name}"
+  }
+}
+
+impl Titled for Counter {
+  fn name() Str {
+    "titled {self.name}"
+  }
+}
+
+impl fmt::Stringer for Counter {
+  fn string() Str {
+    "C({self.name})"
+  }
+}
+
+fn describe_counter(c: Counter) Str {
+  c.label()
+}
+
+fn make(name: Str) Counter {
+  Counter{name: name, count: 0}
+}
+
+struct Stack {
+  items: [$T],
+}
+
+impl Stack {
+  fn size() Int {
+    self.items.size()
+  }
+
+  fn mut push(item: $T) {
+    self.items.push(item)
+  }
+}
+
+fn main() {
+  let c = &mut Counter{name: "a", count: 1}
+  let before = c.copy()
+  let later = c.snapshot()
+  c.bump()
+  fmt::Println(c.label(), before.label(), later())
+
+  // The receiver is read when the method runs, after its arguments, as for
+  // a fn mut method (ADR 0078): 3 + 3.
+  fmt::Println(c.plus(c.next()))
+  c.count = 2
+
+  fmt::Println(make("m").label())
+  let items = [Counter{name: "x", count: 4}]
+  for item in items {
+    fmt::Println(item.twice())
+  }
+
+  mut value = Counter{name: "v", count: 5}
+  fmt::Println(value.via_function())
+  let owned: Describe = value
+  value.count = 6
+  fmt::Println(owned.describe(), value.label())
+
+  let shared: mut Describe = c
+  c.bump()
+  fmt::Println(shared.describe())
+
+  let named: Named = value
+  let titled: Titled = c
+  fmt::Println(named.name(), titled.name())
+
+  fmt::Println(value, c)
+
+  let stack = &mut Stack<Int>{items: []}
+  stack.push(1)
+  stack.push(2)
+  let plain = Stack<Str>{items: ["s"]}
+  fmt::Println(stack.size(), plain.size())
+}

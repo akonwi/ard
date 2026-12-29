@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid while loop condition
+ --> case_006.ard:2:7
+  |
+2 | while 42 {}
+  |       ^^ expected `Bool`, but found `Int`

@@ -1,0 +1,4 @@
+struct S {
+  #platform(unix)
+  fd: Int,
+}

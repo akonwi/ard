@@ -1,0 +1,14 @@
+use go:fmt
+
+fn main() {
+  let a = 1
+  let b = "b"
+  let text = match (a, b) {
+    (0, _) => "zero",
+    pair => {
+      let n, s = pair
+      "{n}{s}"
+    },
+  }
+  fmt::Println(text)
+}

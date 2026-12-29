@@ -1,0 +1,4 @@
+fn identity(of: $T) $T { of }
+fn test_body_0() {
+identity<Str>(1)
+}

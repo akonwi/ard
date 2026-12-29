@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:7:39
+  |
+7 |   let pair = Pair{left: value, right: 1}
+  |                                       ^ expected `$W`, but this expression has type `Int`

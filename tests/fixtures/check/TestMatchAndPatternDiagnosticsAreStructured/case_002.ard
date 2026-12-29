@@ -1,0 +1,7 @@
+fn test_body_0() {
+match true {
+  true => 1,
+  true => 2,
+  false => 0,
+}
+}

@@ -1,0 +1,7 @@
+fn add(a: Int, b: Int) Int {
+	a + b
+}
+
+private fn private_helper() Str {
+	"helper"
+}

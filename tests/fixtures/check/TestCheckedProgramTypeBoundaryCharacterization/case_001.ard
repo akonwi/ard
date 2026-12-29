@@ -1,0 +1,9 @@
+
+			fn pick(flag: Bool) Int!Str {
+				let value = match flag {
+					true => Result::ok(1),
+					false => Result::err("bad"),
+				}
+				value
+			}
+		

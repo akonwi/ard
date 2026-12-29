@@ -1,0 +1,30 @@
+use go:context
+
+type Callback = fn()
+
+fn make_ok(cancel: context::CancelFunc) Callback!Str {
+  Result::ok(cancel)
+}
+
+fn main() {
+  let ctx1, cancel1 = context::WithCancel(context::Background())
+  let res: Callback!Str = Result::ok(cancel1)
+  match res {
+    ok(f) => f(),
+    err(e) => panic(e),
+  }
+  match ctx1.Err() {
+    ok(_) => panic("expected ctx1 to be canceled"),
+    err(_) => {},
+  }
+
+  let ctx2, cancel2 = context::WithCancel(context::Background())
+  match make_ok(cancel2) {
+    ok(f) => f(),
+    err(e) => panic(e),
+  }
+  match ctx2.Err() {
+    ok(_) => panic("expected ctx2 to be canceled"),
+    err(_) => {},
+  }
+}

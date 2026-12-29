@@ -1,0 +1,16 @@
+fn main() {
+  let reader = &user
+  let writer = &mut user
+  let fresh = &mut User{name: "Ada"}
+  let field = &user.profile
+  let same = &a == &b
+  let value = writer.*
+  let name = writer.*.name
+  let loaded = load().*
+  let doubled = writer.* * 2
+  let roundtrip = (&value).*
+  writer.* = User{name: "Grace"}
+  &mut user
+  print(items...)
+  print(&mut items...)
+}

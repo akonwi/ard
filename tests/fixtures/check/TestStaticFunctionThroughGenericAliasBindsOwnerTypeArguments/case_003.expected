@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_003.ard:8:40
+  |
+8 | fn main() { let f: fn(Str) Cell<Str> = IntCell::wrap }
+  |                                        ^^^^^^^^^^^^^ this expression has type `fn(Int) Cell<Int>`
+ --> case_003.ard:8:20
+  |
+8 | fn main() { let f: fn(Str) Cell<Str> = IntCell::wrap }
+  |                    ^^^^^^^^^^^^^^^^^ this annotation requires `fn(Str) Cell<Str>`

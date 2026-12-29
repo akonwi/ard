@@ -1,0 +1,6 @@
+fn main() {
+  let snapshot = (mut [
+    ui::TextSpan{Text: "  "},
+    ui::TextSpan{Text: "A very long value that keeps this structured mutable list on multiple lines"},
+  ]).*
+}

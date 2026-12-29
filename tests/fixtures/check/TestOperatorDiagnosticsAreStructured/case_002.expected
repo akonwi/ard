@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid unary operand
+ --> case_002.ard:2:5
+  |
+2 | not "value"
+  |     ^^^^^^^ `not` requires `Bool`, but found `Str`

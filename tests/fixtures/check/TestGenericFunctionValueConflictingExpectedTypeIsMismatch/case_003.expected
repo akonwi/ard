@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_003.ard:4:42
+  |
+4 | 			fn main() { let f: fn(Int, Str) Int = both }
+  |                                                               ^^^^ this expression has type `fn(Int, Int) Int`
+ --> case_003.ard:4:23
+  |
+4 | 			fn main() { let f: fn(Int, Str) Int = both }
+  |                                            ^^^^^^^^^^^^^^ this annotation requires `fn(Int, Str) Int`

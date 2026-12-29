@@ -1,0 +1,9 @@
+
+struct Tree { count: Int }
+struct Context { tree: &mut Tree }
+mut tree = Tree{count: 0}
+mut other = Tree{count: 1}
+let ctx = &mut Context{tree: &mut tree}
+fn test_body_0() {
+ctx.tree = &mut other
+}

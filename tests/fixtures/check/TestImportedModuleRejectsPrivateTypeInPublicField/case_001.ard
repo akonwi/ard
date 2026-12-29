@@ -1,0 +1,4 @@
+
+private struct Hidden { value: Int }
+struct Public { hidden: Hidden? }
+fn make() Public { Public{hidden: Hidden{value: 1}} }

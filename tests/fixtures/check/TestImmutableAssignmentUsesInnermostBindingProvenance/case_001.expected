@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Cannot assign to immutable variable
+ --> case_001.ard:4:3
+  |
+4 |   value = 3
+  |   ^^^^^ cannot assign to `value`
+ --> case_001.ard:3:7
+  |
+3 |   let value = 2
+  |       ^^^^^ `value` was declared immutable here

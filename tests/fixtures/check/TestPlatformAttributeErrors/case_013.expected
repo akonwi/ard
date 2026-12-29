@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Second fallback declaration
+ --> case_013.ard:2:1
+  |
+2 | fn f() {}
+  | ^^^^^^^^^ `f` already has a declaration without #platform; only one declaration can be the fallback for its platform-specific siblings
+ --> case_013.ard:1:1
+  |
+1 | fn f() {}
+  | ^^^^^^^^^ the fallback declaration
+  |
+  = `f` already has a declaration without #platform; only one declaration can be the fallback for its platform-specific siblings

@@ -1,0 +1,2 @@
+struct User { id: Int }
+let default_user = User{id: 1}

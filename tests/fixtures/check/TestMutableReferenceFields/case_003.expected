@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Write requires a writable place
+ --> case_003.ard:8:1
+  |
+8 | ctx.tree = &mut other
+  | ^^^^^^^^ `ctx.tree` is not writable
+ --> case_003.ard:6:5
+  |
+6 | let ctx = Context{tree: &mut tree}
+  |     ^^^ declared without `mut` here
+  |
+  = A field can be written through a `mut` binding or a `&mut` pointer.

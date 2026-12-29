@@ -1,0 +1,2 @@
+type U = Int | Str
+fn U() Int { 1 }

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid test return type
+ --> case_002.ard:1:19
+  |
+1 | test fn invalid() Int { 42 }
+  |                   ^^^ test functions must return `Void!Str`

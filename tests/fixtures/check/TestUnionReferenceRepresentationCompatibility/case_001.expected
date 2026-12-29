@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Values cannot be compared
+ --> case_001.ard:6:11
+  |
+6 |   left == right
+  |           ^^^^^ right operand has type `&mut Left`
+ --> case_001.ard:6:3
+  |
+6 |   left == right
+  |   ^^^^ left operand has type `&mut Choice`

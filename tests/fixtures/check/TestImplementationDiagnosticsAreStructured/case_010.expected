@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Missing required method
+ --> case_010.ard:5:1
+  |
+5 | impl T for S {
+  | ^^^^^^^^^^^^^^ missing method `run` required by trait `T`

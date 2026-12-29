@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid match subject
+ --> case_004.ard:2:7
+  |
+2 | match [1] {
+  |       ^^ values of type `[Int]` cannot be matched

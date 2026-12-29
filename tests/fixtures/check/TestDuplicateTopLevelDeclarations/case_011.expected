@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_011.ard:2:4
+  |
+2 | fn U() Int { 1 }
+  |    ^ `U` is declared again here
+ --> case_011.ard:1:6
+  |
+1 | type U = Int | Str
+  |      ^ first declared here

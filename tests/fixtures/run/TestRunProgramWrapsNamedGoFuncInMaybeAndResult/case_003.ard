@@ -1,0 +1,40 @@
+use go:context
+
+struct Holder {
+  callback: fn()
+}
+
+fn run_fn(cb: fn()) {
+  cb()
+}
+
+fn run_opt(cb: fn()?) {
+  match cb {
+    f => f(),
+    _ => panic("expected some"),
+  }
+}
+
+fn main() {
+  let ctx1, cancel1 = context::WithCancel(context::Background())
+  let h = Holder{callback: cancel1}
+  (h.callback)()
+  match ctx1.Err() {
+    ok(_) => panic("expected ctx1 to be canceled"),
+    err(_) => {},
+  }
+
+  let ctx2, cancel2 = context::WithCancel(context::Background())
+  run_fn(cancel2)
+  match ctx2.Err() {
+    ok(_) => panic("expected ctx2 to be canceled"),
+    err(_) => {},
+  }
+
+  let ctx3, cancel3 = context::WithCancel(context::Background())
+  run_opt(Maybe::new(cancel3))
+  match ctx3.Err() {
+    ok(_) => panic("expected ctx3 to be canceled"),
+    err(_) => {},
+  }
+}

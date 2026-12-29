@@ -1,0 +1,6 @@
+
+private struct Hidden {}
+struct Public {}
+impl Public {
+  fn reveal() Hidden { Hidden{} }
+}

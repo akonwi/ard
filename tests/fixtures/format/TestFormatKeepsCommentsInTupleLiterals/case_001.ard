@@ -1,0 +1,7 @@
+fn bounds() (Int, Int) {
+  (
+    1,
+    // the upper bound is inclusive
+    2,
+  )
+}

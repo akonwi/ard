@@ -1,0 +1,28 @@
+use go:context
+
+struct Holder {
+  callback: fn()?
+}
+
+fn main() {
+  let ctx1, cancel1 = context::WithCancel(context::Background())
+  mut h = Holder{callback: Maybe::new(cancel1)}
+  match h.callback {
+    f => f(),
+    _ => panic("expected some"),
+  }
+  match ctx1.Err() {
+    ok(_) => panic("expected ctx1 to be canceled"),
+    err(_) => {},
+  }
+  let ctx2, cancel2 = context::WithCancel(context::Background())
+  h.callback = Maybe::new(cancel2)
+  match h.callback {
+    f => f(),
+    _ => panic("expected reassigned some"),
+  }
+  match ctx2.Err() {
+    ok(_) => panic("expected ctx2 to be canceled"),
+    err(_) => {},
+  }
+}

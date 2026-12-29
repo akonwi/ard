@@ -1,0 +1,15 @@
+use go:fmt
+use go:time
+
+fn describe(value: fmt::Stringer, verbose: Bool) Str {
+  match (value, verbose) {
+    (time::Duration(d), true) => "duration {d.String()}",
+    (time::Duration(_), false) => "duration",
+    (time::Month(_), _) => "month",
+    _ => "other",
+  }
+}
+
+fn main() {
+  fmt::Println(describe(time::Second, true), describe(time::Second, false), describe(time::January, true), describe(time::Monday, false))
+}

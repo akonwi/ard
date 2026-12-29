@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Values cannot be compared
+ --> case_004.ard:4:10
+  |
+4 |   sig == os::Interrupt
+  |          ^^^^^^^^^^^^^ values of type `os::Signal` do not support equality
+ --> case_004.ard:4:3
+  |
+4 |   sig == os::Interrupt
+  |   ^^^ left operand has the same non-comparable type `os::Signal`
+  |
+  = Go interface values do not support `==`. To test the value inside, match on its dynamic type with a type pattern, like `match value { pkg::Type(v) => ..., _ => ... }`

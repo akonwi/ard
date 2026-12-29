@@ -1,0 +1,21 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+mut box = Box{value: 1}
+let reference = &mut box
+let field = reference.value
+let method = reference.get()
+mut number = 1
+let number_reference = &mut number
+let arithmetic = number_reference + 1
+let text = "{number_reference}"
+let matched = match number_reference {
+  1 => true,
+  _ => false,
+}

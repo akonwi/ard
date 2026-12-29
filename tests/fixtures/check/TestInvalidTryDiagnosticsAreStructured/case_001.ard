@@ -1,0 +1,2 @@
+let res: Int!Str = Result::ok(1)
+let value = try res

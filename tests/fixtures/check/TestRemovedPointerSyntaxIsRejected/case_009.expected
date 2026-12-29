@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: `mut` on a pointer
+ --> case_009.ard:10:15
+   |
+10 |   let again = mut box
+   |               ^^^^^^^ remove `mut`
+   |
+   = This expression is already a pointer. Use it directly (ADR 0073).

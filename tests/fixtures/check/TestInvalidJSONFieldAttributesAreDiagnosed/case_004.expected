@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Duplicate #json argument
+ --> case_004.ard:2:22
+  |
+2 |   #json(name: "one", name: "two")
+  |                      ^^^^ Duplicate #json argument: name
+ --> case_004.ard:2:9
+  |
+2 |   #json(name: "one", name: "two")
+  |         ^^^^ first argument with this name
+  |
+  = Duplicate #json argument: name

@@ -1,0 +1,9 @@
+--- file
+fn main() {
+  let r = Radio<Str>{
+    value: "compact",
+    group: mode,
+    label: "Compact",
+    disabled: false,
+  }
+}

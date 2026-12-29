@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Pointer to a pointer
+ --> case_015.ard:33:15
+   |
+33 | let nested = &writer
+   |               ^^^^^^ `&mut User` is already a pointer
+   |
+   = Pointers to pointers are not supported. Copy a pointer by ordinary assignment.

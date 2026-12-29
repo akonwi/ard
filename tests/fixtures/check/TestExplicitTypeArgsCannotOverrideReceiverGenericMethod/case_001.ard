@@ -1,0 +1,14 @@
+
+		struct Box {
+			item: $T
+		}
+
+		impl Box {
+			fn get() $T {
+				self.item
+			}
+		}
+
+		let b = Box{item: 1}
+		let x = b.get<Str>()
+	

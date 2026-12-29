@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:11:11
+   |
+11 |     touch(self)
+   |           ^^^^ this argument has type `&mut Plain`
+ --> case_001.ard:15:10
+   |
+15 | fn touch(b: &mut Box<$T>) {}
+   |          ^ parameter `b` requires `&mut Box<$T>`

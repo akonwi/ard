@@ -1,0 +1,6 @@
+
+		fn main() Int {
+			let callback = fn(value: Int) Int { value }
+			callback(42)
+		}
+	

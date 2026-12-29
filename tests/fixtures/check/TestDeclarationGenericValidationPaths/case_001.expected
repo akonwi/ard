@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incompatible arithmetic operands
+ --> case_001.ard:2:10
+  |
+2 |   left + right
+  |          ^^^^^ right operand has type `$T`
+ --> case_001.ard:2:3
+  |
+2 |   left + right
+  |   ^^^^ left operand has type `Int`

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Unsupported arithmetic operand
+ --> case_005.ard:2:10
+  |
+2 | "left" - "right"
+  |          ^^^^^^^ operator `-` cannot be applied to `Str`
+ --> case_005.ard:2:1
+  |
+2 | "left" - "right"
+  | ^^^^^^ left operand also has type `Str`

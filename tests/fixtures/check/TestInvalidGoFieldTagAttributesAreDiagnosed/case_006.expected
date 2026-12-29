@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Reserved Go struct tag
+ --> case_006.ard:2:7
+  |
+2 |   #go:json("name")
+  |       ^^^^ #go:json is reserved; use #json
+  |
+  = #go:json is reserved; use #json

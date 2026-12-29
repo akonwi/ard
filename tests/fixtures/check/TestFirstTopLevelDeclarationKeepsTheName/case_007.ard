@@ -1,0 +1,2 @@
+struct S { x: Int }
+struct S { m: [[Int]:Int] }

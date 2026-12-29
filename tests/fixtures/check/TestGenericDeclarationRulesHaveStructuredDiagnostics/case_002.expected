@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Method cannot introduce generic parameters
+ --> case_002.ard:5:17
+  |
+5 |   fn get(value: $U) Int { self.item }
+  |                 ^^ `$U` is not a generic parameter of the receiver type
+  |
+  = Methods may only use generic parameters declared by their receiver type.
+
+error: Method cannot introduce generic parameters
+ --> case_002.ard:5:3
+  |
+5 |   fn get(value: $U) Int { self.item }
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this method contains a generic not provided by its receiver type
+  |
+  = Methods may only use generic parameters declared by their receiver type.

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Incorrect implementation method parameters
+ --> case_004.ard:6:3
+  |
+6 |   fn run() {}
+  |   ^^^^^^^^^^^ expected 1 parameter(s), but found 0

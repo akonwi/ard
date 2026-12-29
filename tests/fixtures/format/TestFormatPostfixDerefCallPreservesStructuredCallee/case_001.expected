@@ -1,0 +1,6 @@
+--- file
+fn main() {
+  let invoked = load_callback(
+    "A very long callback name or argument that forces the inner call to use its multiline layout",
+  ).*()
+}

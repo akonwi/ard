@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_004.ard:37:8
+   |
+37 |   true.nope()
+   |        ^^^^^^ `nope` is not defined for `Bool`

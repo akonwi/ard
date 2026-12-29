@@ -1,0 +1,4 @@
+
+		fn take(value: $T?) $T? { value }
+		fn main() { let value = take(1) }
+	

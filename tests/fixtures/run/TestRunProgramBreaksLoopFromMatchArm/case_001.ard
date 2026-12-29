@@ -1,0 +1,19 @@
+fn main() {
+  let seen: &mut [Int] = &mut []
+  for item in [1, 2, 3] {
+    match item {
+      2 => break,
+      _ => seen.push(item),
+    }
+  }
+  if not seen.size() == 1 { panic("subject match break did not exit the loop") }
+
+  mut count = 0
+  for item in [1, 2, 3] {
+    match {
+      item == 2 => { break },
+      _ => { count =+ 1 },
+    }
+  }
+  if not count == 1 { panic("conditional match break did not exit the loop") }
+}

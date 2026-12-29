@@ -1,0 +1,7 @@
+struct Shutdown {}
+struct Tick { n: Int }
+type Event = Shutdown | Tick
+
+fn main() {
+  let value = Maybe::new<Event>(Maybe::new(Shutdown{}))
+}

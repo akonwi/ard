@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid defer
+ --> case_003.ard:1:13
+  |
+1 | fn main() { defer {} }
+  |             ^^^^^^^ add work to this deferred block or remove it

@@ -1,0 +1,2 @@
+fn f() Int { 1 }
+private fn f() Int { 2 }

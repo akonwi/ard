@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid platform
+ --> case_002.ard:1:11
+  |
+1 | #platform("linux")
+  |           ^^^^^^^ #platform arguments must be platform names, such as unix or linux_amd64
+  |
+  = #platform arguments must be platform names, such as unix or linux_amd64

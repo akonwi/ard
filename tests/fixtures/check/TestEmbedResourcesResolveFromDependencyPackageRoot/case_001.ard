@@ -1,0 +1,2 @@
+use ard/embed
+fn value() Str { embed::text("asset.txt") }

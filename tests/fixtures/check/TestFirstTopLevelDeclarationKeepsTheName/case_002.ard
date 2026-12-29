@@ -1,0 +1,5 @@
+let v = 1
+let v = "two"
+fn main() {
+  let x: Int = v
+}

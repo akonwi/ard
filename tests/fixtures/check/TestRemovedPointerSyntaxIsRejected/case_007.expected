@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Removed `mut T` pointer type
+ --> case_007.ard:9:12
+  |
+9 |   let box: mut Box = &mut Box{value: 1}
+  |            ^^^^^^^ write `&mut` here
+  |
+  = Writable pointer types are spelled `&mut T` (ADR 0073). In type position, `mut` is reserved for `mut Trait`.

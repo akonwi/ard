@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Implementation method return type mismatch
+ --> case_009.ard:6:11
+  |
+6 |   fn id() Str { "s" }
+  |           ^^^ method `id` must return `Int`, but returns `Str`

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Incompatible match branch types
+ --> case_001.ard:7:5
+  |
+7 |     err(_) => side_effect(),
+  |     ^^^^^^ this branch produces `Void`

@@ -1,0 +1,1 @@
+let ok = 1 < same<Box<Int>>(b).v < 3

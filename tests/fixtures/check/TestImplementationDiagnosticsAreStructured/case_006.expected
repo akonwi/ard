@@ -1,0 +1,19 @@
+exit 1
+--- stderr
+error: Pointer destination requires a pointer
+ --> case_006.ard:7:13
+  |
+7 |   fn update(value: State) {}
+  |             ^^^^^ expected `&mut State`, found `State`
+  |
+  = A pointer destination accepts only a pointer. Take one with `&` or `&mut`.
+
+error: Implementation parameter mutability mismatch
+ --> case_006.ard:7:13
+  |
+7 |   fn update(value: State) {}
+  |             ^^^^^ this parameter is immutable
+ --> case_006.ard:3:13
+  |
+3 |   fn update(value: &mut State)
+  |             ^^^^^ the contract requires a mutable parameter

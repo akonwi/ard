@@ -1,0 +1,13 @@
+use go:fmt
+
+struct Label {}
+
+fn new() Label {
+  Label{}
+}
+
+impl fmt::Stringer for Label {
+  fn string() Str {
+    "label"
+  }
+}

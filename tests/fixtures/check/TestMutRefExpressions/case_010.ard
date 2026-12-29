@@ -1,0 +1,5 @@
+mut items = [1, 2]
+let reference = &mut items
+fn test_body_0() {
+reference = [9, 9]
+}

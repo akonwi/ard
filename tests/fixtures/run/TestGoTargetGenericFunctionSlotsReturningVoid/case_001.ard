@@ -1,0 +1,17 @@
+use go:fmt
+
+struct Holder {
+  f: fn() $T,
+}
+
+fn call(f: fn() $T) $T {
+  f()
+}
+
+fn main() {
+  call(fn() Void { fmt::Println("called") })
+  let holder = Holder<Void>{f: fn() Void { fmt::Println("held") }}
+  holder.f()
+  let read = holder.f
+  read()
+}

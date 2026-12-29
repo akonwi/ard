@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_008.ard:2:8
+  |
+2 | struct S { value: $T, next: S<[$T]>? }
+  |        ^ `S` is declared again here
+ --> case_008.ard:1:8
+  |
+1 | struct S { value: $T }
+  |        ^ first declared here

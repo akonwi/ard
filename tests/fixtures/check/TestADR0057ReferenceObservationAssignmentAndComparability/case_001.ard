@@ -1,0 +1,19 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+let boxes = &mut [Box{value: 1}]
+let scores = &mut ["a": 1]
+fn test_body_0() {
+for box in boxes {
+  let observed = box.value
+}
+for key, score in scores {
+  let observed = score
+}
+}

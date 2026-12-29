@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer parameter requires a pointer
+ --> case_003.ard:35:6
+   |
+35 | show(user)
+   |      ^^^^ found `User`; this parameter requires `&User`
+ --> case_003.ard:32:9
+   |
+32 | fn show(user: &User) {}
+   |         ^^^^ parameter `user` requires `&User`
+   |
+   = A pointer parameter accepts only a pointer. Pass an existing pointer or take one with `&` or `&mut`.

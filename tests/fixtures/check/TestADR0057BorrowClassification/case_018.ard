@@ -1,0 +1,16 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+fn fresh(seed: $T) &mut [$T] {
+  (&mut [])
+}
+let rows = fresh(1)
+fn test_body_0() {
+rows.push(2)
+}

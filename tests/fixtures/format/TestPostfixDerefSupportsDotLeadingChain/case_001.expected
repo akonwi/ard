@@ -1,0 +1,2 @@
+--- file
+let result = reference.*.field

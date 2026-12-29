@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Cannot construct embedded filesystem
+ --> case_001.ard:2:24
+  |
+2 | let normal = embed::fs(["public"])
+  |                        ^^^^^^^^^ Cannot construct embedded filesystem
+  |
+  = embed pattern "public" matched no files
+
+error: Cannot construct embedded filesystem
+ --> case_001.ard:3:26
+  |
+3 | let complete = embed::fs(["all:public", "public/*.js"])
+  |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Cannot construct embedded filesystem
+  |
+  = embed pattern "all:public" matched no files

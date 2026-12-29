@@ -1,0 +1,7 @@
+fn scores() [Str: Int] {
+  [
+    "home": 1,
+    // away goals include the own goal
+    "away": 2,
+  ]
+}

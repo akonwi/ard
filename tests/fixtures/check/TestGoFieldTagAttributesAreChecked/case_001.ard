@@ -1,0 +1,7 @@
+struct Config<$T> {
+  #json(name: "value")
+  #go:yaml("global_context,omitempty")
+  #go:validate("required")
+  #go:type("kind")
+  value: $T,
+}

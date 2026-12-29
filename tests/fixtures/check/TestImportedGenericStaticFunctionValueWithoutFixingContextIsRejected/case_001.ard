@@ -1,0 +1,7 @@
+struct Box {
+  value: Int,
+}
+
+fn Box::same(x: $T) $T {
+  x
+}

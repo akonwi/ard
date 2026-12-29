@@ -1,0 +1,5 @@
+
+		fn make() $T { panic("no value") }
+		fn choose(first: $T, second: $T) $T { first }
+		fn main() { let value = choose(make(), 1) }
+	

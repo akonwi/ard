@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: A match needs at least one case
+ --> case_003.ard:3:24
+  |
+3 |   let y: Int = match x {}
+  |                        ^^ this match has no cases

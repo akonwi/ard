@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Values cannot be compared
+ --> case_016.ard:2:8
+  |
+2 | [1] == [1]
+  |        ^^ values of type `[Int]` do not support equality
+ --> case_016.ard:2:1
+  |
+2 | [1] == [1]
+  | ^^ left operand has the same non-comparable type `[Int]`

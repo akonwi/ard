@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Recursive field has infinite size
+ --> case_001.ard:2:3
+  |
+2 |   b: B,
+  |   ^ `A.b` creates an infinite-size recursive layout
+ --> case_001.ard:5:3
+  |
+5 |   a: A,
+  |   ^ `B.a` continues the inline cycle
+  |
+  = Put the recursive reference behind mut, list, map, nullable, trait, or function indirection.

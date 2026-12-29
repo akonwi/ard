@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Named arguments are not supported
+ --> case_001.ard:3:14
+  |
+3 | fmt::Println(value: "hello")
+  |              ^^^^^^^^^^^^^^ use a positional argument for this go function call

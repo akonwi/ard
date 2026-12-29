@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Missing required argument
+ --> case_001.ard:3:3
+  |
+3 |   inner()
+  |   ^^^^^^^ this call is missing `value`
+ --> case_001.ard:2:12
+  |
+2 |   fn inner(value: Int) Int { value }
+  |            ^^^^^ parameter `value` is required

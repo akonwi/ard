@@ -1,0 +1,7 @@
+use go:net/http
+use go:strings
+
+fn main() {
+  let reader = strings::NewReader("body")
+  http::ListenAndServe(":0", reader)
+}

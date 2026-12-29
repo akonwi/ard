@@ -1,0 +1,11 @@
+fn total(a: Int, b: Int) Int {
+  a + b
+}
+
+fn call() Int {
+  total(
+    1,
+    // second argument is the bonus
+    2,
+  )
+}

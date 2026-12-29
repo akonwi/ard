@@ -1,0 +1,4 @@
+fn raw(value: $T) $T { value }
+fn test_body_0() {
+raw<$U>(1)
+}

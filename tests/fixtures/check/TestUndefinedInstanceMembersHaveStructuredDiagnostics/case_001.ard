@@ -1,0 +1,4 @@
+fn test_body_0() {
+"foo".length
+"foo".save()
+}

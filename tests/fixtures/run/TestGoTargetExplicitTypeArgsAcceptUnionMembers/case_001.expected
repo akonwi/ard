@@ -1,0 +1,16 @@
+--- stdout
+explicit shutdown
+reassigned tick 1
+contextual tick 2
+argument shutdown
+nested tick 3
+ok shutdown
+err tick 4
+id shutdown
+id maybe tick 5
+pair tick 6
+pair shutdown
+mixed 7
+forward enclosing
+maybe or tick 9
+receiver shutdown

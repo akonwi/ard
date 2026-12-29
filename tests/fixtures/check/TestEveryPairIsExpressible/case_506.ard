@@ -1,0 +1,3 @@
+fn probe(value: Byte) {
+  let result = Int32::try(value)
+}

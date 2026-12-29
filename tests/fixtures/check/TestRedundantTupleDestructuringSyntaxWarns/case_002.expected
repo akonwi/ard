@@ -1,0 +1,10 @@
+--- stdout
+✅ No errors found
+--- stderr
+warning: Redundant trailing comma
+ --> case_002.ard:2:11
+  |
+2 |   mut a, b, = (1, 2)
+  |           ^ remove this comma
+  |
+  = Tuple destructuring is written `let a, b = value`. `ard format` rewrites it.

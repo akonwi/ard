@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Top-level tuple destructuring
+ --> case_008.ard:2:1
+  |
+2 | let a, b = pair
+  | ^^^^^^^^^^^^^^^ destructure this inside a function
+  |
+  = Module-level `let` and `mut` bind a single name. Bind the tuple to one name here and destructure it where it is used.

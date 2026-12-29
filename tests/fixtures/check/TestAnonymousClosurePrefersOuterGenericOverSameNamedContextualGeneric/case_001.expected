@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_001.ard:6:4
+  |
+6 | 			consume(fn(_contextual) {
+  |                         ^^^^^^^^^^^^^^^^^^^^^^^^^ generic `$T` remains unresolved
+  |
+  = The generic type could not be inferred from this expression.

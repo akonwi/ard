@@ -1,0 +1,5 @@
+
+		fn identity(value: $T) $T {
+			value
+		}
+	

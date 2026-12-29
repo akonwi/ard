@@ -1,0 +1,10 @@
+use go:fmt
+
+#init
+fn announce() {
+  fmt::Println("second")
+}
+
+fn main() {
+  fmt::Println("not the entry")
+}

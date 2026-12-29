@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Incorrect number of type arguments
+ --> case_002.ard:5:19
+  |
+5 | fn consume(value: Pair<Int>) {}
+  |                   ^^^^ expected 2 type arguments, but found 1

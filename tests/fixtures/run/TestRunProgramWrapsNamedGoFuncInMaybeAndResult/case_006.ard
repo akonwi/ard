@@ -1,0 +1,28 @@
+use go:context
+
+fn make_err(cancel: context::CancelFunc) Int!fn() {
+  Result::err(cancel)
+}
+
+fn main() {
+  let ctx1, cancel1 = context::WithCancel(context::Background())
+  let res: Int!fn() = Result::err(cancel1)
+  match res {
+    ok(_) => panic("expected err"),
+    err(f) => f(),
+  }
+  match ctx1.Err() {
+    ok(_) => panic("expected ctx1 to be canceled"),
+    err(_) => {},
+  }
+
+  let ctx2, cancel2 = context::WithCancel(context::Background())
+  match make_err(cancel2) {
+    ok(_) => panic("expected err"),
+    err(f) => f(),
+  }
+  match ctx2.Err() {
+    ok(_) => panic("expected ctx2 to be canceled"),
+    err(_) => {},
+  }
+}

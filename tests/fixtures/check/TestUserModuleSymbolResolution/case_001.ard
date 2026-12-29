@@ -1,0 +1,11 @@
+fn add(a: Int, b: Int) Int {
+    a + b
+}
+
+fn multiply(x: Int, y: Int) Int {
+    x * y
+}
+
+private fn private_divide(a: Int, b: Int) Int {
+    a / b
+}

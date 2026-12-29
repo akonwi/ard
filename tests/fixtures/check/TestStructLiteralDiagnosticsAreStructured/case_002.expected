@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate struct field
+ --> case_002.ard:5:26
+  |
+5 | let p = Pair{a: 1, b: 2, a: 3}
+  |                          ^ field `a` is provided again here
+ --> case_002.ard:5:14
+  |
+5 | let p = Pair{a: 1, b: 2, a: 3}
+  |              ^ first provided here

@@ -1,0 +1,5 @@
+struct Pair {
+  first: $A,
+  second: $B,
+}
+fn consume(value: Pair<Int>) {}

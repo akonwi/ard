@@ -1,0 +1,4 @@
+fn f(a: Int) {}
+
+#platform(unix)
+fn f(b: Int) {}

@@ -1,0 +1,13 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+struct Holder { item: Box }
+mut value = Box{value: 1}
+let reference = &mut value
+let holder = Holder{item: reference.*}

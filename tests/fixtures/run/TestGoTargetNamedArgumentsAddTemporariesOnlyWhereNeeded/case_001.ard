@@ -1,0 +1,24 @@
+use go:fmt
+
+fn loud(label: Str) Int {
+  fmt::Println(label)
+  1
+}
+
+fn take(a: Int, b: Int) Int {
+  a + b
+}
+
+fn take3(a: Int, b: Int, c: Int) Int {
+  a + b + c
+}
+
+fn main() {
+  let x = 5
+  let in_order = take(a: loud("in order a"), b: loud("in order b"))
+  let calls = take(b: loud("first"), a: loud("second"))
+  let constant = take(b: 2, a: loud("only call"))
+  let stable = take(b: x, a: loud("stable read"))
+  let mixed = take3(c: loud("c"), a: 1, b: loud("b"))
+  fmt::Println(in_order, calls, constant, stable, mixed)
+}

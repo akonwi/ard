@@ -1,0 +1,5 @@
+
+		fn invoke(callback: fn(Int) Int) Int {
+			callback(42)
+		}
+	

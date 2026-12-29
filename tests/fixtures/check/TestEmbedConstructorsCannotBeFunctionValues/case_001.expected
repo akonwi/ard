@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Embed constructors are not function values
+ --> case_001.ard:2:21
+  |
+2 | let reader = embed::text
+  |                     ^^^^ Embed constructors are not function values
+  |
+  = call the constructor directly with a static path

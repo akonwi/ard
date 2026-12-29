@@ -1,0 +1,7 @@
+let m = [
+  // first
+  key(): 1,
+  // second
+  user.id: 2,
+  a + 1: 3,
+]

@@ -1,0 +1,38 @@
+use go:io
+use go:strings
+
+struct User {
+  name: Str,
+}
+
+struct Counter {
+  n: Int,
+  label: Str,
+}
+
+impl Counter {
+  fn mut bump() {
+    self.n = self.n + 1
+  }
+}
+
+enum Color {
+  red,
+  green,
+}
+
+type Shape = User | Color
+
+type Person = User
+
+fn make_user() User {
+  User{name: "a"}
+}
+
+fn make_counter() Counter {
+  Counter{n: 1, label: "c"}
+}
+
+fn main() {
+  1.5.nope()
+}

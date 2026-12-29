@@ -1,0 +1,19 @@
+exit 1
+--- stderr
+error: Missing type arguments
+ --> case_001.ard:12:12
+   |
+12 |   generic: Generic,
+   |            ^^^^^^^ generic type `Generic` requires type arguments
+
+error: Missing type arguments
+ --> case_001.ard:16:49
+   |
+16 |   let value = &mut Ref{current: Maybe::new<&mut Item>()}
+   |                                                 ^^^^ generic type `Item` requires type arguments
+
+error: Type mismatch
+ --> case_001.ard:16:33
+   |
+16 |   let value = &mut Ref{current: Maybe::new<&mut Item>()}
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^^ expected `Item<$T>`, but this expression has type `Item`

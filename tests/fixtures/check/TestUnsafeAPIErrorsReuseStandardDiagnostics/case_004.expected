@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unknown named argument
+ --> case_004.ard:3:19
+  |
+3 | unsafe::cast<Int>(source: 1)
+  |                   ^^^^^^^^^ no parameter named `source`

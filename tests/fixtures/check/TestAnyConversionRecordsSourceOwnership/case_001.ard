@@ -1,0 +1,25 @@
+
+fn consume(value: Any) {}
+
+fn pass_reference(value: &mut $T) {
+  consume(value)
+}
+
+fn pass_value(value: $T) {
+  consume(value)
+}
+
+fn consume_maybe(value: Any?) {}
+
+fn pass_maybe_reference(value: &mut $T) {
+  consume_maybe(value)
+}
+
+struct User {}
+
+fn infer_maybe_reference(value: $T?) {}
+
+fn main() {
+  mut user = User{}
+  infer_maybe_reference(&mut user)
+}

@@ -1,0 +1,9 @@
+
+use go:encoding/binary
+use go:fmt
+
+fn main() {
+  mut data: [Byte] = [0, 0, 0, 0]
+  binary::BigEndian.PutUint32(data, Uint32::from(258))
+  let _ = fmt::Println(data)
+}

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Value is not callable
+ --> case_002.ard:2:13
+  |
+2 | fn main() { Handler() }
+  |             ^^^^^^^^^ `Handler` is not a function
+  |
+  = Only functions and function-typed values can be called.

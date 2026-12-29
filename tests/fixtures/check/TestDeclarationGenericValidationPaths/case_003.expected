@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_003.ard:4:11
+  |
+4 |   consume(callback)
+  |           ^^^^^^^^ this argument has type `fn($T) Int`
+ --> case_003.ard:1:12
+  |
+1 | fn consume(callback: fn(Int)) {}
+  |            ^^^^^^^^ parameter `callback` requires `fn(Int)`

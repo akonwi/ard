@@ -1,0 +1,5 @@
+--- file
+struct Value {
+  #metadata("text", -2, true, symbol, [1, false])
+  field: Str,
+}

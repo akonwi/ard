@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Unsupported arithmetic operand
+ --> case_006.ard:2:8
+  |
+2 | true * false
+  |        ^^^^^ operator `*` cannot be applied to `Bool`
+ --> case_006.ard:2:1
+  |
+2 | true * false
+  | ^^^^ left operand also has type `Bool`

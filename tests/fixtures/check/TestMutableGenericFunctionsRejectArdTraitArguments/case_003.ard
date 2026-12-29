@@ -1,0 +1,22 @@
+trait Widget {
+  fn render() Int
+}
+
+struct Root {}
+impl Widget for Root {
+  fn render() Int { 1 }
+}
+
+struct Holder<$T> {
+  value: &mut $T,
+}
+
+fn make(value: &mut $T) Holder<$T> {
+  Holder{value: value}
+}
+
+fn main() {
+  let root = &mut Root{}
+  let view: mut Widget = root
+  let holder = make<Widget>(view)
+}

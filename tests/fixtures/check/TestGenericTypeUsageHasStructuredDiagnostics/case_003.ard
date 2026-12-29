@@ -1,0 +1,4 @@
+struct Box {
+  value: $T,
+}
+fn consume(value: Box) {}

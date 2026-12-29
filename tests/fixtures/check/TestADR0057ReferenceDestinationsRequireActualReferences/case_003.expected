@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer parameter requires a pointer
+ --> case_003.ard:13:6
+   |
+13 | take(value)
+   |      ^^^^^ found `Box`; this parameter requires `&mut Box`
+ --> case_003.ard:10:9
+   |
+10 | fn take(value: &mut Box) {}
+   |         ^^^^^ parameter `value` requires `&mut Box`
+   |
+   = A pointer parameter accepts only a pointer. Pass an existing pointer or take one with `&` or `&mut`.

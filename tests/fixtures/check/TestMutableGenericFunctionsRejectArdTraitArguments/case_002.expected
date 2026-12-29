@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid function type arguments
+ --> case_002.ard:17:16
+   |
+17 |   let echoed = identity(view)
+   |                ^^^^^^^^^^^^^^ expected 1 type argument(s), but found 1

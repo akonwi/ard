@@ -1,0 +1,2 @@
+let value: Any = "hello"
+let text = Any::cast<Str>(value)

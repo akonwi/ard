@@ -1,0 +1,11 @@
+struct ValidationError {
+  message: Str,
+}
+
+impl ValidationError {
+  fn error() Str {
+    self.message
+  }
+}
+
+let error: Error = ValidationError{message: "bad"}

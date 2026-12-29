@@ -1,0 +1,4 @@
+
+		let value = and_then()
+		fn and_then() $T { panic("no value") }
+	

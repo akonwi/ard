@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Undefined field
+ --> case_001.ard:2:7
+  |
+2 | "foo".length
+  |       ^^^^^^ `length` is not defined for `Str`
+
+error: Undefined method
+ --> case_001.ard:3:7
+  |
+3 | "foo".save()
+  |       ^^^^^^ `save` is not defined for `Str`

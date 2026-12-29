@@ -1,0 +1,2 @@
+fn consume(m: &mut [Str: Int]) Int { m.size() }
+let size = consume(["a": 1])

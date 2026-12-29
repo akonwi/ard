@@ -1,0 +1,9 @@
+--- stdout
+maybe or: 2
+maybe expect: 2
+result or: 2
+result expect: 2
+maybe fallback
+short maybe or: 2
+result fallback
+short result or: 2

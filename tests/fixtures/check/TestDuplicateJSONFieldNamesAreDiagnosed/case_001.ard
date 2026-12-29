@@ -1,0 +1,5 @@
+struct User {
+  #json(name: "id")
+  user_id: Int,
+  id: Str,
+}

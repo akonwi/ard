@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Test functions cannot take parameters
+ --> case_001.ard:1:17
+  |
+1 | test fn invalid(name: Str) Void!Str { Result::ok(()) }
+  |                 ^^^^ remove test function parameters

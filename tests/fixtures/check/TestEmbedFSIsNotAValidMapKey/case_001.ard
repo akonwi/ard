@@ -1,0 +1,3 @@
+use ard/embed
+let files = embed::fs(["asset.txt"])
+let table: [embed::FS:Str] = [files: "value"]

@@ -1,0 +1,3 @@
+struct Pair<$A, $B> { first: $A, second: $B }
+struct Box<$T> { value: $T }
+struct Node { pair: Pair<Box<Int>, Box<Node>> }

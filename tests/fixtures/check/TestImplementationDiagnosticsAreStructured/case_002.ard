@@ -1,0 +1,4 @@
+struct NotATrait {}
+struct S {}
+impl NotATrait for S {
+}

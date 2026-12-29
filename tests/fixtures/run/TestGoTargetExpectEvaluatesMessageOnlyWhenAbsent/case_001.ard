@@ -1,0 +1,71 @@
+use go:fmt
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn some(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn none(label: Str) Int? {
+  fmt::Println(label)
+  Maybe::new()
+}
+
+fn ok(label: Str, value: Int) Int!Str {
+  fmt::Println(label)
+  Result::ok(value)
+}
+
+fn err(label: Str, message: Str) Int!Str {
+  fmt::Println(label)
+  Result::err(message)
+}
+
+fn note(label: Str) {
+  fmt::Println(label)
+}
+
+fn maybe_expect_try(value: Int?, label: Str) Int!Str {
+  Result::ok(value.expect(try ok(label, 7).map(fn(n) { "{n}" })))
+}
+
+fn result_expect_try(value: Int!Str, label: Str) Int!Str {
+  Result::ok(value.expect(try ok(label, 7).map(fn(n) { "{n}" })))
+}
+
+fn main() {
+  let present = Maybe::new(1)
+  let good: Int!Str = Result::ok(1)
+  let a = present.expect(now_str("maybe expect plain, present", "missing"))
+  let b = present.expect(later_str("maybe expect setup, present", "missing").or(""))
+  let c = some("maybe expect target, present", 2).expect(later_str("maybe expect target setup, present", "missing").or(""))
+  let d = maybe_expect_try(present, "maybe expect try, present").or(0)
+  let e = good.expect(now_str("result expect plain, ok", "failed"))
+  let f = good.expect(later_str("result expect setup, ok", "failed").or(""))
+  let g = ok("result expect target, ok", 2).expect(later_str("result expect target setup, ok", "failed").or(""))
+  let h = result_expect_try(good, "result expect try, ok").or(0)
+  let present_void: Void? = Maybe::new(())
+  present_void.expect(later_str("maybe void expect, present", "missing").or(""))
+  let good_void: Void!Str = Result::ok(())
+  good_void.expect(later_str("result void expect, ok", "failed").or(""))
+  fmt::Println(a, b, c, d, e, f, g, h)
+}

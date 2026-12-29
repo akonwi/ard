@@ -1,0 +1,4 @@
+--- file
+private let label = "demo" // internal
+private mut count = 0
+fn main() {}

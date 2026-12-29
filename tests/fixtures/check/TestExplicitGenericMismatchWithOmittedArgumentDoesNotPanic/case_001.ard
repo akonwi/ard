@@ -1,0 +1,4 @@
+fn f(a: $T?, b: $T) $T { b }
+fn test_body_0() {
+f<Str>(b: 1)
+}

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot embed "missing.bin"
+ --> case_001.ard:2:26
+  |
+2 | let value = embed::bytes("missing.bin")
+  |                          ^^^^^^^^^^^^^ Cannot embed "missing.bin"
+  |
+  = inspect embedded resource: statat missing.bin: no such file or directory

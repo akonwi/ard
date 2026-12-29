@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unknown named argument
+ --> case_001.ard:4:30
+  |
+4 | let text = unsafe::cast<Str>(wrong: value)
+  |                              ^^^^^^^^^^^^ no parameter named `wrong`

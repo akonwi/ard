@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Expected a type
+ --> case_001.ard:3:13
+  |
+3 |   let copy: value = 1
+  |             ^^^^^ `value` is a value, not a type
+  |
+  = Only type declarations can be used in this position.
+
+error: Expected a type
+ --> case_001.ard:3:13
+  |
+3 |   let copy: value = 1
+  |             ^^^^^ `value` is a value, not a type
+  |
+  = Only type declarations can be used in this position.

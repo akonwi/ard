@@ -1,0 +1,1 @@
+let x = (mods & flag) != 0

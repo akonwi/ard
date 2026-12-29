@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_400.ard:2:16
+  |
+2 |   let result = Float32::from(value)
+  |                ^^^^^^^^^^^^^^^^^^^^ `Float32` may not hold every `Uint32` value; use `Float32::fit`

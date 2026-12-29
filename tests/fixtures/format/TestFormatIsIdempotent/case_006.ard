@@ -1,0 +1,8 @@
+fn main() {
+  let adults = List::keep(
+    users,
+    fn(u) {
+      u.age >= 30
+    },
+  )
+}

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate enum discriminant
+ --> case_004.ard:3:12
+  |
+3 |   Active = 1
+  |            ^ value `1` is already used by variant `Pending`
+ --> case_004.ard:2:13
+  |
+2 |   Pending = 1,
+  |             ^ first assigned here

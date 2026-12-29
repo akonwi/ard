@@ -1,0 +1,7 @@
+fn load() (Int, Str)!Str {
+  Result::err("no")
+}
+
+fn main() {
+  let a, b = load()
+}

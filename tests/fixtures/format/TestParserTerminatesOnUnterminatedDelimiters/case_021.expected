@@ -1,0 +1,6 @@
+exit 1
+--- stderr
+error: error formatting file case_021.ard - cannot format invalid Ard source:
+[2:12] Unterminated string interpolation
+[0:0] Expected '}' to close block
+[0:0] Expected '}' to close block

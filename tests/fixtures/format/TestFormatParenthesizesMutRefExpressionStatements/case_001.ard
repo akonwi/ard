@@ -1,0 +1,7 @@
+struct Holder {
+  value: Int,
+}
+
+fn make() mut Holder {
+  (mut Holder{value: 1})
+}

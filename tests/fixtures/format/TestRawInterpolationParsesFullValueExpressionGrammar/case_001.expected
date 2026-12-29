@@ -1,0 +1,5 @@
+--- file
+`{match true {
+  true => "yes",
+  false => "no",
+}}`

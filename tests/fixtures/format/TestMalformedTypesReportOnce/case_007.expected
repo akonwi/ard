@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: error formatting file case_007.ard - cannot format invalid Ard source:
+[1:9] Expected a type
+[1:9] Expected ',' between parameters
+[1:9] Expected parameter name
+[1:11] Expected ':' after parameter name
+[1:18] Expected parameter name
+[1:19] Expected ':' after parameter name

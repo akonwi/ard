@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_004.ard:1:15
+  |
+1 | let channel = Chan::new()
+  |               ^^^^^^^^^^^ generic `$T` remains unresolved
+  |
+  = The generic type could not be inferred from this expression.

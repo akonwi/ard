@@ -1,0 +1,19 @@
+exit 1
+--- stderr
+error: Method cannot introduce generic parameters
+ --> case_001.ard:9:13
+  |
+9 | 					let x: $U = 1
+  |                                                ^^ `$U` is not a generic parameter of the receiver type
+  |
+  = Methods may only use generic parameters declared by their receiver type.
+
+error: Type mismatch
+ --> case_001.ard:9:18
+  |
+9 | 					let x: $U = 1
+  |                                                     ^ this expression has type `Int`
+ --> case_001.ard:9:13
+  |
+9 | 					let x: $U = 1
+  |                                                ^^ this annotation requires `$U`

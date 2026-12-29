@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined name
+ --> case_004.ard:2:1
+  |
+2 | Missing::value
+  | ^^^^^^^ `Missing` is not defined in this scope

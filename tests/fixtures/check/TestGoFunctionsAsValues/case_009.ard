@@ -1,0 +1,6 @@
+use go:os
+
+fn main() {
+  let read: fn(Str) [Byte]!Error = os::ReadFile
+  let failed = read("missing.txt").is_err()
+}

@@ -1,0 +1,12 @@
+use go:time
+
+fn double(value: Int) Int {
+  value * 2
+}
+
+fn main() {
+  let month = time::January
+  let raw: Int = month
+  if not raw == 1 { panic("narrowed value wrong") }
+  if not double(month) == 2 { panic("narrowed argument wrong") }
+}

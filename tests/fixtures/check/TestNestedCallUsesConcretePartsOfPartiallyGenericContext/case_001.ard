@@ -1,0 +1,6 @@
+
+		struct Pair<$A, $B> { first: $A, second: $B }
+		fn make(second: $B) Pair<$A, $B> { panic("no pair") }
+		fn consume(pair: Pair<Int, $U>) {}
+		fn main() { consume(make("value")) }
+	

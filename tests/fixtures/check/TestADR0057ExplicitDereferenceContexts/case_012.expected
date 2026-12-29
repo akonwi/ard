@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Value destination requires dereference
+ --> case_012.ard:12:20
+   |
+12 | let list: [Box] = [reference]
+   |                    ^^^^^^^^^ `&mut Box` is a pointer; this destination expects `Box`
+   |
+   = Pointers preserve identity in value flow. Use `pointer.*` to make an explicit shallow copy.

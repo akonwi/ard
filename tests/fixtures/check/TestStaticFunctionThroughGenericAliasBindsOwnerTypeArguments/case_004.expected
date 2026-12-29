@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_004.ard:8:30
+  |
+8 | fn main() { let f = IntCell::tag }
+  |                              ^^^ generic `$T` remains unresolved
+  |
+  = The generic type could not be inferred from this expression.

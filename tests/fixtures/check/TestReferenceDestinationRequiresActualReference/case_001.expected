@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer destination requires a pointer
+ --> case_001.ard:3:27
+  |
+3 | let reference: &mut Box = value
+  |                           ^^^^^ expected `&mut Box`, found `Box`
+ --> case_001.ard:3:16
+  |
+3 | let reference: &mut Box = value
+  |                ^^^^^^^^ this annotation requires `&mut Box`
+  |
+  = A pointer destination accepts only a pointer. Take one with `&` or `&mut`.

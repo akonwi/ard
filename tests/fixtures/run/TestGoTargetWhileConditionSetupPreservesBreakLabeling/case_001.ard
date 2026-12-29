@@ -1,0 +1,23 @@
+use go:fmt
+
+fn main() {
+  let jobs = Chan::new<Int>(3)
+  jobs.send(1)
+  jobs.send(2)
+  jobs.send(3)
+  let items = [1, 2, 3]
+  mut index = 0
+  mut seen = 0
+  while items.at(index).or(0) != 0 {
+    select {
+      let value = jobs.recv() => {
+        if value.or(0) == 2 {
+          break
+        }
+        seen =+ 1
+      },
+    }
+    index =+ 1
+  }
+  fmt::Println(index, seen)
+}

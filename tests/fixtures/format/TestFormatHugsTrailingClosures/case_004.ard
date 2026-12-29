@@ -1,0 +1,11 @@
+fn configure(app: mut App) {
+  app.route(
+    match path {
+      some(value) => value,
+      _ => "/",
+    },
+    fn(request: Request) {
+      handle(request)
+    },
+  )
+}

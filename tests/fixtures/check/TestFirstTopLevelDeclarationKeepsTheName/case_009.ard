@@ -1,0 +1,5 @@
+fn A() Int { 1 }
+struct A { x: Int }
+fn main() {
+  let a: Int = A()
+}

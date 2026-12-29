@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer parameter requires a pointer
+ --> case_003.ard:2:20
+  |
+2 | let size = consume(["a": 1])
+  |                    ^^^^^^^ found `[Str: Int]`; this parameter requires `&mut [Str: Int]`
+ --> case_003.ard:1:12
+  |
+1 | fn consume(m: &mut [Str: Int]) Int { m.size() }
+  |            ^ parameter `m` requires `&mut [Str: Int]`
+  |
+  = A pointer parameter accepts only a pointer. Pass an existing pointer or take one with `&` or `&mut`.

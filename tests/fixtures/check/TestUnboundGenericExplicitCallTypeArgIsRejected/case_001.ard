@@ -1,0 +1,6 @@
+
+		fn get_raw(key: Str) $T? { Maybe::new() }
+fn test_body_0() {
+		get_raw<$U>("count")
+}
+	

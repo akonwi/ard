@@ -1,0 +1,6 @@
+--- file
+let a = [
+  1, // one
+  // two
+  2, // last
+]

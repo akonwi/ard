@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid literal
+ --> case_002.ard:2:1
+  |
+2 | 9223372036854775808
+  | ^^^^^^^^^^^^^^^^^^^ this is not a valid integer literal

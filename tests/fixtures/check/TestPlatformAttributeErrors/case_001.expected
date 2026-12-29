@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unknown platform
+ --> case_001.ard:1:11
+  |
+1 | #platform(linx)
+  |           ^^^^ unknown platform "linx"
+  |
+  = unknown platform "linx"

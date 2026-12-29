@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot destructure a non-tuple value
+ --> case_004.ard:6:14
+  |
+6 |   let a, b = load()
+  |              ^^^^^^ this is (Int, Str)!Str, not a tuple
+  |
+  = Unwrap the Result first, for example with `try` or `match`.

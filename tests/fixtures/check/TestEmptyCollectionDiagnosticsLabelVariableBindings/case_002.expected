@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Empty map requires a type
+ --> case_002.ard:1:5
+  |
+1 | let values = [:]
+  |     ^^^^^^ declare the map type here
+ --> case_002.ard:1:14
+  |
+1 | let values = [:]
+  |              ^^ an empty map cannot infer its key and value types

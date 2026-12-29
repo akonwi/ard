@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Top-level statement
+ --> case_001.ard:3:1
+  |
+3 | main()
+  | ^^^^^^ move this into `main` or another function
+  |
+  = Only declarations may appear at the top level of a module: `let`, `mut`, functions, types, traits, and impls. Program code runs from `fn main()`.

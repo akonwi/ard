@@ -1,0 +1,4 @@
+fn run() {
+  #platform(unix)
+  let x = 1
+}

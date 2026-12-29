@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_003.ard - cannot format invalid Ard source:
+[1:13] Expected a field or method name after '.'; Ard has no positional access like `.0`. Read a tuple by destructuring it (`let first, second = fns`) or with `match`

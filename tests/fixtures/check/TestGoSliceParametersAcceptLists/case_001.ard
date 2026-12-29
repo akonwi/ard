@@ -1,0 +1,5 @@
+use go:sort
+let values = [3, 1, 2]
+fn test_body_0() {
+sort::Ints(values)
+}

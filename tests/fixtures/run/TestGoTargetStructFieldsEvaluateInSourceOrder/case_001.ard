@@ -1,0 +1,40 @@
+use go:fmt
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+struct Trio {
+  a: Int,
+  b: Int?,
+  c: Int,
+}
+
+struct Box<$T> {
+  first: $T,
+  second: $T,
+}
+
+fn main() {
+  let plain = Trio{c: now("plain c", 3), b: now("plain b", 2), a: now("plain a", 1)}
+  let omitted = Trio{c: now("omitted c", 3), a: now("omitted a", 1)}
+  let staged = Trio{c: later("staged c", 3).or(0), a: now("staged a", 1), b: later("staged b", 2)}
+  let boxed = Box{second: now_str("generic second", "y"), first: now_str("generic first", "x")}
+  fmt::Println(plain.a, plain.b.or(0), plain.c, omitted.a, omitted.b.or(0), omitted.c, staged.a, staged.b.or(0), staged.c, boxed.first, boxed.second)
+}

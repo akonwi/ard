@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid defer
+ --> case_001.ard:3:3
+  |
+3 |   defer cleanup()
+  |   ^^^^^^^^^^^^^^^ `defer` cannot be used in a module initializer

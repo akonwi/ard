@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_002.ard:37:5
+   |
+37 |   1.nope()
+   |     ^^^^^^ `nope` is not defined for `Int`

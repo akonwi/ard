@@ -1,0 +1,3 @@
+struct Key { values: [Int] }
+fn consume(values: [Key:Int]) {}
+fn main() {}

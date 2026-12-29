@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid #json skip value
+ --> case_015.ard:2:15
+  |
+2 |   #json(skip: "yes")
+  |               ^^^^^ #json argument `skip` must be `true`
+  |
+  = #json argument `skip` must be `true`

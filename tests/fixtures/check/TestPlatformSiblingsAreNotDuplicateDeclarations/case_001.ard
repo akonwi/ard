@@ -1,0 +1,13 @@
+fn value() Int { 1 }
+
+#platform(unix)
+fn value() Int { 2 }
+
+let limit: Int = 1
+
+#platform(windows)
+let limit: Int = 2
+
+fn main() {
+  let v = value() + limit
+}

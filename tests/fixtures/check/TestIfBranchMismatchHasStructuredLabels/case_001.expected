@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incompatible if branch types
+ --> case_001.ard:5:5
+  |
+5 |     "no"
+  |     ^^^^ this branch produces `Str`
+ --> case_001.ard:3:5
+  |
+3 |     1
+  |     ^ an earlier branch produces `Int`

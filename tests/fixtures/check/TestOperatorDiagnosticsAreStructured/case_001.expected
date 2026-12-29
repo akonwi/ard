@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid unary operand
+ --> case_001.ard:2:2
+  |
+2 | -true
+  |  ^^^^ `-` requires a signed numeric value, but found `Bool`

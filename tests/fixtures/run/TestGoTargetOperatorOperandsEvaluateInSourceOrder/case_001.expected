@@ -1,0 +1,14 @@
+--- stdout
+add left
+add right
+multiply left
+multiply right
+less left
+less right
+equal left
+equal right
+concat left
+concat right
+interpolate a
+interpolate b
+3 12 true false ab 1-2

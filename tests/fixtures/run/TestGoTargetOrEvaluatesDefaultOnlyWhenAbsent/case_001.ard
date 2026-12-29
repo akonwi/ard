@@ -1,0 +1,104 @@
+use go:fmt
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn some(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn none(label: Str) Int? {
+  fmt::Println(label)
+  Maybe::new()
+}
+
+fn ok(label: Str, value: Int) Int!Str {
+  fmt::Println(label)
+  Result::ok(value)
+}
+
+fn err(label: Str, message: Str) Int!Str {
+  fmt::Println(label)
+  Result::err(message)
+}
+
+fn note(label: Str) {
+  fmt::Println(label)
+}
+
+fn maybe_or_try(value: Int?, label: Str) Int!Str {
+  Result::ok(value.or(try ok(label, 7)))
+}
+
+fn maybe_or_failed_try(value: Int?, label: Str) Int!Str {
+  Result::ok(value.or(try err(label, "default failed")))
+}
+
+fn result_or_try(value: Int!Str, label: Str) Int!Str {
+  Result::ok(value.or(try ok(label, 7)))
+}
+
+fn main() {
+  let present = Maybe::new(1)
+  let absent: Int? = Maybe::new()
+  let good: Int!Str = Result::ok(1)
+  let bad: Int!Str = Result::err("bad")
+
+  fmt::Println("-- maybe or")
+  let a = present.or(now("maybe or plain, present", 0))
+  let b = absent.or(now("maybe or plain, absent", 2))
+  let c = present.or(later("maybe or setup, present", 0).or(0))
+  let d = absent.or(later("maybe or setup, absent", 3).or(0))
+  let e = absent.or(none("maybe or nested, absent").or(now("maybe or nested default", 4)))
+  let f = some("maybe or target, present", 5).or(later("maybe or target setup, present", 0).or(0))
+  let g = none("maybe or target, absent").or(later("maybe or target setup, absent", 6).or(0))
+  fmt::Println(a, b, c, d, e, f, g)
+
+  fmt::Println("-- maybe or with try")
+  fmt::Println(maybe_or_try(present, "maybe or try, present").or(0))
+  fmt::Println(maybe_or_try(absent, "maybe or try, absent").or(0))
+  fmt::Println(maybe_or_failed_try(present, "maybe or failed try, present").is_ok())
+  fmt::Println(maybe_or_failed_try(absent, "maybe or failed try, absent").is_err())
+
+  fmt::Println("-- result or")
+  let h = good.or(now("result or plain, ok", 0))
+  let i = bad.or(now("result or plain, err", 2))
+  let j = good.or(later("result or setup, ok", 0).or(0))
+  let k = bad.or(later("result or setup, err", 3).or(0))
+  let l = bad.or(err("result or nested, err", "again").or(now("result or nested default", 4)))
+  let m = ok("result or target, ok", 5).or(later("result or target setup, ok", 0).or(0))
+  let n = err("result or target, err", "bad").or(later("result or target setup, err", 6).or(0))
+  fmt::Println(h, i, j, k, l, m, n)
+
+  fmt::Println("-- result or with try")
+  fmt::Println(result_or_try(good, "result or try, ok").or(0))
+  fmt::Println(result_or_try(bad, "result or try, err").or(0))
+
+  fmt::Println("-- void or")
+  let present_void: Void? = Maybe::new(())
+  let absent_void: Void? = Maybe::new()
+  present_void.or(note("maybe void or, present"))
+  absent_void.or(note("maybe void or, absent"))
+  let good_void: Void!Str = Result::ok(())
+  let bad_void: Void!Str = Result::err("bad")
+  good_void.or(note("result void or, ok"))
+  bad_void.or(note("result void or, err"))
+}

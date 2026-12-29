@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined assignment target
+ --> case_003.ard:2:1
+  |
+2 | missing = 1
+  | ^^^^^^^ `missing` is not defined in this scope

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_004.ard:2:17
+  |
+2 | Maybe::new<Int>("value")
+  |                 ^^^^^^^ expected `Int`, but this expression has type `Str`

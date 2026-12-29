@@ -1,0 +1,8 @@
+struct Pair<$T> {
+  left: $T,
+  right: $T,
+}
+
+fn forward(value: $W) {
+  let pair = Pair{left: value, right: 1}
+}

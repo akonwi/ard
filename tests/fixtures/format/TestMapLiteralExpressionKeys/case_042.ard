@@ -1,0 +1,1 @@
+let m = [(Color::from(1)): "v", 2: "w"]

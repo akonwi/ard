@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:8:35
+  |
+8 | fn main() { let c = IntCell::wrap("s") }
+  |                                   ^^^ this argument has type `Str`
+ --> case_001.ard:5:15
+  |
+5 | fn Cell::wrap(value: $T) Cell<$T> { Cell{value: value} }
+  |               ^^^^^ parameter `value` requires `Int`

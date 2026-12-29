@@ -1,0 +1,10 @@
+--- stdout
+✅ No errors found
+--- stderr
+warning: Redundant parentheses
+ --> case_001.ard:2:7
+  |
+2 |   let (a, b) = (1, 2)
+  |       ^^^^^^ write the names without parentheses
+  |
+  = Tuple destructuring is written `let a, b = value`. `ard format` rewrites it.

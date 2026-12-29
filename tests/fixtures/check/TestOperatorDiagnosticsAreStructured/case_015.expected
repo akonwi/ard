@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Values cannot be compared
+ --> case_015.ard:2:6
+  |
+2 | 1 == "one"
+  |      ^^^^^ right operand has type `Str`
+ --> case_015.ard:2:1
+  |
+2 | 1 == "one"
+  | ^ left operand has type `Int`

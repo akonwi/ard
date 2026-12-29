@@ -1,0 +1,15 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:3:9
+  |
+3 | same(1, "x")
+  |         ^^^ this argument has type `Str`
+ --> case_001.ard:3:6
+  |
+3 | same(1, "x")
+  |      ^ earlier argument establishes `$T` as `Int`
+ --> case_001.ard:1:20
+  |
+1 | fn same(first: $T, second: $T) {}
+  |                    ^^^^^^ parameter `second` requires `Int`

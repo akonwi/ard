@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid literal
+ --> case_001.ard:2:1
+  |
+2 | 'ab'
+  | ^^^^ expected exactly one Unicode scalar value

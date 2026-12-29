@@ -1,0 +1,11 @@
+
+		fn answer() Int { 40 }
+
+		struct Box {}
+		fn Box::answer() Int { 2 }
+
+		fn main() {
+			let top_level = answer
+			let static = Box::answer
+		}
+	

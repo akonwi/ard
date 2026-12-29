@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_004.ard - cannot format invalid Ard source:
+[1:24] Try catch handlers are not allowed in match subjects; handle the error before matching

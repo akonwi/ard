@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Write through a read-only pointer
+ --> case_005.ard:32:26
+   |
+32 | fn bump(box: &Box) { box.set(2) }
+   |                          ^^^^^^ `&Box` is read-only
+   |
+   = A `&T` pointer forbids writes through itself. Use a `&mut T` pointer to write.

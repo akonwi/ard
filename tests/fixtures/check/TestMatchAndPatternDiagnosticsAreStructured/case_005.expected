@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid foreign-type pattern
+ --> case_005.ard:4:3
+  |
+4 |   Str(text) => text,
+  |   ^^^^^^^^^ expected `pkg::Type(binding)` or `_`

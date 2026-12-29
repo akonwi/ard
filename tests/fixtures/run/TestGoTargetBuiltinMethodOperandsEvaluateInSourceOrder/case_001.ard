@@ -1,0 +1,63 @@
+use go:fmt
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn list(label: Str, items: &mut [Int]) &mut [Int] {
+  fmt::Println(label)
+  items
+}
+
+fn dict(label: Str, entries: &mut [Int: Int]) &mut [Int: Int] {
+  fmt::Println(label)
+  entries
+}
+
+fn channel(label: Str, ch: Chan<Int>) Chan<Int> {
+  fmt::Println(label)
+  ch
+}
+
+fn main() {
+  let contains = now_str("contains target", "abc").contains(later_str("contains arg", "b").or(""))
+  let starts = now_str("starts target", "abc").starts_with(later_str("starts arg", "a").or(""))
+  let ends = now_str("ends target", "abc").ends_with(later_str("ends arg", "c").or(""))
+  let replaced = now_str("replace target", "abc").replace(now_str("replace from", "b"), later_str("replace to", "x").or(""))
+  let replaced_all = now_str("replace_all target", "abb").replace_all(now_str("replace_all from", "b"), later_str("replace_all to", "y").or(""))
+  let items = &mut [1, 2, 3]
+  let at = list("list at target", items).at(later("list at index", 1).or(0)).or(0)
+  list("swap target", items).swap(now("swap left", 0), later("swap right", 2).or(0))
+  let entries = &mut [1: 10, 2: 20]
+  let got = dict("map get target", entries).get(later("map get key", 1).or(0)).or(0)
+  let has = dict("map has target", entries).has(later("map has key", 2).or(0))
+  dict("map set target", entries).set(now("map set key", 3), later("map set value", 30).or(0))
+  dict("map delete target", entries).delete(later("map delete key", 2).or(0))
+  // The value is present, so the message is not evaluated (ADR 0079).
+  let expected = Maybe::new(now("expect target", 7)).expect(later_str("expect message", "missing").or(""))
+  let ch = Chan::new<Int>(1)
+  channel("send channel", ch).send(later("send value", 9).or(0))
+  let empty = Chan::new<Int>(1)
+  let buffered = Chan::new<Int>(1)
+  let selected = select {
+    channel("select recv channel", empty).recv() => 0,
+    channel("select send channel", buffered).send(later("select send value", 4).or(0)) => buffered.recv().or(0),
+  }
+  fmt::Println(contains, starts, ends, replaced, replaced_all, at, items, got, has, entries, expected, ch.recv().or(0), selected)
+}

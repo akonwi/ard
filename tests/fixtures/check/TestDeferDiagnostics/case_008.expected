@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid defer
+ --> case_008.ard:5:5
+  |
+5 |     defer cleanup()
+  |     ^^^^^^^^^^^^^^^ move this deferred work outside the unsafe block

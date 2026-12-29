@@ -1,0 +1,6 @@
+fn missing(focus: Int?) Bool {
+  not (match focus {
+    id => id == 1,
+    _ => false,
+  })
+}

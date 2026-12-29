@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_012.ard:4:5
+  |
+4 | let T = 1
+  |     ^ `T` is declared again here
+ --> case_012.ard:1:7
+  |
+1 | trait T {
+  |       ^^ first declared here

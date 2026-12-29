@@ -1,0 +1,32 @@
+
+struct Profile {
+  name: Str,
+}
+
+struct User {
+  name: Str,
+  profile: Profile,
+  tags: [Str],
+}
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+
+trait View {
+  fn value() Int
+  fn mut bump()
+}
+
+impl View for Box {
+  fn value() Int { self.value }
+  fn mut bump() { self.value = self.value + 1 }
+}
+
+fn new_user() User { User{name: "Ada", profile: Profile{name: "Ada"}, tags: []} }
+let writer: &mut User = &mut new_user()

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:25:12
+   |
+25 | 				build: fn(_ctx: Ctx, state: State<Other>) Widget {
+   |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this argument has type `fn(Ctx, State<Other>) Widget`
+ --> case_001.ard:15:40
+   |
+15 | 		fn make(init: fn(Ctx, State<$T>) $T, build: fn(Ctx, State<$T>) Widget) Widget {
+   |                                                      ^^^^^ parameter `build` requires `fn(Ctx, State<Model>) Widget`

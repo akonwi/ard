@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid match pattern
+ --> case_001.ard:3:3
+  |
+3 |   "yes" => 1,
+  |   ^^^^^ expected `true`, `false`, `_`, or a name

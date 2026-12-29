@@ -1,0 +1,4 @@
+struct Value {
+  #json(skip: true)
+  // missing field
+}

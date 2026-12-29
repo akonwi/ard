@@ -1,0 +1,4 @@
+fn outer() Int {
+  fn inner(value: Int) Int { value }
+  inner()
+}

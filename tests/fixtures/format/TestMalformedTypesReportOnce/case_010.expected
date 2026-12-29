@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_010.ard - cannot format invalid Ard source:
+[2:14] Expected a type

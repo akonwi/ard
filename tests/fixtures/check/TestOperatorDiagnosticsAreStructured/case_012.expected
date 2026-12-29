@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Constant overflow
+ --> case_012.ard:2:1
+  |
+2 | 1 << 63
+  | ^^^^^^^ this constant expression cannot be represented as `Int`

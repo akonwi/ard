@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_015.ard:10:30
+   |
+10 | let rows: &mut [Int] = &mut ["a"]
+   |                              ^^^ expected `Int`, but this expression has type `Str`

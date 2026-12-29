@@ -1,0 +1,4 @@
+struct Plain {
+  value: Int,
+}
+fn consume(value: Plain<Int>) {}

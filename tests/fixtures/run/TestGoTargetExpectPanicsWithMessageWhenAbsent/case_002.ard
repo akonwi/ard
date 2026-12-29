@@ -1,0 +1,51 @@
+use go:fmt
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn some(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn none(label: Str) Int? {
+  fmt::Println(label)
+  Maybe::new()
+}
+
+fn ok(label: Str, value: Int) Int!Str {
+  fmt::Println(label)
+  Result::ok(value)
+}
+
+fn err(label: Str, message: Str) Int!Str {
+  fmt::Println(label)
+  Result::err(message)
+}
+
+fn note(label: Str) {
+  fmt::Println(label)
+}
+
+fn main() {
+  let bad: Void!Str = Result::err("bad")
+  bad.expect(later_str("message", "void failed").or(""))
+  fmt::Println("unreachable")
+}

@@ -1,0 +1,6 @@
+
+				fn outer() Bool {
+					fn identity(value: $T) $T { value }
+					identity(1) == 1
+				}
+			

@@ -1,0 +1,14 @@
+
+		struct Box {
+			item: Int
+		}
+
+		impl Box {
+			fn get() Int {
+				if true {
+					let x: $U = 1
+				}
+				self.item
+			}
+		}
+	

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unknown named argument
+ --> case_003.ard:2:12
+  |
+2 | Maybe::new(other: 1)
+  |            ^^^^^^^^ no parameter named `other`

@@ -1,0 +1,11 @@
+
+		struct Box {
+			item: $T
+		}
+
+		impl Box {
+			fn put(value: $T) Bool {
+				true
+			}
+		}
+	

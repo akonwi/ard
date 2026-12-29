@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid #json argument
+ --> case_019.ard:2:9
+  |
+2 |   #json("value")
+  |         ^^^^^^^ #json only accepts named arguments
+  |
+  = #json only accepts named arguments

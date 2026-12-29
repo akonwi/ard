@@ -1,0 +1,2 @@
+fn A() Int { 1 }
+struct A {}

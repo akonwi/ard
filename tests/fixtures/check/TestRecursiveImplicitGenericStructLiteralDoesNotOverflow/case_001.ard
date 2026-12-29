@@ -1,0 +1,17 @@
+
+struct Ref {
+  current: (&mut Item)?,
+}
+
+struct Generic {
+  value: $T,
+}
+
+struct Item {
+  ref: (&mut Ref)?,
+  generic: Generic,
+}
+
+fn main() {
+  let value = &mut Ref{current: Maybe::new<&mut Item>()}
+}

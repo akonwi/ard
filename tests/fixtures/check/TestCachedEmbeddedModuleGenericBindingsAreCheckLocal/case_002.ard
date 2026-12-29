@@ -1,0 +1,2 @@
+use ard/list
+let values: [Str] = list::new<Str>()

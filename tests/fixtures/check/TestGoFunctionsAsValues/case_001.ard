@@ -1,0 +1,8 @@
+use go:strings
+
+fn main() {
+  let upper = strings::ToUpper
+  let shout: fn(Str) Str = strings::ToUpper
+  let loud = upper("hi")
+  let louder = shout(loud)
+}

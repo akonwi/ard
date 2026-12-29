@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_643.ard:2:16
+  |
+2 |   let result = Int64::from(value)
+  |                ^^^^^^^^^^^^^^^^^^ `Int64` may not hold every `Float64` value; use `Int64::try` for a checked conversion or `Int64::fit` to convert anyway

@@ -1,0 +1,7 @@
+struct Left {}
+struct Right {}
+type Choice = Left | Right
+
+fn same(left: &mut Choice, right: &mut Left) Bool {
+  left == right
+}

@@ -1,0 +1,5 @@
+fn bump(value: &mut Int) {}
+mut value = 1
+fn test_body_0() {
+bump(value)
+}

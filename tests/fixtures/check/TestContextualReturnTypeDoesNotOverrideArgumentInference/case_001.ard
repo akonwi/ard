@@ -1,0 +1,6 @@
+
+		fn identity(value: $T) $T { value }
+		fn main() {
+			let value: Str = identity(1)
+		}
+	

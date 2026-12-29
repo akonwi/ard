@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unrecognized type
+ --> case_003.ard:2:9
+  |
+2 |   size: Lenght,
+  |         ^^^^^^ type `Lenght` could not be resolved

@@ -1,0 +1,5 @@
+fn broken(a: [Int]) [Int] {
+  mut res = a
+  res.push(1)
+  res
+}

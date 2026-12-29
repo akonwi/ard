@@ -1,0 +1,4 @@
+fn convert(result: Int!$E) Int!Str {
+  let value = try result
+  Result::ok(value)
+}

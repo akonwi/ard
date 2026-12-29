@@ -1,0 +1,28 @@
+use go:fmt
+use go:net/http
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn main() {
+  let plain = http::Request{Proto: now_str("plain Proto", "HTTP/1.1"), Method: now_str("plain Method", "GET")}
+  let staged = http::Request{Proto: later_str("staged Proto", "HTTP/2").or(""), Method: now_str("staged Method", "PUT"), Host: later_str("staged Host", "example.com").or("")}
+  fmt::Println(plain.Proto, plain.Method, staged.Proto, staged.Method, staged.Host)
+}

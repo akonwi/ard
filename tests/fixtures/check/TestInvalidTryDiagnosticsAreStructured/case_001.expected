@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid try expression
+ --> case_001.ard:2:13
+  |
+2 | let value = try res
+  |             ^^^^^^^ `try` requires an enclosing function return context

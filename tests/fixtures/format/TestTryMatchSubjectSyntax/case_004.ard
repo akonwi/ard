@@ -1,0 +1,4 @@
+match try get_result() -> result::format_error {
+  5 => 1,
+  _ => 0,
+}

@@ -1,0 +1,2 @@
+--- file
+let m: [Str: Int] = [:]

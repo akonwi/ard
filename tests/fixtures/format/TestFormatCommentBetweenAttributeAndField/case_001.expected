@@ -1,0 +1,7 @@
+--- file
+struct User {
+  #json(name: "displayName")
+  // Public API spelling.
+  display_name: Str,
+  age: Int,
+}

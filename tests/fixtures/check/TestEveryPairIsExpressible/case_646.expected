@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_646.ard:2:16
+  |
+2 |   let result = Uint::from(value)
+  |                ^^^^^^^^^^^^^^^^^ `Uint` may not hold every `Float64` value because `Uint` may be 32 or 64 bits depending on the platform; use `Uint::try` for a checked conversion or `Uint::fit` to convert anyway

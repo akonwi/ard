@@ -1,0 +1,1 @@
+let second = Maybe::new<[Str]>([])

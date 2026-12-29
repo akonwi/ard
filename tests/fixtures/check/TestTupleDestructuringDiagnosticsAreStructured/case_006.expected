@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate name in tuple destructuring
+ --> case_006.ard:2:10
+  |
+2 |   let a, a = (1, 2)
+  |          ^ `a` is already bound by this destructuring
+ --> case_006.ard:2:7
+  |
+2 |   let a, a = (1, 2)
+  |       ^ first bound here

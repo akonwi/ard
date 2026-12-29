@@ -1,0 +1,7 @@
+--- file
+let m = [
+  // first
+  key(): 1, // after first
+  // second
+  user.id: 2,
+]

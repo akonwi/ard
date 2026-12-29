@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unrecognized type
+ --> case_001.ard:2:10
+  |
+2 |   local: Missing,
+  |          ^^^^^^^ type `Missing` could not be resolved

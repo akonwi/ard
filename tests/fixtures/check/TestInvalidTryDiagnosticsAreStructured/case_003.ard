@@ -1,0 +1,4 @@
+fn run() Int {
+  let value: Int? = Maybe::new(1)
+  try value
+}

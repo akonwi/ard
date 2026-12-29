@@ -1,0 +1,8 @@
+fn flatten(r: ($T!Str)!Str) $T!Str {
+  try r
+}
+
+fn main() {
+  let a: (Int!Str)!Str = Result::ok(Result::ok(1))
+  let _ = flatten(a)
+}

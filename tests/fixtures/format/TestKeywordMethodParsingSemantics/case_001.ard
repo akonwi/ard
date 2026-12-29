@@ -1,0 +1,14 @@
+
+struct Value {}
+
+impl Value {
+  fn mut() Int { 1 }
+  fn mut mut() Int { 2 }
+}
+
+fn main() {
+  let value = Value{}
+  value.use(true or false, not false)
+  value.select<Int>()
+  Value::use<Int>()
+}

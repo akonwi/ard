@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Ineffective #json argument
+ --> case_001.ard:3:15
+  |
+3 |   #json(skip: false)
+  |               ^^^^^ #json(skip: false) has no effect
+  |
+  = #json(skip: false) has no effect

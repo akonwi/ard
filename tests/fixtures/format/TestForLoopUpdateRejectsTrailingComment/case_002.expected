@@ -1,0 +1,5 @@
+exit 1
+--- stderr
+error: error formatting file case_002.ard - cannot format invalid Ard source:
+[1:30] Comments are not allowed after a for-loop update
+[0:0] Expected '{'

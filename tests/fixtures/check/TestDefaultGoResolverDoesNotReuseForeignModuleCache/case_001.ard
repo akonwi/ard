@@ -1,0 +1,3 @@
+use go:net/http
+
+fn handler() &mut http::ServeMux { http::NewServeMux() }

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_002.ard:6:30
+  |
+6 |   http::ListenAndServe(":0", proxy)
+  |                              ^^^^^ expected `http::Handler`, but this argument has type `httputil::ReverseProxy`

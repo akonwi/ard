@@ -1,0 +1,33 @@
+use ard/unsafe
+use go:image
+
+fn cast_value(value: Any) $T? {
+  unsafe::cast<$T>(value)
+}
+
+fn make_caster() fn(Any) $T? {
+  fn(value: Any) $T? {
+    unsafe::cast<$T>(value)
+  }
+}
+
+fn cast_mut_value(value: Any, witness: $T) Bool {
+  unsafe::cast<&mut $T>(value).is_some()
+}
+
+
+fn main() {
+  let boxed: Any = "hello"
+  let direct = cast_value<Str>(boxed).expect("direct cast")
+  if not direct == "hello" { panic("bad direct cast") }
+
+  let cast = make_caster<Str>()
+  let captured = cast(boxed).expect("closure cast")
+  if not captured == "hello" { panic("bad closure cast") }
+
+  if cast_mut_value(boxed, "witness") { panic("value matched mutable string") }
+
+  let point_value = image::Point{X: 1, Y: 2}
+  let point: Any = point_value
+  if cast_mut_value(point, point_value) { panic("value matched mutable point") }
+}

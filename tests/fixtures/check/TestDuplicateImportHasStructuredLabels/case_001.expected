@@ -1,0 +1,12 @@
+--- stdout
+✅ No errors found
+--- stderr
+warning: Duplicate import
+ --> case_001.ard:2:5
+  |
+2 | use ard/map as shared
+  |     ^^^^^^^ `shared` is imported again here
+ --> case_001.ard:1:5
+  |
+1 | use ard/list as shared
+  |     ^^^^^^^^ first imported here

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_004.ard:10:8
+   |
+10 |   take(Marker{value: 1})
+   |        ^^^^^^^^^^^^^^^^ this argument has type `Marker<$T>`
+ --> case_004.ard:7:9
+  |
+7 | fn take(value: Value) {}
+  |         ^^^^^ parameter `value` requires `Value`

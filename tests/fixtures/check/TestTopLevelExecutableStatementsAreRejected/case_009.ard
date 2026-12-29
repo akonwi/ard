@@ -1,0 +1,39 @@
+use ard/testing
+
+// a comment
+let limit = 3
+mut count = 0
+
+type Id = Int
+type Value = Int | Str
+
+struct Point {
+  x: Int,
+}
+
+enum Color {
+  red,
+  green,
+}
+
+trait Named {
+  fn name() Str
+}
+
+impl Point {
+  fn sum() Int { self.x }
+}
+
+impl Named for Point {
+  fn name() Str { "point" }
+}
+
+fn Point::origin() Point { Point{x: 0} }
+
+fn main() {
+  count = count + limit
+}
+
+test fn checks() Void!Str {
+  testing::assert(limit == 3, "limit")
+}

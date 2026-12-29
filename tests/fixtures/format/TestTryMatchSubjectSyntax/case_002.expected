@@ -1,0 +1,3 @@
+exit 1
+--- stderr
+error: error formatting file case_002.ard - refusing to format case_002.ard: the formatted source would not parse ([1:19] Expected new line after statement); the file was left unchanged. This is a formatter bug, please report it

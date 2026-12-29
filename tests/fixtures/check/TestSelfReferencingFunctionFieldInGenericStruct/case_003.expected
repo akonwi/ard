@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Missing type arguments
+ --> case_003.ard:4:14
+  |
+4 |   next: fn() Node,
+  |              ^^^^ generic type `Node` requires type arguments
+
+error: Missing type arguments
+ --> case_003.ard:8:37
+  |
+8 |   let n = Node{value: 1, next: fn() Node { panic("unreachable") }}
+  |                                     ^^^^ generic type `Node` requires type arguments

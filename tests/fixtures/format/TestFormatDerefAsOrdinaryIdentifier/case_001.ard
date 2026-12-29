@@ -1,0 +1,6 @@
+struct Value {deref:Int}
+impl Value {
+fn deref(deref:Int) Int {self.deref+deref}
+}
+fn deref(deref:Int) Int {deref}
+let deref=1

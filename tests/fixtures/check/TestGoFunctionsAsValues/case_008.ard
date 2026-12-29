@@ -1,0 +1,3 @@
+fn main() {
+  let join: fn(...Str) Str = fn(value: Str) Str { value }
+}

@@ -1,0 +1,19 @@
+struct Team {
+  // First paragraph.
+  //
+  // Second paragraph.
+  name: Str,
+}
+
+impl Team {
+  fn a() Str {
+    self.name
+  }
+
+  // First paragraph.
+  //
+  // Second paragraph.
+  fn b() Str {
+    self.name
+  }
+}

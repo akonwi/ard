@@ -1,0 +1,19 @@
+use ard/c
+use go:fmt
+
+fn main() {
+  mut count = 0
+  for i in 1..1000 {
+    let first = c::handle<Int>(1)
+    first.delete()
+    let second = c::handle<Int>(2)
+    match unsafe { first.value() } {
+      ok(value) => fmt::Println("stale handle read", value)
+      err(message) => {
+        count = count + 1
+      }
+    }
+    second.delete()
+  }
+  fmt::Println(count)
+}

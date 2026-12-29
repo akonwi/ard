@@ -1,0 +1,2 @@
+struct User { id: Int }
+struct Team { id: Int }

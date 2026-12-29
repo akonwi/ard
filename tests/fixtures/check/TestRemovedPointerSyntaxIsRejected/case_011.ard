@@ -1,0 +1,12 @@
+struct Box { value: Int }
+trait View {
+  fn value() Int
+}
+impl View for Box {
+  fn value() Int { self.value }
+}
+fn reset(box: mut Box) { box.value = 0 }
+fn main() {
+  reset(&mut Box{value: 1})
+  reset(&mut Box{value: 2})
+}

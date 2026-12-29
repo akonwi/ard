@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid map key type
+ --> case_001.ard:1:15
+  |
+1 | struct Node { children: [Node:Int] }
+  |               ^^^^^^^^ `Node` cannot be used as a map key
+  |
+  = Map keys must be comparable primitives, enums, or structs.

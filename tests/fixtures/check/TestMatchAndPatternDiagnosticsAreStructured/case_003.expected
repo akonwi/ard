@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Non-exhaustive match
+ --> case_003.ard:2:1
+  |
+2 | match true {
+  | ^^^^^^^^^^^^ add a case for `false`

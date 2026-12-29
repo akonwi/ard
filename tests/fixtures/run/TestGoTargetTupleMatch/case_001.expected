@@ -1,0 +1,7 @@
+--- stdout
+3 left x right z
+body 200 not found failed 500
+true false true false
+up-true-zero up-small down-false other 9
+zero a b int 1 2 pair 3 c
+ok code 5 retry failed

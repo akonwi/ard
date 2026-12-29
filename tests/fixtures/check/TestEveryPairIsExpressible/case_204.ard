@@ -1,0 +1,3 @@
+fn probe(value: Int64) {
+  let result = Uint16::fit(value)
+}

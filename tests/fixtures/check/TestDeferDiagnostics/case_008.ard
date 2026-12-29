@@ -1,0 +1,8 @@
+fn cleanup() {}
+
+fn main() {
+  let value = unsafe {
+    defer cleanup()
+    1
+  }
+}

@@ -1,0 +1,44 @@
+use go:fmt
+
+fn main() {
+  let a = 12
+  let b = 10
+  fmt::Println("int", a & b, a | b, a ^ b, ~a, a << 2, a >> 2)
+  let n = -6
+  fmt::Println("negative", n & 3, n | 3, n ^ 3, ~n, n << 1, n >> 1, -16 >> 2)
+  fmt::Println("precedence", a & b == 8, a + b << 1, a | b ^ 3, a & b + 1, 1 << 3 - 1)
+  fmt::Println("lowbit", a & -a, 40 & -40)
+
+  let wide = 64
+  let wider = 70
+  fmt::Println("oversized", 5 << wide, 5 >> wide, n >> wider, n << wider, n >> 2000)
+
+  let i8: Int8 = -128
+  let i16: Int16 = 300
+  let i32: Int32 = -1
+  let i64: Int64 = 1
+  fmt::Println("int8", i8 >> 7, i8 << 1, ~i8, i8 | 1, i8 ^ -1)
+  fmt::Println("int16", i16 & 255, i16 << 8, i16 >> 2)
+  fmt::Println("int32", i32 >> 31, i32 << 31, ~i32)
+  fmt::Println("int64", i64 << 62, i64 << 63, i64 << 64)
+
+  let u: Uint = 6
+  let u8: Uint8 = 200
+  let u16: Uint16 = 65535
+  let u32: Uint32 = 1
+  let u64: Uint64 = 0
+  let p: Uintptr = 255
+  let byte: Byte = 15
+  fmt::Println("uint", u & 3, u | 1, u ^ 7, u >> 1)
+  fmt::Println("uint8", ~u8, u8 >> 4, u8 << 1, u8 >> 8, u8 & ~15, u8 | 1)
+  fmt::Println("uint16", u16 << 4, ~u16, u16 ^ 255)
+  fmt::Println("uint32", u32 << 31, u32 << 32, ~u32)
+  fmt::Println("uint64", ~u64, ~u64 >> 63, u64 | 9)
+  fmt::Println("uintptr", p & 15, p >> 4)
+  fmt::Println("byte", ~byte, byte << 4, byte | 240, byte ^ 255)
+
+  let mask: Uint8 = ~0
+  let count: Uint8 = 3
+  fmt::Println("counts", a << count, u8 >> b, i64 << u32)
+  fmt::Println("literal left", 1 << count, Float64::fit(1 << b), mask)
+}

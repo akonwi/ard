@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_005.ard:3:6
+  |
+3 | type A = G
+  |      ^ `A` is declared again here
+ --> case_005.ard:2:6
+  |
+2 | type A = Int
+  |      ^ first declared here

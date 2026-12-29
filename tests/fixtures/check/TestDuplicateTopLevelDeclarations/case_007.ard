@@ -1,0 +1,2 @@
+fn v() Int { 1 }
+let v = 2

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined trait
+ --> case_001.ard:2:6
+  |
+2 | impl foo::bar::Baz for S {
+  |      ^^^^^^^^^^^^^^ trait `foo::bar::Baz` is not defined

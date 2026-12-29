@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unknown attribute
+ --> case_001.ard:2:4
+  |
+2 |   #metadata(name: "value")
+  |    ^^^^^^^^ Unknown attribute: metadata
+  |
+  = Unknown attribute: metadata

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Invalid range
+ --> case_001.ard:2:14
+  |
+2 | for value in 1.0..2.0 {}
+  |              ^^^ ranges over `Float64` are not supported
+ --> case_001.ard:2:19
+  |
+2 | for value in 1.0..2.0 {}
+  |                   ^^^ this endpoint has the same unsupported type

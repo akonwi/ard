@@ -1,0 +1,7 @@
+--- file
+struct Value {
+  #json(name: "external")
+  // Wire name differs from the Ard name.
+  value: Str,
+  next: Int,
+}

@@ -1,0 +1,14 @@
+struct Box<$T> {
+  items: [$T],
+}
+
+struct Plain {
+  n: Int,
+}
+
+fn many(b: [Box<$T>]) {}
+
+fn main() {
+  let plains = [Plain{n: 1}]
+  many(plains)
+}

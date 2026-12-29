@@ -1,0 +1,3 @@
+fn add(left: Int, right: $T) Int {
+  left + right
+}

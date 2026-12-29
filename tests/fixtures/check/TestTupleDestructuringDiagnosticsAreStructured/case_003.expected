@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot destructure a non-tuple value
+ --> case_003.ard:6:14
+  |
+6 |   let a, b = find()
+  |              ^^^^^^ this is (Int, Str)?, not a tuple
+  |
+  = Unwrap the Maybe first, for example with `try`, `match`, or `.or(...)`.

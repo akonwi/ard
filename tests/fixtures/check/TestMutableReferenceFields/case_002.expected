@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Pointer destination requires a pointer
+ --> case_002.ard:5:25
+  |
+5 | let ctx = Context{tree: tree}
+  |                         ^^^^ expected `&mut Tree`, found `Tree`
+  |
+  = A pointer destination accepts only a pointer. Take one with `&` or `&mut`.

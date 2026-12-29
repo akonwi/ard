@@ -1,0 +1,17 @@
+--- file
+trait KeywordMethod {
+  fn fn() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn fn() Int {
+    42
+  }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.fn()
+}

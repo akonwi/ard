@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid try expression
+ --> case_003.ard:5:5
+  |
+5 |     try close()
+  |     ^^^^^^^^^^^ `try` cannot propagate out of deferred work

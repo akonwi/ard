@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unbound generic type argument
+ --> case_001.ard:6:9
+  |
+6 | 				raw<$T>("x").is_some()
+  |                                     ^^ `$T` cannot be used as a type argument here
+  |
+  = `$T` is not bound in this function or closure context.

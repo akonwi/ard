@@ -1,0 +1,25 @@
+--- file
+fn watched(sig: os::Signal, count: Int) [os::Signal] {
+  [os::Interrupt]
+}
+private fn Point::new(x: Int) Point {
+  Point{x: x}
+}
+mut size: Int = 1
+let inferred = 2
+private type Fd = Int
+impl Point {
+  fn b() Int {
+    1
+  }
+
+  fn a(x: Int) {}
+}
+impl Show for Point {
+  fn show() Str {
+    "p"
+  }
+}
+struct Point {
+  x: Int,
+}

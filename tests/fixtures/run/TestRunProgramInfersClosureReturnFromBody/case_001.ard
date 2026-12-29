@@ -1,0 +1,13 @@
+fn main() {
+  let double = fn(x: Int) { x * 2 }
+  let total = double(2) + double(3)
+  if not total == 10 { panic("inferred closure returned {total}") }
+
+  let describe = fn(flag: Bool) {
+    match flag {
+      true => "on",
+      false => "off",
+    }
+  }
+  if not describe(true) == "on" { panic("inferred match closure failed") }
+}

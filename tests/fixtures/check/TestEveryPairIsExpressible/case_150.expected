@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_150.ard:2:16
+  |
+2 |   let result = Int64::fit(value)
+  |                ^^^^^^^^^^^^^^^^^ use `Int64::from`

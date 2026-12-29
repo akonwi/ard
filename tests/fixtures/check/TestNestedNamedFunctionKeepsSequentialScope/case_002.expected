@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined function
+ --> case_002.ard:3:19
+  |
+3 | 					fn first() { second() }
+  |                                                      ^^^^^^^^ `second` is not defined in this scope

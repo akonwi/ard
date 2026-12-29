@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:10:40
+   |
+10 | let holder = Holder<Int>{tag: 0, view: &counter}
+   |                                        ^^^^^^^^ expected `mut View`, but this expression has type `&Counter`

@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_002.ard - cannot format invalid Ard source:
+[1:9] Expected '}' after string interpolation expression

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_024.ard:37:5
+   |
+37 |   x.nope()
+   |     ^^^^^^ `nope` is not defined for `$T`

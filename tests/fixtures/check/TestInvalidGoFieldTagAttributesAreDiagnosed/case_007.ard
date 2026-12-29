@@ -1,0 +1,5 @@
+struct Example {
+  #go:yaml("one")
+  #go:yaml("two")
+  value: Str,
+}

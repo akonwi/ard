@@ -1,0 +1,6 @@
+--- file
+struct P {
+  x: Int,
+  y: Int,
+}
+let p = P{x: 1, y: 2}

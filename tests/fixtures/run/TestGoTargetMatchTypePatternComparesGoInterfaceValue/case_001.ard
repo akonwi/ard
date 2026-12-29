@@ -1,0 +1,14 @@
+use go:fmt
+use go:os
+use go:syscall
+
+fn is_resize(sig: os::Signal) Bool {
+  match sig {
+    syscall::Signal(s) => s == syscall::SIGWINCH,
+    _ => false,
+  }
+}
+
+fn main() {
+  fmt::Println(is_resize(syscall::SIGWINCH), is_resize(syscall::SIGHUP), is_resize(os::Interrupt))
+}

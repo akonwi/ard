@@ -1,0 +1,4 @@
+--- file
+for x in &xs {
+  n = n + 1
+}

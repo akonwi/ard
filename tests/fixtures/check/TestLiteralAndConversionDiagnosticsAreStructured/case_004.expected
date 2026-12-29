@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Numeric literal overflow
+ --> case_004.ard:1:22
+  |
+1 | let value: Float32 = 340282400000000000000000000000000000000.0
+  |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this value cannot be represented as `Float32`

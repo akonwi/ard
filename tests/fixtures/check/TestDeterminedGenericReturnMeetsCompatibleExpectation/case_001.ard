@@ -1,0 +1,43 @@
+trait Describe {
+  fn describe() Str
+}
+
+struct R {
+  n: Int,
+}
+
+impl Describe for R {
+  fn describe() Str {
+    "r"
+  }
+}
+struct Box<$T> {
+  items: [$T],
+}
+
+impl Box {
+  fn reports() [R] {
+    [R{n: 1}]
+  }
+
+  fn first_report() R {
+    R{n: 1}
+  }
+}
+
+fn reports_for(seed: $T) [R] {
+  [R{n: 1}]
+}
+
+fn identity(value: $T) $T {
+  value
+}
+
+fn take(v: Any) {}
+
+fn show(v: Describe) {}
+
+fn main() {
+  let b = Box<Int>{items: []}
+  take(b.reports())
+}

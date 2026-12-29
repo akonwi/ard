@@ -1,0 +1,6 @@
+struct Box {
+  item: Int,
+}
+impl Box {
+  fn get(value: $U) Int { self.item }
+}

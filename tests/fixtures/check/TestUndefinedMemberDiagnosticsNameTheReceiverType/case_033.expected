@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined field
+ --> case_033.ard:37:15
+   |
+37 |   make_user().missing
+   |               ^^^^^^^ `missing` is not defined for `User`

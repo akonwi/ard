@@ -1,0 +1,7 @@
+impl Shape for P {
+  // the area
+  fn area() Int {
+    1
+  } // end
+  // closing
+}

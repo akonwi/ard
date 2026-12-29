@@ -1,0 +1,3 @@
+mut value = 1
+let reference = &mut value
+let snapshot = deref reference

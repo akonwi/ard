@@ -1,0 +1,1 @@
+struct Config { #go:yaml( "global_context,omitempty" ) #go:validate("required") global_context:Str }

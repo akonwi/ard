@@ -1,0 +1,6 @@
+fn label(focus: Int?) Str {
+  (match focus {
+    id => id,
+    _ => 0,
+  }).to_str()
+}

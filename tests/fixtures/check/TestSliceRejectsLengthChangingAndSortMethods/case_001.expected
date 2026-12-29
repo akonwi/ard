@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_001.ard:4:10
+  |
+4 | writable.push(3)
+  |          ^^^^^^^ `push` is not defined for `Slice<Int>`

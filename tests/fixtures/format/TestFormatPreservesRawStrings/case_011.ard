@@ -1,0 +1,6 @@
+fn query(table: Str) Str {
+  `
+    SELECT *
+    FROM {table}
+    `
+}

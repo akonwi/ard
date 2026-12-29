@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_005.ard:7:10
+  |
+7 |     ints(self)
+  |          ^^^^ this argument has type `&mut Box<$T>`
+ --> case_005.ard:11:9
+   |
+11 | fn ints(b: &mut Box<Int>) {}
+   |         ^ parameter `b` requires `&mut Box<Int>`

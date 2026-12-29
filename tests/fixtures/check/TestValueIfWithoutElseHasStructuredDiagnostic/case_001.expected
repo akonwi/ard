@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Value-producing if requires an else branch
+ --> case_001.ard:2:3
+  |
+2 |   if true {
+  |   ^^^^^^^^^ not every path produces a value
+  |
+  = Every control-flow path must produce a value.

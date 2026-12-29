@@ -1,0 +1,6 @@
+use go:strings
+use go:unicode
+
+fn main() {
+  let at = strings::IndexFunc("aB", unicode::IsUpper)
+}

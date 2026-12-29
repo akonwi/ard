@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer destination requires a pointer
+ --> case_008.ard:10:32
+   |
+10 | fn take(value: Box) &mut Box { value }
+   |                                ^^^^^ expected `&mut Box`, found `Box`
+ --> case_008.ard:10:21
+   |
+10 | fn take(value: Box) &mut Box { value }
+   |                     ^^^^^^^^ this return annotation requires `&mut Box`
+   |
+   = A pointer destination accepts only a pointer. Take one with `&` or `&mut`.

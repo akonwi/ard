@@ -1,0 +1,10 @@
+--- stdout
+in order a
+in order b
+first
+second
+only call
+stable read
+c
+b
+2 2 3 6 3

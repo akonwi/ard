@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Parse error
+ --> case_004.ard:1:1
+  |
+1 | fn answer() Int {
+  | ^ Expected '}' to close block
+
+error: Parse error
+ --> case_004.ard:1:1
+  |
+1 | fn answer() Int {
+  | ^ Expected '}' to close block

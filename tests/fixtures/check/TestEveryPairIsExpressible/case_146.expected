@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_146.ard:2:16
+  |
+2 |   let result = Int32::try(value)
+  |                ^^^^^^^^^^^^^^^^^ use `Int32::from`

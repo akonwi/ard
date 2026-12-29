@@ -1,0 +1,8 @@
+--- file
+let a = 1
+// why
+let x = (1 + 2) * 3
+fn main() {
+  // inner
+  print(a)
+}

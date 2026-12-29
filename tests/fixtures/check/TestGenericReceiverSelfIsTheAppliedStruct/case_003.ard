@@ -1,0 +1,17 @@
+struct Box<$T> {
+  items: [$T],
+}
+
+impl Box {
+  fn count() Int {
+    size(self)
+  }
+
+  fn same() Box<$T> {
+    self
+  }
+}
+
+fn size(b: Box<$T>) Int {
+  b.items.size()
+}

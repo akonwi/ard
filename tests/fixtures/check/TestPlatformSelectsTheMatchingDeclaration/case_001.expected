@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:4:18
+  |
+4 | fn value() Int { "unix" }
+  |                  ^^^^^^ this expression has type `Str`
+ --> case_001.ard:4:12
+  |
+4 | fn value() Int { "unix" }
+  |            ^^^ this return annotation requires `Int`

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Static function must be top-level
+ --> case_002.ard:4:6
+  |
+4 | 					fn Box::read() Int { 42 }
+  |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^ move this static function to the module level
+  |
+  = Type-qualified static functions do not create lexical closure bindings. Move this declaration to module scope.

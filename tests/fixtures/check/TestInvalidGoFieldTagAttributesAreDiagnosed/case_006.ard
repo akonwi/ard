@@ -1,0 +1,4 @@
+struct Example {
+  #go:json("name")
+  value: Str,
+}

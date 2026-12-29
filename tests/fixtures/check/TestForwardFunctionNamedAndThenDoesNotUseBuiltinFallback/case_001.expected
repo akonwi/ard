@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_001.ard:2:15
+  |
+2 | 		let value = and_then()
+  |                             ^^^^^^^^^^ generic `$T` remains unresolved
+  |
+  = The generic type could not be inferred from this expression.

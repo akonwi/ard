@@ -1,0 +1,10 @@
+use go:fmt
+
+fn pack(hi: Byte, lo: Byte) Uint16 {
+  Uint16::from(hi) << 8 | Uint16::from(lo)
+}
+
+fn main() {
+  let packed = pack(Byte::from(18), Byte::from(52))
+  fmt::Println(packed, Byte::fit(packed >> 8), Byte::fit(packed & 255))
+}

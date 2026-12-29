@@ -1,0 +1,6 @@
+mut first = 1
+let second = 2
+let ref = &mut first
+fn test_body_0() {
+ref = mut second
+}

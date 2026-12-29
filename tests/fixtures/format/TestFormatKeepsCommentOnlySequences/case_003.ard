@@ -1,0 +1,5 @@
+fn call() Int {
+  total(
+    // no arguments yet
+  )
+}

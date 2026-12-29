@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_002.ard:1:14
+  |
+1 | let result = Result::ok(1)
+  |              ^^^^^^^^^^^^^ generic `$Err` remains unresolved
+  |
+  = The generic type could not be inferred from this expression.

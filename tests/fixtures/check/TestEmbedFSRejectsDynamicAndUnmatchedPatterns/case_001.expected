@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Embed patterns must be a non-empty static list of strings
+ --> case_001.ard:3:23
+  |
+3 | let files = embed::fs(patterns)
+  |                       ^^^^^^^^ Embed patterns must be a non-empty static list of strings
+  |
+  = files are selected while the package is checked

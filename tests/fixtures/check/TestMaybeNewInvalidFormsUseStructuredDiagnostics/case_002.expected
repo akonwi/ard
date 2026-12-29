@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Incorrect number of arguments
+ --> case_002.ard:2:1
+  |
+2 | Maybe::new(1, 2)
+  | ^^^^^^^^^^^^^^^^ expected 0 or 1 argument(s), but found 2

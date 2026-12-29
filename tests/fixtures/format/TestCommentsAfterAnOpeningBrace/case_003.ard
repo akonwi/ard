@@ -1,0 +1,5 @@
+fn f(c: Chan<Int>) Int? {
+  select { // arms
+    let v = c.recv() => v,
+  }
+}

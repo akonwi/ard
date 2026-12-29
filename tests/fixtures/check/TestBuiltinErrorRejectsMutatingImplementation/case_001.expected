@@ -1,0 +1,21 @@
+exit 1
+--- stderr
+error: Implementation receiver mutability mismatch
+ --> case_001.ard:6:3
+  |
+6 |   fn mut error() Str {
+  |   ^^^^^^^^^^^^^^^^^^^^ `error` mutates its receiver
+  |
+  = Remove `mut` or declare `Error.error` with a mutating receiver.
+
+error: Mutating method requires a writable pointer
+ --> case_001.ard:13:17
+   |
+13 | let message = "{error}"
+   |                 ^^^^^ `.error()` requires a `&mut` receiver
+ --> case_001.ard:12:5
+   |
+12 | let error = CountingError{calls: 0}
+   |     ^^^^^ this binding stores a value
+   |
+   = Mutating methods need a `&mut` receiver. Take one with `&mut`, or hold the value as a pointer.

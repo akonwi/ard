@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_009.ard - cannot format invalid Ard source:
+[1:11] Ard has no '>>>' operator; shift an unsigned value for a logical shift

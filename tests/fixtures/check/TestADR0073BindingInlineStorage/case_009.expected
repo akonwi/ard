@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Mutating method requires a writable pointer
+ --> case_009.ard:34:11
+   |
+34 | user.tags.push("a")
+   |           ^^^^^^^^^ `.push()` requires a `&mut` receiver
+ --> case_009.ard:32:5
+   |
+32 | mut user = new_user()
+   |     ^^^^ this binding stores a value
+   |
+   = Mutating methods need a `&mut` receiver. Take one with `&mut`, or hold the value as a pointer.

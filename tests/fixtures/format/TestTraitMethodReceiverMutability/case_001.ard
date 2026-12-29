@@ -1,0 +1,5 @@
+trait Counter {
+  fn mut set(value: Int)
+  fn mut()
+  fn mut mut()
+}

@@ -1,0 +1,5 @@
+fn scores() [Str: Int] {
+  [
+    // no entries yet
+  ]
+}

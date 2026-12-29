@@ -1,0 +1,16 @@
+use go:fmt
+
+fn called(label: Str) {
+  fmt::Println(label)
+}
+
+fn main() {
+  match true {
+    true => called("BOOL_CALLED"),
+    false => fmt::Println("false"),
+  }
+  match "FT" {
+    "FT" => called("STR_CALLED"),
+    _ => fmt::Println("other"),
+  }
+}

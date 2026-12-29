@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: A select needs at least one case
+ --> case_008.ard:3:10
+  |
+3 |   select {
+  |          ^ this select has no cases

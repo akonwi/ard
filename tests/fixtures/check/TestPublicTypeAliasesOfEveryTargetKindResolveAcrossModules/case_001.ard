@@ -1,0 +1,22 @@
+use go:strings
+
+struct Box<$T> {
+  v: $T,
+}
+
+type Union = Str | Int
+type Plain = Box<Int>
+type Ptr = &mut Box<Int>
+type Ref = &Box<Int>
+type Opt = Box<Int>?
+type Res = Int!Str
+type Ints = [Int]
+type Counts = [Str:Int]
+type Pair = (Int, Str)
+type Handler = fn(Int) Str
+type Name = Str
+type Builder = strings::Builder
+type BuilderPtr = &mut strings::Builder
+private type HiddenPlain = Box<Int>
+private type HiddenPtr = &mut Box<Int>
+private type HiddenHandler = fn() Int

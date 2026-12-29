@@ -1,0 +1,7 @@
+fn ids() [Int] {
+  [
+    1,
+    // two is special
+    2,
+  ]
+}

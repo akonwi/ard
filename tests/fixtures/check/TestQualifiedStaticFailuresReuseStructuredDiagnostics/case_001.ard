@@ -1,0 +1,5 @@
+fn Thing() {}
+let value = 1
+type Handler = fn() Str
+enum Command { run }
+let current = Command::run

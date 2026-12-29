@@ -1,0 +1,13 @@
+
+		struct Holder<$T> { items: [$T] }
+
+		impl Holder {
+			fn mut reset() {
+				self.clear()
+			}
+
+			private fn mut clear() {
+				self.items = []
+			}
+		}
+	

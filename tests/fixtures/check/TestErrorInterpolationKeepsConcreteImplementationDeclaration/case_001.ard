@@ -1,0 +1,11 @@
+
+		struct AppError { message: Str }
+
+		impl Error for AppError {
+			fn error() Str { self.message }
+		}
+
+		fn render(value: AppError) Str {
+			"{value}"
+		}
+	

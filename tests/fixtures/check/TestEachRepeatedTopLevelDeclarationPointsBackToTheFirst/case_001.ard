@@ -1,0 +1,3 @@
+fn f() Int { 1 }
+let f = 2
+struct f {}

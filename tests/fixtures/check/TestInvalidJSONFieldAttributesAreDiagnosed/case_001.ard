@@ -1,0 +1,4 @@
+struct Example {
+  #metadata(name: "value")
+  value: Str,
+}

@@ -1,0 +1,6 @@
+struct Box { value: Int }
+fn take(value: &mut Box) {}
+let box = Box{value: 1}
+fn test_body_0() {
+take(box)
+}

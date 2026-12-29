@@ -1,0 +1,7 @@
+--- file
+for i in 1..3 {
+  match i {
+    2 => break,
+    _ => (),
+  }
+}

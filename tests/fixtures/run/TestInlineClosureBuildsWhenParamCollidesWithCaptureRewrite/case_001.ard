@@ -1,0 +1,4 @@
+fn main() {
+  let x_0 = 10
+  Maybe::new(1).map(fn(x) { x + x_0 }).or(0)
+}

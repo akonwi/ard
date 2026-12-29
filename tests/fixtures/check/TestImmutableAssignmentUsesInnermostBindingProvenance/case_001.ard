@@ -1,0 +1,5 @@
+let value = 1
+fn main() {
+  let value = 2
+  value = 3
+}

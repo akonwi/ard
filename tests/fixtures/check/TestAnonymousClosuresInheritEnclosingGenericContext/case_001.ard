@@ -1,0 +1,14 @@
+
+				fn identity(value: $T) $T { value }
+
+				struct Box<$T> { value: $T }
+
+				impl Box {
+					fn callback() fn() {
+						fn() {
+							let value = identity<$T>(self.value)
+							let _ = value
+						}
+					}
+				}
+			

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_001.ard:2:6
+  |
+2 | enum User { guest }
+  |      ^^^^ `User` is declared again here
+ --> case_001.ard:1:8
+  |
+1 | struct User {}
+  |        ^^^^ first declared here

@@ -1,0 +1,17 @@
+--- file
+trait KeywordMethod {
+  fn if() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn if() Int {
+    42
+  }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.if()
+}

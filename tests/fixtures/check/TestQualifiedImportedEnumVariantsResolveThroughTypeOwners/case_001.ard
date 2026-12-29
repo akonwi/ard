@@ -1,0 +1,5 @@
+enum Command {
+  help,
+  run = 7,
+}
+type Alias = Command

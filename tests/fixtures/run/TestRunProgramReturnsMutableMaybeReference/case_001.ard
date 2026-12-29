@@ -1,0 +1,61 @@
+struct Box { value: Int }
+
+fn borrow(value: &mut Box) (&mut Box)? {
+  Maybe::new(value)
+}
+
+fn none_direct() (&mut Box)? {
+  Maybe::new<&mut Box>()
+}
+
+fn none_packed() (&mut Box)? {
+  let missing: (&mut Box)? = Maybe::new<&mut Box>()
+  missing
+}
+
+fn make_nested_updater(value: &mut Box) fn(Int) Void {
+  match borrow(value) {
+    found => fn(next: Int) {
+      let update = fn() {
+        found.value = next
+      }
+      update()
+    },
+    _ => fn(next: Int) {},
+  }
+}
+
+fn make_list_updater(values: &mut [Int]) fn(Int) Void {
+  let list_ref = values
+  fn(value: Int) {
+    list_ref.set(0, value)
+    ()
+  }
+}
+
+fn main() {
+  mut box = Box{value: 1}
+  match borrow(&mut box) {
+    found => {
+      if found.value != 1 { panic("mutable read failed") }
+      let update = fn(value: Int) {
+        found.value = value
+      }
+      update(2)
+    },
+    _ => panic("missing mutable value"),
+  }
+  if box.value != 2 { panic("interior mutation did not reach original") }
+  if none_direct().is_some() { panic("direct none returned some") }
+  if none_packed().is_some() { panic("packed none returned some") }
+
+  mut retained = Box{value: 3}
+  let update_retained = make_nested_updater(&mut retained)
+  update_retained(4)
+  if retained.value != 4 { panic("nested retained capture lost alias") }
+
+  mut values = [1]
+  let update_list = make_list_updater(&mut values)
+  update_list(9)
+  if values.at(0).or(0) != 9 { panic("descriptor capture lost alias") }
+}

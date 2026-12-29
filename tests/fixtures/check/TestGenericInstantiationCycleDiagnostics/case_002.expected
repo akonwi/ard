@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Generic instantiation cycle
+ --> case_002.ard:2:3
+  |
+2 |   next: fn(B<[$T]>),
+  |   ^^^^ `A.next` participates in a cycle that grows type arguments
+ --> case_002.ard:5:3
+  |
+5 |   next: fn(A<$U>),
+  |   ^^^^ `B.next` continues the growing instantiation cycle
+  |
+  = Recursive generic applications must preserve a finite set of type arguments.

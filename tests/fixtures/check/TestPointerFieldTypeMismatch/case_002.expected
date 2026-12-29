@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_002.ard:3:34
+  |
+3 |   let box = Box<&mut Int>{value: &1}
+  |                                  ^^ expected `&mut Int`, but this expression has type `&Int`

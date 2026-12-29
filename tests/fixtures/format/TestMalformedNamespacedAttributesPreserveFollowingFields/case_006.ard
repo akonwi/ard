@@ -1,0 +1,7 @@
+struct Config {
+  #go:
+    // malformed continuation
+    yaml("value")
+  first: Str,
+  second: Int,
+}

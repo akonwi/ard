@@ -1,0 +1,2 @@
+#platform(os: linux)
+fn f() {}

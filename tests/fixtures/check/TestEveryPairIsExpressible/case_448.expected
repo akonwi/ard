@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_448.ard:2:16
+  |
+2 |   let result = Float64::from(value)
+  |                ^^^^^^^^^^^^^^^^^^^^ `Float64` may not hold every `Uint64` value; use `Float64::fit`

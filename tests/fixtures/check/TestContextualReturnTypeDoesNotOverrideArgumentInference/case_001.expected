@@ -1,0 +1,15 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:4:15
+  |
+4 | 			let value: Str = identity(1)
+  |                                    ^^^ this annotation requires `Str`
+ --> case_001.ard:4:30
+  |
+4 | 			let value: Str = identity(1)
+  |                                                   ^ earlier argument establishes `$T` as `Int`
+ --> case_001.ard:4:21
+  |
+4 | 			let value: Str = identity(1)
+  |                                          ^^^^^^^^^^^ this expression has type `Int`

@@ -1,0 +1,4 @@
+fn pair(a: $A, b: $B) {}
+fn test_body_0() {
+pair<Str, Str>("ok", 1)
+}

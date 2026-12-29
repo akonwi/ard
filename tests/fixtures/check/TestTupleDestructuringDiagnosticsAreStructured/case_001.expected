@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Tuple destructuring name count mismatch
+ --> case_001.ard:2:7
+  |
+2 |   let a, b = (1, "a", true)
+  |       ^^^^ 2 names
+ --> case_001.ard:2:14
+  |
+2 |   let a, b = (1, "a", true)
+  |              ^^^^^^^^^^^^^ this tuple has 3 elements
+  |
+  = Bind every element, using `_` for the ones to discard.

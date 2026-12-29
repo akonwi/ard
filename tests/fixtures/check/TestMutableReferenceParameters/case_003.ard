@@ -1,0 +1,7 @@
+
+struct Person { age: Int }
+fn grow(person: &mut Person) { person.age =+ 1 }
+mut joe = Person{age: 20}
+fn test_body_0() {
+grow(&mut joe)
+}

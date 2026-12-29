@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Invalid range
+ --> case_009.ard:2:17
+  |
+2 | for value in 1..true {}
+  |                 ^^^^ range ends with `Bool`
+ --> case_009.ard:2:14
+  |
+2 | for value in 1..true {}
+  |              ^ range starts with `Int`

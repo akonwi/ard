@@ -1,0 +1,6 @@
+fn total(count: Int) Int {
+  count + ({
+    let extra = 1
+    extra
+  })
+}

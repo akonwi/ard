@@ -1,0 +1,6 @@
+--- file
+fn make() fn(Int) Int {
+  fn(n: Int) Int {
+    n
+  }
+}

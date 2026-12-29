@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_008.ard - cannot format invalid Ard source:
+[1:8] Expected ',' between arguments

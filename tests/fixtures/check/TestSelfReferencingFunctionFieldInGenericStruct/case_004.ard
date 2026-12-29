@@ -1,0 +1,9 @@
+
+struct Node<$T> {
+  value: $T,
+  on_tap: fn(Node<$T>),
+}
+
+fn main() {
+  let n = Node{value: 1, on_tap: fn(x: Node<Int>) {}}
+}

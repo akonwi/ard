@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_002.ard:4:10
+  |
+4 | writable.sort(fn(a, b) { a < b })
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^ `sort` is not defined for `Slice<Int>`

@@ -1,0 +1,11 @@
+
+		fn maybe_none() Bool { Maybe::new().is_none() }
+		fn result_ok() Bool { Result::ok(1).is_ok() }
+		fn result_err() Bool { Result::err("bad").is_err() }
+		fn result_match() Int {
+			match Result::ok(1) {
+				ok => ok,
+				err => 0,
+			}
+		}
+	

@@ -1,0 +1,9 @@
+
+struct Node {
+  value: $T,
+  next: fn() Node,
+}
+
+fn main() {
+  let n = Node{value: 1, next: fn() Node { panic("unreachable") }}
+}

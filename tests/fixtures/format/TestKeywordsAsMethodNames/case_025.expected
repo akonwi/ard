@@ -1,0 +1,17 @@
+--- file
+trait KeywordMethod {
+  fn defer() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn defer() Int {
+    42
+  }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.defer()
+}

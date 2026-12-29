@@ -1,0 +1,4 @@
+let API_URL: Str = "https://api.example.com"
+let MAX_RETRIES: Int = 3
+mut internal_counter: Int = 0
+mut debug_mode: Bool = false

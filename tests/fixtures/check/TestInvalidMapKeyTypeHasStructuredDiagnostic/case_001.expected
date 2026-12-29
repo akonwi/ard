@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid map key type
+ --> case_001.ard:1:14
+  |
+1 | let values: [[Int]: Str] = [:]
+  |              ^ `[Int]` cannot be used as a map key
+  |
+  = Map keys must be comparable primitives, enums, or structs.

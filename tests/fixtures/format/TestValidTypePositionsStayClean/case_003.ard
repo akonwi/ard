@@ -1,0 +1,4 @@
+struct S {
+  cb: fn(Int),
+  n: Int,
+}

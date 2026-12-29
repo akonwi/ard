@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Overlapping platforms
+ --> case_007.ard:4:1
+  |
+4 | #platform(darwin)
+  | ^^^^^^^^^^^^^^^^ #platform(darwin) overlaps #platform(unix) on darwin/amd64
+ --> case_007.ard:1:1
+  |
+1 | #platform(unix)
+  | ^^^^^^^^^^^^^^ overlapping sibling
+  |
+  = #platform(darwin) overlaps #platform(unix) on darwin/amd64

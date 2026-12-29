@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid map key type
+ --> case_003.ard:2:21
+  |
+2 | fn consume(values: [Wrap<Wrap<[Int]>>:Int]) {}
+  |                     ^^^^ `Wrap<Wrap<[Int]>>` cannot be used as a map key
+  |
+  = Map keys must be comparable primitives, enums, or structs.

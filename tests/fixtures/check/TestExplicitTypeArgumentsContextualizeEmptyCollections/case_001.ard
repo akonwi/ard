@@ -1,0 +1,6 @@
+
+		fn collect(values: [$T]) [$T] { values }
+		fn main() {
+			let values = collect<Str>([])
+		}
+	

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Recursive field has infinite size
+ --> case_001.ard:3:15
+  |
+3 | struct Node { pair: Pair<Box<Int>, Box<Node>> }
+  |               ^^^^ `Node.pair` creates an infinite-size recursive layout
+  |
+  = Put the recursive reference behind mut, list, map, nullable, trait, or function indirection.

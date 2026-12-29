@@ -1,0 +1,4 @@
+fn example() {
+  let value: [Str: Any] = ["identifier": 123456789, "email_address": "person@example.com", "display_name": "Example Person"]
+  let next = value
+}

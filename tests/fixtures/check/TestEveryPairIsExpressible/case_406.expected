@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_406.ard:2:16
+  |
+2 |   let result = Int::from(value)
+  |                ^^^^^^^^^^^^^^^^ `Int` may not hold every `Uint64` value because `Int` may be 32 or 64 bits depending on the platform; use `Int::try` for a checked conversion or `Int::fit` to convert anyway

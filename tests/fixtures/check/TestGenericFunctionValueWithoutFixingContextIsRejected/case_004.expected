@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_004.ard:5:33
+  |
+5 | 			fn main() { let value = call(make) }
+  |                                                      ^^^^ generic `$T` remains unresolved
+  |
+  = The generic type could not be inferred from this expression.

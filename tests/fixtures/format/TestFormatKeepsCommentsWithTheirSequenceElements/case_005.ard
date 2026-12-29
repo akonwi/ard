@@ -1,0 +1,10 @@
+fn ids() [Int] {
+  [
+    // one note
+    1,
+    // two note
+    2,
+    // three note
+    3,
+  ]
+}

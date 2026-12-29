@@ -1,0 +1,11 @@
+trait Widget {
+  fn mut event()
+}
+
+fn drive(root: mut Widget) {
+  root.event()
+}
+
+fn forward(root: &mut $W) {
+  drive(root)
+}

@@ -1,0 +1,5 @@
+struct Config {
+  #go:yaml("global_context,omitempty")
+  #go:type("kind")
+  global_context: Str,
+}

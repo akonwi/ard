@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unknown named argument
+ --> case_001.ard:3:7
+  |
+3 | greet(who: "A")
+  |       ^^^^^^^^ no parameter named `who`

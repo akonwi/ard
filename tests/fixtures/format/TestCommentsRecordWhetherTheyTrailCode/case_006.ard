@@ -1,0 +1,7 @@
+fn add(
+  a: Int, // first
+  // own
+  b: Int,
+) Int {
+  a + b
+}

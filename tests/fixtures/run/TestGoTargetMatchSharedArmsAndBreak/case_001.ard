@@ -1,0 +1,13 @@
+use go:fmt
+
+fn main() {
+  mut seen = ""
+  for pair in [(true, 1), (false, 2), (true, 3), (true, 9), (false, 4)] {
+    match pair {
+      (true, 1) => { seen = seen + "a" },
+      (_, 9) => break,
+      _ => { seen = seen + "." },
+    }
+  }
+  fmt::Println(seen)
+}

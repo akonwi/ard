@@ -1,0 +1,5 @@
+fn answer() Int {
+  if true {
+    1
+  }
+}

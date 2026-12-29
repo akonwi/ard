@@ -1,0 +1,14 @@
+use go:context
+
+fn main() {
+  let ctx, cancel = context::WithCancel(context::Background())
+  let callback: fn()? = Maybe::new(cancel)
+  match callback {
+    f => f(),
+    _ => panic("expected some"),
+  }
+  match ctx.Err() {
+    ok(_) => panic("expected context to be canceled"),
+    err(_) => {},
+  }
+}

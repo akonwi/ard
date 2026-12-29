@@ -1,0 +1,13 @@
+struct CountingError {
+  calls: Int,
+}
+
+impl Error for CountingError {
+  fn mut error() Str {
+    self.calls =+ 1
+    "called"
+  }
+}
+
+let error = CountingError{calls: 0}
+let message = "{error}"

@@ -1,0 +1,16 @@
+trait View {
+  fn show() Int
+}
+
+struct Box<$T> {
+  value: Int,
+}
+impl View for Box {
+  fn show() Int { self.value }
+}
+
+fn take(value: mut View) {}
+
+fn main() {
+  take(&mut Box{value: 1})
+}

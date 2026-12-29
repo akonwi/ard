@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined enum variant
+ --> case_005.ard:3:1
+  |
+3 | Color::missing
+  | ^^^^^ enum variant `Color::missing` is not defined

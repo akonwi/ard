@@ -1,0 +1,27 @@
+
+fn identity(view: Slice<$T>) Slice<$T> { view }
+fn next_index() Int { 1 }
+
+fn consume(view: Slice<Int>) Int {
+  mut total = 0
+  for value in view {
+    total = total + value
+  }
+  total
+}
+
+fn main() Bool {
+  let values = [10, 20, 30, 40]
+  let full: Slice<Int>? = values.slice()
+  let tail: Slice<Int>? = values.slice(start: 1)
+  let computed: Slice<Int>? = values.slice(start: next_index())
+  let head: Slice<Int>? = values.slice(end: 3)
+  mut middle = values.slice(start: 1, end: 3).expect("bounds")
+  let generic: Slice<Int> = identity(middle)
+  let nested: Slice<Int>? = middle.slice(start: 1)
+  let copied: [Int] = middle.to_list()
+  let writable: &mut Slice<Int> = &mut middle
+  let changed: Bool = writable.set(0, 99)
+  writable.swap(0, 1)
+  changed and (not middle.is_empty()) and middle.size() == 2 and middle.at(0).or(0) == 30 and copied.at(0).or(0) == 20 and generic.size() == 2 and consume(middle) == 129 and full.is_some() and tail.is_some() and computed.is_some() and head.is_some() and nested.is_some()
+}

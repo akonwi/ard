@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_001.ard:2:4
+  |
+2 | fn f() Int { 2 }
+  |    ^ `f` is declared again here
+ --> case_001.ard:1:4
+  |
+1 | fn f() Int { 1 }
+  |    ^ first declared here

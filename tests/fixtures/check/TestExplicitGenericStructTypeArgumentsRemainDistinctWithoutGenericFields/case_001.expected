@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:13:12
+   |
+13 | 			consume(other)
+   |                                 ^^^^^ this argument has type `State<Other>`
+ --> case_001.ard:9:14
+  |
+9 | 		fn consume(state: State<Model>) {}
+  |                            ^^^^^ parameter `state` requires `State<Model>`

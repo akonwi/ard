@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_001.ard - cannot format invalid Ard source:
+[1:13] Expected ':' after field name - assuming it

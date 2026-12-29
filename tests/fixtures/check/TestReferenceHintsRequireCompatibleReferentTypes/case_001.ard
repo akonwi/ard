@@ -1,0 +1,3 @@
+mut count = 1
+let reference = &mut count
+let text: Str = reference

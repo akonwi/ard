@@ -1,0 +1,6 @@
+--- file
+fn register(router: mut App) {
+  router.get("/fixtures/:id/outlook", fn(r: Request, w: mut Response) {
+    handle(r, w)
+  })
+}

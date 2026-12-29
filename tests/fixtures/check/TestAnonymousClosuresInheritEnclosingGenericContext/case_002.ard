@@ -1,0 +1,14 @@
+
+				fn empty() $T? { Maybe::new() }
+
+				struct Marker<$T> {}
+
+				impl Marker {
+					fn callback() fn() {
+						fn() {
+							let value = empty<$T>()
+							let _ = value
+						}
+					}
+				}
+			

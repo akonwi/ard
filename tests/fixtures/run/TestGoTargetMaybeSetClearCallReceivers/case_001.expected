@@ -1,0 +1,9 @@
+--- stdout
+set target
+set value
+3
+later set target
+later set value
+4
+clear target
+-1

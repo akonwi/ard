@@ -1,0 +1,13 @@
+use go:fmt
+
+fn invoke(print: fn(...Any) Int!Error, values: &mut [Any]) Int!Error {
+  print(values...)
+}
+
+fn main() {
+  let print: fn(...Any) Int!Error = fmt::Println
+  mut values: [Any] = ["hello", 42, true]
+  let reference = &mut values
+  print(reference...)
+  invoke(print, reference)
+}

@@ -1,0 +1,7 @@
+trait T {
+  fn update()
+}
+struct S {}
+impl T for S {
+  fn mut update() {}
+}

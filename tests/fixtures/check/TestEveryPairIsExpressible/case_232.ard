@@ -1,0 +1,3 @@
+fn probe(value: Uint) {
+  let result = Int16::from(value)
+}

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Test function must be top-level
+ --> case_001.ard:3:9
+  |
+3 | 			test fn local_test() Void!Str { Result::ok(()) }
+  |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ move this test to the module level

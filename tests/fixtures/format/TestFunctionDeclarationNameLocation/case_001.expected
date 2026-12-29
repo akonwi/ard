@@ -1,0 +1,3 @@
+--- file
+private fn f() {}
+fn P::new() {}

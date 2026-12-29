@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Ard property conflicts with Go interface method
+ --> case_001.ard:6:3
+  |
+6 |   fn error() Str { self.error }
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this implementation requires Go method `Error`, but that name is already used by the generated Go field
+ --> case_001.ard:2:3
+  |
+2 |   error: Str,
+  |   ^^^^^ Ard property `error` lowers to Go field `Error`
+  |
+  = Rename the Ard property or remove this Go interface implementation.

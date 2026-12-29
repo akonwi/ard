@@ -1,0 +1,7 @@
+--- stdout
+plain 1
+nested 2
+map 3
+static true
+method 5
+comparison true

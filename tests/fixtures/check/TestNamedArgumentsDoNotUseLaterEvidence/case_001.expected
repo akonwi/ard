@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Unsupported arithmetic operand
+ --> case_001.ard:3:47
+  |
+3 | 		fn main() Int { apply(callback: fn(x) { x + 1 }, value: 1) }
+  |                                                             ^ operator `+` cannot be applied to `Int`
+ --> case_001.ard:3:43
+  |
+3 | 		fn main() Int { apply(callback: fn(x) { x + 1 }, value: 1) }
+  |                                                         ^ left operand also has type `$T`

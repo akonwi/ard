@@ -1,0 +1,5 @@
+
+struct Tree { count: Int }
+struct Context { tree: &mut Tree }
+let tree = Tree{count: 0}
+let ctx = Context{tree: tree}

@@ -1,0 +1,9 @@
+fn lookup() (Int?)!Str {
+  Result::ok(Maybe::new(1))
+}
+
+fn check() Void!Str {
+  let value = (try lookup()).expect("value")
+  let present = (try lookup()).is_some()
+  Result::ok(())
+}

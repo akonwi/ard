@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid Go struct tag
+ --> case_004.ard:2:3
+  |
+2 |   #go:yaml(name: "value")
+  |   ^^^^^^^^^^^^^^^^^^^^^^ #go:yaml requires exactly one positional string argument
+  |
+  = #go:yaml requires exactly one positional string argument

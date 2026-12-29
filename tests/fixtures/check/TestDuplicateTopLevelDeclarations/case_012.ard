@@ -1,0 +1,4 @@
+trait T {
+  fn a() Int
+}
+let T = 1

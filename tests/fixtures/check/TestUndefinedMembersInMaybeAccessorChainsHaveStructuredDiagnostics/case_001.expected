@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined field
+ --> case_001.ard:4:15
+  |
+4 |   try profile.missing -> _ {
+  |               ^^^^^^^ `missing` is not defined for `Profile`

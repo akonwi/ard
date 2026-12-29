@@ -1,0 +1,6 @@
+use go:io
+use go:os
+
+fn is_stdout(w: io::Writer) Bool {
+  w == os::Stdout
+}

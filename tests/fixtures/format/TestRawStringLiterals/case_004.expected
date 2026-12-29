@@ -1,0 +1,5 @@
+--- file
+`
+  SELECT id
+    FROM users
+  `

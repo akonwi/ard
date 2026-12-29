@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_002.ard:8:8
+  |
+8 |   take(value)
+  |        ^^^^^ this argument has type `&mut Left`
+ --> case_002.ard:5:9
+  |
+5 | fn take(value: &mut Choice) {}
+  |         ^^^^^ parameter `value` requires `&mut Choice`

@@ -1,0 +1,6 @@
+fn g(x: Int) Int {
+  match x {
+    1 => 1
+    _ => 2
+  }
+}

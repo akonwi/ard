@@ -1,0 +1,15 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:3:11
+  |
+3 | f<Str>(b: 1)
+  |           ^ this argument has type `Int`
+ --> case_001.ard:3:3
+  |
+3 | f<Str>(b: 1)
+  |   ^^^ explicit type argument establishes `$T` as `Str`
+ --> case_001.ard:1:14
+  |
+1 | fn f(a: $T?, b: $T) $T { b }
+  |              ^ parameter `b` requires `Str`

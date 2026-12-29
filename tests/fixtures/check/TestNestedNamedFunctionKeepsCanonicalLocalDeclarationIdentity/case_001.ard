@@ -1,0 +1,8 @@
+
+		fn outer(value: Int) Int {
+			fn inner() Int { value }
+			let callback = inner
+			let _ = callback
+			inner()
+		}
+	

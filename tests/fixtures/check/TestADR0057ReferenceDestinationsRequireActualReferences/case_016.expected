@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_016.ard:11:26
+   |
+11 | let maybe: (&mut Box)? = Maybe::new(value)
+   |                          ^^^^^^^^^^^^^^^^^ this expression has type `Box?`
+ --> case_016.ard:11:13
+   |
+11 | let maybe: (&mut Box)? = Maybe::new(value)
+   |             ^^^^^^^^ this annotation requires `(&mut Box)?`

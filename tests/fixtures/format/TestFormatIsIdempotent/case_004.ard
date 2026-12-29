@@ -1,0 +1,2 @@
+let bytes: [Byte; 3] = [1, 2, 3]
+let maybe: [Byte; 0]? = Maybe::new()

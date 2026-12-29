@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot construct embedded filesystem
+ --> case_004.ard:2:23
+  |
+2 | let files = embed::fs(["linked.txt"])
+  |                       ^^^^^^^^^^^^^ Cannot construct embedded filesystem
+  |
+  = embed pattern "linked.txt" matched no files

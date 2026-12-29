@@ -1,0 +1,9 @@
+// Compiler-backed checked recovery from Any.
+fn cast(value: Any) $T? {
+  Maybe::new<$T>()
+}
+
+// Compiler-backed check for backend nil value state.
+fn is_nil(value: Any) Bool {
+  false
+}

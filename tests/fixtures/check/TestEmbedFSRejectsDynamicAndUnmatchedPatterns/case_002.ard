@@ -1,0 +1,2 @@
+use ard/embed
+let files = embed::fs(["missing/*"])

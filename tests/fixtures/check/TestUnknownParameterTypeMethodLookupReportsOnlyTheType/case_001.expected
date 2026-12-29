@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unrecognized type
+ --> case_001.ard:1:17
+  |
+1 | fn stringify(x: Missing) Str {
+  |                 ^^^^^^^ type `Missing` could not be resolved

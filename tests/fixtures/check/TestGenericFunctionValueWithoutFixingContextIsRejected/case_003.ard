@@ -1,0 +1,4 @@
+fn same(x: $T) $T { x }
+
+			fn apply(f: fn($A) $A, x: $A) $A { f(x) }
+			fn main() { let value = apply(same, 4) }

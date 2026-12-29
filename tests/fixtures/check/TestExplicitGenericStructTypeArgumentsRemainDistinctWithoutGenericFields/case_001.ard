@@ -1,0 +1,15 @@
+
+		struct State<$T> {
+			handle: Int
+		}
+
+		struct Model { n: Int }
+		struct Other { s: Str }
+
+		fn consume(state: State<Model>) {}
+
+		fn main() {
+			let other: State<Other> = State{handle: 1}
+			consume(other)
+		}
+	

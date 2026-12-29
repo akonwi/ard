@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Generic instantiation cycle
+ --> case_003.ard:3:3
+  |
+3 |   wrap: fn(Cycle<[$U], Int>),
+  |   ^^^^ `Cycle.wrap` participates in a cycle that grows type arguments
+ --> case_003.ard:2:3
+  |
+2 |   swap: fn(Cycle<$U, $T>),
+  |   ^^^^ `Cycle.swap` continues the growing instantiation cycle
+  |
+  = Recursive generic applications must preserve a finite set of type arguments.

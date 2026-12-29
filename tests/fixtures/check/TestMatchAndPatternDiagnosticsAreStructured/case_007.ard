@@ -1,0 +1,7 @@
+fn operation() Int!Str { Result::ok(1) }
+fn test_body_0() {
+match operation() {
+  success => 0,
+  err(error) => 1,
+}
+}

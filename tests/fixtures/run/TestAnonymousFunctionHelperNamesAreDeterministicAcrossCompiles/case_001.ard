@@ -1,0 +1,9 @@
+fn register(name: Str, action: fn() Bool) Str { name }
+
+let keep = register("keep", fn() Bool { true })
+let drop = register("drop", fn() Bool { false })
+
+fn main() {
+  let callbacks = [fn() Int { 1 }, fn() Int { 2 }]
+  callbacks.size()
+}

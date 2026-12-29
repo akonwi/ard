@@ -1,0 +1,4 @@
+fn greet(name: Str) {}
+fn test_body_0() {
+greet(name: "A", name: "B")
+}

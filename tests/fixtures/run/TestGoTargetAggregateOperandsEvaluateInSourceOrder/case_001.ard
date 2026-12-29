@@ -1,0 +1,49 @@
+use go:fmt
+use go:net/http
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_float(label: Str) Float64? {
+  fmt::Println(label)
+  Maybe::new(2.5)
+}
+
+fn silent(label: Str) {
+  fmt::Println(label)
+}
+
+struct Trio {
+  a: Int,
+  b: Int?,
+  c: Int,
+}
+
+fn main() {
+  let list = [now("list a", 1), later("list b", 2).or(0), now("list c", 3)]
+  let fixed: [Int; 3] = [now("fixed a", 1), later("fixed b", 2).or(0), now("fixed c", 3)]
+  let trio = Trio{a: now("struct a", 1), b: later("struct b", 2), c: now("struct c", 3)}
+  let keyed = [(now("map key", 1)): later("map value", 2).or(0)]
+  let entries = [1: now("map entry a", 1), 2: later("map entry b", 2).or(0)]
+  let ratios = [-1.5, later_float("constant b").or(0.0)]
+  let voids = [silent("void a"), silent("void b")]
+  let request = http::Request{Method: now_str("foreign struct a", "GET"), Proto: later_str("foreign struct b", "HTTP/1.1").or("")}
+  fmt::Println(list, fixed, trio.a, trio.b.or(0), trio.c, keyed, entries, ratios, voids.size(), request.Method, request.Proto)
+}

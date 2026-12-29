@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid static member
+ --> case_005.ard:8:21
+  |
+8 | fn main() { let f = IntCell::missing }
+  |                     ^^^^^^^ `IntCell::missing` is not available as a static member

@@ -1,0 +1,3 @@
+use ard/unsafe as u
+
+let nil = u::is_nil("hello")

@@ -1,0 +1,6 @@
+struct Box { value: Int }
+mut value = Box{value: 1}
+mut reference = &mut value
+fn test_body_0() {
+reference = Box{value: 2}
+}

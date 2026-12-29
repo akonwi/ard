@@ -1,0 +1,23 @@
+exit 1
+--- stderr
+error: Invalid unary operand
+ --> case_001.ard:2:2
+  |
+2 | -true
+  |  ^^^^ `-` requires a signed numeric value, but found `Bool`
+
+error: Incompatible arithmetic operands
+ --> case_001.ard:3:5
+  |
+3 | 1 + "two"
+  |     ^^^^^ right operand has type `Str`
+ --> case_001.ard:3:1
+  |
+3 | 1 + "two"
+  | ^ left operand has type `Int`
+
+error: Equality operators cannot be chained
+ --> case_001.ard:4:1
+  |
+4 | 1 < 2 == 1
+  | ^^^^^^^^^^ split this into separate boolean expressions

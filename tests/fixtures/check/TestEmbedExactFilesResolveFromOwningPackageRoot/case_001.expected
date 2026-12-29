@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Cannot embed "assets/page.txt"
+ --> case_001.ard:2:24
+  |
+2 | let page = embed::text("assets/page.txt")
+  |                        ^^^^^^^^^^^^^^^^^ Cannot embed "assets/page.txt"
+  |
+  = inspect embedded resource: statat assets: no such file or directory
+
+error: Cannot embed "assets/page.txt"
+ --> case_001.ard:3:24
+  |
+3 | let raw = embed::bytes("assets/page.txt")
+  |                        ^^^^^^^^^^^^^^^^^ Cannot embed "assets/page.txt"
+  |
+  = inspect embedded resource: statat assets: no such file or directory

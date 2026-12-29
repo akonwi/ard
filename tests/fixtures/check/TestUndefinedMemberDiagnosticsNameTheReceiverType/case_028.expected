@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_028.ard:37:27
+   |
+37 |   strings::NewReader("x").nope()
+   |                           ^^^^^^ `nope` is not defined for `&mut strings::Reader`

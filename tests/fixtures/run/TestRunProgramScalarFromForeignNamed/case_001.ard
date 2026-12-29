@@ -1,0 +1,11 @@
+use go:time
+
+fn ms(n: Int) time::Duration {
+  time::Duration::from(n) * time::Millisecond
+}
+
+fn main() {
+  let d = ms(2)
+  time::Sleep(d)
+  if not d == 2 * time::Millisecond { panic("from() duration mismatch") }
+}

@@ -1,0 +1,6 @@
+--- stdout
+some 1 none
+ok 1 err e
+ok 2 err f
+str s int 3
+some 4 none

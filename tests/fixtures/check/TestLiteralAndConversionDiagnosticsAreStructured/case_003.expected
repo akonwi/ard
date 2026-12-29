@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Numeric literal overflow
+ --> case_003.ard:1:19
+  |
+1 | let value: Int8 = 128
+  |                   ^^^ this value cannot be represented as `Int8`

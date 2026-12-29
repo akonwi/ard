@@ -1,0 +1,7 @@
+use go:net/http
+use go:net/http/httputil
+
+fn main() {
+  let proxy = httputil::ReverseProxy{}
+  http::ListenAndServe(":0", proxy)
+}

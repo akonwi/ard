@@ -1,0 +1,3 @@
+trait Shape { // methods
+  fn area() Int
+}

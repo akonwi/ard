@@ -1,0 +1,9 @@
+--- file
+fn main() {
+  f(
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    fn() {
+      work()
+    },
+  )
+}

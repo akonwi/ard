@@ -1,0 +1,14 @@
+--- stdout
+field target
+field value
+nested field target
+nested field value
+push target
+push value
+maybe set target
+maybe set value
+pointee target
+pointee value
+foreign field target
+foreign field value
+10 20 [1 2] set 5 POST

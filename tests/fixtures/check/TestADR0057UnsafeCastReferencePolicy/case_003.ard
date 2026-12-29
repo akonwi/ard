@@ -1,0 +1,19 @@
+use ard/unsafe
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+trait View {
+  fn get() Int
+}
+impl View for Box {
+  fn get() Int { self.value }
+}
+let view: mut View = &mut Box{value: 1}
+let boxed: Any = view
+let recovered = unsafe::cast<mut View>(boxed)

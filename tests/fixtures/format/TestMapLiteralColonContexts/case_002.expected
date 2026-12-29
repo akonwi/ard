@@ -1,0 +1,2 @@
+--- file
+let m = [Color::red: 1, Color::blue: 2]

@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Mutating method requires a writable pointer
+ --> case_006.ard:34:4
+   |
+34 | xs.push(3)
+   |    ^^^^^^^ `.push()` requires a `&mut` receiver
+ --> case_006.ard:32:5
+   |
+32 | mut xs = [1, 2]
+   |     ^^ this binding stores a value
+   |
+   = Mutating methods need a `&mut` receiver. Take one with `&mut`, or hold the value as a pointer.

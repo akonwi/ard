@@ -1,0 +1,3 @@
+for x in not flag {
+  n = n + 1
+}

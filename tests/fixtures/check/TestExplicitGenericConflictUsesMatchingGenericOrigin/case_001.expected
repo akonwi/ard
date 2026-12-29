@@ -1,0 +1,15 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:3:22
+  |
+3 | pair<Str, Str>("ok", 1)
+  |                      ^ this argument has type `Int`
+ --> case_001.ard:3:11
+  |
+3 | pair<Str, Str>("ok", 1)
+  |           ^^^ explicit type argument establishes `$B` as `Str`
+ --> case_001.ard:1:16
+  |
+1 | fn pair(a: $A, b: $B) {}
+  |                ^ parameter `b` requires `Str`

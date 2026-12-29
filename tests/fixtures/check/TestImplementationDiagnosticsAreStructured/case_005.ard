@@ -1,0 +1,4 @@
+use go:io
+struct Sink {}
+impl io::Writer for Sink {
+}

@@ -1,0 +1,13 @@
+fn describe(count: Int) Str {
+  match count {
+    0 => {
+      let label = "none"
+      label
+    },
+    // Many has a block too.
+    _ => {
+      let label = "many"
+      label
+    },
+  }
+}

@@ -1,0 +1,4 @@
+
+		fn apply(callback: fn($T) Int, value: $T) Int { callback(value) }
+		fn main() Int { apply(value: 1, callback: fn(x) { x + 1 }) }
+	

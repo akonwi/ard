@@ -1,0 +1,2 @@
+--- file
+let x = hi << 8 | lo

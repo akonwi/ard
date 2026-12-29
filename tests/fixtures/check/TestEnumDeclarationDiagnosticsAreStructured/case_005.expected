@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Duplicate enum discriminant
+ --> case_005.ard:4:11
+  |
+4 |   Third = 2
+  |           ^ value `2` is already used by variant `Second`

@@ -1,0 +1,3 @@
+fn cached_function() Int {
+	42
+	}

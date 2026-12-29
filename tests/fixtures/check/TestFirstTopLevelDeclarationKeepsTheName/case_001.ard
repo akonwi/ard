@@ -1,0 +1,5 @@
+fn f(a: Int) Int { a }
+fn f(a: Str) Str { a }
+fn main() {
+  let x: Int = f(1)
+}

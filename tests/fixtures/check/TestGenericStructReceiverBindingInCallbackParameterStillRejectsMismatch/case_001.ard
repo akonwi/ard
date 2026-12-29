@@ -1,0 +1,30 @@
+
+		struct State {
+			_type: fn($T) Void
+		}
+
+		struct Widget {}
+		struct Ctx {}
+
+		impl State {
+			fn value() $T {
+				panic("x")
+			}
+		}
+
+		fn make(init: fn(Ctx, State<$T>) $T, build: fn(Ctx, State<$T>) Widget) Widget {
+			Widget{}
+		}
+
+		struct Model { n: Int }
+		struct Other { s: Str }
+
+		fn main() {
+			let _ = make<Model>(
+				init: fn(_ctx: Ctx, _state: State<Model>) Model { Model{n: 0} },
+				build: fn(_ctx: Ctx, state: State<Other>) Widget {
+					Widget{}
+				},
+			)
+		}
+	

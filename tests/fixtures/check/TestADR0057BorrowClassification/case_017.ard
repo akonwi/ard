@@ -1,0 +1,17 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+fn index(values: [$V]) [Str: $V] {
+  let out: &mut [Str: $V] = &mut [:]
+  for v, i in values {
+    out.set("{i}", v)
+  }
+  out.*
+}
+let indexed = index([1, 2])

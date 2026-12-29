@@ -1,0 +1,7 @@
+use go:os
+
+fn main() Void!Error {
+  let chdir: fn(Str) Void!Error = os::Chdir
+  try chdir(".")
+  Result::ok(())
+}

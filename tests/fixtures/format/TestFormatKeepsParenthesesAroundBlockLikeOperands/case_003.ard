@@ -1,0 +1,6 @@
+fn matches(flag: Bool, focus: Int?) Bool {
+  (match focus {
+    id => id == 1,
+    _ => false,
+  }) or flag
+}

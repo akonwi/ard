@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Failed to resolve import
+ --> case_001.ard:1:5
+  |
+1 | use ard/build
+  |     ^^^^^^^^^ could not resolve module `ard/build`
+  |
+  = ard/build requires declarations in [build.values] in the root ard.toml

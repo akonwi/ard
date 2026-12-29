@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Public API exposes private type
+ --> case_002.ard:3:12
+  |
+3 | fn consume(callback: fn(Hidden) Int) { callback(Hidden{}) }
+  |            ^^^^^^^^ function `consume` parameter `callback` exposes private type `Hidden`
+  |
+  = Private types cannot appear in declarations visible outside their module.

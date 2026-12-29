@@ -1,0 +1,16 @@
+trait Describe {
+  fn describe() Str
+}
+struct Box<$T> {
+  items: [$T],
+}
+
+impl Describe for Box {
+  fn describe() Str {
+    label(self)
+  }
+}
+
+fn label(b: Box<$T>) Str {
+  "box"
+}

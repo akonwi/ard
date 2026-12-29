@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Pointer parameter requires a pointer
+ --> case_002.ard:6:6
+  |
+6 | grow(joe)
+  |      ^^^ found `Person`; this parameter requires `&mut Person`
+ --> case_002.ard:3:9
+  |
+3 | fn grow(person: &mut Person) { person.age =+ 1 }
+  |         ^^^^^^ parameter `person` requires `&mut Person`
+  |
+  = A pointer parameter accepts only a pointer. Pass an existing pointer or take one with `&` or `&mut`.

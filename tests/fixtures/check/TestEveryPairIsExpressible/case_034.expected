@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_034.ard:2:16
+  |
+2 |   let result = Byte::from(value)
+  |                ^^^^^^^^^^^^^^^^^ `Byte` may not hold every `Int` value because `Int` may be 32 or 64 bits depending on the platform; use `Byte::try` for a checked conversion or `Byte::fit` to convert anyway

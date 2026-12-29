@@ -1,0 +1,5 @@
+fn ready(flag: Bool, signals: Chan<Bool>) Bool {
+  flag or (select {
+    let value = signals.recv() => value.or(false),
+  })
+}

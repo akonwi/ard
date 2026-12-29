@@ -1,0 +1,6 @@
+
+		fn outer() {
+			test fn local_test() Void!Str { Result::ok(()) }
+			()
+		}
+	

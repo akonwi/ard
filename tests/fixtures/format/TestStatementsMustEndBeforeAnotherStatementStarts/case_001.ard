@@ -1,0 +1,2 @@
+mut a = true
+a = a && false

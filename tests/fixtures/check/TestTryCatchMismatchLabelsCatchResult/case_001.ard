@@ -1,0 +1,5 @@
+fn run() Str {
+  try Result::err("bad") -> error {
+    42
+  }
+}

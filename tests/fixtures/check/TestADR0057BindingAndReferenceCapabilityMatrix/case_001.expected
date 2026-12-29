@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Cannot assign to immutable variable
+ --> case_001.ard:12:1
+   |
+12 | box = Box{value: 2}
+   | ^^^ cannot assign to `box`
+ --> case_001.ard:10:5
+   |
+10 | let box = Box{value: 1}
+   |     ^^^ `box` was declared immutable here

@@ -1,0 +1,6 @@
+trait T {
+}
+struct S {}
+impl T for S {
+  fn extra() {}
+}

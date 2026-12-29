@@ -1,0 +1,1 @@
+fn f(v: Float64) { v.to_int() }

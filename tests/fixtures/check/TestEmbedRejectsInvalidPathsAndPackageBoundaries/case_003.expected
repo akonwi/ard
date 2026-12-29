@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot embed "nested/asset.txt"
+ --> case_003.ard:2:26
+  |
+2 | let value = embed::bytes("nested/asset.txt")
+  |                          ^^^^^^^^^^^^^^^^^^ Cannot embed "nested/asset.txt"
+  |
+  = inspect embedded resource: statat nested: no such file or directory

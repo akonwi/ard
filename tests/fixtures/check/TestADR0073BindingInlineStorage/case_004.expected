@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Mutating method requires a writable pointer
+ --> case_004.ard:34:5
+   |
+34 | box.set(2)
+   |     ^^^^^^ `.set()` requires a `&mut` receiver
+ --> case_004.ard:32:5
+   |
+32 | mut box = Box{value: 1}
+   |     ^^^ this binding stores a value
+   |
+   = Mutating methods need a `&mut` receiver. Take one with `&mut`, or hold the value as a pointer.

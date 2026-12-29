@@ -1,0 +1,16 @@
+use go:fmt
+use go:time
+
+fn describe(value: fmt::Stringer) Str {
+  match value {
+    time::Duration(d) => "duration:{d.String()}",
+    time::Month(_) => "month",
+    _ => "other",
+  }
+}
+
+fn main() {
+  if not describe(time::Second) == "duration:1s" { panic("duration arm failed") }
+  if not describe(time::January) == "month" { panic("month arm failed") }
+  if not describe(time::Monday) == "other" { panic("catch-all failed") }
+}

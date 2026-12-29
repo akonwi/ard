@@ -1,0 +1,5 @@
+enum Failure { invalid }
+
+impl Error for Failure {
+  fn error() Str { "invalid" }
+}

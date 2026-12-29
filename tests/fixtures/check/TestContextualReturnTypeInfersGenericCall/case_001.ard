@@ -1,0 +1,8 @@
+
+		struct Key<$T> { marker: Bool }
+		fn Key::new() Key<$T> { Key<$T>{marker: true} }
+		fn main() {
+			let key: Key<Str> = Key::new()
+			let count: Key<Int> = Key::new()
+		}
+	

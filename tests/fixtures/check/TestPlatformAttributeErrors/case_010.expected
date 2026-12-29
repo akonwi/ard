@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Platform signature mismatch
+ --> case_010.ard:4:1
+  |
+4 | fn f() Int { 1 }
+  | ^^^^^^^^^^^^^^^^ Platform-specific declarations must have the same signature: `fn f() Int` does not match `let f: Int`
+ --> case_010.ard:1:1
+  |
+1 | let f: Int = 1
+  | ^^^^^^^^^^^^^^ sibling declared here
+  |
+  = Platform-specific declarations must have the same signature: `fn f() Int` does not match `let f: Int`

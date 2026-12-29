@@ -1,0 +1,8 @@
+struct C {}
+
+impl C {
+  private fn secret() Str { "no" }
+}
+
+fn make() C { C{} }
+fn reveal(c: C) Str { c.secret() }

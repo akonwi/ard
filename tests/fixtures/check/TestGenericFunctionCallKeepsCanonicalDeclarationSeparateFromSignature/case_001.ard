@@ -1,0 +1,9 @@
+
+		fn invoke_identity() Int {
+			identity<Int>(42)
+		}
+
+		fn identity(value: $T) $T {
+			value
+		}
+	

@@ -1,0 +1,6 @@
+
+struct User { name: Str? }
+
+fn invalid(user: User?) Str? {
+  user.name
+}

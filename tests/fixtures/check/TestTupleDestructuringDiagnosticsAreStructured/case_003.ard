@@ -1,0 +1,7 @@
+fn find() (Int, Str)? {
+  Maybe::new()
+}
+
+fn main() {
+  let a, b = find()
+}

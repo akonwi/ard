@@ -1,0 +1,10 @@
+
+struct Node {
+  id: Int,
+  on_tap: fn(Node),
+  extra: missing::Thing,
+}
+
+fn main() {
+  let n = Node{id: 1, on_tap: fn(x: Node) {}, extra: 1}
+}

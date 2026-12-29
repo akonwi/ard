@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: `mut` on a pointer type
+ --> case_006.ard:8:15
+  |
+8 | fn reset(box: mut &mut Box) { box.value = 0 }
+  |               ^^^^^^^^^^^^ remove `mut`
+  |
+  = This type is already a pointer (ADR 0073). Remove `mut`.

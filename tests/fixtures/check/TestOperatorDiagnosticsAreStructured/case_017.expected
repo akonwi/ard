@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid boolean operation
+ --> case_017.ard:2:10
+  |
+2 | true and 1
+  |          ^ `and` requires `Bool`, but found `Int`

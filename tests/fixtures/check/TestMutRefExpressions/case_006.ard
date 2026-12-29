@@ -1,0 +1,3 @@
+mut counter = 0
+let reference = &mut counter
+let copy: Int = reference

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_531.ard:2:16
+  |
+2 |   let result = Byte::fit(value)
+  |                ^^^^^^^^^^^^^^^^ use `Byte::from`

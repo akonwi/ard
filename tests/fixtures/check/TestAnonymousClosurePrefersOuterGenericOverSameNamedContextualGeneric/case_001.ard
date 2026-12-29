@@ -1,0 +1,11 @@
+
+		fn identity(value: $T) $T { value }
+		fn consume(callback: fn($T)) {}
+
+		fn outer(value: $T) {
+			consume(fn(_contextual) {
+				let copy = identity<$T>(value)
+				let _ = copy
+			})
+		}
+	

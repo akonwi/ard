@@ -1,0 +1,5 @@
+
+private struct Hidden {}
+trait Public {
+  fn reveal() Hidden
+}

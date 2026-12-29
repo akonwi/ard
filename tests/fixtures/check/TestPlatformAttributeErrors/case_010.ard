@@ -1,0 +1,4 @@
+let f: Int = 1
+
+#platform(unix)
+fn f() Int { 1 }

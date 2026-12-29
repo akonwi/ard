@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Duplicate attribute
+ --> case_003.ard:3:4
+  |
+3 |   #json(name: "two")
+  |    ^^^^ Duplicate attribute: #json
+ --> case_003.ard:2:4
+  |
+2 |   #json(name: "one")
+  |    ^^^^ first #json attribute
+  |
+  = Duplicate attribute: #json

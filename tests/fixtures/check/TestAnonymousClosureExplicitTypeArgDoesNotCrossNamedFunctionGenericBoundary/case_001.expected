@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unbound generic type argument
+ --> case_001.ard:6:25
+  |
+6 | 				let copy = identity<$T>(value)
+  |                                                     ^^ `$T` cannot be used as a type argument here
+  |
+  = `$T` is not bound in this function or closure context.

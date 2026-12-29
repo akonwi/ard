@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Pointer to a pointer
+ --> case_006.ard:7:19
+  |
+7 |     let ns = &mut self
+  |                   ^^^^ `&mut Box<$T>` is already a pointer
+  |
+  = Pointers to pointers are not supported. Copy a pointer by ordinary assignment.

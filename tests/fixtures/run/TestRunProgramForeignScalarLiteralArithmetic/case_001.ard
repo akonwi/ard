@@ -1,0 +1,11 @@
+use go:time
+
+let five_millis: time::Duration = 5 * time::Millisecond
+
+fn main() {
+  time::Sleep(five_millis)
+  time::Sleep(time::Millisecond * 2)
+  if not five_millis > 0 { panic("duration comparison failed") }
+  let total = five_millis + five_millis
+  if not total == 10 * time::Millisecond { panic("duration addition failed") }
+}

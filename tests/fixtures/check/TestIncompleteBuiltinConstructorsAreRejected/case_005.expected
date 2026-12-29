@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved generic
+ --> case_005.ard:2:16
+  |
+2 | 		 let value = identity(panic("no value"))
+  |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^ generic `$T` remains unresolved
+  |
+  = The generic type could not be inferred from this expression.

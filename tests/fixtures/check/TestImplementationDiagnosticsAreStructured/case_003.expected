@@ -1,0 +1,8 @@
+--- stdout
+✅ No errors found
+--- stderr
+warning: Method is not part of trait
+ --> case_003.ard:5:3
+  |
+5 |   fn extra() {}
+  |   ^^^^^^^^^^^^^ `extra` is not declared by trait `T`

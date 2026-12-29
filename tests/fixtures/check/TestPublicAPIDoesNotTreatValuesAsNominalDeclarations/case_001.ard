@@ -1,0 +1,4 @@
+
+private struct Hidden {}
+struct Public { hidden: Hidden }
+let value = Public{hidden: Hidden{}}

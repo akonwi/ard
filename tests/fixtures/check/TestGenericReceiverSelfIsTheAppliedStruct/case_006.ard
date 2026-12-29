@@ -1,0 +1,9 @@
+struct Box<$T> {
+  items: [$T],
+}
+
+impl Box {
+  fn mut forward() {
+    let ns = &mut self
+  }
+}

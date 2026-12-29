@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined field
+ --> case_001.ard:5:8
+  |
+5 |   user.name
+  |        ^^^^ `name` is not defined for `User?`

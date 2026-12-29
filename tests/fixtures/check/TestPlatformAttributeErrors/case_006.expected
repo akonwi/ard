@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Duplicate attribute
+ --> case_006.ard:2:2
+  |
+2 | #platform(linux)
+  |  ^^^^^^^^ Duplicate attribute: #platform
+ --> case_006.ard:1:2
+  |
+1 | #platform(unix)
+  |  ^^^^^^^^ first #platform attribute
+  |
+  = Duplicate attribute: #platform

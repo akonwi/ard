@@ -1,0 +1,7 @@
+struct Problem {
+  error: Str,
+}
+
+impl Error for Problem {
+  fn error() Str { self.error }
+}

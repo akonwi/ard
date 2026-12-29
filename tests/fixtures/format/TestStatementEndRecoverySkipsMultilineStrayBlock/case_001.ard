@@ -1,0 +1,6 @@
+fn main() {
+  let x = 1 junk {
+    let y = 2
+  }
+  let z = 3
+}

@@ -1,0 +1,13 @@
+use go:fmt
+
+fn invoke(print: fn(...Any) Int!Error) Int!Error {
+  print("hello", 42, true)
+}
+
+fn main() {
+  let print: fn(...Any) Int!Error = fmt::Println
+  let rebound = print
+  print()
+  rebound("hello")
+  invoke(rebound)
+}

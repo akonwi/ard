@@ -1,0 +1,2 @@
+type Bad = Int!
+fn main() {}

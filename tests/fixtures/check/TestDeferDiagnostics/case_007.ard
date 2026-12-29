@@ -1,0 +1,7 @@
+fn close() Void!Str { Result::ok(()) }
+fn cleanup(v: Void) {}
+
+fn main() Void!Str {
+  defer cleanup(try close())
+  Result::ok(())
+}

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_004.ard:4:34
+  |
+4 | 			fn main() { let value = apply(same, 4) }
+  |                                                       ^^^^ this argument has type `fn(Int) Int`
+ --> case_004.ard:3:13
+  |
+3 | 			fn apply(f: fn(Int) Str, x: Int) Str { f(x) }
+  |                                  ^ parameter `f` requires `fn(Int) Str`

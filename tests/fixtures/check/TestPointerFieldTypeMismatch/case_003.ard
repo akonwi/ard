@@ -1,0 +1,4 @@
+struct Box<$T> { value: &mut $T }
+fn main() {
+  let box = Box{value: &1}
+}

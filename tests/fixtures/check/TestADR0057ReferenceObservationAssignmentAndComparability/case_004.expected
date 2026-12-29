@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Invalid comparison
+ --> case_004.ard:13:22
+   |
+13 | let ordered = left < right
+   |                      ^^^^^ type `&mut Int` does not support `<` ordering
+ --> case_004.ard:13:15
+   |
+13 | let ordered = left < right
+   |               ^^^^ left operand also has type `&mut Int`

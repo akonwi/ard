@@ -1,0 +1,6 @@
+struct Box<$T> {
+  value: $T
+}
+fn test_body_0() {
+Box<Str>{ value: 1 }
+}

@@ -1,0 +1,7 @@
+--- file
+foo(
+  // open
+  1, // one
+  // own
+  2,
+)

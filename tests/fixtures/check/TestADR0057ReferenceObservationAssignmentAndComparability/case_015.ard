@@ -1,0 +1,17 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+let channel = Chan::new<Int>(1)
+fn test_body_0() {
+channel.send(1)
+}
+let value = channel.recv()
+fn test_body_1() {
+channel.close()
+}

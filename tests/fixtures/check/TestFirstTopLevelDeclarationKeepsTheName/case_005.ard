@@ -1,0 +1,3 @@
+struct G { value: $T }
+type A = Int
+type A = G

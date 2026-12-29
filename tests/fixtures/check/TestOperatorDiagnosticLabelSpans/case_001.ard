@@ -1,0 +1,5 @@
+fn test_body_0() {
+-true
+1 + "two"
+1 < 2 == 1
+}

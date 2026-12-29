@@ -1,0 +1,5 @@
+for name in try unsafe {
+  names()
+} {
+  n = n + 1
+}

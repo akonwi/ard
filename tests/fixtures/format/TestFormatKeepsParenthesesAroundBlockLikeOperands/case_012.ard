@@ -1,0 +1,6 @@
+fn read(flag: Bool, a: &Int, b: &Int) Int {
+  (match flag {
+    true => a,
+    false => b,
+  }).*
+}

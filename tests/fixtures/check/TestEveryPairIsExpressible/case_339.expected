@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_339.ard:2:16
+  |
+2 |   let result = Uint16::fit(value)
+  |                ^^^^^^^^^^^^^^^^^^ use `Uint16::from`

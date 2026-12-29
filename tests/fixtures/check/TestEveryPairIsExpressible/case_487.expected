@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_487.ard:2:16
+  |
+2 |   let result = Rune::from(value)
+  |                ^^^^^^^^^^^^^^^^^ `Rune` may not hold every `Uintptr` value because `Uintptr` may be 32 or 64 bits depending on the platform; use `Rune::try` for a checked conversion

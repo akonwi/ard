@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid dereference operand
+ --> case_001.ard:11:12
+   |
+11 | let copy = value.*
+   |            ^^^^^ `Box` is not a pointer
+   |
+   = `.*` removes one pointer layer, so its operand must be a pointer.

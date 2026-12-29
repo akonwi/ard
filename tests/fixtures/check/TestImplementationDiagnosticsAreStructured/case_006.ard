@@ -1,0 +1,8 @@
+struct State {}
+trait T {
+  fn update(value: &mut State)
+}
+struct S {}
+impl T for S {
+  fn update(value: State) {}
+}

@@ -1,0 +1,11 @@
+fn names() [Str]!Str {
+  Result::ok(["a", "b"])
+}
+
+fn count() Int!Str {
+  mut n = 0
+  for name in try names() {
+    n = n + 1
+  }
+  Result::ok(n)
+}

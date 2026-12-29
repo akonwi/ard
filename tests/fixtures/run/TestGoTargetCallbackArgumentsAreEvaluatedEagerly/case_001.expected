@@ -1,0 +1,28 @@
+--- stdout
+-- maybe map
+maybe map target, present
+maybe map plain, present
+maybe map plain, absent
+maybe map target, absent
+maybe map setup, absent
+maybe map generic, absent
+2 true true true
+-- maybe and_then
+maybe and_then target, present
+maybe and_then plain, present
+maybe and_then plain, absent
+1 true
+-- result map
+result map plain, ok
+result map target, err
+result map plain, err
+result map setup, err
+2 true true
+-- result and_then
+result and_then plain, err
+true
+-- result map_err
+result map_err target, ok
+result map_err plain, ok
+result map_err plain, err
+1 true

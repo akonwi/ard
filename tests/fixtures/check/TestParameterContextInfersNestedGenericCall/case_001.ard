@@ -1,0 +1,8 @@
+
+		struct Key<$T> { marker: Bool }
+		fn Key::new() Key<$T> { Key<$T>{marker: true} }
+		fn consume(key: Key<Str>) {}
+		fn main() {
+			consume(Key::new())
+		}
+	

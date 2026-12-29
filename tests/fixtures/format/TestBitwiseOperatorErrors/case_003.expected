@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_003.ard - cannot format invalid Ard source:
+[2:11] Unexpected '&mut' after expression

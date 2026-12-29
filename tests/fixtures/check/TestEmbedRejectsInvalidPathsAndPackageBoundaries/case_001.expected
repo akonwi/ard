@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot embed "/absolute"
+ --> case_001.ard:2:26
+  |
+2 | let value = embed::bytes("/absolute")
+  |                          ^^^^^^^^^^^ Cannot embed "/absolute"
+  |
+  = invalid embedded resource path: malformed file path "/absolute": empty path element

@@ -1,0 +1,76 @@
+use go:fmt
+use ard/list
+
+fn now(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn now_str(label: Str, value: Str) Str {
+  fmt::Println(label)
+  value
+}
+
+fn later(label: Str, value: Int) Int? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn later_str(label: Str, value: Str) Str? {
+  fmt::Println(label)
+  Maybe::new(value)
+}
+
+fn take(a: Int, b: Int) Int {
+  a * 10 + b
+}
+
+fn take3(a: Int, b: Int, c: Int?) Int {
+  a * 100 + b * 10 + c.or(0)
+}
+
+struct Pair {
+  a: Int,
+  b: Int,
+}
+
+impl Pair {
+  fn sum(x: Int, y: Int) Int {
+    self.a + x * 10 + y
+  }
+}
+
+fn Pair::make(a: Int, b: Int) Pair {
+  Pair{a: a, b: b}
+}
+
+trait Combine {
+  fn combine(x: Int, y: Int) Int
+}
+
+impl Combine for Pair {
+  fn combine(x: Int, y: Int) Int {
+    x * 10 + y
+  }
+}
+
+fn main() {
+  let call = take(b: now("call b", 2), a: now("call a", 1))
+  let mixed = take3(now("mixed a", 1), c: now("mixed c", 3), b: now("mixed b", 2))
+  let omitted = take3(b: now("omitted b", 2), a: now("omitted a", 1))
+  let staged = take3(c: later("staged c", 3), b: now("staged b", 2), a: later("staged a", 1).or(0))
+  let pair = Pair::make(b: now("static b", 2), a: now("static a", 1))
+  let method = pair.sum(y: now("method y", 2), x: now("method x", 1))
+  let closure = fn(a: Int, b: Int) Int { a * 10 + b }
+  let value_call = closure(b: now("closure b", 2), a: now("closure a", 1))
+  let combiner: Combine = pair
+  let trait_call = combiner.combine(y: now("trait y", 2), x: now("trait x", 1))
+  let joined = list::concat(b: [now("module b", 2)], a: [now("module a", 1)])
+  let replaced = "abc".replace(new: now_str("replace new", "x"), old: now_str("replace old", "b"))
+  let items = &mut [1, 2, 3]
+  items.set(value: now("set value", 9), index: now("set index", 0))
+  items.swap(r: now("swap r", 2), l: now("swap l", 1))
+  let table: &mut [Int: Int] = &mut [:]
+  table.set(value: now("map value", 7), key: now("map key", 1))
+  fmt::Println(call, mixed, omitted, staged, pair.a, pair.b, method, value_call, trait_call, joined, replaced, items.*, table.*)
+}

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Parse error
+ --> case_004.ard:1:6
+  |
+1 | fn f(mut s: Int) {
+  |      ^ parameters are immutable; use a '&mut T' parameter type or shadow it with 'mut name = name'

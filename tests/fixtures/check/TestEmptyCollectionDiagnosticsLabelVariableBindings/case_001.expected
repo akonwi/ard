@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Empty list requires a type
+ --> case_001.ard:1:5
+  |
+1 | let values = []
+  |     ^^^^^^ declare the list type here
+ --> case_001.ard:1:14
+  |
+1 | let values = []
+  |              ^ an empty list cannot infer its element type

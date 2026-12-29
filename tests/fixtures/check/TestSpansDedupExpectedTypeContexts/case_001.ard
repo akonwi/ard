@@ -1,0 +1,5 @@
+fn main() {
+  let n = 1
+  let typed: Int = n
+  let other = n
+}

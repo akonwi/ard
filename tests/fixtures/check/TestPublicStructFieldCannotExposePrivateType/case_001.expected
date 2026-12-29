@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Public API exposes private type
+ --> case_001.ard:7:11
+  |
+7 |   hidden: Hidden?,
+  |           ^^^^^^ public field `hidden` exposes private type `Hidden`
+  |
+  = Private types cannot appear in declarations visible outside their module.

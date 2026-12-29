@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid implementation target
+ --> case_001.ard:3:16
+  |
+3 | impl Error for Failure {
+  |                ^^^^^^^^ `Failure` cannot implement this trait

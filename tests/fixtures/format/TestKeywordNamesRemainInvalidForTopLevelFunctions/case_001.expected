@@ -1,0 +1,5 @@
+exit 1
+--- stderr
+error: error formatting file case_001.ard - cannot format invalid Ard source:
+[1:4] Expected function name or '(' after 'fn'
+[1:4] Expected '(' for parameters list

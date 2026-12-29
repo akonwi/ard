@@ -1,0 +1,6 @@
+fn test_body_0() {
+match {
+  1 => "one",
+  _ => "other",
+}
+}

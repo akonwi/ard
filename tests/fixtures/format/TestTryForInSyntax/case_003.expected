@@ -1,0 +1,4 @@
+--- file
+for i, name in try names() {
+  n = n + 1
+}

@@ -1,0 +1,3 @@
+
+private struct Hidden {}
+type Public = Hidden?

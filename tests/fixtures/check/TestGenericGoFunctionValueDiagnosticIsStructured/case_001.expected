@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Go function cannot be used as a value
+ --> case_001.ard:2:20
+  |
+2 | let sort = slices::Sort
+  |                    ^^^^ its type parameters are not fixed here

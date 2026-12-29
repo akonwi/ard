@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_004.ard:35:8
+   |
+35 | rename(&user)
+   |        ^^^^^ this argument has type `&User`
+ --> case_004.ard:32:11
+   |
+32 | fn rename(user: &mut User) {}
+   |           ^^^^ parameter `user` requires `&mut User`

@@ -1,0 +1,17 @@
+--- file
+trait KeywordMethod {
+  fn false() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn false() Int {
+    42
+  }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.false()
+}

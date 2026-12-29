@@ -1,0 +1,2 @@
+use ard/embed
+let value = embed::bytes("link.bin")

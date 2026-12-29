@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid struct type arguments
+ --> case_002.ard:9:17
+  |
+9 | fn read(holder: Holder<Widget>) mut Widget {
+  |                 ^^^^^^ invalid explicit type arguments for `Holder`

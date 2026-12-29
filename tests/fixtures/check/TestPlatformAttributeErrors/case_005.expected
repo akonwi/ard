@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unknown attribute
+ --> case_005.ard:1:2
+  |
+1 | #json(name: "f")
+  |  ^^^^ Unknown attribute: #json
+  |
+  = Unknown attribute: #json

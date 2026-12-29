@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Ambiguous trait method
+ --> case_008.ard:16:7
+   |
+16 | value.run()
+   |       ^^^^^ multiple trait implementations define `run`
+   |
+   = Call the method through a value typed as the intended trait.

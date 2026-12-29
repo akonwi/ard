@@ -1,0 +1,12 @@
+
+		fn identity(value: $T) $T { value }
+		fn consume(callback: fn($T) $T, seed: $T) $T { callback(seed) }
+
+		fn outer(value: $T) Int {
+			consume(fn(_contextual) Int {
+				let copy = identity<$T>(value)
+				let _ = copy
+				1
+			}, 1)
+		}
+	

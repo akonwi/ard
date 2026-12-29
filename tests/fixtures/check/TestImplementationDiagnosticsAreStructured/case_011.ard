@@ -1,0 +1,4 @@
+enum Status { Ready }
+impl Status {
+  fn mut reset() {}
+}

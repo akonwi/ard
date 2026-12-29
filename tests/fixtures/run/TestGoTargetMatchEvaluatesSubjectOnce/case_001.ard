@@ -1,0 +1,41 @@
+use go:fmt
+
+type Content = Str | Int
+
+mut calls = 0
+
+fn next() Int {
+  calls =+ 1
+  7
+}
+
+fn content() Content {
+  calls =+ 1
+  "text"
+}
+
+fn pair() (Int, Str) {
+  calls =+ 1
+  (2, "two")
+}
+
+fn main() {
+  let a = match next() {
+    1 => "one",
+    2 => "two",
+    3..5 => "few",
+    _ => "many",
+  }
+  fmt::Println(a, calls)
+  let b = match content() {
+    Str(s) => s,
+    Int(i) => i.to_str(),
+  }
+  fmt::Println(b, calls)
+  let c = match pair() {
+    (1, _) => "one",
+    (2, word) => word,
+    _ => "other",
+  }
+  fmt::Println(c, calls)
+}

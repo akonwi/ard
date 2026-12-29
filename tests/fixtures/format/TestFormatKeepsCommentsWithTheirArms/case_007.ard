@@ -1,0 +1,7 @@
+fn wait(first: Chan<Int>, second: Chan<Int>) Int? {
+  select {
+    let value = first.recv() => value,
+    // The second channel wins ties.
+    let value = second.recv() => value,
+  }
+}

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_013.ard:37:14
+   |
+37 |   Color::red.nope()
+   |              ^^^^^^ `nope` is not defined for `Color`

@@ -1,0 +1,13 @@
+--- file
+let m = [
+  fn(x: Int) Int {
+    x
+  }: {
+    1
+  },
+  {
+    2
+  }: fn(y: Int) Int {
+    y
+  },
+]

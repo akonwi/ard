@@ -1,0 +1,17 @@
+use go:context
+
+fn main() {
+  mut called = 0
+  let f: fn() = fn() { called = called + 1 }
+  let cb1: context::CancelFunc? = Maybe::new(f)
+  match cb1 {
+    cb => cb(),
+    _ => panic("expected some"),
+  }
+  let cb2: context::CancelFunc? = Maybe::new(fn() { called = called + 1 })
+  match cb2 {
+    cb => cb(),
+    _ => panic("expected some"),
+  }
+  if not called == 2 { panic("expected both closures to be called") }
+}

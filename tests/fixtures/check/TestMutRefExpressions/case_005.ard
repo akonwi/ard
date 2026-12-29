@@ -1,0 +1,5 @@
+fn take(value: &mut Int) {}
+mut counter = 0
+fn test_body_0() {
+take(&mut counter)
+}

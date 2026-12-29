@@ -1,0 +1,5 @@
+#export
+fn on_key() {}
+
+#export("on_edit")
+fn edit() {}

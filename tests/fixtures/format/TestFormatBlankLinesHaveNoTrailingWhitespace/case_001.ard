@@ -1,0 +1,10 @@
+fn main() {
+  let first = 1
+
+  let second = 2
+  if first == 1 {
+    let third = 3
+
+    let fourth = 4
+  }
+}

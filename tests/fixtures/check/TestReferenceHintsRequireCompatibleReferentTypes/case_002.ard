@@ -1,0 +1,5 @@
+struct Box { value: Int }
+fn take(value: &mut Box) {}
+fn test_body_0() {
+take("wrong")
+}

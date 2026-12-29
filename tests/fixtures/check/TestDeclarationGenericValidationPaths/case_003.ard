@@ -1,0 +1,5 @@
+fn consume(callback: fn(Int)) {}
+
+fn forward(callback: fn($T) Int) {
+  consume(callback)
+}

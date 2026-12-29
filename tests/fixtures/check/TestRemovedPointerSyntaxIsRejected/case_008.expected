@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Removed `mut` expression
+ --> case_008.ard:9:13
+  |
+9 |   let box = mut Box{value: 1}
+  |             ^^^^^^^^^^^^^^^^^ write `&mut` here
+  |
+  = Pointers are created with `&mut` (ADR 0073). `&mut` requires a writable place, such as a `mut` binding or a field of one, or a fresh value.

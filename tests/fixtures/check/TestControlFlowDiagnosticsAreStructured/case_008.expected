@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid for-loop update
+ --> case_008.ard:2:24
+  |
+2 | for mut i = 0; i < 10; i + 1 {}
+  |                        ^^^^^ this update expression could not be checked

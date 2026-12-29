@@ -1,0 +1,9 @@
+struct Marker<$T> {
+  value: Int,
+}
+
+fn take(value: Any?) {}
+
+fn main() {
+  take(Marker{value: 1})
+}

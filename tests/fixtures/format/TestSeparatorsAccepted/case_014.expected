@@ -1,0 +1,5 @@
+--- file
+fn f(a: Int, b: Int) Int {
+  a
+}
+f(1, 2)

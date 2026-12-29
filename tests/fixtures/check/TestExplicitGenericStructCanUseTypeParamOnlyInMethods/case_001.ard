@@ -1,0 +1,36 @@
+
+		struct State<$T> {
+			handle: Int
+		}
+
+		struct Widget {}
+		struct Ctx {}
+
+		impl State {
+			fn value() $T {
+				panic("x")
+			}
+
+			fn set(mutate: fn(&mut $T)) {
+			}
+		}
+
+		fn make(init: fn(Ctx, State<$T>) $T, build: fn(Ctx, State<$T>) Widget) Widget {
+			Widget{}
+		}
+
+		struct Model { n: Int }
+
+		fn main() {
+			let _ = make<Model>(
+				init: fn(_ctx: Ctx, _state: State<Model>) Model { Model{n: 0} },
+				build: fn(_ctx: Ctx, state: State<Model>) Widget {
+					let model = state.value()
+					state.set(fn(next: &mut Model) {
+						next.n = model.n + 1
+					})
+					Widget{}
+				},
+			)
+		}
+	

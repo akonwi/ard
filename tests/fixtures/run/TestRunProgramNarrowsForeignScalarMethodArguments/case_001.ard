@@ -1,0 +1,8 @@
+use go:time
+
+fn main() {
+	let month = time::January
+	let base = time::Now()
+	let shifted = base.AddDate(0, month, 0)
+	if not shifted.After(base) { panic("expected shifted time to be later") }
+}

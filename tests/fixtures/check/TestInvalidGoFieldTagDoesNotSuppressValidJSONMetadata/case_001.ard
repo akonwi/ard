@@ -1,0 +1,5 @@
+struct Example {
+  #json(name: "wire")
+  #go:yaml(true)
+  value: Str,
+}

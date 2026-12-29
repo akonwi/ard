@@ -1,0 +1,5 @@
+struct Person { age: Int }
+let reference = &mut Person{age: 30}
+fn test_body_0() {
+reference.age = 99
+}

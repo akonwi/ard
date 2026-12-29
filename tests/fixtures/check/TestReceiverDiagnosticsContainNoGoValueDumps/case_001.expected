@@ -1,0 +1,101 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_001.ard:37:21
+   |
+37 |   (User{name: "b"}).a()
+   |                     ^^^ `a` is not defined for `User`
+
+error: Undefined method
+ --> case_001.ard:38:15
+   |
+38 |   make_user().b()
+   |               ^^^ `b` is not defined for `User`
+
+error: Undefined method
+ --> case_001.ard:39:10
+   |
+39 |   [1, 2].c()
+   |          ^^^ `c` is not defined for `[Int]`
+
+error: Undefined method
+ --> case_001.ard:40:12
+   |
+40 |   ["a": 1].d()
+   |            ^^^ `d` is not defined for `[Str: Int]`
+
+error: Undefined method
+ --> case_001.ard:41:12
+   |
+41 |   (1, "a").e()
+   |            ^^^ `e` is not defined for `(Int, Str)`
+
+error: Undefined method
+ --> case_001.ard:42:13
+   |
+42 |   [1].at(0).f()
+   |             ^^^ `f` is not defined for `Int?`
+
+error: Undefined method
+ --> case_001.ard:43:11
+   |
+43 |   (1 + 2).g()
+   |           ^^^ `g` is not defined for `Int`
+
+error: Undefined method
+ --> case_001.ard:44:11
+   |
+44 |   "x{1}y".h()
+   |           ^^^ `h` is not defined for `Str`
+
+error: Undefined method
+ --> case_001.ard:45:14
+   |
+45 |   "s".size().i()
+   |              ^^^ `i` is not defined for `Int`
+
+error: Undefined method
+ --> case_001.ard:46:27
+   |
+46 |   strings::NewReader("x").j()
+   |                           ^^^ `j` is not defined for `&mut strings::Reader`
+
+error: Value is not callable
+ --> case_001.ard:47:3
+   |
+47 |   make_counter().label()
+   |   ^^^^^^^^^^^^^^^^^^^^^^ `Counter.label` is not a function
+   |
+   = Only functions and function-typed values can be called.
+
+error: Mutating method requires a writable pointer
+ --> case_001.ard:48:18
+   |
+48 |   make_counter().bump()
+   |                  ^^^^^^ `.bump()` requires a `&mut` receiver
+   |
+   = Mutating methods need a `&mut` receiver. Take one with `&mut`, or hold the value as a pointer.
+
+error: Undefined method
+ --> case_001.ard:49:26
+   |
+49 |   [make_counter()].at(0).bump()
+   |                          ^^^^^^ `bump` is not defined for `Counter?`
+
+error: Undefined field
+ --> case_001.ard:50:10
+   |
+50 |   (1, 2).k
+   |          ^ `k` is not defined for `(Int, Int)`
+
+error: Undefined field
+ --> case_001.ard:51:7
+   |
+51 |   [1].l
+   |       ^ `l` is not defined for `[Int]`
+
+error: Undefined field
+ --> case_001.ard:52:15
+   |
+52 |   make_user().m
+   |               ^ `m` is not defined for `User`

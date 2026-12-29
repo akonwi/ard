@@ -1,0 +1,5 @@
+exit 1
+--- stderr
+error: error formatting file case_002.ard - cannot format invalid Ard source:
+[2:18] Expected ',' or ']' after attribute list item
+[2:18] Expected ']' after attribute list

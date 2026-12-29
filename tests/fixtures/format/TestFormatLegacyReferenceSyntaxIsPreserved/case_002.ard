@@ -1,0 +1,4 @@
+fn update(user: mut User) {}
+fn main() {
+  let reference = mut user
+}

@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Platform signature mismatch
+ --> case_008.ard:4:1
+  |
+4 | fn f() Str { "a" }
+  | ^^^^^^^^^^^^^^^^^^ Platform-specific declarations must have the same signature: `fn f() Str` does not match `fn f() Int`
+ --> case_008.ard:1:1
+  |
+1 | fn f() Int { 1 }
+  | ^^^^^^^^^^^^^^^^ sibling declared here
+  |
+  = Platform-specific declarations must have the same signature: `fn f() Str` does not match `fn f() Int`

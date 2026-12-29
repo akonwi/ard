@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_002.ard:13:8
+   |
+13 |   many(plains)
+   |        ^^^^^^ this argument has type `[Plain]`
+ --> case_002.ard:9:9
+  |
+9 | fn many(b: [Box<$T>]) {}
+  |         ^ parameter `b` requires `[Box<$T>]`

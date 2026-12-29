@@ -1,0 +1,24 @@
+use go:fmt
+
+fn set(n: &mut Int, value: Int) Int {
+  n.* = value
+  value
+}
+
+fn tick(label: Str, value: Int) Int {
+  fmt::Println(label)
+  value
+}
+
+fn main() {
+  mut x = 12
+  let anded = x & set(&mut x, 10)
+  x = 12
+  let ored = x | set(&mut x, 1)
+  x = 12
+  let shifted = x << set(&mut x, 1)
+  x = 12
+  let notted = ~x + set(&mut x, 1)
+  fmt::Println(anded, ored, shifted, notted)
+  fmt::Println(tick("left", 6) ^ tick("right", 3))
+}

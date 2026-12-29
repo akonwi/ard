@@ -1,0 +1,6 @@
+trait T {
+  fn run()
+}
+struct S {}
+impl T for S {
+}

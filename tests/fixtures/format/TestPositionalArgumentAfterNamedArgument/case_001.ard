@@ -1,0 +1,4 @@
+fn main() {
+  let _ = div(a: "x", "y")
+  let _ = div(b: 1, 2 + 3, c: 4)
+}

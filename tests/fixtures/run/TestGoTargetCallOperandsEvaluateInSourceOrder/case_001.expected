@@ -1,0 +1,21 @@
+--- stdout
+call a
+call b
+call c
+void a
+void b
+adapted a
+adapted b
+method receiver
+method arg
+trait receiver
+trait arg
+closure callee
+closure arg
+closure args a
+closure args b
+foreign a
+foreign b
+foreign receiver
+foreign arg
+6 1 4 11 22 33 3 1 2 bbc

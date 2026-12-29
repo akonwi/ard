@@ -1,0 +1,7 @@
+let a = 1
+let x = ( // why
+  1 + 2) * 3
+fn main() {
+  print(( // inner
+    a))
+}

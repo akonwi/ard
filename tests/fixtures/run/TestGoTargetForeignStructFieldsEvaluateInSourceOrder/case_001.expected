@@ -1,0 +1,7 @@
+--- stdout
+plain Proto
+plain Method
+staged Proto
+staged Method
+staged Host
+HTTP/1.1 GET HTTP/2 PUT example.com

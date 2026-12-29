@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot embed "invalid.bin"
+ --> case_001.ard:2:25
+  |
+2 | let value = embed::text("invalid.bin")
+  |                         ^^^^^^^^^^^^^ Cannot embed "invalid.bin"
+  |
+  = inspect embedded resource: statat invalid.bin: no such file or directory

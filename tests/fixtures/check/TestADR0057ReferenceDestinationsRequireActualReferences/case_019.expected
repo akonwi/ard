@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_019.ard:13:6
+   |
+13 | take(Maybe::new(value))
+   |      ^^^^^^^^^^^^^^^^^ this argument has type `Box?`
+ --> case_019.ard:10:9
+   |
+10 | fn take(value: (&mut Box)?) {}
+   |         ^^^^^ parameter `value` requires `&mut Box`

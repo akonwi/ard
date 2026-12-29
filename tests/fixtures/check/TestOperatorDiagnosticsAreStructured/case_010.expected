@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid unary operand
+ --> case_010.ard:2:2
+  |
+2 | ~true
+  |  ^^^^ `~` requires an integer, but found `Bool`

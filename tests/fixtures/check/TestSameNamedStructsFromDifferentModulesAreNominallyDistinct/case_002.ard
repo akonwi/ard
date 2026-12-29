@@ -1,0 +1,8 @@
+
+struct Store {
+  id: Int,
+}
+
+fn new() Store {
+  Store{id: 2}
+}

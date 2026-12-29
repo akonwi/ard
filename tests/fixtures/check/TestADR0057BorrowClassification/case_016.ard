@@ -1,0 +1,17 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+fn keep_all(from: [$T]) [$T] {
+  let out: &mut [$T] = &mut []
+  for t in from {
+    out.push(t)
+  }
+  out.*
+}
+let kept = keep_all([1, 2])

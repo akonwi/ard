@@ -1,0 +1,8 @@
+struct User {
+  #json(name: "displayName", omit: none)
+  display_name: Str?,
+  #json(skip: true)
+  password_hash: Str,
+  #json(name: "snow☃")
+  weather_code: Int,
+}

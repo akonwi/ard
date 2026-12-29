@@ -1,0 +1,14 @@
+--- file
+struct Span {
+  bounds: (Int, Int),
+}
+fn swap(pair: (Int, Str)) (Str, Int) {
+  pair
+}
+fn find(
+  maybe: (Int, Str)?,
+  result: (Int, Str)!Str,
+  nested: ((Int, Int), [Str]),
+  callback: fn(Int) (Int, Int),
+) {}
+let pairs: [(Int, Str)] = []

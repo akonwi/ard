@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_008.ard:2:30
+  |
+2 |   let join: fn(...Str) Str = fn(value: Str) Str { value }
+  |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this expression has type `fn(Str) Str`
+ --> case_008.ard:2:13
+  |
+2 |   let join: fn(...Str) Str = fn(value: Str) Str { value }
+  |             ^^^^^^^^^^^^ this annotation requires `fn(...Str) Str`

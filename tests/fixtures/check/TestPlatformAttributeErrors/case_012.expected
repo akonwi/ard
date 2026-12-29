@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Platform-specific type sibling
+ --> case_012.ard:4:1
+  |
+4 | struct S {}
+  | ^^^^^^^^^^^ Structs, enums, and traits cannot have platform-specific siblings; `S` is declared more than once
+ --> case_012.ard:1:1
+  |
+1 | struct S {}
+  | ^^^^^^^^^^^ first declaration
+  |
+  = Structs, enums, and traits cannot have platform-specific siblings; `S` is declared more than once

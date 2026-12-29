@@ -1,0 +1,3 @@
+
+		let callback = fn(value: Int) Int { value }
+	

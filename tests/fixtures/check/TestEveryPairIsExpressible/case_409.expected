@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_409.ard:2:16
+  |
+2 |   let result = Int8::from(value)
+  |                ^^^^^^^^^^^^^^^^^ `Int8` may not hold every `Uint64` value; use `Int8::try` for a checked conversion or `Int8::fit` to convert anyway

@@ -1,0 +1,4 @@
+fn same(first: $T, second: $T) {}
+fn test_body_0() {
+same(1, "x")
+}

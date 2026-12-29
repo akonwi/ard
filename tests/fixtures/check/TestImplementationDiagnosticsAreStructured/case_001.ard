@@ -1,0 +1,6 @@
+trait T {
+}
+trait U {
+}
+impl T for U {
+}

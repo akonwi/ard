@@ -1,0 +1,6 @@
+--- file
+fn main() {
+  let number, text = pair
+  mut count, _, rest = triple()
+  let low, high = bounds()
+}

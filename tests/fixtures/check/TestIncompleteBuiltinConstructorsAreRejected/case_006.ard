@@ -1,0 +1,2 @@
+struct Marker<$T> { value: Int }
+		 let value = Result::ok(Marker{value: 1}).expect("value")

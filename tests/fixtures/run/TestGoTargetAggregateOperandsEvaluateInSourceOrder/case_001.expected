@@ -1,0 +1,20 @@
+--- stdout
+list a
+list b
+list c
+fixed a
+fixed b
+fixed c
+struct a
+struct b
+struct c
+map key
+map value
+map entry a
+map entry b
+constant b
+void a
+void b
+foreign struct a
+foreign struct b
+[1 2 3] [1 2 3] 1 2 3 map[1:2] map[1:1 2:2] [-1.5 2.5] 2 GET HTTP/1.1

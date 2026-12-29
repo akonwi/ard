@@ -1,0 +1,7 @@
+fn ids() [Int] {
+  [
+    1,
+    2,
+    // trailing note
+  ]
+}

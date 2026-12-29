@@ -1,0 +1,4 @@
+for mut i = 0; i < 3; i =+ 1 // update
+{
+  i
+}

@@ -1,0 +1,7 @@
+--- file
+impl P {
+  // methods
+  fn a() Int {
+    1
+  }
+}

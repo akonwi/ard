@@ -1,0 +1,147 @@
+use go:fmt
+
+enum Problem {
+  missing,
+  broken,
+}
+
+struct Counter {
+  count: Int,
+}
+
+impl Counter {
+  fn split() (Int, Int) {
+    (self.count / 2, self.count - self.count / 2)
+  }
+}
+
+trait Bounded {
+  fn bounds() (Int, Int)
+}
+
+struct Box {
+  w: Int,
+  h: Int,
+}
+
+impl Bounded for Box {
+  fn bounds() (Int, Int) {
+    (self.w, self.h)
+  }
+}
+
+fn id(value: $T) $T {
+  value
+}
+
+fn via_var() (Int, Str) {
+  let pair = (1, "var")
+  pair
+}
+
+fn via_call() (Int, Str) {
+  via_var()
+}
+
+fn via_generic() (Int, Str) {
+  id((2, "generic"))
+}
+
+fn via_if(flag: Bool) (Int, Str) {
+  if flag {
+    (3, "yes")
+  } else {
+    via_var()
+  }
+}
+
+fn via_match(n: Int) (Int, Str) {
+  match n {
+    0 => (0, "zero"),
+    _ => (n, "other"),
+  }
+}
+
+fn load(ok: Bool) (Int, Str)!Str {
+  match ok {
+    true => Result::ok((7, "loaded")),
+    false => Result::err("nope"),
+  }
+}
+
+fn load_twice(ok: Bool) (Int, Str)!Str {
+  let n, s = try load(ok)
+  Result::ok((n * 2, s))
+}
+
+fn load_tail(ok: Bool) (Int, Str)!Str {
+  load(ok)
+}
+
+fn load_or(ok: Bool) (Int, Str) {
+  let pair = try load(ok) -> _ {
+    (0 - 1, "caught")
+  }
+  pair
+}
+
+fn find(ok: Bool) (Int, Str)? {
+  match ok {
+    true => Maybe::new((9, "found")),
+    false => Maybe::new(),
+  }
+}
+
+fn first_found(ok: Bool) Int? {
+  let n, _ = try find(ok)
+  Maybe::new(n)
+}
+
+fn custom(ok: Bool) (Int, Str)!Problem {
+  match ok {
+    true => Result::ok((1, "custom")),
+    false => Result::err(Problem::broken),
+  }
+}
+
+fn risky(n: Int) (Int, Str) {
+  if n > 1 {
+    panic("too big")
+  }
+  (n, "fine")
+}
+
+fn area(shape: Bounded) Int {
+  let w, h = shape.bounds()
+  w * h
+}
+
+fn main() {
+  let counter = Counter{count: 7}
+  let lo, hi = counter.split()
+  fmt::Println(lo, hi, area(Box{w: 3, h: 4}))
+
+  let n1, s1 = via_var()
+  let n2, s2 = via_call()
+  let n3, s3 = via_generic()
+  let n4, s4 = via_if(true)
+  let n5, s5 = via_if(false)
+  let n6, s6 = via_match(4)
+  fmt::Println(n1, s1, n2, s2, n3, s3, n4, s4, n5, s5, n6, s6)
+
+  let l1, l2 = load_twice(true).expect("ok")
+  fmt::Println(l1, l2, load_twice(false).is_err(), load_tail(true).is_ok())
+  let c1, c2 = load_or(false)
+  fmt::Println(c1, c2)
+
+  let f1, f2 = find(true).expect("found")
+  let d1, d2 = find(false).or((0, "default"))
+  fmt::Println(f1, f2, d1, d2, first_found(true).or(0), first_found(false).is_none())
+
+  let e1, e2 = custom(true).expect("custom")
+  fmt::Println(e1, e2, custom(false).is_err())
+
+  let u1, u2 = unsafe { risky(1) }.expect("safe")
+  let failed = unsafe { risky(2) }
+  fmt::Println(u1, u2, failed.is_err())
+}

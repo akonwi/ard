@@ -1,0 +1,3 @@
+struct Cached<$T> {
+  next: fn(Cached<Int>),
+}

@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Invalid range
+ --> case_001.ard:1:19
+  |
+1 | fn main() Str { `{1..2}` }
+  |                   ^^^^ this range cannot be used as a value
+  |
+  = Range expressions can be used as loop iterators and match patterns, but they are not runtime values.
+
+error: Value cannot be interpolated
+ --> case_001.ard:1:19
+  |
+1 | fn main() Str { `{1..2}` }
+  |                   ^^^^ `Void` cannot be converted to a string
+  |
+  = Interpolated values must support string conversion.

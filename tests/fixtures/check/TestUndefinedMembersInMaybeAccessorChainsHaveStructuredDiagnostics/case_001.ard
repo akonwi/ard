@@ -1,0 +1,6 @@
+struct Profile { name: Str }
+fn test() {
+  let profile: Profile? = Maybe::new(Profile{name: "A"})
+  try profile.missing -> _ {
+  }
+}

@@ -1,0 +1,5 @@
+fn pair(left: $T, right: $T) {}
+
+fn forward(value: $W) {
+  pair(value, 1)
+}

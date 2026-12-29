@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Values cannot be compared
+ --> case_002.ard:5:20
+  |
+5 |   time::January != value
+  |                    ^^^^^ right operand has type `fmt::Stringer`
+ --> case_002.ard:5:3
+  |
+5 |   time::January != value
+  |   ^^^^^^^^^^^^^ left operand has type `time::Month`
+  |
+  = `fmt::Stringer` is a Go interface, which does not support `!=`. To test for a `time::Month`, match on the dynamic type: `match value { time::Month(v) => v != other, _ => true }`

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_013.ard:3:4
+  |
+3 | fn P::new() P { P{x: 2} }
+  |    ^^^^^^ `P::new` is declared again here
+ --> case_013.ard:2:4
+  |
+2 | fn P::new() P { P{x: 1} }
+  |    ^^^^^^ first declared here

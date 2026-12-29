@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_008.ard:38:5
+   |
+38 |   u.nope()
+   |     ^^^^^^ `nope` is not defined for `User`

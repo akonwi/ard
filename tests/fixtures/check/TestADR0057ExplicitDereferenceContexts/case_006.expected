@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Value destination requires dereference
+ --> case_006.ard:10:36
+   |
+10 | fn copy(reference: &mut Box) Box { reference }
+   |                                    ^^^^^^^^^ `&mut Box` is a pointer; this destination expects `Box`
+ --> case_006.ard:10:30
+   |
+10 | fn copy(reference: &mut Box) Box { reference }
+   |                              ^^^ this return annotation requires `Box`
+   |
+   = Pointers preserve identity in value flow. Use `pointer.*` to make an explicit shallow copy.

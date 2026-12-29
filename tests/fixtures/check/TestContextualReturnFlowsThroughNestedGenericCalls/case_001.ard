@@ -1,0 +1,7 @@
+
+		fn make() $T { panic("no value") }
+		fn pass(value: $U) $U { value }
+		fn main() {
+			let value: Str = pass(make())
+		}
+	

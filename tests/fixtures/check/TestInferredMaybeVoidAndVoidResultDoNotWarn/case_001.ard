@@ -1,0 +1,4 @@
+
+		let inferred = Maybe::new(())
+		let result: Void!Str = Result::ok(())
+	

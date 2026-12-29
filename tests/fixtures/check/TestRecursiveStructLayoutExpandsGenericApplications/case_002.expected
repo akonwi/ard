@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Recursive field has infinite size
+ --> case_002.ard:1:15
+  |
+1 | struct Node { children: [Node; 1] }
+  |               ^^^^^^^^ `Node.children` creates an infinite-size recursive layout
+  |
+  = Put the recursive reference behind mut, list, map, nullable, trait, or function indirection.

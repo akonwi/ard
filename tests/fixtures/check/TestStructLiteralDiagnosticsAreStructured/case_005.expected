@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid struct type arguments
+ --> case_005.ard:4:9
+  |
+4 | let p = Point<Str>{x: 1}
+  |         ^^^^^^^^^^^^^^^^ `Point` is not generic

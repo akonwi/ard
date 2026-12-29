@@ -1,0 +1,44 @@
+use ard/list
+use go:fmt
+
+fn id(value: $T) $T {
+  value
+}
+
+fn call(f: fn() $T) $T {
+  f()
+}
+
+fn parse() Int!Str {
+  Result::ok(4)
+}
+
+fn find() Int? {
+  Maybe::new(3)
+}
+
+fn tail_result() Int!Str {
+  id(parse())
+}
+
+fn tail_maybe() Int? {
+  id(find())
+}
+
+fn main() {
+  let parsed = call(parse)
+  let found = call(find)
+  let failed = call(fn() Int!Str { Result::err("bad") })
+  fmt::Println(parsed.or(0), found.or(0), failed.or(9))
+
+  let maybes = list::map([1, 2], fn(n: Int) Int? { Maybe::new(n) })
+  fmt::Println(maybes.size(), maybes.at(1).expect("second").or(0))
+
+  fmt::Println(tail_result().or(0), tail_maybe().or(0))
+
+  let some: Int? = Maybe::new(1)
+  let nested = some.map(fn(n: Int) Int? { Maybe::new(n + 1) })
+  let ok: Int!Str = Result::ok(1)
+  let mapped = ok.map(fn(n: Int) Int!Str { Result::ok(n + 2) })
+  fmt::Println(nested.expect("outer").or(0), mapped.expect("outer").or(0))
+}

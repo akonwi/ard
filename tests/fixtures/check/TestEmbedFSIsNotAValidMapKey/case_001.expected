@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Cannot construct embedded filesystem
+ --> case_001.ard:2:23
+  |
+2 | let files = embed::fs(["asset.txt"])
+  |                       ^^^^^^^^^^^^ Cannot construct embedded filesystem
+  |
+  = embed pattern "asset.txt" matched no files
+
+error: Invalid map key type
+ --> case_001.ard:3:13
+  |
+3 | let table: [embed::FS:Str] = [files: "value"]
+  |             ^^^^^^^^^^ `embed::FS` cannot be used as a map key
+  |
+  = Map keys must be comparable primitives, enums, or structs.

@@ -1,0 +1,15 @@
+
+		trait Renderable {
+			fn to_str() Str
+		}
+
+		struct Label<$T> { value: $T }
+
+		impl Renderable for Label {
+			fn to_str() Str { "label" }
+		}
+
+		fn render(value: Label<Int>) Str {
+			"{value}"
+		}
+	

@@ -1,0 +1,3 @@
+fn err() Int!Str {
+  Result::ok(5)
+}

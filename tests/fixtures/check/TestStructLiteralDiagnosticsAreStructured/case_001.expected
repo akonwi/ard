@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate struct field
+ --> case_001.ard:2:28
+  |
+2 | let p = image::Point{X: 1, X: 2}
+  |                            ^ field `X` is provided again here
+ --> case_001.ard:2:22
+  |
+2 | let p = image::Point{X: 1, X: 2}
+  |                      ^ first provided here

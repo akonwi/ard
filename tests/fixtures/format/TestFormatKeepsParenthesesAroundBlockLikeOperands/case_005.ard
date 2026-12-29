@@ -1,0 +1,6 @@
+fn bump(count: Int) Int {
+  count + (match {
+    count > 1 => 1,
+    _ => 0,
+  })
+}

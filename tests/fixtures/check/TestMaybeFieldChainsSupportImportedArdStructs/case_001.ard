@@ -1,0 +1,7 @@
+struct Profile {
+  nickname: Str?,
+}
+
+struct User {
+  profile: Profile?,
+}

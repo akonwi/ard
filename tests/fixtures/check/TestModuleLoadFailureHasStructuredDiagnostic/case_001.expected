@@ -1,0 +1,19 @@
+exit 1
+--- stderr
+error: Parse error
+ --> case_001.ard:1:1
+  |
+1 | fn broken(
+  | ^ Expected ')' to close parameter list
+
+error: Parse error
+ --> case_001.ard:1:1
+  |
+1 | fn broken(
+  | ^ Expected a type
+
+error: Parse error
+ --> case_001.ard:1:1
+  |
+1 | fn broken(
+  | ^ Expected '{'

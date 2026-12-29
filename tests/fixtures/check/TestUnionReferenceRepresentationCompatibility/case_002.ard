@@ -1,0 +1,9 @@
+struct Left {}
+struct Right {}
+type Choice = Left | Right
+
+fn take(value: &mut Choice) {}
+
+fn forward(value: &mut Left) {
+  take(value)
+}

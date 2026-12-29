@@ -1,0 +1,3 @@
+fn test_body_0() {
+Maybe::new(other: 1)
+}

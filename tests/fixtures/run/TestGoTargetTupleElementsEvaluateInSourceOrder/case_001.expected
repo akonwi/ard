@@ -1,0 +1,12 @@
+--- stdout
+literal first
+literal second
+literal third
+1 -1.5 2 3 4
+return first
+return second
+1 2 3
+void first
+void second
+void third
+5 6

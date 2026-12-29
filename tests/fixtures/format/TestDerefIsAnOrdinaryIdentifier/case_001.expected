@@ -1,0 +1,15 @@
+--- file
+let deref = 1
+fn deref(deref: Int) Int {
+  deref
+}
+struct Value {
+  deref: Int,
+}
+impl Value {
+  fn deref(deref: Int) Int {
+    self.deref + deref
+  }
+}
+let value = Value{deref: deref}
+value.deref(deref)

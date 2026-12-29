@@ -1,0 +1,6 @@
+--- file
+use go:fmt
+
+fn main() Str {
+  `{fmt::Sprint(1)}`
+}

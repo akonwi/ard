@@ -1,0 +1,51 @@
+use go:context
+use go:fmt
+use go:math
+use go:os
+use go:strings
+use go:time
+
+fn split(value: Float64) (Float64, Float64) {
+  math::Modf(value)
+}
+
+fn read_first(text: Str) (Int32, Int)!Error {
+  strings::NewReader(text).ReadRune()
+}
+
+fn pipe_roundtrip() Int!Error {
+  let reader, writer = try os::Pipe()
+  try writer.WriteString("ping")
+  try writer.Close()
+  mut buffer: [Byte] = [0, 0, 0, 0]
+  let n = try reader.Read(&mut buffer)
+  try reader.Close()
+  Result::ok(n)
+}
+
+fn main() {
+  let ctx, cancel = context::WithCancel(context::Background())
+  cancel()
+  fmt::Println(ctx.Err().is_err())
+
+  let whole, fraction = split(1.5)
+  fmt::Println(whole, fraction)
+
+  let before, after, found = strings::Cut("key=value", "=")
+  fmt::Println(before, after, found)
+
+  let rune, size = read_first("héllo").expect("rune")
+  fmt::Println(rune, size, read_first("").is_err())
+
+  let date = time::Date(2024, time::March, 9, 0, 0, 0, 0, time::UTC)
+  let year, month, day = date.Date()
+  fmt::Println(year, month, day)
+
+  let modf: fn(Float64) (Float64, Float64) = math::Modf
+  let w2, f2 = modf(2.25)
+  let clock = date.Clock
+  let h, m, s = clock()
+  fmt::Println(w2, f2, h, m, s)
+
+  fmt::Println(pipe_roundtrip().or(0))
+}

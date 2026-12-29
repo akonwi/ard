@@ -1,0 +1,22 @@
+
+		trait Pair {
+			fn first() Int
+			fn second() Int
+		}
+
+		struct Box<$T> { value: $T }
+
+		impl Pair for Box {
+			fn first() Int {
+				self.second()
+			}
+
+			fn second() Int {
+				42
+			}
+		}
+
+		fn call_pair(pair: Pair) Int {
+			pair.second()
+		}
+	

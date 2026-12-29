@@ -1,0 +1,3 @@
+fn stringify(x: Missing) Str {
+  x.to_str()
+}

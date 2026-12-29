@@ -1,0 +1,4 @@
+fn main() {
+  let value = 1
+  let copy: value = 1
+}

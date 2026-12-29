@@ -1,0 +1,2 @@
+fn main() {}
+#platform(unix)

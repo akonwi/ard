@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined module
+ --> case_001.ard:2:1
+  |
+2 | unsafe::cast<Int>(1)
+  | ^^^^^^ module `unsafe` is not defined

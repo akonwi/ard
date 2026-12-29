@@ -1,0 +1,15 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+struct Holder { item: &mut Box }
+mut first = Box{value: 1}
+let holder = &mut Holder{item: &mut first}
+fn test_body_0() {
+holder.item = Box{value: 2}
+}

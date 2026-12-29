@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid implementation target
+ --> case_001.ard:5:12
+  |
+5 | impl T for U {
+  |            ^^ `U` cannot implement this trait

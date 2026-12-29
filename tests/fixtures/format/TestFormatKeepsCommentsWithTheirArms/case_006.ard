@@ -1,0 +1,9 @@
+fn describe(count: Int) Str {
+  match {
+    count == 0 => "none",
+    // Small counts.
+    count < 3 => "few",
+    // Everything else.
+    _ => "many",
+  }
+}

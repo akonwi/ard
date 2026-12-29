@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Cannot take a writable pointer
+ --> case_004.ard:33:19
+   |
+33 | let writer = &mut user
+   |                   ^^^^ this place is not writable
+ --> case_004.ard:32:5
+   |
+32 | let user = new_user()
+   |     ^^^^ declared with `let`
+   |
+   = `&mut` requires a writable place: a `mut` binding, a field of a writable place, or a place reached through a `&mut` pointer. Use `&` for a read-only pointer.

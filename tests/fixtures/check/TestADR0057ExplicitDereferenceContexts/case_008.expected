@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Value destination requires dereference
+ --> case_008.ard:13:27
+   |
+13 | let holder = Holder{item: reference}
+   |                           ^^^^^^^^^ `&mut Box` is a pointer; this destination expects `Box`
+   |
+   = Pointers preserve identity in value flow. Use `pointer.*` to make an explicit shallow copy.

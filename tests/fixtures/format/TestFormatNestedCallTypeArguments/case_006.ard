@@ -1,0 +1,2 @@
+let c = same<Box<Int>?>(b)
+let d = same<Box<Int>!Str>(r)

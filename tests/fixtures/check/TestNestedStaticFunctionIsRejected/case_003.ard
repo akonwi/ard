@@ -1,0 +1,7 @@
+
+				struct Box { value: Int }
+				fn outer(value: Int) {
+					test fn Box::read() Void!Str { Result::ok(()) }
+					()
+				}
+			

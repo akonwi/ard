@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Recursive type alias
+ --> case_001.ard:1:13
+  |
+1 | type Node = Node
+  |             ^^^^ `Node` refers back to `Node` here
+  |
+  = Type alias `Node` eventually refers to itself.

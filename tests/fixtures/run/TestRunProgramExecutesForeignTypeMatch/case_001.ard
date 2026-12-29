@@ -1,0 +1,17 @@
+use go:image
+use go:time
+
+fn describe(value: Any) Str {
+  match value {
+    image::Point(point) => "point:{point.X}",
+    time::Month(_) => "month",
+    _ => "unknown",
+  }
+}
+
+fn main() {
+  let point = image::Point{X: 7, Y: 8}
+  if not describe(point) == "point:7" { panic("point arm failed") }
+  if not describe(time::January) == "month" { panic("month arm failed") }
+  if not describe("other") == "unknown" { panic("catch-all failed") }
+}

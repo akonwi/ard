@@ -1,0 +1,17 @@
+exit 1
+--- stderr
+error: Undefined function
+ --> case_001.ard:3:6
+  |
+3 | 					inner()
+  |                                         ^^^^^^^ `inner` is not defined in this scope
+
+error: Type mismatch
+ --> case_001.ard:4:6
+  |
+4 | 					fn inner() Int { 42 }
+  |                                         ^^^^^^^^^^^^^^^^^^^^^ this expression has type `fn() Int`
+ --> case_001.ard:2:16
+  |
+2 | 				fn outer() Int {
+  |                                            ^^^ this return annotation requires `Int`

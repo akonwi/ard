@@ -1,0 +1,5 @@
+--- file
+fn example() {
+  let raw = try self.raw -> _ { "" }
+  next(raw)
+}

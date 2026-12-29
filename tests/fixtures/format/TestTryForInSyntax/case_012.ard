@@ -1,0 +1,5 @@
+for name in try names() -> err {
+  []
+} {
+  n = n + 1
+}

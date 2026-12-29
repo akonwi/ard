@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Invalid #json omission mode
+ --> case_013.ard:2:15
+  |
+2 |   #json(omit: empty)
+  |               ^^^^^ #json argument `omit` only supports `none`
+  |
+  = #json argument `omit` only supports `none`

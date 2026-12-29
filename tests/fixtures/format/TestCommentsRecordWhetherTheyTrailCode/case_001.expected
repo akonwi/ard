@@ -1,0 +1,7 @@
+--- file
+let l = [
+  // open
+  1, // one
+  // own
+  2, // two
+]

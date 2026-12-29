@@ -1,0 +1,11 @@
+
+		struct Label<$T> { value: $T }
+
+		impl Label {
+			fn to_str() Str { "label" }
+
+			fn render() Str {
+				"{self}"
+			}
+		}
+	

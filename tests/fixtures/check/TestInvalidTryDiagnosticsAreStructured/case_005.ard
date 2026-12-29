@@ -1,0 +1,5 @@
+fn close() Void!Str { Result::ok(()) }
+fn run() Void!Str {
+  defer { try close() }
+  Result::ok(())
+}

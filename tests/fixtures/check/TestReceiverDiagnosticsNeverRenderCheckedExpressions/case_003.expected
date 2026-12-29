@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Mutating method requires a writable pointer
+ --> case_003.ard:38:5
+   |
+38 |   c.bump()
+   |     ^^^^^^ `.bump()` requires a `&mut` receiver
+ --> case_003.ard:37:7
+   |
+37 |   let c = make_counter()
+   |       ^ this binding stores a value
+   |
+   = Mutating methods need a `&mut` receiver. Take one with `&mut`, or hold the value as a pointer.

@@ -1,0 +1,9 @@
+--- file
+fn main() {
+  execute(
+    `
+      SELECT 1
+      `,
+    true,
+  )
+}

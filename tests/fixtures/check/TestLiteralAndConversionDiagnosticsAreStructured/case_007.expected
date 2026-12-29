@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid conversion
+ --> case_007.ard:2:12
+  |
+2 | Int8::from("1")
+  |            ^^^ `Str` cannot be converted to `Int8`

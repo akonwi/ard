@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Unknown named argument
+ --> case_007.ard:3:16
+  |
+3 | unsafe::is_nil(source: 1)
+  |                ^^^^^^^^^ no parameter named `source`

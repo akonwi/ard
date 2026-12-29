@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_014.ard:33:25
+   |
+33 | let writer: &mut User = reader
+   |                         ^^^^^^ this expression has type `&User`
+ --> case_014.ard:33:13
+   |
+33 | let writer: &mut User = reader
+   |             ^^^^^^^^^ this annotation requires `&mut User`

@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Built-in type cannot be redeclared
+ --> case_001.ard:1:8
+  |
+1 | struct Sender {
+  |        ^^^^^^ `Sender` cannot be declared here
+  |
+  = `Sender` is reserved as a built-in type.

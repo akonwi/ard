@@ -1,0 +1,7 @@
+fn pick(focus: Int?) Int!Str {
+  let value = try (match focus {
+    id => Result::ok(id),
+    _ => Result::err("none"),
+  })
+  Result::ok(value)
+}

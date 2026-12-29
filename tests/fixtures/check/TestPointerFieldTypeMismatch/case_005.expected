@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Pointer destination requires a pointer
+ --> case_005.ard:3:24
+  |
+3 |   let box = Box{value: 1}
+  |                        ^ expected `&Int`, found `Int`
+  |
+  = A pointer destination accepts only a pointer. Take one with `&` or `&mut`.

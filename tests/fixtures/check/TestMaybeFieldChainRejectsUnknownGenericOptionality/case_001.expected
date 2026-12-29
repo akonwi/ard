@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Unresolved nullable field access
+ --> case_001.ard:5:13
+  |
+5 |   match box.value {
+  |             ^^^^^ field type must be concrete here
+  |
+  = Field `value` has unresolved type `$T`. Ard needs to know whether it is nullable to determine the result type of this access.

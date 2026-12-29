@@ -1,0 +1,3 @@
+fn main() {
+  let value = (first_long_identifier_name, second_long_identifier_name, third_long_identifier_name, fourth_long_identifier_name)
+}

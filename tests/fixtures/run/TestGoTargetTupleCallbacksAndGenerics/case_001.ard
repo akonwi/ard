@@ -1,0 +1,102 @@
+use ard/async
+use ard/list
+use go:fmt
+
+struct Holder {
+  item: $T,
+  pair: ($T, Int),
+}
+
+impl Holder {
+  fn swap() (Int, $T) {
+    let item, n = self.pair
+    (n, item)
+  }
+
+  fn map_pair(f: fn($T) ($T, $T)) ($T, $T) {
+    f(self.item)
+  }
+}
+
+fn pair_of(a: $A, b: $B) ($A, $B) {
+  (a, b)
+}
+
+fn first(pair: ($A, $B)) $A {
+  let a, _ = pair
+  a
+}
+
+fn apply(f: fn(Int) (Int, Int), n: Int) (Int, Int) {
+  f(n)
+}
+
+fn call(f: fn() $T) $T {
+  f()
+}
+
+fn retry(f: fn() $T!Str) $T!Str {
+  f()
+}
+
+fn funcs() (fn(Int) Int, fn() (Int, Int)) {
+  (fn(n: Int) Int { n + 1 }, fn() (Int, Int) { (8, 9) })
+}
+
+fn label(n: Int) (Int, Str) {
+  (n, "{n}")
+}
+
+fn fallible() (Int, Str)!Str {
+  Result::ok((5, "five"))
+}
+
+fn main() {
+  let made = pair_of("x", true)
+  let x, y = made
+  fmt::Println(x, y, first(made))
+
+  let double = fn(n: Int) (Int, Int) { (n, n * 2) }
+  let d1, d2 = double(4)
+  let d3, d4 = apply(double, 5)
+  let d5, d6 = apply(fn(n: Int) (Int, Int) { (n + 1, n + 2) }, 1)
+  fmt::Println(d1, d2, d3, d4, d5, d6)
+
+  let inc, pair = funcs()
+  let p1, p2 = pair()
+  fmt::Println(inc(1), p1, p2)
+
+  // A tuple-returning function passed where the declaration returns a bare
+  // generic adapts to the one-value Go signature of that declaration.
+  let pairs = list::map([1, 2, 3], fn(n: Int) (Int, Str) { (n, "{n}") })
+  let labels = list::map([4], label)
+  let l1, l2 = labels.at(0).expect("label")
+  let c1, c2 = call(fn() (Int, Str) { (6, "six") })
+  let r1, r2 = retry(fallible).expect("retry")
+  let r3, r4 = call(fallible).expect("call")
+  fmt::Println(pairs.size(), l1, l2, c1, c2, r1, r2, r3, r4)
+
+  let holder = Holder{item: "h", pair: ("p", 4)}
+  let n, item = holder.swap()
+  let h1, h2 = holder.map_pair(fn(s: Str) (Str, Str) { (s, s + s) })
+  fmt::Println(n, item, h1, h2)
+
+  let found: (Int, Str)? = Maybe::new((9, "found"))
+  let ms, mn = found.map(fn(pair: (Int, Str)) (Str, Int) {
+    let n, s = pair
+    (s, n)
+  }).or(("none", 0))
+  let loaded: (Int, Str)!Str = Result::ok((1, "r"))
+  let rs, rn = loaded.map(fn(pair: (Int, Str)) (Str, Int) {
+    let n, s = pair
+    (s, n)
+  }).expect("mapped")
+  fmt::Println(ms, mn, rs, rn)
+
+  let results = Chan::new<(Int, Str)>()
+  async::start(fn() {
+    results.send((42, "async"))
+  })
+  let a1, a2 = results.recv().expect("result")
+  fmt::Println(a1, a2)
+}

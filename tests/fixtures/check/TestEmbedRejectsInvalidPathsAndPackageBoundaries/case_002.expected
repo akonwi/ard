@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot embed "directory"
+ --> case_002.ard:2:26
+  |
+2 | let value = embed::bytes("directory")
+  |                          ^^^^^^^^^^^ Cannot embed "directory"
+  |
+  = inspect embedded resource: statat directory: no such file or directory

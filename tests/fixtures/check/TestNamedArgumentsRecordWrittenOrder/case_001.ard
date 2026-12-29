@@ -1,0 +1,10 @@
+
+		fn take(a: Int, b: Int, c: Int?) Int { a + b }
+		fn main() {
+			take(1, 2, 3)
+			take(a: 1, b: 2)
+			take(1, c: 3, b: 2)
+			take(b: 2, a: 1)
+			take(c: 3, b: 2, a: 1)
+		}
+	

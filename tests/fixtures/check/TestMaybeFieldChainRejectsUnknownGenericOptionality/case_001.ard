@@ -1,0 +1,9 @@
+
+struct Box<$T> { value: $T }
+
+fn invalid(box: Box<$T>?) Bool {
+  match box.value {
+    value => true,
+    _ => false,
+  }
+}

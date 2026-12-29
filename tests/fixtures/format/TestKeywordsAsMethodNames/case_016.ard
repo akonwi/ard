@@ -1,0 +1,15 @@
+
+trait KeywordMethod {
+  fn while() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn while() Int { 42 }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.while()
+}

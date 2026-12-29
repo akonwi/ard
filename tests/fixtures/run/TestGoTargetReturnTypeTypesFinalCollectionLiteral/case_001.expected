@@ -1,0 +1,6 @@
+--- stdout
+interrupt
+terminated
+int 1
+str two
+int 1 str two

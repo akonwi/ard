@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Missing required struct field
+ --> case_004.ard:5:9
+  |
+5 | let p = Person{name: "Ada"}
+  |         ^^^^^^^^^^^^^^^^^^^ missing field `age`

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined field
+ --> case_032.ard:37:7
+   |
+37 |   [1].missing
+   |       ^^^^^^^ `missing` is not defined for `[Int]`

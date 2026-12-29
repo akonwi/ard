@@ -1,0 +1,16 @@
+struct S {
+  n: Int,
+}
+
+fn inner(s: &mut S) {
+  s.n = 3
+}
+
+fn outer(s: &mut S) {
+  inner(s)
+}
+
+fn main() {
+  mut s = S{n: 1}
+  outer(&mut s)
+}

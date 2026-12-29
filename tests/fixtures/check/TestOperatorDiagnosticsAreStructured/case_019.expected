@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Equality operators cannot be chained
+ --> case_019.ard:2:1
+  |
+2 | 1 < 2 == 1
+  | ^^^^^^^^^^ split this into separate boolean expressions

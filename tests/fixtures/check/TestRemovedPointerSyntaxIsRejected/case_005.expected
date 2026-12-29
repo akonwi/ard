@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Removed `mut T` pointer type
+ --> case_005.ard:8:16
+  |
+8 | fn apply(f: fn(mut Box) Void) {}
+  |                ^^^^^^^ write `&mut` here
+  |
+  = Writable pointer types are spelled `&mut T` (ADR 0073). In type position, `mut` is reserved for `mut Trait`.

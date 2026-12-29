@@ -1,0 +1,11 @@
+struct Box { value: Int }
+trait View {
+  fn value() Int
+}
+impl View for Box {
+  fn value() Int { self.value }
+}
+fn main() {
+  mut view: View = Box{value: 1}
+  let borrowed = mut view
+}

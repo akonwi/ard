@@ -1,0 +1,6 @@
+fn pair(first: $T, rest: [$T]) {}
+
+fn main() {
+  let words = ["a"]
+  pair(1, words)
+}

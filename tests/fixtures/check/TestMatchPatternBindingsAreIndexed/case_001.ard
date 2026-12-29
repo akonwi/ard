@@ -1,0 +1,6 @@
+fn add(left: Int!Str, right: Int!Str) Int {
+  match (left, right) {
+    (ok(first), ok(second)) => first + second,
+    _ => 0,
+  }
+}

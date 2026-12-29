@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_001.ard:10:9
+   |
+10 |   drive(root)
+   |         ^^^^ this argument has type `&mut $W`
+ --> case_001.ard:5:10
+  |
+5 | fn drive(root: mut Widget) {
+  |          ^^^^ parameter `root` requires `mut Widget`

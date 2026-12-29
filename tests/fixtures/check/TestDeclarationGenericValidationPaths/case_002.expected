@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_002.ard:2:19
+  |
+2 |   let value = try result
+  |                   ^^^^^^ expected `Str`, but this expression has type `$E`

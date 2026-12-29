@@ -1,0 +1,3 @@
+struct Box { value: Int }
+fn make() Box { Box{value: 1} }
+let reference = &mut make().value

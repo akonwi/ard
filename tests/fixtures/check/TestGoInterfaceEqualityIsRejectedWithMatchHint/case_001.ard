@@ -1,0 +1,6 @@
+use go:fmt
+use go:time
+
+fn is_january(value: fmt::Stringer) Bool {
+  value == time::January
+}

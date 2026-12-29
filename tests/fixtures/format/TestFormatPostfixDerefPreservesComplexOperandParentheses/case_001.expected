@@ -1,0 +1,14 @@
+--- file
+fn main() {
+  let snapshot = (match true {
+    true => first,
+    false => second,
+  }).*
+  let callable = (fn() Int {
+    1
+  }).*
+  let borrowed = mut (match true {
+    true => first,
+    false => second,
+  })
+}

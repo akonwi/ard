@@ -1,0 +1,8 @@
+fn close() Void!Str { Result::ok(()) }
+
+fn main() Void!Str {
+  defer {
+    try close()
+  }
+  Result::ok(())
+}

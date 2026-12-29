@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_023.ard:38:5
+   |
+38 |   f.nope()
+   |     ^^^^^^ `nope` is not defined for `fn(Int) Int`

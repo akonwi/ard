@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:3:17
+  |
+3 | let text: Str = reference
+  |                 ^^^^^^^^^ this expression has type `&mut Int`
+ --> case_001.ard:3:11
+  |
+3 | let text: Str = reference
+  |           ^^^ this annotation requires `Str`

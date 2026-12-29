@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Invalid range
+ --> case_002.ard:2:14
+  |
+2 | for value in false..true {}
+  |              ^^^^^ ranges over `Bool` are not supported
+ --> case_002.ard:2:21
+  |
+2 | for value in false..true {}
+  |                     ^^^^ this endpoint has the same unsupported type

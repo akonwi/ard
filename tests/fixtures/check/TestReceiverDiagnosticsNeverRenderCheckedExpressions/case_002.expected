@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Mutating method requires a writable pointer
+ --> case_002.ard:37:18
+   |
+37 |   make_counter().bump()
+   |                  ^^^^^^ `.bump()` requires a `&mut` receiver
+   |
+   = Mutating methods need a `&mut` receiver. Take one with `&mut`, or hold the value as a pointer.

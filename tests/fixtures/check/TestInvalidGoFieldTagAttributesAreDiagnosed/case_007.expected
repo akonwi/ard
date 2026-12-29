@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Duplicate attribute
+ --> case_007.ard:3:7
+  |
+3 |   #go:yaml("two")
+  |       ^^^^ Duplicate attribute: #go:yaml
+ --> case_007.ard:2:7
+  |
+2 |   #go:yaml("one")
+  |       ^^^^ first #go:yaml attribute
+  |
+  = Duplicate attribute: #go:yaml

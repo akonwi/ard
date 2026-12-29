@@ -1,0 +1,5 @@
+--- file
+fn main() {
+  let private = 1
+  private
+}

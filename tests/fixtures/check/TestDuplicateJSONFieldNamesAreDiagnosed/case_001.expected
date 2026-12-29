@@ -1,0 +1,13 @@
+exit 1
+--- stderr
+error: Duplicate JSON field name
+ --> case_001.ard:4:3
+  |
+4 |   id: Str,
+  |   ^^ Duplicate JSON field name: id
+ --> case_001.ard:2:15
+  |
+2 |   #json(name: "id")
+  |               ^^^^ first field with this JSON name
+  |
+  = Duplicate JSON field name: id

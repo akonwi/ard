@@ -1,0 +1,12 @@
+
+				fn identity(value: $T) $T { value }
+
+				fn callback(value: $T) fn() fn() {
+					fn() fn() {
+						fn() {
+							let copy = identity<$T>(value)
+							let _ = copy
+						}
+					}
+				}
+			

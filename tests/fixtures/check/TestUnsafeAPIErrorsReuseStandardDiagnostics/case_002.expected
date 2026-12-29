@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined module
+ --> case_002.ard:2:1
+  |
+2 | unsafe::is_nil(1)
+  | ^^^^^^ module `unsafe` is not defined

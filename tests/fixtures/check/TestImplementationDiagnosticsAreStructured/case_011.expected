@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Enum methods cannot mutate their receiver
+ --> case_011.ard:3:3
+  |
+3 |   fn mut reset() {}
+  |   ^^^^^^^^^^^^^^^^^ remove `mut` from this enum method
+  |
+  = Enums are immutable values.

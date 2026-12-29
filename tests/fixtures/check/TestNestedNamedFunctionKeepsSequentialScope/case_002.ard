@@ -1,0 +1,7 @@
+
+				fn outer() {
+					fn first() { second() }
+					fn second() { first() }
+					first()
+				}
+			

@@ -1,0 +1,4 @@
+struct Box { value: Int }
+mut value = Box{value: 1}
+let reference = &mut value
+let snapshot: Box = reference

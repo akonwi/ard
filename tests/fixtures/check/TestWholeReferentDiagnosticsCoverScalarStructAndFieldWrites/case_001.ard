@@ -1,0 +1,5 @@
+mut value = 1
+mut reference = &mut value
+fn test_body_0() {
+reference = 2
+}

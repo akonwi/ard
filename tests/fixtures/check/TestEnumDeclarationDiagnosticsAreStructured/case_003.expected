@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid enum discriminant
+ --> case_003.ard:1:23
+  |
+1 | enum Status { Ready = "ready" }
+  |                       ^^^^^^^ enum discriminants must be integer literals

@@ -1,0 +1,7 @@
+use go:net/http
+use go:net/http/httptest
+
+fn main() {
+  mut proxy = http::NewServeMux()
+  let server = httptest::NewServer(proxy)
+}

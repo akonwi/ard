@@ -1,0 +1,6 @@
+fn cleanup() {}
+
+let global = {
+  defer cleanup()
+  1
+}

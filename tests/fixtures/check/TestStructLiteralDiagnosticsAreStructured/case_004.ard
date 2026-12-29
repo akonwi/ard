@@ -1,0 +1,5 @@
+struct Person {
+  name: Str,
+  age: Int
+}
+let p = Person{name: "Ada"}

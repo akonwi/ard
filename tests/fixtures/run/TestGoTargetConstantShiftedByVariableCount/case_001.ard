@@ -1,0 +1,7 @@
+use go:fmt
+use go:math
+
+fn main() {
+  let n: Uint8 = 1
+  fmt::Println(Float64::fit(1 << n), Float64::fit(math::MaxInt << n), Float64::fit((1 + 2) << n), Float64::fit(~1 << n), Float64::fit(-8 >> n))
+}

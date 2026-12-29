@@ -1,0 +1,12 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+mut value = Box{value: 1}
+let reference = &mut value
+let maybe: (&mut Box)? = Maybe::new(reference)

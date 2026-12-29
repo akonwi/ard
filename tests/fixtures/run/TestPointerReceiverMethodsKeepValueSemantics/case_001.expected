@@ -1,0 +1,11 @@
+--- stdout
+a=2 a=1 1
+6
+m=0
+x=4x=4
+v=5
+describe v=5 v=6
+describe a=3
+named v titled a
+C(v) C(a)
+2 1

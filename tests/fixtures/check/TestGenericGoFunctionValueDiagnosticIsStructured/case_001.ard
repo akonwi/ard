@@ -1,0 +1,2 @@
+use go:slices
+let sort = slices::Sort

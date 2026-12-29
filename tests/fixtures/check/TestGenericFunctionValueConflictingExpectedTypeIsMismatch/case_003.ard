@@ -1,0 +1,4 @@
+fn same(x: $T) $T { x }
+
+			fn both(a: $T, b: $T) $T { a }
+			fn main() { let f: fn(Int, Str) Int = both }

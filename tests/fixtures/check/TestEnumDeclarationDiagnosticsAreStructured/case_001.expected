@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Enum must define a variant
+ --> case_001.ard:1:1
+  |
+1 | enum Empty {}
+  | ^^^^^^^^^^^^^ add at least one variant to `Empty`

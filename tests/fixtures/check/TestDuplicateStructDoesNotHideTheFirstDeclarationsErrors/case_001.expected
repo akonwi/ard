@@ -1,0 +1,19 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_001.ard:2:8
+  |
+2 | struct S { value: $T }
+  |        ^ `S` is declared again here
+ --> case_001.ard:1:8
+  |
+1 | struct S { value: $T, next: S<[$T]>? }
+  |        ^ first declared here
+
+error: Generic instantiation cycle
+ --> case_001.ard:1:23
+  |
+1 | struct S { value: $T, next: S<[$T]>? }
+  |                       ^^^^ `S.next` participates in a cycle that grows type arguments
+  |
+  = Recursive generic applications must preserve a finite set of type arguments.

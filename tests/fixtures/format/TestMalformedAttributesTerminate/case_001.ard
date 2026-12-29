@@ -1,0 +1,3 @@
+struct Value {
+  #json(name: "x"
+}

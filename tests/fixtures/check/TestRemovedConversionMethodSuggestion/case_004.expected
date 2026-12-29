@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined method
+ --> case_004.ard:1:22
+  |
+1 | fn f(v: Float64) { v.to_int() }
+  |                      ^^^^^^^^ `to_int` has been removed; use `Int::try(value) or Int::fit(value)` (ADR 0072)

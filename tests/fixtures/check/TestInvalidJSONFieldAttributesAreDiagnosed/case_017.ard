@@ -1,0 +1,4 @@
+struct Example {
+  #json(name: "value", skip: true)
+  value: Str,
+}

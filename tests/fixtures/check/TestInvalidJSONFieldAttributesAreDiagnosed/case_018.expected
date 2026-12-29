@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Missing #json argument
+ --> case_018.ard:2:3
+  |
+2 |   #json
+  |   ^^^^^ #json requires at least one argument
+  |
+  = #json requires at least one argument

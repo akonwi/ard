@@ -1,0 +1,13 @@
+
+struct Box {
+  value: Int,
+}
+
+impl Box {
+  fn get() Int { self.value }
+  fn mut set(value: Int) { self.value = value }
+}
+fn take(values: &mut [Int]) { values.push(1) }
+fn test_body_0() {
+take(&mut [])
+}

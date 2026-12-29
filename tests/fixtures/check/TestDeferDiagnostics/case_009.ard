@@ -1,0 +1,10 @@
+fn cleanup() {}
+
+fn main() {
+  while true {
+    defer {
+      break
+    }
+    break
+  }
+}

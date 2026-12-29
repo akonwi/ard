@@ -1,0 +1,9 @@
+struct Box {
+  size: Lenght,
+  kids: [Box],
+}
+
+fn main() {
+  let b = Box{size: 1.0, kids: []}
+  let s = b.size.value
+}

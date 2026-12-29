@@ -1,0 +1,3 @@
+let signal: Void? = Maybe::new()
+
+fn answer() Int { 42 }

@@ -1,0 +1,8 @@
+
+struct Box {
+  value: $T,
+}
+
+fn boxed() Box<Int> {
+  Box{value: 1}
+}

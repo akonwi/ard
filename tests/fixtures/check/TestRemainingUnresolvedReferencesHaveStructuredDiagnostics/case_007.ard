@@ -1,0 +1,4 @@
+let value = 1
+fn test_body_0() {
+value{}
+}

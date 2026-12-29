@@ -1,0 +1,18 @@
+use go:fmt
+
+fn swap(a: Int, b: Int) Str {
+  match (a, b) {
+    (b, a) => "{a} {b}",
+  }
+}
+
+fn bump(x: Int?) Int {
+  match x {
+    some(x) => x + 1,
+    none => 0,
+  }
+}
+
+fn main() {
+  fmt::Println(swap(1, 2), bump(Maybe::new(4)), bump(Maybe::new()))
+}

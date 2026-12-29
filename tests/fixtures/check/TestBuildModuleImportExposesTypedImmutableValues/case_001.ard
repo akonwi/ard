@@ -1,0 +1,4 @@
+use ard/build
+let version = build::version
+let number = build::number
+let enabled = build::enabled

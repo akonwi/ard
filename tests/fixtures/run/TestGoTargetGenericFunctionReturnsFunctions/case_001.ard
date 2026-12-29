@@ -1,0 +1,53 @@
+use go:fmt
+
+fn later(value: $T) fn() $T {
+  fn() $T { value }
+}
+
+fn maybe_later(value: $T) (fn() $T)? {
+  Maybe::new(fn() $T { value })
+}
+
+fn result_later(value: $T) (fn() $T)!Str {
+  Result::ok(fn() $T { value })
+}
+
+fn pair_later(value: $T) (fn() $T, Int) {
+  (fn() $T { value }, 7)
+}
+
+fn result_pair(value: $T) (fn(Int) $T, Int)!Str {
+  Result::ok((fn(n: Int) $T { value }, 8))
+}
+
+fn maybe_with_arg(value: $T) (fn(Int) $T)? {
+  Maybe::new(fn(n: Int) $T { value })
+}
+
+fn tried(value: $T) (fn() $T)!Str {
+  let f = try result_later(value)
+  Result::ok(f)
+}
+
+fn main() {
+  let one: Int? = Maybe::new(1)
+  let two: Int!Str = Result::ok(2)
+  let three: (Int, Int) = (3, 4)
+
+  let f1 = later(one)
+  let f2 = later(two)
+  let f3 = later(three)
+  let a, b = f3()
+  fmt::Println(f1().or(0), f2().or(0), a, b, later(one)().or(0))
+
+  let m = maybe_later(two).expect("some")
+  let r = result_later(one).expect("ok")
+  let p, n = pair_later(two)
+  let t1, t2 = result_later(three).expect("ok")()
+  fmt::Println(m().or(0), r().or(0), p().or(0), n, t1, t2)
+
+  let tf = tried(one).expect("ok")
+  let rp, rn = result_pair(two).expect("ok")
+  let wa = maybe_with_arg(one).expect("some")
+  fmt::Println(tf().or(0), rp(0).or(0), rn, wa(0).or(0))
+}

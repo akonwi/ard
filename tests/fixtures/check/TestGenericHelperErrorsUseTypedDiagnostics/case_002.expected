@@ -1,0 +1,15 @@
+exit 1
+--- stderr
+error: Incorrect argument type
+ --> case_002.ard:3:15
+  |
+3 | identity<Str>(1)
+  |               ^ this argument has type `Int`
+ --> case_002.ard:3:10
+  |
+3 | identity<Str>(1)
+  |          ^^^ explicit type argument establishes `$T` as `Str`
+ --> case_002.ard:1:13
+  |
+1 | fn identity(of: $T) $T { of }
+  |             ^^ parameter `of` requires `Str`

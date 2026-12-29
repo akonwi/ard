@@ -1,0 +1,7 @@
+trait T {
+  fn id() Int
+}
+struct S {}
+impl T for S {
+  fn id() Str { "s" }
+}

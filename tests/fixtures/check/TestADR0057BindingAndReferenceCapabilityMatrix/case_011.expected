@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Cannot assign to immutable variable
+ --> case_011.ard:14:1
+   |
+14 | reference = &mut second
+   | ^^^^^^^^^ cannot assign to `reference`
+ --> case_011.ard:12:5
+   |
+12 | let reference = &mut first
+   |     ^^^^^^^^^ `reference` was declared immutable here

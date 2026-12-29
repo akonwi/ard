@@ -1,0 +1,22 @@
+
+		struct Slot {
+			value: $T
+		}
+
+		struct BoxedSlot {
+			chan: Slot<$T>
+		}
+
+		impl BoxedSlot {
+			fn send(value: $T) Bool {
+				true
+			}
+		}
+
+		fn new() BoxedSlot<Int> { BoxedSlot{ chan: Slot{ value: 0 } } }
+
+		let ch = new()
+fn test_body_0() {
+		ch.send(42)
+}
+	

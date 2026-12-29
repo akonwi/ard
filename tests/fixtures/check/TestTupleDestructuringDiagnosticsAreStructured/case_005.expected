@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot destructure a non-tuple value
+ --> case_005.ard:4:14
+  |
+4 |   let a, b = pointer
+  |              ^^^^^^^ this is &mut (Int, Str), not a tuple
+  |
+  = Read the tuple through the pointer first with `.*`.

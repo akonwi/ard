@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: `mut` on a trait value
+ --> case_010.ard:10:18
+   |
+10 |   let borrowed = mut view
+   |                  ^^^^^^^^ borrows a trait-typed place
+   |
+   = `mut Trait` values are created by widening a `&mut T` pointer (ADR 0073). Store a `mut Trait` value instead of borrowing a trait-typed place.

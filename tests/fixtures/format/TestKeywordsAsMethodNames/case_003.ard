@@ -1,0 +1,15 @@
+
+trait KeywordMethod {
+  fn or() Int
+}
+
+struct Value {}
+
+impl KeywordMethod for Value {
+  fn or() Int { 42 }
+}
+
+fn main() Int {
+  let value: KeywordMethod = Value{}
+  value.or()
+}

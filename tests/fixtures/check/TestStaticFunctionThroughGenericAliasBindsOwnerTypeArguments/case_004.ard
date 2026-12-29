@@ -1,0 +1,8 @@
+
+struct Cell<$T> {
+  value: $T,
+}
+fn Cell::wrap(value: $T) Cell<$T> { Cell{value: value} }
+fn Cell::tag(value: $T, label: $L) Cell<$T> { Cell{value: value} }
+type IntCell = Cell<Int>
+fn main() { let f = IntCell::tag }

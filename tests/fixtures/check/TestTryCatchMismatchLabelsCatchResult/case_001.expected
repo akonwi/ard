@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_001.ard:3:5
+  |
+3 |     42
+  |     ^^ expected `Str`, but this expression has type `Int`

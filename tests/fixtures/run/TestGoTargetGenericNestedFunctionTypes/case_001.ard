@@ -1,0 +1,34 @@
+use go:fmt
+
+struct Holder {
+  f: fn() $T,
+}
+
+fn apply(g: fn(fn() $T) Int, f: fn() $T) Int {
+  g(f)
+}
+
+fn call_twice(f: fn() fn() $T) $T {
+  f()()
+}
+
+fn first_of(f: fn() (fn() $T, Int)!Str) $T {
+  let g, n = f().expect("ok")
+  g()
+}
+
+fn consumer(witness: $T) fn(fn() $T) $T {
+  fn(f: fn() $T) $T { f() }
+}
+
+fn main() {
+  let n = apply(fn(f: fn() Int?) Int { f().or(0) }, fn() Int? { Maybe::new(1) })
+  let m = call_twice(fn() fn() Int!Str { fn() Int!Str { Result::ok(2) } })
+  let x, y = call_twice(fn() fn() (Int, Int) { fn() (Int, Int) { (3, 4) } })
+  let witness: Int? = Maybe::new()
+  let consume = consumer(witness)
+  let z = consume(fn() Int? { Maybe::new(5) })
+  let nested = Holder<fn() Int!Str>{f: fn() fn() Int!Str { fn() Int!Str { Result::ok(6) } }}
+  let w = first_of(fn() (fn() Int?, Int)!Str { Result::ok((fn() Int? { Maybe::new(7) }, 1)) })
+  fmt::Println(n, m.or(0), x, y, z.or(0), nested.f()().or(0), w.or(0))
+}

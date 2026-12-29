@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid Go struct type arguments
+ --> case_008.ard:2:22
+  |
+2 | let p = image::Point<Int>{X: 1}
+  |                      ^^^ `image::Point` is not generic

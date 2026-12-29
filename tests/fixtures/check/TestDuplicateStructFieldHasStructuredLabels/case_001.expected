@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate field declaration
+ --> case_001.ard:3:3
+  |
+3 |   name: Int,
+  |   ^^^^ field `name` is declared again here
+ --> case_001.ard:2:3
+  |
+2 |   name: Str,
+  |   ^^^^ first declared here

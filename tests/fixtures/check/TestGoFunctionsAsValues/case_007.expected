@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Type mismatch
+ --> case_007.ard:4:34
+  |
+4 |   let print: fn(Any) Int!Error = fmt::Println
+  |                                  ^^^^^^^^^^^^ this expression has type `fn(...Any) Int!Error`
+ --> case_007.ard:4:14
+  |
+4 |   let print: fn(Any) Int!Error = fmt::Println
+  |              ^^^^^^^^^^^^^ this annotation requires `fn(Any) Int!Error`

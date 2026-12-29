@@ -1,0 +1,64 @@
+
+struct Profile {
+  nickname: Str?,
+  age: Int,
+}
+
+struct User {
+  profile: Profile?,
+  primary: Profile,
+}
+
+struct Box<$T> {
+  value: $T,
+}
+
+fn nickname_from_try(user: User?) Str? {
+  let nickname = try user.profile.nickname
+  Maybe::new(nickname)
+}
+
+fn age_from_try(user: User?) Int? {
+  let age = try user.primary.age
+  Maybe::new(age)
+}
+
+fn age_from_match(user: User?) Int {
+  match user.profile.age {
+    age => age,
+    _ => -1,
+  }
+}
+
+fn reference_match(user: &mut Maybe<User>) Int {
+  match user.primary.age {
+    age => age,
+    _ => -1,
+  }
+}
+
+fn reference_try(user: &mut Maybe<User>) Int {
+  let age = try user.primary.age -> _ { -1 }
+  age
+}
+
+fn generic_required(box: Box<Str>?) Str {
+  match box.value {
+    value => value,
+    _ => "missing",
+  }
+}
+
+fn generic_optional(box: Box<Str?>?) Str {
+  match box.value {
+    value => value,
+    _ => "missing",
+  }
+}
+
+fn native_maybe_member(user: User?) Bool {
+  match user.is_some() {
+    true => true,
+    false => false,
+  }
+}

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid function type arguments
+ --> case_001.ard:13:11
+   |
+13 | 		let x = b.get<Str>()
+   |                         ^^^^^^^^^^^^ type arguments are not accepted here

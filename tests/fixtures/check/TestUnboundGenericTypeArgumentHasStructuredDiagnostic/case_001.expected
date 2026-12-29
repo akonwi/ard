@@ -1,0 +1,23 @@
+exit 1
+--- stderr
+error: Unbound generic type argument
+ --> case_001.ard:3:5
+  |
+3 | raw<$U>(1)
+  |     ^^ `$U` cannot be used as a type argument here
+  |
+  = `$U` is not bound in this function or closure context.
+
+error: Incorrect argument type
+ --> case_001.ard:3:9
+  |
+3 | raw<$U>(1)
+  |         ^ this argument has type `Int`
+ --> case_001.ard:3:5
+  |
+3 | raw<$U>(1)
+  |     ^^ explicit type argument establishes `$T` as `$U`
+ --> case_001.ard:1:8
+  |
+1 | fn raw(value: $T) $T { value }
+  |        ^^^^^ parameter `value` requires `$U`

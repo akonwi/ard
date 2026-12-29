@@ -1,0 +1,9 @@
+
+fn side_effect() {}
+fn get() Str!Str { Result::ok("ok") }
+fn main() {
+  let category = match get() {
+    ok(value) => value,
+    err(_) => side_effect(),
+  }
+}

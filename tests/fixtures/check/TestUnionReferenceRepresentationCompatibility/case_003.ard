@@ -1,0 +1,19 @@
+trait View {
+  fn show() Int
+}
+
+struct Left {}
+impl View for Left {
+  fn show() Int { 1 }
+}
+
+struct Right {}
+impl View for Right {
+  fn show() Int { 2 }
+}
+
+type Choice = Left | Right
+
+fn same(left: mut View, right: &mut Choice) Bool {
+  left == right
+}

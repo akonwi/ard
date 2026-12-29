@@ -1,0 +1,2 @@
+use go:image
+let p = image::Point{X: 1, X: 2}

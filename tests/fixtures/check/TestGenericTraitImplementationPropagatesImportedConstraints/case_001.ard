@@ -1,0 +1,3 @@
+fn values_equal(value: $V) Bool {
+  value == value
+}

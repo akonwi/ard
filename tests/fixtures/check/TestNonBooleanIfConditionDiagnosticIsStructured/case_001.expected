@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid if condition
+ --> case_001.ard:3:11
+  |
+3 | } else if 42 {
+  |           ^^ expected `Bool`, but found `Int`

@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_010.ard:2:6
+  |
+2 | enum E { a }
+  |      ^ `E` is declared again here
+ --> case_010.ard:1:5
+  |
+1 | let E = 1
+  |     ^ first declared here

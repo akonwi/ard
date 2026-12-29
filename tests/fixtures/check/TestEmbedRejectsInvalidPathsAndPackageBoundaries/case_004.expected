@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot construct embedded filesystem
+ --> case_004.ard:2:23
+  |
+2 | let value = embed::fs(["nested"])
+  |                       ^^^^^^^^^ Cannot construct embedded filesystem
+  |
+  = embed pattern "nested" matched no files

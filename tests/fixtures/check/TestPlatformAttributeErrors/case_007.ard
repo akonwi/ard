@@ -1,0 +1,5 @@
+#platform(unix)
+fn f() {}
+
+#platform(darwin)
+fn f() {}

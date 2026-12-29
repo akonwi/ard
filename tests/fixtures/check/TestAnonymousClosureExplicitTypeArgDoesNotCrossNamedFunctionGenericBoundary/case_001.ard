@@ -1,0 +1,11 @@
+
+		fn identity(value: $T) $T { value }
+
+		fn outer(value: $T) {
+			fn inner() {
+				let copy = identity<$T>(value)
+				let _ = copy
+			}
+			inner()
+		}
+	

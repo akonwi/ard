@@ -1,0 +1,10 @@
+trait View {
+  fn mut update()
+}
+struct Counter { value: Int }
+impl View for Counter {
+  fn mut update() { self.value = 1 }
+}
+struct Holder<$T> { tag: $T, view: mut View }
+let counter = Counter{value: 0}
+let holder = Holder<Int>{tag: 0, view: &counter}

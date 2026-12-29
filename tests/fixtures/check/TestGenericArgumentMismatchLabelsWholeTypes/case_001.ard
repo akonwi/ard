@@ -1,0 +1,15 @@
+struct Box<$T> {
+  items: [$T],
+}
+
+struct Plain {
+  n: Int,
+}
+
+impl Plain {
+  fn mut forward() {
+    touch(self)
+  }
+}
+
+fn touch(b: &mut Box<$T>) {}

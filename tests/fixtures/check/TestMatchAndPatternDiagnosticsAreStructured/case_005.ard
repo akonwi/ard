@@ -1,0 +1,7 @@
+let value: Any = 1
+fn test_body_0() {
+match value {
+  Str(text) => text,
+  _ => "other",
+}
+}

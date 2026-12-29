@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid struct type arguments
+ --> case_006.ard:4:9
+  |
+4 | let b = Box<Str, Int>{value: "x"}
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^ expected 1 type argument(s), but found 2

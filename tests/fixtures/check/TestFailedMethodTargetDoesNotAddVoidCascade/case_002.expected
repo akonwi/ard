@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Undefined variable
+ --> case_002.ard:1:18
+  |
+1 | let value: Int = missing.foo()
+  |                  ^^^^^^^ `missing` is not defined in this scope

@@ -1,0 +1,7 @@
+exit 1
+--- stderr
+error: Invalid for loop condition
+ --> case_007.ard:2:16
+  |
+2 | for mut i = 0; i; i = i + 1 {}
+  |                ^ expected `Bool`, but found `Int`

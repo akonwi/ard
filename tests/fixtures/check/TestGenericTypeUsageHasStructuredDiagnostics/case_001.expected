@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Type is not generic
+ --> case_001.ard:4:19
+  |
+4 | fn consume(value: Plain<Int>) {}
+  |                   ^^^^^ this type cannot be specialized
+  |
+  = Only generic types can take explicit type arguments.

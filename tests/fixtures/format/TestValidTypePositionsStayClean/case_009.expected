@@ -1,0 +1,7 @@
+--- file
+fn id(v: $T) $T {
+  v
+}
+fn main() {
+  let a = id<fn(Int)>(fn(n: Int) {})
+}

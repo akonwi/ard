@@ -1,0 +1,2 @@
+fn identity(value: $T) $T { value }
+let value: Str = identity(1)

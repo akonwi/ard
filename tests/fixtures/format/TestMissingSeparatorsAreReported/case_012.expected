@@ -1,0 +1,4 @@
+exit 1
+--- stderr
+error: error formatting file case_012.ard - cannot format invalid Ard source:
+[1:12] Expected ',' or new line between enum variants

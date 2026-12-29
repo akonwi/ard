@@ -1,0 +1,10 @@
+use go:fmt
+
+fn anon_func_3_1(x: Int) Int { x + 1 }
+
+fn main() {
+  let f = anon_func_3_1
+  let k = 10
+  let g = fn(x: Int) Int { x + k }
+  fmt::Println(f(1), anon_func_3_1(2), g(1))
+}

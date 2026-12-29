@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Duplicate declaration
+ --> case_009.ard:2:8
+  |
+2 | struct A {}
+  |        ^ `A` is declared again here
+ --> case_009.ard:1:4
+  |
+1 | fn A() Int { 1 }
+  |    ^ first declared here

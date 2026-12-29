@@ -1,0 +1,7 @@
+--- file
+fn main() Str {
+  `
+    SELECT id
+      FROM users
+    `
+}

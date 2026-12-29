@@ -1,0 +1,11 @@
+fn main() {
+  let x = 1
+  let a = x
+  match true {
+    true => {
+      let x = "inner"
+      let b = x
+    },
+    false => {},
+  }
+}

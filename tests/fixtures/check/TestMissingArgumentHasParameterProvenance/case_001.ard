@@ -1,0 +1,4 @@
+fn add(a: Int, b: Int) {}
+fn test_body_0() {
+add(1)
+}

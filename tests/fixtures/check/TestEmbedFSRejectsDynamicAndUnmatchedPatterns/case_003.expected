@@ -1,0 +1,9 @@
+exit 1
+--- stderr
+error: Cannot construct embedded filesystem
+ --> case_003.ard:2:23
+  |
+2 | let files = embed::fs(["[bad"])
+  |                       ^^^^^^^ Cannot construct embedded filesystem
+  |
+  = invalid embed pattern "[bad": syntax error in pattern

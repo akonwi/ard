@@ -1,0 +1,4 @@
+struct User { name: Str }
+fn test_body_0() {
+User{name: "A", missing: 1}
+}

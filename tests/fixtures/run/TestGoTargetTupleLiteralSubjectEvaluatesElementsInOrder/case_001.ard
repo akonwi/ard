@@ -1,0 +1,17 @@
+use go:fmt
+
+mut log = ""
+
+fn note(name: Str, value: Int) Int {
+  log = log + name
+  value
+}
+
+fn main() {
+  let result = match (note("a", 1), note("b", 2)) {
+    (2, _) => "first",
+    (1, 2) => "second",
+    _ => "other",
+  }
+  fmt::Println(result, log)
+}

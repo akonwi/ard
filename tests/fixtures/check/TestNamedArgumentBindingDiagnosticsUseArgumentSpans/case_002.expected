@@ -1,0 +1,11 @@
+exit 1
+--- stderr
+error: Argument specified multiple times
+ --> case_002.ard:3:18
+  |
+3 | greet(name: "A", name: "B")
+  |                  ^^^^^^^^^ `name` is supplied again here
+ --> case_002.ard:3:7
+  |
+3 | greet(name: "A", name: "B")
+  |       ^^^^^^^^^ first supplied here
