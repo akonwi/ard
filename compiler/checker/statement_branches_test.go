@@ -140,3 +140,26 @@ fn run(flag: Bool) {
 		t.Fatalf("expected error for mismatched pure values, got %#v", c.Diagnostics())
 	}
 }
+
+func TestValueMatchArmWithIfAndTrailingNewline(t *testing.T) {
+	c := checkStatementBranchSource(t, `
+fn run(foreground: Int?) {
+  let sgr = match foreground {
+    index => {
+      if index < 8 {
+        "a"
+      } else if index < 16 {
+        "b"
+      } else {
+        "c"
+      }
+    },
+    _ => "d",
+  }
+  let _ = sgr
+}
+`)
+	if c.HasErrors() {
+		t.Fatalf("expected no errors, got %#v", c.Diagnostics())
+	}
+}

@@ -6428,6 +6428,9 @@ func (c *Checker) checkBlockWithInferredFinalValue(stmts []parse.Statement, setu
 
 	lastExprIndex := -1
 	for i := len(stmts) - 1; i >= 0; i-- {
+		if stmts[i] == nil {
+			continue
+		}
 		if _, ok := stmts[i].(*parse.Comment); ok {
 			continue
 		}
