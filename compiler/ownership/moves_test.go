@@ -727,6 +727,33 @@ fn main() {
 			want: []string{"6: the call returns a borrow, and one of its arguments is a value that is gone after this statement"},
 		},
 		{
+			name: "a name a pattern binds in a binding's wrapper moves the binding",
+			body: `fn main() {
+  let a = [1, 2]
+  match Maybe::new(a) {
+    s => take(move s),
+    _ => 0,
+  }
+  a.size()
+}`,
+			want: []string{"7: `a` is used after it was moved [4: moved here: passed to `take`]"},
+		},
+		{
+			name: "a name a pattern binds in a block's value cannot be moved",
+			body: `fn main() {
+  let a = [1, 2]
+  let b = [3]
+  match (match a.size() > 1 {
+    true => Maybe::new(a),
+    false => Maybe::new(b),
+  }) {
+    s => take(move s),
+    _ => 0,
+  }
+}`,
+			want: []string{"8: `s` cannot be moved out of the value the match looks at"},
+		},
+		{
 			name: "a call may return a borrow of a value that is bound",
 			body: `fn items(bag: &Bag) &[Int] {
   &bag.items

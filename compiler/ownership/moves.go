@@ -1509,10 +1509,55 @@ func (m *mover) bindPattern(local air.LocalID, subject *air.Expr) {
 	m.tie(local, subject)
 	if a, ok := m.aliasOf(subject); ok {
 		m.share(local, a)
-	} else if made := newBehindPointer(subject); made != nil && m.lent[made] {
+		return
+	}
+	if subject == nil || m.matched[subject] {
+		// The match owns its subject, and the name the part it names.
+		return
+	}
+	if made := newBehindPointer(subject); made != nil && m.lent[made] {
 		// The match only looks at the value, which is freed after it.
 		m.share(local, alias{from: "the value the match looks at"})
+		return
 	}
+	// The subject is read where something else keeps it: a binding inside
+	// a wrapper, as `Maybe::new(t)` keeps `t`, or a block's or an
+	// unwrapping's value. The name is part of that, and owns nothing.
+	if root, ok := wrappedLocal(subject); ok {
+		m.share(local, alias{root: root, hasRoot: true})
+		return
+	}
+	m.share(local, alias{from: "the value the match looks at"})
+}
+
+// wrappedLocal returns the binding whose value e is, as it is wrapped or
+// unwrapped on the way, or as a block hands it out: `Maybe::new(t)`, `{ t }`.
+func wrappedLocal(e *air.Expr) (air.LocalID, bool) {
+	for depth := 0; e != nil && depth < 64; depth++ {
+		if local, ok := localOf(e); ok {
+			return local, true
+		}
+		switch {
+		case wraps(e.Kind) || unwraps(e.Kind):
+			switch {
+			case e.Target != nil:
+				e = e.Target
+			case len(e.Args) == 1:
+				e = &e.Args[0]
+			default:
+				return 0, false
+			}
+		case e.Kind == air.ExprBlock || e.Kind == air.ExprUnsafeBlock:
+			payload, _ := e.Payload.(*air.BlockExprPayload)
+			if payload == nil {
+				return 0, false
+			}
+			e = payload.Body.Result
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
 }
 
 // closure walks the creation of a closure. One that outlives the call owns

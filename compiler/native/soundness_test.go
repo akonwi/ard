@@ -304,3 +304,113 @@ fn main() {
 		},
 	})
 }
+
+// A name a pattern binds owns the part it names only when the match owns
+// its subject. A subject read where something else keeps it, a binding in
+// a wrapper or a block's value, leaves the name part of that: it was
+// freed by both, once with the name and once with what kept it.
+func TestPatternsOverValuesTheMatchDoesNotOwn(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "a binding in a Maybe",
+			program: `fn main() {
+  let t = make(1)
+  match Maybe::new(t) {
+    s => io::print(s.text),
+    _ => (),
+  }
+  io::print(t.text)
+}
+`,
+			stdout: "t1\nt1\n",
+		},
+		{
+			name: "a list in a Maybe",
+			program: `fn main() {
+  let xs = [make(1), make(2)]
+  match Maybe::new(xs) {
+    s => io::print("{s.size()}"),
+    _ => (),
+  }
+  io::print("{xs.size()}")
+}
+`,
+			stdout: "2\n2\n",
+		},
+		{
+			name: "a list in a Maybe, moved",
+			program: `fn main() {
+  let xs = [make(1), make(2)]
+  match Maybe::new(xs) {
+    s => io::print("{sinkt(move s)}"),
+    _ => (),
+  }
+}
+`,
+			stdout: "2\n",
+		},
+		{
+			name: "a binding in a block",
+			program: `fn main() {
+  let t = make(1)
+  match ({ Maybe::new(t) }) {
+    s => io::print(s.text),
+    _ => (),
+  }
+  io::print(t.text)
+}
+`,
+			stdout: "t1\nt1\n",
+		},
+		{
+			name: "a binding in one branch of a conditional",
+			program: `fn main() {
+  let t = make(1)
+  let c = t.n > 0
+  match ({ if c { Maybe::new(t) } else { Maybe::new(make(2)) } }) {
+    s => io::print(s.text),
+    _ => (),
+  }
+  io::print(t.text)
+}
+`,
+			stdout: "t1\nt1\n",
+		},
+		{
+			name: "a value unwrapped from a binding",
+			program: `fn main() {
+  let r: Tok?!Str = Result::ok(Maybe::new(make(1)))
+  match r.or(Maybe::new()) {
+    s => io::print(s.text),
+    _ => (),
+  }
+  io::print("{r.is_ok()}")
+}
+`,
+			stdout: "t1\ntrue\n",
+		},
+		{
+			name: "a union in a block",
+			program: `type U = Tok | Str
+
+fn main() {
+  let t = make(1)
+  match ({
+    let u: U = t
+    u
+  }) {
+    Tok(s) => io::print(s.text),
+    Str(s) => io::print(s),
+  }
+  let v: U = make(2)
+  match ({ v }) {
+    Tok(s) => io::print(s.text),
+    Str(s) => io::print(s),
+  }
+  io::print(t.text)
+}
+`,
+			stdout: "t1\nt2\nt1\n",
+		},
+	})
+}
