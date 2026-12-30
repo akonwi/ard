@@ -148,6 +148,9 @@ func (c *objectCache) object(unit string, source []byte) (string, error) {
 		fmt.Fprintf(sum, "%s\x00", dir)
 	}
 	sum.Write(source)
+	if c.include == "" {
+		return "", fmt.Errorf("native: no directory of the build's own to compile %s in", unit)
+	}
 	return c.kept(sum.Sum(nil), unit, func(output string) error {
 		// The unit's C is given to the compiler as it stands, not as a file.
 		args := append(append([]string{}, c.args...), "-I", c.include)
@@ -155,7 +158,10 @@ func (c *objectCache) object(unit string, source []byte) (string, error) {
 			args = append(args, "-I", dir)
 		}
 		args = append(args, "-x", "c", "-c", "-", "-o", output)
-		return runCC(c.cc, os.TempDir(), args, source)
+		// A header a unit read from its input includes in quotes is looked
+		// for first where the compiler runs: the build's own headers, and
+		// not a directory others may write to, such as the temporary one.
+		return runCC(c.cc, c.include, args, source)
 	})
 }
 

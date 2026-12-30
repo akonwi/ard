@@ -365,7 +365,8 @@ func compile(files map[string][]byte, options BuildOptions) error {
 			link = append(link, "-Wl,-cache_path_lto,"+filepath.Join(filepath.Dir(cache.dir), "lto"))
 		}
 	}
-	return runCC(cc, os.TempDir(), link, nil)
+	// Linked in a directory of the build's own, as each unit is compiled.
+	return runCC(cc, cache.include, link, nil)
 }
 
 func runCC(cc, dir string, args []string, input []byte) error {
