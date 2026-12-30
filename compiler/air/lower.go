@@ -5252,8 +5252,22 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 		kind = ExprListSwap
 		expected = []TypeID{intType, intType}
 	case checker.ListTruncate:
-		kind = ExprListTruncate
-		expected = []TypeID{intType}
+		// The size is optional and defaults to 0. The expression takes it
+		// as an Int, so each target sees what it saw before it was optional.
+		to, err := fl.lowerExprWithExpected(method.Args[0], maybeIntType)
+		if err != nil {
+			return nil, err
+		}
+		zero := Expr{Kind: ExprConstInt, Type: intType, Payload: &TextExprPayload{Value: "0"}}
+		size := zero
+		switch to.Kind {
+		case ExprMakeMaybeNone:
+		case ExprMakeMaybeSome:
+			size = *to.Target
+		default:
+			size = Expr{Kind: ExprMaybeOr, Type: intType, Target: to, Args: []Expr{zero}, Payload: &MaybeCallExprPayload{}}
+		}
+		return &Expr{Kind: ExprListTruncate, Type: typeID, Target: target, Args: []Expr{size}, Payload: &CallExprPayload{ArgOrder: append([]int(nil), method.ArgOrder...)}}, nil
 	default:
 		return nil, fmt.Errorf("unsupported AIR List method %d", method.Kind)
 	}

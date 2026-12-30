@@ -758,11 +758,12 @@ func (l List) get(name string) Type {
 			ReturnType: Void,
 		}
 	case "truncate":
+		// Keeps the first `to` items, or none when `to` is left out.
 		return &FunctionDef{
 			Mutates: true,
 			Name:    name,
 			Parameters: []Parameter{
-				{Name: "to", Type: Int},
+				{Name: "to", Type: MakeMaybe(Int)},
 			},
 			ReturnType: Void,
 		}

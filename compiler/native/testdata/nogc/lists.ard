@@ -82,6 +82,10 @@ fn truncated() Int {
     names.push("n{round}")
     names.truncate(to: 1)
     total =+ names.size()
+    rows.push(row(round))
+    rows.push(row(round + 1))
+    rows.truncate()
+    total =+ rows.size()
   }
   total
 }

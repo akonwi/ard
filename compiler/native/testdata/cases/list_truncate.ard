@@ -1,0 +1,46 @@
+use go:fmt
+
+struct Holder {
+  items: [Str],
+}
+
+fn size_or(n: Int?) Int? {
+  n
+}
+
+fn main() {
+  let items = &mut List::new<Int>(cap: 16)
+  for i in 1..6 {
+    items.push(i)
+  }
+  // With a size, truncate keeps that many items, brought in to the list.
+  items.truncate(to: 4)
+  fmt::Println(items.size())
+  items.truncate(to: 9)
+  fmt::Println(items.size())
+  items.truncate(-1)
+  fmt::Println(items.size())
+  for i in 1..3 {
+    items.push(i * 10)
+  }
+  // A size that may be absent is 0 when it is.
+  items.truncate(to: size_or(Maybe::new(2)))
+  fmt::Println(items.size(), items.at(1).or(-1))
+  items.truncate(to: size_or(Maybe::new()))
+  fmt::Println(items.size())
+
+  // Without a size, truncate empties the list, which can be filled again.
+  items.push(7)
+  items.push(8)
+  items.truncate()
+  fmt::Println(items.size(), items.at(0).or(-1))
+  items.push(9)
+  fmt::Println(items.size(), items.at(0).or(-1))
+
+  // The same through a pointer to a field, of values that are not numbers.
+  mut holder = Holder{items: ["a", "b", "c"]}
+  let held = &mut holder.items
+  held.truncate()
+  held.push("d")
+  fmt::Println(holder.items.size(), holder.items.at(0).or(""))
+}

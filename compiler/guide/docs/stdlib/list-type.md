@@ -79,6 +79,17 @@ let values = &mut [1, 2, 3]
 values.swap(0, 2)
 ```
 
+### `fn truncate(to: Int?)`
+
+Keep only the first `to` items through a `&mut [T]` pointer, or none when `to` is left out. A size below zero is zero, and one at or past the end changes nothing. The list keeps its storage, so filling it again does not allocate until it outgrows what it had.
+
+```ard
+let buffer = &mut [1, 2, 3, 4]
+buffer.truncate(to: 2)   // buffer is 1 2
+buffer.truncate()        // buffer is empty
+buffer.push(5)           // buffer is 5
+```
+
 ### `fn sort(cmp: fn(T, T) Bool)`
 
 Sort through a `&mut [T]` pointer using a comparison callback. The callback returns `true` when the first argument should come before the second.
