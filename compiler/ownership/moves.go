@@ -476,11 +476,40 @@ func (m *mover) holdsNewValues(local air.LocalID) bool {
 		return false
 	}
 	for _, def := range defs {
-		if def == nil || !m.fresh(def) {
+		if def == nil || !m.madeHere(def) {
 			return false
 		}
 	}
 	return true
+}
+
+// madeHere reports whether e is a value nothing else holds once it is made:
+// a new value, a part of one, or a block or a conditional whose every value
+// is one. A binding the compiler makes for such a value, as for the list a
+// `for` loop walks, keeps it for as long as the binding lasts.
+func (m *mover) madeHere(e *air.Expr) bool {
+	if e == nil {
+		return false
+	}
+	if m.fresh(e) {
+		return true
+	}
+	switch e.Kind {
+	case air.ExprGetField, air.ExprTupleElem:
+		root := placeRoot(e)
+		return root != nil && root.Kind != air.ExprLoadLocal && root.Kind != air.ExprLoadGlobal && m.fresh(root) && m.partUnder(e, root)
+	}
+	all, any := true, false
+	if eachResult(e, func(b *air.Block) {
+		any = true
+		all = all && m.madeHere(b.Result)
+	}, func(*air.Expr) {}) {
+		if _, isTry := e.Payload.(*air.TryExprPayload); isTry {
+			return false
+		}
+		return any && all
+	}
+	return false
 }
 
 // fresh reports whether e makes a value of its own, as opposed to reading
@@ -524,6 +553,10 @@ func (m *mover) fresh(e *air.Expr) bool {
 		// What `try` hands out is as new as what it unwraps, and it takes a
 		// result whose error it may have to return.
 		return e.Target != nil && (m.fresh(e.Target) || m.tried(e, "") != "")
+	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr, air.ExprResultExpectErr:
+		// So is what `expect` and `or` hand out: `next().expect("there")`
+		// is the value the call returned, and nothing else holds it.
+		return e.Target != nil && m.fresh(e.Target)
 	case air.ExprMakeMaybeSome, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprUnionWrap,
 		air.ExprTraitUpcast, air.ExprToAny, air.ExprInterfaceConversion, air.ExprChannelNarrow:
 		// A wrapper is as new as what it wraps.
@@ -852,6 +885,12 @@ func (m *mover) walkStmt(st *air.Stmt) {
 			if st.Kind == air.StmtAssign {
 				how = fmt.Sprintf("assigned to `%s`", m.localName(st.Local))
 			}
+		} else if !isSourceBinding(m.fn, st.Local) && m.holdsNewValues(st.Local) {
+			// A binding the compiler makes for a value nothing else holds,
+			// such as the list a `for` loop walks when a call made it, keeps
+			// that value: a part of it is taken out of it, and a block's
+			// value is not left to be freed when the block is done.
+			how = "taken by the loop"
 		}
 		m.expr(st.Value, how)
 		m.bind(st.Local, st.Value)
@@ -1325,9 +1364,10 @@ func (m *mover) expr(e *air.Expr, how string) {
 	}
 
 	switch {
-	case unwraps(e.Kind) && how == "":
-		// The unwrapped value is read in place, so what it was unwrapped
-		// from has no owner.
+	case unwraps(e.Kind) && how == "" && !m.fresh(e):
+		// The unwrapped value is read in place where what it was unwrapped
+		// from is held. Something made here and unwrapped in place is the
+		// caller's to keep, as the value of a call is: see fresh.
 		eachChild(e, read, readBlock)
 	case wraps(e.Kind) || unwraps(e.Kind):
 		switch {

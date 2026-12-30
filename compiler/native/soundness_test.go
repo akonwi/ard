@@ -414,3 +414,176 @@ fn main() {
 		},
 	})
 }
+
+// madeDecl declares functions that return new collections inside a Result
+// or a Maybe.
+const madeDecl = `struct Bag {
+  toks: [Tok],
+}
+
+fn call() [Tok]!Str {
+  Result::ok([make(1), make(2)])
+}
+
+fn mcall() [Tok]? {
+  Maybe::new([make(1), make(2)])
+}
+
+fn mapcall() [Str: Tok]!Str {
+  Result::ok(["a": make(1), "b": make(2)])
+}
+
+fn bagcall() Bag!Str {
+  Result::ok(Bag{toks: [make(1), make(2)]})
+}
+
+fn arrcall() [Tok; 2]!Str {
+  Result::ok([make(1), make(2)])
+}
+
+fn paircall() ([Tok], Str)!Str {
+  Result::ok(([make(1)], "s {2}"))
+}
+
+`
+
+// A value unwrapped from one a call made is as new as the call's: nothing
+// else holds it. A loop over it walked a list that had been freed with the
+// Result it came out of, when the statement that made it was done.
+func TestValuesUnwrappedFromNewOnes(t *testing.T) {
+	cases := []soundCase{
+		{
+			name: "a loop over expect",
+			program: `fn main() {
+  for x in call().expect("no") {
+    io::print(x.text)
+  }
+}
+`,
+			stdout: "t1\nt2\n",
+		},
+		{
+			name: "a loop over or",
+			program: `fn main() {
+  for x in mcall().or([]) {
+    io::print(x.text)
+  }
+}
+`,
+			stdout: "t1\nt2\n",
+		},
+		{
+			name: "a loop over a Maybe's expect, with its index",
+			program: `fn main() {
+  for x, i in mcall().expect("no") {
+    io::print("{i} {x.text}")
+  }
+}
+`,
+			stdout: "0 t1\n1 t2\n",
+		},
+		{
+			name: "a loop over try",
+			program: `fn walk() Int!Str {
+  for x in try call() {
+    io::print(x.text)
+  }
+  Result::ok(1)
+}
+
+fn main() {
+  walk().expect("no")
+}
+`,
+			stdout: "t1\nt2\n",
+		},
+		{
+			name: "a loop over a field of what expect unwraps",
+			program: `fn main() {
+  for x in bagcall().expect("no").toks {
+    io::print(x.text)
+  }
+}
+`,
+			stdout: "t1\nt2\n",
+		},
+		{
+			name: "a loop over a map",
+			program: `fn main() {
+  for k, v in mapcall().expect("no") {
+    io::print("{k} {v.text}")
+  }
+}
+`,
+			stdout: "a t1\nb t2\n",
+		},
+		{
+			name: "a loop over a fixed array",
+			program: `fn main() {
+  for x in arrcall().expect("no") {
+    io::print(x.text)
+  }
+}
+`,
+			stdout: "t1\nt2\n",
+		},
+		{
+			name: "a loop over a block's value",
+			program: `fn main() {
+  for x in ({ call().expect("no") }) {
+    io::print(x.text)
+  }
+  for x in ({ mcall().or([]).copy() }) {
+    io::print(x.text)
+  }
+}
+`,
+			stdout: "t1\nt2\nt1\nt2\n",
+		},
+		{
+			name: "a loop that leaves early",
+			program: `fn main() {
+  for x in call().expect("no") {
+    io::print(x.text)
+    break
+  }
+}
+`,
+			stdout: "t1\n",
+		},
+		{
+			name: "a tuple taken apart",
+			program: `fn main() {
+  let a, b = paircall().expect("no")
+  io::print("{a.size()} {b}")
+}
+`,
+			stdout: "1 s 2\n",
+		},
+		{
+			name: "a field bound",
+			program: `fn main() {
+  let toks = bagcall().expect("no").toks
+  io::print("{toks.size()} {toks.at(1).or(make(0)).text}")
+}
+`,
+			stdout: "2 t2\n",
+		},
+		{
+			name: "read in place",
+			program: `fn main() {
+  io::print("{call().expect("no").size()} {bagcall().expect("no").toks.at(0).or(make(0)).text}")
+  match bagcall().expect("no").toks.at(1) {
+    t => io::print(t.text),
+    _ => (),
+  }
+}
+`,
+			stdout: "2 t1\nt2\n",
+		},
+	}
+	for i := range cases {
+		cases[i].program = madeDecl + cases[i].program
+	}
+	runSoundCases(t, cases)
+}

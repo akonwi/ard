@@ -472,8 +472,11 @@ fn length(node: Node?) Int {
 			unwrapped: map[air.ExprKind]int{air.ExprMaybeExpect: 1},
 		},
 		{
-			name: "a value read out of a new Maybe",
-			body: "Maybe::new(find(n).expect(\"there\").value)",
+			// The value is new, and kept until the statement is done; the
+			// Maybe it came out of is done with where it is unwrapped.
+			name:      "a value read out of a new Maybe",
+			body:      "Maybe::new(find(n).expect(\"there\").value)",
+			unwrapped: map[air.ExprKind]int{air.ExprMaybeExpect: 1},
 		},
 		{
 			name:      "a value taken out of a binding",
