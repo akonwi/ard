@@ -9782,6 +9782,21 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				if method, ok := c.structMethod(structDef, s.Method.Name); ok {
 					sig = method
 				}
+			} else if foreign, ok := subj.Type().(*ForeignType); ok {
+				if !foreign.FieldsLoaded && foreign.LoadFields != nil {
+					foreign.Fields, foreign.UnsupportedFields = foreign.LoadFields()
+					foreign.FieldsLoaded = true
+				}
+				if fieldType := foreign.Fields[s.Method.Name]; fieldType != nil {
+					field := &ForeignFieldAccess{
+						Subject: subj,
+						Target:  foreign.Target,
+						Symbol:  goSymbolName(foreign.Namespace, s.Method.Name),
+						_type:   fieldType,
+					}
+					return c.checkFunctionValueCall(field, s.Method.Args, s.Method.TypeArgs, s.GetLocation(), fmt.Sprintf("%s.%s", memberOwnerName(subj.Type()), s.Method.Name), expectedReturn)
+				}
+				sig = subj.Type().get(s.Method.Name)
 			} else {
 				sig = subj.Type().get(s.Method.Name)
 			}
