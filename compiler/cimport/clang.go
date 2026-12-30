@@ -710,7 +710,10 @@ var qualifierWords = map[string]bool{
 	"__strong": true, "__weak": true, "__autoreleasing": true,
 }
 
-var arraySuffix = regexp.MustCompile(`^(.*?)\s*\[(\d*)\]$`)
+// arraySuffix splits an array's spelling, such as `int [2][3]`, into its
+// element, its first length, which is the outer one, and the lengths after
+// it.
+var arraySuffix = regexp.MustCompile(`^([^\[]*?)\s*\[(\d*)\]((?:\[\d*\])*)$`)
 
 // resolve reads a type as it appears in a signature, a field or a
 // variable, where cgo spells a typedef of a named struct by the struct and a
@@ -727,7 +730,7 @@ func (r *clangReader) read(spelling string) *Type {
 	}
 	if m := arraySuffix.FindStringSubmatch(spelling); m != nil {
 		n, _ := strconv.ParseInt(m[2], 10, 64)
-		return &Type{Kind: Array, Elem: r.read(m[1]), Len: n}
+		return &Type{Kind: Array, Elem: r.read(m[1] + " " + m[3]), Len: n}
 	}
 	words := strings.Fields(strings.ReplaceAll(spelling, "*", " * "))
 	for i := len(words) - 1; i >= 0; i-- {
