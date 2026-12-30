@@ -398,9 +398,9 @@ fn lock_main_thread() {
 
 A [native](/advanced/native-target/) project calls C with the same `use c:`,
 and a program means the same thing on both targets. The native target
-reads headers with clang or zig instead of cgo, and so far calls C with
-numbers, strings and pointers. Structs, arrays, handles and `#export` are
-refused by name. See [Calling C](/advanced/native-target/#calling-c).
+reads headers with clang or zig instead of cgo. It calls C with numbers,
+strings, pointers, structs and lists, and refuses handles and `#export` by
+name. See [Calling C](/advanced/native-target/#calling-c).
 
 ## Current Limits
 

@@ -159,7 +159,7 @@ safe. See [Memory without the collector](/advanced/ownership/).
 ## Calling C
 
 [`use c:`](/advanced/c-interop/) works on the native target as it does on
-the Go target, for numbers, strings and pointers so far. The same program
+the Go target, except for handles and `#export` so far. The same program
 is checked the same way on either: the native target reads the headers with
 clang, where the Go target asks cgo, and the checker sees what cgo would
 show it.
@@ -175,14 +175,17 @@ What works:
   `headers`, `cflags`, `ldflags` and per-platform tables. `pkg_config` works
   in a build for the system doing it;
 - calls whose parameters and results are numbers, `Bool`, `Str` for
-  `char *`, `&mut` of a number for a `T *`, `c::Pointer` and typed pointers;
+  `char *`, `c::Pointer` and typed pointers;
+- C structs, by value, returned, and through `&mut`;
+- for a `T *`, a `&mut` of one value, a list copied for the call, or a
+  `&mut` list C writes in place;
 - enumerators, and macros for numbers and strings;
-- `c::null`, `c::is_null`, `c::string` and `c::free`.
+- `c::null`, `c::is_null`, `c::string`, `c::list` and `c::free`.
 
 What a build refuses, and names:
 
-- C structs, by value or through a pointer;
-- lists for a `T *`, and `c::list`;
+- a struct C does not lay out as its fields in order, such as a packed or
+  over-aligned one, or one whose union field holds more than bytes;
 - `c::Handle`, `#export`, and Ard functions passed as function pointers;
 - C++, Objective-C and assembly sources;
 - `pkg_config` in a build for another system.

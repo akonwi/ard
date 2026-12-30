@@ -77,6 +77,91 @@ functions. That function:
 A C pointer, whether `c::Pointer` or a typed pointer (which AIR sees as
 `c::Pointer`), is held as a pointer-sized integer.
 
+### Hold a C struct as its fields, and check that C agrees
+
+The checker sees a C struct as the Go struct the binding declares for it,
+whose fields are C's, in C's order. The native target holds the struct as a
+struct of its own, with those fields in that order: the struct's mirror. A
+number field is the number type the checker gives it, a pointer field is a
+pointer-sized integer, an array field is a `[T; N]`, and a struct field is
+that struct's mirror. The program's C lays out the mirror as C lays out a
+struct of those fields, which is how C lays out most structs.
+
+It is not how C lays out a packed or an over-aligned struct, a struct
+under a `#pragma pack` its header leaves in force, a struct with a packed
+enum (which Ard reads as an `int`, as cgo does), or one with a union field
+(which Ard holds as the union's bytes, as cgo does). So the import's C file
+asserts, with `_Static_assert`, that C lays out each of the import's structs
+the program holds as the program lays out its mirror: its size, its
+alignment, and each field's offset and size. The program's layout is
+written out as numbers, which the native target works out by C's rules on
+the 64-bit systems it builds for. It is not a second definition of the
+mirror, because the import's flags and a pragma its headers leave in force
+would lay that out as they lay out the struct, and the program's own C sees
+neither. A struct that fails fails the build, naming the import and the
+struct:
+
+```
+native: use c:ffi/layout: Ard cannot lay out C's wide: C does not lay it out as its fields in order, at their sizes, as it does a packed or an over-aligned struct
+```
+
+The Go target refuses an over-aligned struct when it checks the binding,
+with the same "Ard cannot lay out C's" wording. The native target refuses
+it later, when it builds, since the clang reader does not read C's layout.
+The import's file checks every struct the program holds, whether or not the
+program calls the import's functions, since `c::list` reads C's memory as
+the mirror.
+
+The native target uses the mirror for C's struct in these places:
+
+- **A struct by value**: the import's file takes the mirror's address and
+  copies its bytes into C's struct for the call.
+- **A struct C returns**: the import's file copies C's struct into a mirror
+  whose address the program passes. It copies, not assigns, because a
+  struct with a `const` field cannot be assigned.
+- **`&mut` of a struct**: AIR holds a `&mut` of a C struct as a Go pointer
+  to its Go struct. The native target reads that pointer as the reference
+  it is, so a `&mut` parameter's fields are read and written as any
+  reference's are.
+
+A struct owns nothing the program frees, so a program frees no C struct,
+whether or not the collector is on.
+
+### Pass a list as a C array
+
+A `T *` parameter takes a list as ADR 0094 says:
+
+- **A list** is copied into C memory for the call and freed after it.
+- **A `&mut` list** passes the list's own elements, which C reads and writes
+  in place. The list keeps them alive for the call, as the calling fiber's
+  stack keeps the list. Its elements are never in memory the collector
+  scans, since no type C holds has a pointer the collector follows.
+- **An empty list** is never NULL. C gets a zeroed element of its own,
+  which is what the Go target passes.
+- **`&mut` of one value**, a number or a struct, passes the value's own
+  address, as the Go target does, so two `&mut` of one value are one
+  pointer to C.
+
+The import's file also asserts that the type each pointer parameter points
+at has the size the program holds its elements at, and needs no stricter
+alignment, so a list of packed enums, or a pointer to an over-aligned
+typedef, is refused as their structs are.
+
+C writes to memory the collector may read while C runs. The collector
+scans a `&mut` value's box, or the struct it is a field of, and the
+fiber's stack, where the import's file keeps the call's arguments and its
+result. The collector only reads that memory, and it reads it
+conservatively, so a word it reads as C writes it can only keep an object
+alive for one more collection. The alternative is to copy a `&mut` value
+to C memory and back. That would make two `&mut` of one value two
+pointers, which means something different from the Go target.
+
+`c::list<T>(p, n)` copies `n` elements from `p` into a new list, with the
+Go target's checks: it panics on a negative count, or on NULL with a count
+other than zero. It also panics on a count whose bytes are more than half
+of what the system can address. Elements are laid out as the program holds them, so a list of
+structs is a list of mirrors.
+
 A C call keeps its worker, as a cgo call does, and the worker counts as
 stopped for the collector while C runs, so a long call never holds up a
 collection. C is given only memory the collector does not manage, or that
@@ -91,9 +176,9 @@ build is for the system doing it. Their objects are kept as the program's
 are, under a key that holds every C file in the directory at any depth, so a
 change to a nested header compiles them again.
 
-### The first slice
+### What the target calls C with
 
-This decision covers:
+The first slice covered:
 
 - `use c:ffi/<dir>` with C sources;
 - `use c:<library>` with `headers`, `cflags`, `ldflags` and per-platform
@@ -105,13 +190,18 @@ This decision covers:
 - `c::Pointer` and typed pointers;
 - `c::null`, `c::is_null`, `c::string` and `c::free`.
 
+The second slice adds:
+
+- C structs by value, returned, through `&mut`, and as fields of structs;
+- lists and `&mut` lists for `T *`;
+- `c::list`.
+
 Everything else is refused by name. Refusing is better than building a
 program that is wrong:
 
 | Refused | Why |
 | --- | --- |
-| C structs, by value or through a pointer | their Ard values need a layout shared with C |
-| lists for `T *`, and `c::list` (ADR 0094) | they need array passing |
+| a struct C lays out other than as its fields in order | the program's C cannot lay out its mirror as C does |
 | `c::Handle` | its ownership with the collector off is not decided |
 | `#export`, and Ard functions as function pointers | they need C calling Ard, and that has open questions about threads |
 | C++, Objective-C and assembly sources | the native build does not yet compile them |
@@ -161,7 +251,7 @@ All of these are additions. None changes what a Go-target build does:
   the checker tells it what the Go target would.
 - Checking a native program that uses `use c:` needs clang or zig. Building
   one that does not still needs only a C compiler.
-- Structs, arrays, handles and C calling Ard come in later slices. C
+- Handles and C calling Ard come in later slices. C
   calling Ard needs answers first: whether the main fiber stays on the
   process's main thread (AppKit needs it), which stack C runs on, and how a
   callback from a thread C made reaches a fiber.
