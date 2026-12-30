@@ -283,11 +283,13 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 		return nil
 	}
 	var result loans
-	if wraps(e.Kind) || unwraps(e.Kind) {
-		eachChild(e, func(child *air.Expr) { result = result.add(b.readsFrom(child)) }, func(*air.Block) {})
-		return result
-	}
-	if eachResult(e, func(blk *air.Block) { result = result.add(b.readsFrom(blk.Result)) }, func(*air.Expr) {}) {
+	if flowOf(e.Kind) != flowOwn {
+		// The value is one of the values e hands on: see eachSource.
+		eachSource(e, func(source *air.Expr) {
+			if source != e {
+				result = result.add(b.readsFrom(source))
+			}
+		})
 		return result
 	}
 	eachExprIn(e, func(x *air.Expr) {

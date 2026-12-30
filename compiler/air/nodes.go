@@ -298,6 +298,10 @@ const (
 // lastExprKind is the highest valid ExprKind; keep it at the end of the list.
 const lastExprKind = ExprCopy
 
+// LastExprKind is the highest valid ExprKind, for a pass that must say what
+// it does with every kind and tests that it does.
+const LastExprKind = lastExprKind
+
 type ForeignResultShape uint8
 
 const (

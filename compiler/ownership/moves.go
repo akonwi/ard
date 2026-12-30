@@ -517,6 +517,11 @@ func (m *mover) madeHere(e *air.Expr) bool {
 	if m.fresh(e) {
 		return true
 	}
+	if unwraps(e.Kind) && e.Target != nil && m.madeHere(e.Target) {
+		// Taken out of a value made here. An `or` may hand out its default
+		// instead, which what keeps the value takes as well.
+		return true
+	}
 	switch e.Kind {
 	case air.ExprGetField, air.ExprTupleElem:
 		root := placeRoot(e)
@@ -578,8 +583,10 @@ func (m *mover) fresh(e *air.Expr) bool {
 		return e.Target != nil && (m.fresh(e.Target) || m.tried(e, "") != "")
 	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr, air.ExprResultExpectErr:
 		// So is what `expect` and `or` hand out: `next().expect("there")`
-		// is the value the call returned, and nothing else holds it.
-		return e.Target != nil && m.fresh(e.Target)
+		// is the value the call returned, and nothing else holds it. An
+		// `or` hands out its default when there is nothing to unwrap, so
+		// it is new only when that is too.
+		return e.Target != nil && m.fresh(e.Target) && m.fallsBackToNew(e)
 	case air.ExprMakeMaybeSome, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprUnionWrap,
 		air.ExprTraitUpcast, air.ExprToAny, air.ExprInterfaceConversion, air.ExprChannelNarrow:
 		// A wrapper is as new as what it wraps.
@@ -703,7 +710,7 @@ func (m *mover) adapted(e *air.Expr, how string) {
 // unwrapsNew reports whether e takes a value out of a new one, through one
 // unwrapping or several: `make().expect("there")`.
 func (m *mover) unwrapsNew(e *air.Expr) bool {
-	if e == nil || !unwraps(e.Kind) || e.Target == nil {
+	if e == nil || !unwraps(e.Kind) || e.Target == nil || !m.fallsBackToNew(e) {
 		return false
 	}
 	return m.fresh(e.Target) || m.unwrapsNew(e.Target)
