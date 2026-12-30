@@ -66,6 +66,7 @@ type lowerer struct {
 	// names its members occupy, so method-name collision checks do not
 	// recompute every member's identifier per method.
 	memberGoNamesByType     map[air.TypeID]map[string]bool
+	unionLayouts            map[air.TypeID]*unionLayout
 	functionComparable      map[air.FunctionID]map[string]bool
 	comparableWalkSeen      map[air.TypeID]uint8
 	functionModules         map[air.FunctionID]air.ModuleID
@@ -885,16 +886,7 @@ func (l *lowerer) lowerTypeDecls(typ air.TypeInfo) ([]ast.Decl, error) {
 		}
 		return []ast.Decl{&ast.GenDecl{Tok: token.TYPE, Specs: []ast.Spec{&ast.TypeSpec{Name: l.ident(l.typeName(typ)), TypeParams: l.goTypeParamList(typ), Type: &ast.StructType{Fields: &ast.FieldList{List: fields}}}}}}, nil
 	case air.TypeUnion:
-		fields := []*ast.Field{{Names: []*ast.Ident{l.ident(unionTagFieldName(typ))}, Type: l.ident("uint32")}}
-		for _, member := range typ.Members {
-			memberType, err := l.goType(member.Type)
-			if err != nil {
-				return nil, err
-			}
-			fields = append(fields, &ast.Field{Names: []*ast.Ident{l.ident(unionMemberFieldName(typ, member))}, Type: memberType})
-		}
-		unionDecl := &ast.GenDecl{Tok: token.TYPE, Specs: []ast.Spec{&ast.TypeSpec{Name: l.ident(l.typeName(typ)), Type: &ast.StructType{Fields: &ast.FieldList{List: fields}}}}}
-		return []ast.Decl{unionDecl, l.unionMarshalJSONDecl(typ)}, nil
+		return l.lowerUnionDecls(typ)
 	case air.TypeTraitObject:
 		if l.isBuiltinErrorType(typ.ID) {
 			return nil, nil
@@ -1007,12 +999,12 @@ func (l *lowerer) unionMarshalJSONDecl(typ air.TypeInfo) *ast.FuncDecl {
 			List: []ast.Expr{&ast.BasicLit{Kind: token.INT, Value: fmt.Sprintf("%d", member.Tag)}},
 			Body: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{&ast.CallExpr{
 				Fun:  l.qualified("json", "encoding/json/v2", "Marshal"),
-				Args: []ast.Expr{&ast.SelectorExpr{X: l.ident(recv), Sel: l.ident(unionMemberFieldName(typ, member))}},
+				Args: []ast.Expr{l.unionMemberReadExpr(typ, member, l.ident(recv))},
 			}}}},
 		})
 	}
 	body := &ast.BlockStmt{List: []ast.Stmt{
-		&ast.SwitchStmt{Tag: &ast.SelectorExpr{X: l.ident(recv), Sel: l.ident(unionTagFieldName(typ))}, Body: &ast.BlockStmt{List: cases}},
+		&ast.SwitchStmt{Tag: &ast.SelectorExpr{X: l.ident(recv), Sel: l.ident(l.unionTagFieldNameFor(typ))}, Body: &ast.BlockStmt{List: cases}},
 		&ast.ReturnStmt{Results: []ast.Expr{l.ident("nil"), &ast.CallExpr{Fun: l.qualified("fmt", "fmt", "Errorf"), Args: []ast.Expr{&ast.BasicLit{Kind: token.STRING, Value: `"invalid union tag"`}}}}},
 	}}
 	return &ast.FuncDecl{
@@ -1978,8 +1970,7 @@ func (l *lowerer) memberGoNames(typeID air.TypeID, info air.TypeInfo) map[string
 			names[l.goFieldName(info, field.Name)] = true
 		}
 	case air.TypeUnion:
-		names[unionTagFieldName(info)] = true
-		for _, name := range unionMemberFieldNames(info) {
+		for _, name := range l.unionMemberGoNames(info) {
 			names[name] = true
 		}
 	}
@@ -6360,22 +6351,22 @@ func (l *lowerer) lowerUnionWrap(fn air.Function, expr air.Expr) (loweredExpr, e
 	if unionType.Kind != air.TypeUnion {
 		return loweredExpr{}, fmt.Errorf("union wrap with non-union type %s", unionType.Name)
 	}
-	fieldName := ""
-	memberType := air.NoType
+	var matchedMember air.UnionMember
+	foundMember := false
 	for _, member := range unionType.Members {
 		if member.Tag == payload.Tag {
-			fieldName = unionMemberFieldName(unionType, member)
-			memberType = member.Type
+			matchedMember = member
+			foundMember = true
 			break
 		}
 	}
-	if fieldName == "" {
+	if !foundMember {
 		return loweredExpr{}, fmt.Errorf("invalid union tag %d for %s", payload.Tag, unionType.Name)
 	}
 	var target loweredExpr
 	var err error
-	if memberType != air.NoType {
-		target, err = l.lowerExprWithExpectedType(fn, *expr.Target, memberType)
+	if matchedMember.Type != air.NoType {
+		target, err = l.lowerExprWithExpectedType(fn, *expr.Target, matchedMember.Type)
 	} else {
 		target, err = l.lowerExpr(fn, *expr.Target)
 	}
@@ -6383,14 +6374,11 @@ func (l *lowerer) lowerUnionWrap(fn air.Function, expr air.Expr) (loweredExpr, e
 		return loweredExpr{}, err
 	}
 	fieldValue := target.expr
-	if validTypeID(l.program, memberType) && l.program.Types[memberType-1].Kind == air.TypeVoid {
+	if validTypeID(l.program, matchedMember.Type) && l.program.Types[matchedMember.Type-1].Kind == air.TypeVoid {
 		target = l.materializeVoidValue(target)
 		fieldValue = target.expr
 	}
-	return loweredExpr{stmts: target.stmts, expr: &ast.CompositeLit{Type: l.compositeTypeExpr(unionType), Elts: []ast.Expr{
-		&ast.KeyValueExpr{Key: l.ident(unionTagFieldName(unionType)), Value: &ast.BasicLit{Kind: token.INT, Value: fmt.Sprintf("%d", payload.Tag)}},
-		&ast.KeyValueExpr{Key: l.ident(fieldName), Value: fieldValue},
-	}}}, nil
+	return loweredExpr{stmts: target.stmts, expr: l.unionWrapValueExpr(unionType, matchedMember, fieldValue)}, nil
 }
 
 func (l *lowerer) lowerMaybeExpect(fn air.Function, expr air.Expr) (loweredExpr, error) {
@@ -9141,8 +9129,7 @@ func (l *lowerer) lowerUnionArgToAny(expr ast.Expr, typeID air.TypeID) (loweredE
 	}
 	cases := make([]ast.Stmt, 0, len(info.Members))
 	for _, member := range info.Members {
-		fieldName := unionMemberFieldName(info, member)
-		valueExpr := ast.Expr(&ast.SelectorExpr{X: wrappedExpr, Sel: l.ident(fieldName)})
+		valueExpr := l.unionMemberReadExpr(info, member, wrappedExpr)
 		if validTypeID(l.program, member.Type) && l.program.Types[member.Type-1].Kind == air.TypeVoid {
 			valueExpr = l.ident("nil")
 		}
@@ -9151,7 +9138,7 @@ func (l *lowerer) lowerUnionArgToAny(expr ast.Expr, typeID air.TypeID) (loweredE
 			Body: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{valueExpr}}},
 		})
 	}
-	stmts = append(stmts, &ast.SwitchStmt{Tag: &ast.SelectorExpr{X: wrappedExpr, Sel: l.ident(unionTagFieldName(info))}, Body: &ast.BlockStmt{List: cases}})
+	stmts = append(stmts, &ast.SwitchStmt{Tag: &ast.SelectorExpr{X: wrappedExpr, Sel: l.ident(l.unionTagFieldNameFor(info))}, Body: &ast.BlockStmt{List: cases}})
 	return loweredExpr{stmts: stmts, expr: l.ident(temp)}, nil
 }
 
@@ -9175,16 +9162,16 @@ func (l *lowerer) lowerUnionSliceArgToAny(expr ast.Expr, typeID air.TypeID) (low
 		&ast.DeclStmt{Decl: &ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{&ast.ValueSpec{Names: []*ast.Ident{l.ident(outTemp)}, Type: &ast.ArrayType{Elt: l.ident("any")}}}}},
 		&ast.AssignStmt{Lhs: []ast.Expr{l.ident(outTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.CallExpr{Fun: l.ident("make"), Args: []ast.Expr{&ast.ArrayType{Elt: l.ident("any")}, &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{expr}}}}}},
 		&ast.RangeStmt{Key: l.ident(indexTemp), Value: l.ident(valueTemp), Tok: token.DEFINE, X: expr, Body: &ast.BlockStmt{List: []ast.Stmt{
-			&ast.SwitchStmt{Tag: &ast.SelectorExpr{X: l.ident(valueTemp), Sel: l.ident(unionTagFieldName(elemInfo))}, Body: &ast.BlockStmt{List: unionSliceCaseClauses(l.program, elemInfo, outTemp, indexTemp, valueTemp)}},
+			&ast.SwitchStmt{Tag: &ast.SelectorExpr{X: l.ident(valueTemp), Sel: l.ident(l.unionTagFieldNameFor(elemInfo))}, Body: &ast.BlockStmt{List: unionSliceCaseClauses(l, l.program, elemInfo, outTemp, indexTemp, valueTemp)}},
 		}}},
 	}
 	return loweredExpr{stmts: stmts, expr: l.ident(outTemp)}, nil
 }
 
-func unionSliceCaseClauses(program *air.Program, unionInfo air.TypeInfo, outTemp string, indexTemp string, valueTemp string) []ast.Stmt {
+func unionSliceCaseClauses(l *lowerer, program *air.Program, unionInfo air.TypeInfo, outTemp string, indexTemp string, valueTemp string) []ast.Stmt {
 	cases := make([]ast.Stmt, 0, len(unionInfo.Members))
 	for _, member := range unionInfo.Members {
-		valueExpr := ast.Expr(&ast.SelectorExpr{X: ast.NewIdent(valueTemp), Sel: ast.NewIdent(unionMemberFieldName(unionInfo, member))})
+		valueExpr := l.unionMemberReadExpr(unionInfo, member, ast.NewIdent(valueTemp))
 		if validTypeID(program, member.Type) && program.Types[member.Type-1].Kind == air.TypeVoid {
 			valueExpr = ast.NewIdent("nil")
 		}
