@@ -685,6 +685,303 @@ fn main() {
 		stdout: "in1 1\n",
 		copies: 1,
 	},
+	{
+		// Taken by a block that frees it, then read through an element of a fixed array.
+		name: "read through an element of a fixed array",
+		program: `fn main() {
+  let arr: [Str; 2] = ["hello {1}", "world {2}"]
+  let x = arr[0]
+  {
+    let u = arr
+    io::print(u[1])
+  }
+  io::print(x)
+}
+`,
+		stdout: "world 2\nhello 1\n",
+		copies: 2,
+	},
+	{
+		// Taken by a block that frees it, then read through an element of a fixed array in a field.
+		name: "read through an element of a fixed array in a field",
+		program: `struct Box {
+  items: [Str; 2],
+  n: Int,
+}
+
+struct Deep {
+  box: Box,
+  inner: Str?,
+}
+
+type Shape = Tok | Box
+
+fn main() {
+  let b = Box{items: ["hello {1}", "world {2}"], n: 3}
+  let x = b.items[0]
+  {
+    let u = b
+    io::print(u.items[1])
+  }
+  io::print(x)
+}
+`,
+		stdout: "world 2\nhello 1\n",
+		copies: 2,
+	},
+	{
+		// Taken by a block that frees it, then read through a loop's item over a fixed array.
+		name: "read through a loop's item over a fixed array",
+		program: `fn main() {
+  let arr: [Str; 2] = ["hello {1}", "world {2}"]
+  for x in arr {
+    {
+      let u = arr
+      io::print(u[1])
+    }
+    io::print(x)
+    break
+  }
+}
+`,
+		stdout: "world 2\nhello 1\n",
+		copies: 2,
+	},
+	{
+		// Taken by a block that frees it, then read through a loop's item over a fixed array in a field.
+		name: "read through a loop's item over a fixed array in a field",
+		program: `struct Box {
+  items: [Str; 2],
+  n: Int,
+}
+
+struct Deep {
+  box: Box,
+  inner: Str?,
+}
+
+type Shape = Tok | Box
+
+fn main() {
+  let b = Box{items: ["hello {1}", "world {2}"], n: 3}
+  for x in b.items {
+    {
+      let u = b
+      io::print(u.items[1])
+    }
+    io::print(x)
+    break
+  }
+}
+`,
+		stdout: "world 2\nhello 1\n",
+		copies: 2,
+	},
+	{
+		// Taken by a block that frees it, then read through an element of a nested fixed array.
+		name: "read through an element of a nested fixed array",
+		program: `fn main() {
+  let grid: [[Str; 2]; 2] = [["a {1}", "b {2}"], ["c {3}", "d {4}"]]
+  let x = grid[1][0]
+  {
+    let u = grid
+    io::print(u[0][1])
+  }
+  io::print(x)
+}
+`,
+		stdout: "b 2\nc 3\n",
+		copies: 4,
+	},
+	{
+		// Taken by a block that frees it, then read through an element two fields down and a pattern over a field.
+		name: "read through an element two fields down and a pattern over a field",
+		program: `struct Box {
+  items: [Str; 2],
+  n: Int,
+}
+
+struct Deep {
+  box: Box,
+  inner: Str?,
+}
+
+type Shape = Tok | Box
+
+fn main() {
+  let d = Deep{box: Box{items: ["hello {1}", "world {2}"], n: 3}, inner: Maybe::new("in {5}")}
+  let x = d.box.items[1]
+  match d.inner {
+    s => {
+      {
+        let u = d
+        io::print(u.box.items[0])
+      }
+      io::print("{x} {s}")
+    },
+    _ => (),
+  }
+}
+`,
+		stdout: "hello 1\nworld 2 in 5\n",
+		copies: 3,
+	},
+	{
+		// Taken by a block that frees it, then read through the parts of a tuple.
+		name: "read through the parts of a tuple",
+		program: `fn pair() (Str, Str) {
+  ("hello {1}", "world {2}")
+}
+
+fn main() {
+  let p = pair()
+  let a, c = p
+  {
+    let u = p
+    let e, _ = u
+    io::print(e)
+  }
+  io::print("{a} {c}")
+}
+`,
+		stdout: "hello 1\nhello 1 world 2\n",
+		copies: 3,
+	},
+	{
+		// Taken by a block that frees it, then read through a pattern over a Result.
+		name: "read through a pattern over a Result",
+		program: `fn main() {
+  let r: Tok!Str = Result::ok(make(7))
+  match r {
+    ok(v) => {
+      {
+        let u = r
+        io::print("{u.is_ok()}")
+      }
+      io::print(v.text)
+    },
+    err(e) => io::print(e),
+  }
+}
+`,
+		stdout: "true\nt7\n",
+		copies: 1,
+	},
+	{
+		// Taken by a block that frees it, then read through a pattern over a union.
+		name: "read through a pattern over a union",
+		program: `struct Box {
+  items: [Str; 2],
+  n: Int,
+}
+
+struct Deep {
+  box: Box,
+  inner: Str?,
+}
+
+type Shape = Tok | Box
+
+fn main() {
+  let s: Shape = make(8)
+  match s {
+    Tok(t) => {
+      {
+        let u = s
+        match u {
+          Tok(v) => io::print("{v.n}"),
+          Box(_) => (),
+        }
+      }
+      io::print(t.text)
+    },
+    Box(b) => io::print("{b.n}"),
+  }
+}
+`,
+		stdout: "8\nt8\n",
+		copies: 1,
+	},
+	{
+		// Taken by a block that frees it, then read through a pattern over a Maybe.
+		name: "read through a pattern over a Maybe",
+		program: `fn main() {
+  let m: Tok? = Maybe::new(make(9))
+  match m {
+    t => {
+      {
+        let u = m
+        io::print("{u.is_some()}")
+      }
+      io::print(t.text)
+    },
+    _ => (),
+  }
+}
+`,
+		stdout: "true\nt9\n",
+		copies: 1,
+	},
+	{
+		// Taken by a block that frees it, then read through a channel in a fixed array.
+		name: "read through a channel in a fixed array",
+		program: `fn main() {
+  let chans: [Chan<Str>; 1] = [Chan::new<Str>()]
+  let c = chans[0]
+  {
+    let u = chans
+    io::print("dropped")
+  }
+  async::start(fn() {
+    io::print(c.recv().or("none"))
+  })
+  c.send("sent {1}")
+  let done = Chan::new<Bool>()
+  async::start(fn() {
+    done.send(true)
+  })
+  done.recv()
+}
+`,
+		stdout: "dropped\nsent 1\n",
+		copies: 0,
+	},
+	{
+		// Taken by a block that frees it, then read through a pointer to an element of a fixed array.
+		name: "read through a pointer to an element of a fixed array",
+		program: `fn main() {
+  let arr: [Str; 2] = ["hello {1}", "world {2}"]
+  let p = &arr[0]
+  {
+    let u = arr
+    io::print(u[1])
+  }
+  io::print(p.*)
+}
+`,
+		stdout: "world 2\nhello 1\n",
+		copies: 2,
+	},
+	{
+		// Taken by a block that frees it, then read through a pattern over an element read with at.
+		name: "read through a pattern over an element read with at",
+		program: `fn main() {
+  let arr: [Str; 2] = ["hello {1}", "world {2}"]
+  match arr.at(0) {
+    s => {
+      {
+        let u = arr
+        io::print(u[1])
+      }
+      io::print(s)
+    },
+    _ => (),
+  }
+}
+`,
+		stdout: "world 2\nhello 1\n",
+		copies: 2,
+	},
 }
 
 // TestValuesThatCopyAtTheirLastUse counts the strings each program copies

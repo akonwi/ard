@@ -13,8 +13,10 @@ import "github.com/akonwi/ard/compiler/air"
 // This is an optimisation, and invisible. Nothing a program can do sees the
 // difference, so a read is moved only when the walk proves that nothing
 // reads the binding afterwards and that nothing refers to the binding's
-// value where it is. When it cannot, the value is copied. The read is not
-// the last when:
+// value where it is. When it cannot, the value is copied. What follows is
+// said of the binding, and holds as well of every name that reads part of
+// its value where it is, an element, a field, a pattern's part or a loop's
+// item at any depth (see tie). The read is not the last when:
 //
 //   - the binding is read again on some path after it, around a loop
 //     included, before it is bound again (the walk's state carries the
@@ -46,15 +48,20 @@ func (m *mover) copiedFrom(e *air.Expr, local air.LocalID) {
 	m.state.copied[local] = map[*air.Expr]bool{e: true}
 }
 
-// inside records that local is bound to part of the value of the binding a
-// place starting at e names, such as `b.inner`.
-func (m *mover) inside(local air.LocalID, e *air.Expr) {
-	root, ok := localOf(placeRoot(e))
-	if !ok || root == local || e.Kind == air.ExprLoadLocal {
-		return
-	}
-	m.within[local] = root
-	m.aliasedBy[root] = append(m.aliasedBy[root], local)
+// tie records that local names a value where e reads it, without a copy
+// of its own: an element, a field, a pattern's part, a loop's item, at any
+// depth. Which kinds of expression read in place is not asked: the name is
+// tied to every binding e mentions, so that a read of the name counts as a
+// read of each of them, and anything that holds the name holds them.
+func (m *mover) tie(local air.LocalID, e *air.Expr) {
+	eachExprIn(e, func(x *air.Expr) {
+		root, ok := localOf(x)
+		if !ok || root == local {
+			return
+		}
+		m.within[local] = append(m.within[local], root)
+		m.aliasedBy[root] = append(m.aliasedBy[root], local)
+	})
 }
 
 // endCopies records that local is read here, so that no read before this
@@ -76,9 +83,7 @@ func (m *mover) endCopies(local air.LocalID) {
 		if a, ok := m.aliases[owner]; ok && a.hasRoot {
 			next = append(next, a.root)
 		}
-		if root, ok := m.within[owner]; ok {
-			next = append(next, root)
-		}
+		next = append(next, m.within[owner]...)
 	}
 }
 
@@ -108,7 +113,11 @@ func (m *mover) lastUses(plan *FunctionPlan) {
 	}
 	anchors := m.anchors()
 	for e, read := range m.lastUse {
-		if m.notLast[e] || !plan.Owners[read.local] || held[read.local] || !m.alone(read, anchors) {
+		if m.notLast[e] || !plan.Owners[read.local] {
+			continue
+		}
+		names := m.tiedTo(read.local)
+		if heldAny(held, names) || !m.alone(read, names, anchors) {
 			continue
 		}
 		delete(m.copies, e)
@@ -132,10 +141,14 @@ func (m *mover) heldElsewhere() map[air.LocalID]bool {
 	if deferred {
 		return nil
 	}
+	// Every binding an expression mentions, not only the one a place
+	// starts from: `&arr[i]` points into arr whatever kind of place it is.
 	rooted := func(e *air.Expr) {
-		if local, ok := localOf(placeRoot(e)); ok {
-			held[local] = true
-		}
+		eachExprIn(e, func(x *air.Expr) {
+			if local, ok := localOf(x); ok {
+				held[local] = true
+			}
+		})
 	}
 	types := m.a.types
 	eachExpr(&m.fn.Body, func(e *air.Expr) {
@@ -166,6 +179,33 @@ func (m *mover) heldElsewhere() map[air.LocalID]bool {
 		}
 	})
 	return held
+}
+
+// tiedTo returns local and every name that reads part of its value where
+// it is, at any remove.
+func (m *mover) tiedTo(local air.LocalID) map[air.LocalID]bool {
+	names := map[air.LocalID]bool{}
+	var add func(local air.LocalID)
+	add = func(local air.LocalID) {
+		if names[local] {
+			return
+		}
+		names[local] = true
+		for _, alias := range m.aliasedBy[local] {
+			add(alias)
+		}
+	}
+	add(local)
+	return names
+}
+
+func heldAny(held, names map[air.LocalID]bool) bool {
+	for name := range names {
+		if held[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // anchors maps each statement of the function, and each block result, to
@@ -234,23 +274,10 @@ func (m *mover) anchors() map[any]any {
 	return anchors
 }
 
-// alone reports whether the read is the only mention of its binding, or of
-// a name bound to part of the binding's value, in the statement it is
-// anchored to. Binding the name again counts too, except where the
+// alone reports whether the read is the only mention of names, its
+// binding and the names tied to it, in the statement it is anchored to. Binding the name again counts too, except where the
 // statement itself does so once its value is made.
-func (m *mover) alone(read copiedRead, anchors map[any]any) bool {
-	names := map[air.LocalID]bool{}
-	var add func(local air.LocalID)
-	add = func(local air.LocalID) {
-		if names[local] {
-			return
-		}
-		names[local] = true
-		for _, alias := range m.aliasedBy[local] {
-			add(alias)
-		}
-	}
-	add(read.local)
+func (m *mover) alone(read copiedRead, names map[air.LocalID]bool, anchors map[any]any) bool {
 	count := 0
 	visit := func(x *air.Expr) {
 		if local, ok := localOf(x); ok && names[local] {

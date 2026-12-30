@@ -384,9 +384,10 @@ type mover struct {
 	stmt      any
 	unsettled bool
 	reads     int
-	// within maps a name bound to part of a binding's value, such as a
-	// name a pattern binds to `b.inner`, to that binding.
-	within map[air.LocalID]air.LocalID
+	// within maps a name that reads its value where another binding keeps
+	// it, such as `x` in `let x = arr[0]` or a name a pattern binds to
+	// `b.inner`, to every binding its value was read from.
+	within map[air.LocalID][]air.LocalID
 }
 
 // copiedRead is a read that takes a copy of the value of local, in the
@@ -415,7 +416,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
 		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{},
-		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID]air.LocalID{},
+		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID][]air.LocalID{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -854,6 +855,10 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		}
 		m.expr(st.Value, how)
 		m.bind(st.Local, st.Value)
+		if how == "" && st.Value != nil && !m.fresh(st.Value) {
+			// The name reads its value where it is.
+			m.tie(st.Local, st.Value)
+		}
 	case air.StmtAssignGlobal:
 		m.expr(st.Value, "stored in a module binding")
 	case air.StmtSetField, air.StmtSetPointee:
@@ -865,6 +870,7 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		m.expr(st.Target, "")
 		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
 			m.state.rebind(local)
+			m.tie(local, st.Target)
 			if st.Take {
 				// `for own` gives each key and value to the body.
 				delete(m.aliases, local)
@@ -960,7 +966,6 @@ func (m *mover) bind(local air.LocalID, value *air.Expr) {
 	}
 	if a, ok := m.aliasOf(value); ok {
 		m.share(local, a)
-		m.inside(local, value)
 	}
 }
 
@@ -1251,6 +1256,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 			// The catch block's value is returned in place of the function's.
 			m.branch(func() {
 				m.state.rebind(payload.CatchLocal)
+				m.tie(payload.CatchLocal, e.Target)
 				m.block(&payload.Catch, "returned")
 			})
 		}
@@ -1500,9 +1506,9 @@ func matchSubject(e *air.Expr, payload *air.MatchExprPayload, id air.MatchVarID)
 func (m *mover) bindPattern(local air.LocalID, subject *air.Expr) {
 	m.state.rebind(local)
 	delete(m.aliases, local)
+	m.tie(local, subject)
 	if a, ok := m.aliasOf(subject); ok {
 		m.share(local, a)
-		m.inside(local, subject)
 	} else if made := newBehindPointer(subject); made != nil && m.lent[made] {
 		// The match only looks at the value, which is freed after it.
 		m.share(local, alias{from: "the value the match looks at"})
