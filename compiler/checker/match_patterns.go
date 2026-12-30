@@ -192,6 +192,7 @@ const (
 	matchKindOpaque matchTypeKind = iota
 	matchKindBool
 	matchKindInt
+	matchKindByte
 	matchKindRune
 	matchKindStr
 	matchKindEnum
@@ -227,6 +228,8 @@ func classifyMatchType(t Type) matchTypeKind {
 		return matchKindBool
 	case Int:
 		return matchKindInt
+	case Byte:
+		return matchKindByte
 	case Rune:
 		return matchKindRune
 	case Str:
@@ -351,16 +354,10 @@ func (c *Checker) checkPatternShape(expr parse.Expression, varID int, typ Type, 
 		return ctx.invalid(c, location, "Pattern in boolean match must be a boolean literal (true or false)", "expected `true`, `false`, `_`, or a name")
 	case matchKindInt:
 		return c.checkIntPattern(expr, ctx)
+	case matchKindByte:
+		return c.checkBytePattern(expr, ctx)
 	case matchKindRune:
-		if lit, ok := expr.(*parse.RuneLiteral); ok {
-			value, valid := c.parseRuneLiteralValue(lit)
-			if !valid {
-				ctx.failed = true
-				return nil
-			}
-			return &IntPattern{Location: location, Start: int(value), End: int(value), Rune: true}
-		}
-		return ctx.invalid(c, location, "Pattern in Rune match must be a rune literal or '_'", "expected a rune literal, `_`, or a name")
+		return c.checkRunePattern(expr, ctx)
 	case matchKindStr:
 		if lit, ok := expr.(*parse.StrLiteral); ok {
 			return &StrPattern{Location: location, Value: lit.Value}
@@ -508,6 +505,83 @@ func (c *Checker) checkIntPattern(expr parse.Expression, ctx *patternContext) Pa
 		return &IntPattern{Location: location, Start: value, End: value}
 	}
 	return ctx.invalid(c, location, fmt.Sprintf("Invalid pattern for Int match: %T", expr), "expected an integer literal, range, enum variant, `_`, or a name")
+}
+
+func (c *Checker) checkBytePattern(expr parse.Expression, ctx *patternContext) Pattern {
+	location := expr.GetLocation()
+	extractByte := func(node parse.Expression, loc parse.Location) (int, bool) {
+		value, err := c.extractIntFromPattern(node)
+		if err != nil {
+			ctx.invalid(c, loc, fmt.Sprintf("Invalid integer literal: %s", err.Error()), "this is not a valid byte pattern")
+			return 0, false
+		}
+		if value < 0 || value > 255 {
+			ctx.invalid(c, loc, fmt.Sprintf("Byte pattern %d is out of range (0..255)", value), "expected an integer between 0 and 255")
+			return 0, false
+		}
+		return value, true
+	}
+	switch p := expr.(type) {
+	case *parse.NumLiteral, *parse.UnaryExpression:
+		value, ok := extractByte(expr, location)
+		if !ok {
+			return nil
+		}
+		return &IntPattern{Location: location, Start: value, End: value}
+	case *parse.RangeExpression:
+		start, ok := extractByte(p.Start, p.Start.GetLocation())
+		if !ok {
+			return nil
+		}
+		end, ok := extractByte(p.End, p.End.GetLocation())
+		if !ok {
+			return nil
+		}
+		if start > end {
+			return ctx.invalid(c, location, "Range start must be less than or equal to end", "range start must not exceed its end")
+		}
+		return &IntPattern{Location: location, Start: start, End: end}
+	}
+	return ctx.invalid(c, location, "Pattern in Byte match must be an integer literal, range, or '_'", "expected an integer (0..255), range, `_`, or a name")
+}
+
+func (c *Checker) checkRunePattern(expr parse.Expression, ctx *patternContext) Pattern {
+	location := expr.GetLocation()
+	extractRune := func(node parse.Expression, loc parse.Location, label string) (rune, bool) {
+		lit, ok := node.(*parse.RuneLiteral)
+		if !ok {
+			ctx.invalid(c, loc, "Pattern in Rune match must be a rune literal, range, or '_'", label)
+			return 0, false
+		}
+		value, valid := c.parseRuneLiteralValue(lit)
+		if !valid {
+			ctx.failed = true
+			return 0, false
+		}
+		return value, true
+	}
+	switch p := expr.(type) {
+	case *parse.RuneLiteral:
+		value, ok := extractRune(expr, location, "expected a rune literal, range, `_`, or a name")
+		if !ok {
+			return nil
+		}
+		return &IntPattern{Location: location, Start: int(value), End: int(value), Rune: true}
+	case *parse.RangeExpression:
+		start, ok := extractRune(p.Start, p.Start.GetLocation(), "range start must be a rune literal")
+		if !ok {
+			return nil
+		}
+		end, ok := extractRune(p.End, p.End.GetLocation(), "range end must be a rune literal")
+		if !ok {
+			return nil
+		}
+		if start > end {
+			return ctx.invalid(c, location, "Range start must be less than or equal to end", "range start must not exceed its end")
+		}
+		return &IntPattern{Location: location, Start: int(start), End: int(end), Rune: true}
+	}
+	return ctx.invalid(c, location, "Pattern in Rune match must be a rune literal, range, or '_'", "expected a rune literal, range, `_`, or a name")
 }
 
 func (c *Checker) checkEnumPattern(expr parse.Expression, enum *Enum, ctx *patternContext) Pattern {
