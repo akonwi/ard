@@ -80,6 +80,31 @@ let scores = [[90, 85], [70]]
 let first = scores.at(0).or([]).copy()
 ```
 
+## Changing a value through its binding
+
+Without the collector a `mut` binding is enough to change the value it
+holds in place: to call a method that changes its receiver, or `push` on a
+list, on the binding itself.
+
+```ard
+mut names: [Str] = []
+names.push("ada")
+mut bag = Bag{items: []}
+bag.add(4)                 // fn mut add(n: Int)
+```
+
+With the collector, on either target, such a call still needs a `&mut`
+pointer, so this code stops building when the collector is turned back on:
+"`.push()` requires a `&mut` receiver". Code that has to build both ways
+holds the value through a pointer, which every mode accepts:
+
+```ard
+let names: &mut [Str] = &mut []
+names.push("ada")
+let bag = &mut Bag{items: []}
+bag.add(4)
+```
+
 ## Parameters
 
 A parameter borrows its argument. The caller keeps the value. The function
