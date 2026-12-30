@@ -4482,14 +4482,22 @@ func (fl *functionLowerer) lowerExpr(expr checker.Expression) (*Expr, error) {
 			return fl.lowerErrorConstructor(typeID, e)
 		}
 		if e.Module == "ard/list" && e.Call.Name == "new" {
-			if len(e.Call.Args) != 1 {
-				return nil, fmt.Errorf("ard/list::new expects one checked argument")
+			if len(e.Call.Args) < 1 || len(e.Call.Args) > 2 {
+				return nil, fmt.Errorf("ard/list::new expects one or two checked arguments")
 			}
-			size, err := fl.lowerExpr(e.Call.Args[0])
-			if err != nil {
-				return nil, err
+			args := make([]Expr, len(e.Call.Args))
+			for i, arg := range e.Call.Args {
+				lowered, err := fl.lowerExpr(arg)
+				if err != nil {
+					return nil, err
+				}
+				args[i] = *lowered
 			}
-			return &Expr{Kind: ExprMakeListSized, Type: typeID, Args: []Expr{*size}}, nil
+			var payload ExprPayload
+			if e.Call.ArgOrder != nil {
+				payload = &CallExprPayload{ArgOrder: append([]int(nil), e.Call.ArgOrder...)}
+			}
+			return &Expr{Kind: ExprMakeListSized, Type: typeID, Args: args, Payload: payload}, nil
 		}
 		if e.Module == "ard/async" && e.Call.Name == "start" {
 			if len(e.Call.Args) != 1 {

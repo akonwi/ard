@@ -888,7 +888,14 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			stack[sp] = NewListVal(elems)
 			sp++
 		case OpMakeListSized:
-			size := stack[sp-1]
+			var size, capVal Value
+			hasCap := false
+			if inst.B == 2 {
+				sp--
+				capVal = stack[sp]
+				hasCap = true
+			}
+			size = stack[sp-1]
 			length := size.Num
 			if size.Kind == ValMaybe && size.Num != 0 {
 				length = size.Obj.(*Value).Num
@@ -897,8 +904,32 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 				panic("invalid Ard list length")
 			}
 			n := int(length)
+			c := n
+			if hasCap {
+				if capVal.Kind == ValMaybe {
+					if capVal.Num != 0 {
+						capacity := capVal.Obj.(*Value).Num
+						if capacity < 0 || int64(int(capacity)) != capacity || int(capacity) < n {
+							panic("invalid Ard list capacity")
+						}
+						c = int(capacity)
+					}
+				} else {
+					capacity := capVal.Num
+					if capacity < 0 || int64(int(capacity)) != capacity || int(capacity) < n {
+						panic("invalid Ard list capacity")
+					}
+					c = int(capacity)
+				}
+			}
 			control.allocate(memoryObject)
-			elems := control.allocValues(n)
+			var elems []Value
+			if c > n {
+				control.allocateItems(uint64(c), memoryValue)
+				elems = make([]Value, n, c)
+			} else {
+				elems = control.allocValues(n)
+			}
 			for i := range elems {
 				elems[i] = vm.zeroValue(air.TypeID(inst.A), types)
 			}
