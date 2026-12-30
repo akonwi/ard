@@ -1702,3 +1702,108 @@ func TestChangesThroughCopiesOfPointers(t *testing.T) {
 		},
 	})
 }
+
+// A name for an element of a value nothing keeps, such as the list a call
+// returns, cannot read it in place: the list is freed when the statement
+// is done. An element that copies implicitly is copied; one that owns
+// storage cannot be taken out of the list, as from any collection.
+func TestNamesForElementsOfTemporaries(t *testing.T) {
+	const decl = `struct Bag {
+  toks: [Tok],
+}
+
+fn names() [Str] {
+  ["n {1}", "m {2}"]
+}
+
+fn toks() [Tok] {
+  [make(1), make(2)]
+}
+
+fn found() [Tok]!Str {
+  Result::ok([make(3), make(4)])
+}
+
+fn missing() [Tok]? {
+  Maybe::new()
+}
+
+fn bagcall() Bag!Str {
+  Result::ok(Bag{toks: [make(5)]})
+}
+
+fn lists() [[Int]] {
+  [[1], [2, 3]]
+}
+
+`
+	runSoundCases(t, []soundCase{
+		{
+			name: "an element of a call's list",
+			program: decl + `fn main() {
+  let x = names()[1]
+  io::print(x)
+}
+`,
+			stdout: "m 2\n",
+		},
+		{
+			name: "elements of unwrapped new values",
+			program: decl + `fn main() {
+  let a = found().expect("no")[1]
+  let b = missing().or([make(6)])[0]
+  let c = bagcall().expect("no").toks[0]
+  let d = toks()[0]
+  io::print("{a.text} {b.text} {c.text} {d.text}")
+}
+`,
+			stdout: "t4 t6 t5 t1\n",
+		},
+		{
+			name: "assigned",
+			program: decl + `fn main() {
+  mut x = names()[0]
+  io::print(x)
+  x = names()[1]
+  io::print(x)
+}
+`,
+			stdout: "n 1\nm 2\n",
+		},
+		{
+			name: "still read in place",
+			program: decl + `fn main() {
+  match bagcall().expect("no").toks.at(0) {
+    t => {
+      let p = &t
+      io::print(p.text)
+    },
+    _ => (),
+  }
+  io::print(lists()[1].copy().size().to_str())
+  match lists().at(1) {
+    l => io::print("{l.size()}"),
+    _ => (),
+  }
+  for x in names() {
+    io::print(x)
+  }
+}
+`,
+			stdout: "t5\n2\n2\nn 1\nm 2\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "an element that owns storage",
+			program: decl + `fn main() {
+  let x = lists()[1]
+  io::print("{x.size()}")
+}
+`,
+			line:    30,
+			message: "an element cannot be moved out of the collection it is read from",
+			stdout:  "2\n",
+		},
+	})
+}

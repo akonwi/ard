@@ -977,11 +977,28 @@ func (m *mover) walkStmt(st *air.Stmt) {
 func (m *mover) namesElements(local air.LocalID) bool {
 	defs := m.defs[local]
 	for _, def := range defs {
-		if def == nil || def.Kind != air.ExprListAt {
+		if def == nil || def.Kind != air.ExprListAt || m.ofTemporary(def) {
 			return false
 		}
 	}
 	return len(defs) > 0
+}
+
+// ofTemporary reports whether e, an element or a field, is part of a value
+// made where it is read that nothing keeps, such as the list a call
+// returns in `names()[1]`. That value is freed when its statement is done,
+// so a name for the part cannot read it in place: it takes it, as a copy
+// when it copies implicitly.
+func (m *mover) ofTemporary(e *air.Expr) bool {
+	for e != nil && e.Target != nil {
+		switch e.Kind {
+		case air.ExprListAt, air.ExprGetField, air.ExprTupleElem:
+			e = e.Target
+			continue
+		}
+		break
+	}
+	return e != nil && e.Kind != air.ExprLoadLocal && e.Kind != air.ExprLoadGlobal && m.madeHere(e)
 }
 
 // takeInto walks a binding made by a `for own` loop, which takes its value
