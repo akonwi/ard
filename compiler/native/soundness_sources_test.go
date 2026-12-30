@@ -173,3 +173,84 @@ func orProgram(d orDefault, use string) string {
 	}
 	return strings.Replace(program, "USE", use, 1)
 }
+
+// subjectForm is a match subject whose value may come from more than one
+// place. A name its pattern binds can be read; moving it is refused, as the
+// match cannot tell which value it would give up.
+type subjectForm struct {
+	name, setup, subject, size string
+}
+
+func TestPatternsOverASubjectOfSeveralSources(t *testing.T) {
+	forms := []subjectForm{
+		{name: "an or on a Result with a binding default", setup: "  let r: ([Str]?)!Str = Result::err(\"e\")\n  let m2: [Str]? = Maybe::new([\"a {1}\", \"b\"])\n", subject: "r.or(m2)", size: "2"},
+		{name: "an or on a Result with a wrapped binding default", setup: "  let r: ([Str]?)!Str = Result::err(\"e\")\n  let l2 = [\"a {1}\", \"b\"]\n", subject: "r.or(Maybe::new(l2))", size: "2"},
+		{name: "an or on a Result with a new default", setup: "  let r: ([Str]?)!Str = Result::err(\"e\")\n", subject: "r.or(Maybe::new([\"q {1}\"]))", size: "1"},
+		{name: "an or of a new value with a binding default", setup: "  let m2: [Str]? = Maybe::new([\"a {1}\", \"b\"])\n", subject: "badm().or(m2)", size: "2"},
+		{name: "a conditional", setup: "  let a: [Str]? = Maybe::new([\"a {1}\", \"b\"])\n  let b: [Str]? = Maybe::new([\"c\"])\n", subject: "match a.is_some() {\n    true => a,\n    false => b,\n  }", size: "2"},
+		{name: "a match as a value", setup: "  let a: [Str]? = Maybe::new([\"a {1}\", \"b\"])\n  let b: [Str]? = Maybe::new([\"c\"])\n  let n = 1\n", subject: "match n {\n    1 => a,\n    _ => b,\n  }", size: "2"},
+		{name: "a block with a binding or a new value", setup: "  let a: [Str]? = Maybe::new([\"a {1}\", \"b\"])\n  let n = 1\n", subject: "{\n    match n > 0 {\n      true => a,\n      false => Maybe::new([\"z\"]),\n    }\n  }", size: "2"},
+	}
+	var read []soundCase
+	var moved []refusedCase
+	for _, f := range forms {
+		read = append(read, soundCase{
+			name:    f.name + ", read",
+			program: sourcesDecl + "fn main() {\n" + f.setup + "  match (" + f.subject + ") {\n    s => io::print(\"{s.size()}\"),\n    _ => (),\n  }\n}\n",
+			stdout:  f.size + "\n",
+		})
+		line := strings.Count(sourcesDecl+"fn main() {\n"+f.setup+"  match ("+f.subject+") {\n", "\n") + 1
+		moved = append(moved, refusedCase{
+			name:    f.name + ", moved",
+			program: sourcesDecl + "fn main() {\n" + f.setup + "  match (" + f.subject + ") {\n    s => io::print(\"{sinkl(move s)}\"),\n    _ => (),\n  }\n}\n",
+			line:    line,
+			message: "`s` cannot be moved out of the value the match looks at",
+			stdout:  f.size + "\n",
+		})
+	}
+	// What has one binding for its only source moves that binding.
+	read = append(read,
+		soundCase{
+			name: "an or with an empty default, moved",
+			program: sourcesDecl + `fn main() {
+  let r: ([Str]?)!Str = Result::ok(Maybe::new(["a {1}", "b"]))
+  match r.or(Maybe::new()) {
+    s => io::print("{sinkl(move s)}"),
+    _ => (),
+  }
+}
+`,
+			stdout: "2\n",
+		},
+		soundCase{
+			name: "a wrapped binding, moved",
+			program: sourcesDecl + `fn main() {
+  let l = ["a {1}", "b"]
+  match Maybe::new(l) {
+    s => io::print("{sinkl(move s)}"),
+    _ => (),
+  }
+}
+`,
+			stdout: "2\n",
+		},
+		soundCase{
+			name: "a conditional of one binding, moved",
+			program: sourcesDecl + `fn main() {
+  let a: [Str]? = Maybe::new(["a {1}", "b"])
+  let n = 1
+  match (match n > 0 {
+    true => a,
+    false => a,
+  }) {
+    s => io::print("{sinkl(move s)}"),
+    _ => (),
+  }
+}
+`,
+			stdout: "2\n",
+		},
+	)
+	runSoundCases(t, read)
+	runRefusedCases(t, moved)
+}

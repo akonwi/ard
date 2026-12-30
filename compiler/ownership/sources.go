@@ -168,6 +168,29 @@ func constant(e *air.Expr) bool {
 	return false
 }
 
+// soleBinding returns the binding the value of e is, through wrappers,
+// unwrappings, blocks and every other way eachSource follows, when it can
+// be no other value: every source of e but a Maybe that holds nothing is
+// that one binding. A value that may come from two bindings, or from a
+// binding and a value made here, is not one binding's.
+func soleBinding(e *air.Expr) (air.LocalID, bool) {
+	var root air.LocalID
+	found, other := false, false
+	eachSource(e, func(source *air.Expr) {
+		if empty(source) {
+			return
+		}
+		local, ok := localOf(source)
+		switch {
+		case !ok, found && local != root:
+			other = true
+		default:
+			root, found = local, true
+		}
+	})
+	return root, found && !other
+}
+
 // fallsBackToNew reports whether what an `or` falls back to is a value of
 // its own that nothing else holds, so that the `or` is new when what it
 // unwraps is. A default a binding holds, or part of one, is the value the

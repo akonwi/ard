@@ -1700,42 +1700,15 @@ func (m *mover) bindPattern(local air.LocalID, subject *air.Expr) {
 	}
 	// The subject is read where something else keeps it: a binding inside
 	// a wrapper, as `Maybe::new(t)` keeps `t`, or a block's or an
-	// unwrapping's value. The name is part of that, and owns nothing.
-	if root, ok := wrappedLocal(subject); ok {
+	// unwrapping's value. The name is part of that, and owns nothing. A
+	// subject that may be one of two values, as an `or` with its default
+	// or a conditional may, is no one binding's, and the name cannot be
+	// moved.
+	if root, ok := soleBinding(subject); ok {
 		m.share(local, alias{root: root, hasRoot: true})
 		return
 	}
 	m.share(local, alias{from: "the value the match looks at"})
-}
-
-// wrappedLocal returns the binding whose value e is, as it is wrapped or
-// unwrapped on the way, or as a block hands it out: `Maybe::new(t)`, `{ t }`.
-func wrappedLocal(e *air.Expr) (air.LocalID, bool) {
-	for depth := 0; e != nil && depth < 64; depth++ {
-		if local, ok := localOf(e); ok {
-			return local, true
-		}
-		switch {
-		case wraps(e.Kind) || unwraps(e.Kind):
-			switch {
-			case e.Target != nil:
-				e = e.Target
-			case len(e.Args) == 1:
-				e = &e.Args[0]
-			default:
-				return 0, false
-			}
-		case e.Kind == air.ExprBlock || e.Kind == air.ExprUnsafeBlock:
-			payload, _ := e.Payload.(*air.BlockExprPayload)
-			if payload == nil {
-				return 0, false
-			}
-			e = payload.Body.Result
-		default:
-			return 0, false
-		}
-	}
-	return 0, false
 }
 
 // closure walks the creation of a closure. One that outlives the call owns
