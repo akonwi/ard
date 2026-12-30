@@ -76,6 +76,7 @@ func (c *Checker) checkPatternMatch(s *parse.MatchExpression, subject Expression
 	valid := true
 	merged := true
 	var resultType Type
+	var firstArm parse.Location
 	for _, matchCase := range s.Cases {
 		ctx := &patternContext{vars: vars, legacyMaybe: legacyMaybe}
 		pattern := c.checkPattern(matchCase.Pattern, 0, subjectType, true, ctx)
@@ -100,7 +101,7 @@ func (c *Checker) checkPatternMatch(s *parse.MatchExpression, subject Expression
 		arms = append(arms, arm)
 		patterns = append(patterns, pattern)
 		if merged {
-			resultType, merged = mergeMatchResultType(c, resultType, body.Type(), matchCase.Pattern.GetLocation(), allowMixedVoid)
+			resultType, merged = mergeMatchResultType(c, resultType, body.Type(), matchCase.Pattern.GetLocation(), &firstArm, allowMixedVoid)
 		}
 	}
 	if !valid {

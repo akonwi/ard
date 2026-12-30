@@ -1820,10 +1820,13 @@ func TestIfBranchMismatchHasStructuredLabels(t *testing.T) {
 	c := checker.New("main.ard", result.Program, nil)
 	c.Check()
 	diagnostic := requireDiagnosticCode(t, c.Diagnostics(), checker.DiagnosticCodeBranchTypeMismatch)
-	if diagnostic.Message != "All branches must have the same result type" || diagnostic.Primary.Span.Location != elseBranch.Body[0].GetLocation() {
+	// The function's result type is what the branches must produce, so
+	// the one out of line with it is blamed.
+	if diagnostic.Message != "All branches must have the same result type" || diagnostic.Primary.Span.Location != elseBranch.Body[0].GetLocation() ||
+		diagnostic.Primary.Message != "this branch produces `Str`, but `Int` is expected" {
 		t.Fatalf("diagnostic = %#v", diagnostic)
 	}
-	if len(diagnostic.Secondary) != 1 || diagnostic.Secondary[0].Span.Location != chain.Body[0].GetLocation() {
+	if len(diagnostic.Secondary) != 0 {
 		t.Fatalf("secondary = %#v", diagnostic.Secondary)
 	}
 }
@@ -1849,7 +1852,8 @@ fn main() {
 	if diagnostic.Message != "Type mismatch in match branches: expected Str, got Void" || diagnostic.Title != "Incompatible match branch types" {
 		t.Fatalf("diagnostic = %#v", diagnostic)
 	}
-	if diagnostic.Primary.Message != "this branch produces `Void`" || len(diagnostic.Secondary) != 0 {
+	if diagnostic.Primary.Message != "this branch produces `Void`" || len(diagnostic.Secondary) != 1 ||
+		diagnostic.Secondary[0].Message != "an earlier branch produces `Str`" || diagnostic.Secondary[0].Span.Location.Start.Row != 6 {
 		t.Fatalf("labels = %#v / %#v", diagnostic.Primary, diagnostic.Secondary)
 	}
 }

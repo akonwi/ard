@@ -3066,18 +3066,22 @@ func (c *Checker) qualifiedUnionPatternMember(unionType *Union, target, property
 	return matched, matchedIndex, matched != nil, false
 }
 
-func mergeMatchResultType(c *Checker, current Type, next Type, loc parse.Location, allowMixedVoid bool) (Type, bool) {
+// mergeMatchResultType joins the result type of a match's arms so far,
+// current, with the next arm's, at loc. first holds the location of the
+// arm that gave current, for the diagnostic when they do not join.
+func mergeMatchResultType(c *Checker, current Type, next Type, loc parse.Location, first *parse.Location, allowMixedVoid bool) (Type, bool) {
 	if current == nil {
+		*first = loc
 		return next, true
 	}
 	if expected, got, ok := mixedVoidMatchTypes(current, next); ok && !allowMixedVoid {
-		c.addDiagnostic(branchTypeMismatchDiagnostic{
-			Expected:      expected,
-			Actual:        got,
-			ActualSpan:    c.sourceSpan(loc),
-			LegacyMessage: matchBranchTypeMismatch(expected, got),
-			Title:         "Incompatible match branch types",
-		}.build())
+		c.addBranchMismatch(branchMismatch{
+			Title:    "Incompatible match branch types",
+			Legacy:   matchBranchTypeMismatch,
+			Expected: c.expectedExpr,
+			Earlier:  current, EarlierLoc: *first,
+			Later: next, LaterLoc: loc,
+		}, matchBranchTypeMismatch(expected, got))
 		return nil, false
 	}
 	if validationEqualTypes(current, next) || validationEqualTypes(next, current) {
@@ -3099,14 +3103,61 @@ func mergeMatchResultType(c *Checker, current Type, next Type, loc parse.Locatio
 	if allowMixedVoid {
 		return Void, true
 	}
-	c.addDiagnostic(branchTypeMismatchDiagnostic{
-		Expected:      current,
-		Actual:        next,
-		ActualSpan:    c.sourceSpan(loc),
-		LegacyMessage: typeMismatch(current, next),
-		Title:         "Incompatible match branch types",
-	}.build())
+	c.addBranchMismatch(branchMismatch{
+		Title:    "Incompatible match branch types",
+		Legacy:   matchBranchTypeMismatch,
+		Expected: c.expectedExpr,
+		Earlier:  current, EarlierLoc: *first,
+		Later: next, LaterLoc: loc,
+	}, typeMismatch(current, next))
 	return nil, false
+}
+
+// branchMismatch is two branches of a match or an if whose results do not
+// join: an earlier one's and a later one's, and the type the branches are
+// expected to produce, if there is one.
+type branchMismatch struct {
+	Title string
+	// Legacy is the plain message for a branch that produces got where
+	// want is expected.
+	Legacy               func(want, got Type) string
+	Expected             Type
+	Earlier, Later       Type
+	EarlierLoc, LaterLoc parse.Location
+}
+
+// addBranchMismatch reports branches whose results do not join. With an
+// expected type, it points at the first branch out of line with it;
+// otherwise at the later branch, beside what the earlier one produces.
+// legacy is the plain message for the latter.
+func (c *Checker) addBranchMismatch(m branchMismatch, legacy string) {
+	if want := m.Expected; want != nil && want != Void && !IsInvalid(want) {
+		for _, branch := range []struct {
+			typ Type
+			loc parse.Location
+		}{{m.Earlier, m.EarlierLoc}, {m.Later, m.LaterLoc}} {
+			if c.areCompatible(want, branch.typ) {
+				continue
+			}
+			c.addDiagnostic(branchTypeMismatchDiagnostic{
+				Expected:      want,
+				Actual:        branch.typ,
+				ActualSpan:    c.sourceSpan(branch.loc),
+				ExpectedType:  true,
+				LegacyMessage: m.Legacy(want, branch.typ),
+				Title:         m.Title,
+			}.build())
+			return
+		}
+	}
+	c.addDiagnostic(branchTypeMismatchDiagnostic{
+		Expected:      m.Earlier,
+		Actual:        m.Later,
+		ExpectedSpan:  c.sourceSpanPtr(m.EarlierLoc),
+		ActualSpan:    c.sourceSpan(m.LaterLoc),
+		LegacyMessage: legacy,
+		Title:         m.Title,
+	}.build())
 }
 
 func mixedVoidMatchTypes(left Type, right Type) (Type, Type, bool) {
@@ -9512,27 +9563,13 @@ func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expressi
 					referenceType = block.Type()
 				}
 			} else if referenceType != nil {
-				if expected, got, mixed := mixedVoidMatchTypes(referenceType, block.Type()); mixed {
-					c.addDiagnostic(branchTypeMismatchDiagnostic{
-						Expected:      expected,
-						Actual:        got,
-						ExpectedSpan:  c.sourceSpanPtr(referenceSpan),
-						ActualSpan:    c.sourceSpan(bodyResultLocation(current.Body, current.GetLocation())),
-						LegacyMessage: "All branches must have the same result type",
-						Title:         "Incompatible if branch types",
-					}.build())
+				if _, _, mixed := mixedVoidMatchTypes(referenceType, block.Type()); mixed {
+					c.addIfBranchMismatch(expectedType, referenceType, referenceSpan, block.Type(), bodyResultLocation(current.Body, current.GetLocation()))
 					return nil
 				}
 				merged, compatible := c.ifResultType(expectedType, referenceType, block.Type(), bodyResultLocation(current.Body, current.GetLocation()))
 				if !compatible {
-					c.addDiagnostic(branchTypeMismatchDiagnostic{
-						Expected:      referenceType,
-						Actual:        block.Type(),
-						ExpectedSpan:  c.sourceSpanPtr(referenceSpan),
-						ActualSpan:    c.sourceSpan(bodyResultLocation(current.Body, current.GetLocation())),
-						LegacyMessage: "All branches must have the same result type",
-						Title:         "Incompatible if branch types",
-					}.build())
+					c.addIfBranchMismatch(expectedType, referenceType, referenceSpan, block.Type(), bodyResultLocation(current.Body, current.GetLocation()))
 					return nil
 				}
 				if merged == Void && referenceType != Void {
@@ -9583,27 +9620,13 @@ func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expressi
 				referenceType = Void
 			}
 		} else {
-			if expected, got, mixed := mixedVoidMatchTypes(referenceType, body.Type()); mixed {
-				c.addDiagnostic(branchTypeMismatchDiagnostic{
-					Expected:      expected,
-					Actual:        got,
-					ExpectedSpan:  c.sourceSpanPtr(referenceSpan),
-					ActualSpan:    c.sourceSpan(bodyResultLocation(current.Body, current.GetLocation())),
-					LegacyMessage: "All branches must have the same result type",
-					Title:         "Incompatible if branch types",
-				}.build())
+			if _, _, mixed := mixedVoidMatchTypes(referenceType, body.Type()); mixed {
+				c.addIfBranchMismatch(expectedType, referenceType, referenceSpan, body.Type(), bodyResultLocation(current.Body, current.GetLocation()))
 				return nil
 			}
 			merged, compatible := c.ifResultType(expectedType, referenceType, body.Type(), bodyResultLocation(current.Body, current.GetLocation()))
 			if !compatible {
-				c.addDiagnostic(branchTypeMismatchDiagnostic{
-					Expected:      referenceType,
-					Actual:        body.Type(),
-					ExpectedSpan:  c.sourceSpanPtr(referenceSpan),
-					ActualSpan:    c.sourceSpan(bodyResultLocation(current.Body, current.GetLocation())),
-					LegacyMessage: "All branches must have the same result type",
-					Title:         "Incompatible if branch types",
-				}.build())
+				c.addIfBranchMismatch(expectedType, referenceType, referenceSpan, body.Type(), bodyResultLocation(current.Body, current.GetLocation()))
 				return nil
 			}
 			if merged == Void && referenceType != Void {
@@ -9662,6 +9685,18 @@ func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expressi
 		}
 	}
 	return &If{Branches: branches, Else: elseBlock, ResultType: referenceType}
+}
+
+// addIfBranchMismatch reports branches of an if whose results do not join.
+func (c *Checker) addIfBranchMismatch(expected Type, earlier Type, earlierLoc parse.Location, later Type, laterLoc parse.Location) {
+	legacy := func(Type, Type) string { return "All branches must have the same result type" }
+	c.addBranchMismatch(branchMismatch{
+		Title:    "Incompatible if branch types",
+		Legacy:   legacy,
+		Expected: expected,
+		Earlier:  earlier, EarlierLoc: earlierLoc,
+		Later: later, LaterLoc: laterLoc,
+	}, legacy(nil, nil))
 }
 
 // ifResultType merges the result types of two if branches. Branches that
@@ -11479,6 +11514,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 
 		sel := &Select{}
 		var resultType Type
+		var firstArm parse.Location
 		var defaultSpan *SourceSpan
 
 		for _, arm := range s.Cases {
@@ -11495,7 +11531,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				}
 				body := c.checkMatchArmBlock(arm.Body, nil)
 				sel.Arms = append(sel.Arms, SelectArm{Kind: SelectArmDefault, Body: body})
-				if merged, ok := mergeMatchResultType(c, resultType, body.Type(), arm.Op.GetLocation(), allowMixedVoid); ok {
+				if merged, ok := mergeMatchResultType(c, resultType, body.Type(), arm.Op.GetLocation(), &firstArm, allowMixedVoid); ok {
 					resultType = merged
 				}
 				continue
@@ -11538,7 +11574,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					}
 				})
 				sel.Arms = append(sel.Arms, SelectArm{Kind: SelectArmRecv, Channel: channel, Binding: binding, ElemType: elem, Body: body})
-				if merged, ok := mergeMatchResultType(c, resultType, body.Type(), op.GetLocation(), allowMixedVoid); ok {
+				if merged, ok := mergeMatchResultType(c, resultType, body.Type(), op.GetLocation(), &firstArm, allowMixedVoid); ok {
 					resultType = merged
 				}
 			case "send":
@@ -11557,7 +11593,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				value := c.checkExprAs(op.Method.Args[0].Value, elem)
 				body := c.checkMatchArmBlock(arm.Body, nil)
 				sel.Arms = append(sel.Arms, SelectArm{Kind: SelectArmSend, Channel: channel, ElemType: elem, Value: value, Body: body})
-				if merged, ok := mergeMatchResultType(c, resultType, body.Type(), op.GetLocation(), allowMixedVoid); ok {
+				if merged, ok := mergeMatchResultType(c, resultType, body.Type(), op.GetLocation(), &firstArm, allowMixedVoid); ok {
 					resultType = merged
 				}
 			default:
@@ -11612,6 +11648,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 		var catchAll *Block
 		var catchAllSpan *SourceSpan
 		var conditionalResultType Type
+		var firstArm parse.Location
 
 		for _, matchCase := range s.Cases {
 			if matchCase.Condition == nil {
@@ -11623,7 +11660,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					catchAllSpan = &span
 					catchAll = c.checkMatchArmBlock(matchCase.Body, nil)
 					var ok bool
-					conditionalResultType, ok = mergeMatchResultType(c, conditionalResultType, catchAll.Type(), matchCase.GetLocation(), allowMixedVoid)
+					conditionalResultType, ok = mergeMatchResultType(c, conditionalResultType, catchAll.Type(), matchCase.GetLocation(), &firstArm, allowMixedVoid)
 					if !ok {
 						return nil
 					}
@@ -11641,7 +11678,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 
 					body := c.checkMatchArmBlock(matchCase.Body, nil)
 					var ok bool
-					conditionalResultType, ok = mergeMatchResultType(c, conditionalResultType, body.Type(), matchCase.GetLocation(), allowMixedVoid)
+					conditionalResultType, ok = mergeMatchResultType(c, conditionalResultType, body.Type(), matchCase.GetLocation(), &firstArm, allowMixedVoid)
 					if !ok {
 						return nil
 					}

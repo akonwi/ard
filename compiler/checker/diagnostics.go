@@ -2557,15 +2557,29 @@ func (d incorrectArgumentTypeDiagnostic) build() Diagnostic {
 }
 
 type branchTypeMismatchDiagnostic struct {
-	Expected      Type
-	Actual        Type
-	ExpectedSpan  *SourceSpan
-	ActualSpan    SourceSpan
+	Expected     Type
+	Actual       Type
+	ExpectedSpan *SourceSpan
+	ActualSpan   SourceSpan
+	// ExpectedType says Expected is the type the branches must produce,
+	// not what an earlier branch produces.
+	ExpectedType  bool
 	LegacyMessage string
 	Title         string
 }
 
 func (d branchTypeMismatchDiagnostic) build() Diagnostic {
+	if d.ExpectedType {
+		diagnostic := newLabeledDiagnostic(
+			Error,
+			d.LegacyMessage,
+			d.Title,
+			"",
+			DiagnosticLabel{Span: d.ActualSpan, Message: fmt.Sprintf("this branch produces `%s`, but `%s` is expected", d.Actual, d.Expected)},
+		)
+		diagnostic.Code = DiagnosticCodeBranchTypeMismatch
+		return diagnostic
+	}
 	secondary := []DiagnosticLabel{}
 	if d.ExpectedSpan != nil {
 		secondary = append(secondary, DiagnosticLabel{
