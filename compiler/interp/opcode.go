@@ -134,6 +134,7 @@ const (
 	OpListPrepend   // val = pop(); listRef = pop(); prepend
 	OpListSet       // val = pop(); idx = pop(); listRef = pop(); set
 	OpListSwap      // j = pop(); i = pop(); listRef = pop(); swap
+	OpListTruncate  // to = pop(); listRef = pop(); clamp, zero tail, shrink len keeping cap
 	OpListSort      // cmp = pop(); listRef = pop(); sort using closure cmp
 	OpListToList    // copy list
 

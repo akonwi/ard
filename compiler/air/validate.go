@@ -1185,9 +1185,9 @@ func binaryExprPayloadAllowed(kind ExprKind) bool {
 
 func callExprPayloadAllowed(kind ExprKind) bool {
 	switch kind {
-	case ExprFunctionRef, ExprCall, ExprMakeClosure, ExprCallClosure,
+	case ExprFunctionRef, ExprCall, ExprMakeClosure, ExprCallClosure, ExprMakeListSized,
 		ExprListAtChecked, ExprListSlice, ExprListIsEmpty, ExprListToList,
-		ExprListPrepend, ExprListPush, ExprListSet, ExprListSize, ExprListSort, ExprListSwap,
+		ExprListPrepend, ExprListPush, ExprListSet, ExprListSize, ExprListSort, ExprListSwap, ExprListTruncate,
 		ExprStrAt, ExprStrSlice, ExprStrBytes, ExprStrRunes, ExprStrSize, ExprStrIsEmpty,
 		ExprStrContains, ExprStrReplace, ExprStrReplaceAll, ExprStrStartsWith, ExprStrEndsWith,
 		ExprToStr, ExprStrTrim, ExprMapSet:

@@ -102,6 +102,15 @@ fn run(n: Int) Int {
 func TestMemoryLimitContainerGrowth(t *testing.T) {
 	for _, tc := range []struct{ name, source string }{
 		{"list make", `fn run(n: Int) Int { List::new<Int>(n).size() }`},
+		{"list make cap", `fn run(n: Int) Int {
+    let items = &mut List::new<Int>(cap: n)
+    mut i = 0
+    while i < n {
+      items.push(i)
+      i =+ 1
+    }
+    items.size()
+  }`},
 		{"list push", `fn run(n: Int) Int {
     let items = &mut List::new<Int>()
     mut i = 0

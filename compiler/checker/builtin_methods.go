@@ -22,9 +22,9 @@ var (
 	listMethodNames   = map[ListMethodKind]string{
 		ListAt: "at", ListSlice: "slice", ListIsEmpty: "is_empty", ListToList: "to_list",
 		ListPrepend: "prepend", ListPush: "push", ListSet: "set",
-		ListSize: "size", ListSort: "sort", ListSwap: "swap",
+		ListSize: "size", ListSort: "sort", ListSwap: "swap", ListTruncate: "truncate",
 	}
-	listMemberNames  = []string{"at", "prepend", "push", "set", "size", "slice", "sort", "swap"}
+	listMemberNames  = []string{"at", "prepend", "push", "set", "size", "slice", "sort", "swap", "truncate"}
 	sliceMemberNames = []string{"at", "is_empty", "set", "size", "slice", "swap", "to_list"}
 	mapMethodNames   = map[MapMethodKind]string{
 		MapKeys: "keys", MapSize: "size", MapGet: "get", MapSet: "set",

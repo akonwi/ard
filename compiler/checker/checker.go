@@ -8200,10 +8200,12 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 		kind = ListSort
 	case "swap":
 		kind = ListSwap
+	case "truncate":
+		kind = ListTruncate
 	default:
 		panic(fmt.Sprintf("Unknown List method: %s", methodName))
 	}
-	if kind == ListPush || kind == ListPrepend {
+	if kind == ListPush || kind == ListPrepend || kind == ListTruncate {
 		var sym Symbol
 		switch variable := subject.(type) {
 		case Variable:
@@ -8230,7 +8232,7 @@ func (c *Checker) createListMethod(subject Expression, methodName string, args [
 
 func isListMethodName(name string) bool {
 	switch name {
-	case "at", "slice", "is_empty", "to_list", "prepend", "push", "set", "size", "sort", "swap":
+	case "at", "slice", "is_empty", "to_list", "prepend", "push", "set", "size", "sort", "swap", "truncate":
 		return true
 	default:
 		return false

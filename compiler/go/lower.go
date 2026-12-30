@@ -3511,6 +3511,8 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return l.lowerListSet(fn, expr)
 	case air.ExprListSwap:
 		return l.lowerListSwap(fn, expr)
+	case air.ExprListTruncate:
+		return l.lowerListTruncate(fn, expr)
 	case air.ExprListSort:
 		return l.lowerListSort(fn, expr)
 	case air.ExprMakeMap:
@@ -7422,47 +7424,119 @@ func (l *lowerer) lowerMatchMaybe(fn air.Function, expr air.Expr) (loweredExpr, 
 	return loweredExpr{stmts: stmts, expr: resultExpr}, nil
 }
 
+func (l *lowerer) lowerOptionalListIntArg(fn air.Function, arg air.Expr, fallback ast.Expr) ([]ast.Stmt, ast.Expr, bool, error) {
+	if m, ok, err := l.tryLowerMaybePair(fn, arg, true); err != nil {
+		return nil, nil, false, err
+	} else if ok {
+		stmts := append([]ast.Stmt{}, m.stmts...)
+		switch arg.Kind {
+		case air.ExprMakeMaybeNone:
+			return stmts, fallback, true, nil
+		case air.ExprMakeMaybeSome:
+			return stmts, m.value, false, nil
+		default:
+			temp := l.nextTemp()
+			stmts = append(stmts,
+				&ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.DEFINE, Rhs: []ast.Expr{fallback}},
+				&ast.IfStmt{
+					Cond: m.cond,
+					Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(temp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{m.value}}}},
+				},
+			)
+			return stmts, l.ident(temp), false, nil
+		}
+	}
+	lowered, err := l.lowerExpr(fn, arg)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	temp := l.nextTemp()
+	stmts, err := l.initializeTemp(lowered.stmts, arg.Type, temp, lowered.expr)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	valTemp := l.nextTemp()
+	stmts = append(stmts,
+		&ast.AssignStmt{Lhs: []ast.Expr{l.ident(valTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{fallback}},
+		&ast.IfStmt{
+			Cond: l.maybeIsSomeExpr(l.ident(temp)),
+			Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(valTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{l.maybeValueExpr(l.ident(temp))}}}},
+		},
+	)
+	return stmts, l.ident(valTemp), false, nil
+}
+
 func (l *lowerer) lowerMakeListSized(fn air.Function, expr air.Expr) (loweredExpr, error) {
-	if len(expr.Args) != 1 {
-		return loweredExpr{}, fmt.Errorf("sized list construction expects one argument")
+	if len(expr.Args) < 1 || len(expr.Args) > 2 {
+		return loweredExpr{}, fmt.Errorf("sized list construction expects one or two arguments")
 	}
 	listType, err := l.goType(expr.Type)
 	if err != nil {
 		return loweredExpr{}, err
 	}
+	hasCap := len(expr.Args) == 2 && expr.Args[1].Kind != air.ExprMakeMaybeNone
+	reverseOrder := hasCap && expr.Args[0].Kind != air.ExprMakeMaybeNone && len(expr.ArgOrder()) == 2 && expr.ArgOrder()[0] == 1 && expr.ArgOrder()[1] == 0
 	var stmts []ast.Stmt
-	var value ast.Expr
-	if m, ok, err := l.tryLowerMaybePair(fn, expr.Args[0], true); err != nil {
-		return loweredExpr{}, err
-	} else if ok {
-		stmts = append(stmts, m.stmts...)
-		switch expr.Args[0].Kind {
-		case air.ExprMakeMaybeNone:
-			value = &ast.BasicLit{Kind: token.INT, Value: "0"}
-		case air.ExprMakeMaybeSome:
-			value = m.value
-		default:
-			sizeTemp := l.nextTemp()
-			stmts = append(stmts,
-				&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.BasicLit{Kind: token.INT, Value: "0"}}},
-				&ast.IfStmt{
-					Cond: m.cond,
-					Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{m.value}}}},
-				},
-			)
-			value = l.ident(sizeTemp)
-		}
-	} else {
-		size, err := l.lowerExpr(fn, expr.Args[0])
+	var sizeVal ast.Expr
+	var capVal ast.Expr
+	var capIsNone bool
+	if reverseOrder {
+		capArg, err := l.lowerExpr(fn, expr.Args[1])
 		if err != nil {
 			return loweredExpr{}, err
 		}
-		stmts = size.stmts
-		value = &ast.CallExpr{Fun: l.runtimeQualified("ValueOrZero"), Args: []ast.Expr{size.expr}}
+		sizeArg, err := l.lowerExpr(fn, expr.Args[0])
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		capTemp := l.nextTemp()
+		stmts, err = l.initializeTemp(capArg.stmts, expr.Args[1].Type, capTemp, capArg.expr)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		sizeTemp := l.nextTemp()
+		sizeStmts, err := l.initializeTemp(sizeArg.stmts, expr.Args[0].Type, sizeTemp, sizeArg.expr)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		stmts = append(stmts, sizeStmts...)
+		sizeValTemp := l.nextTemp()
+		capValTemp := l.nextTemp()
+		stmts = append(stmts,
+			&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeValTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.CallExpr{Fun: l.runtimeQualified("ValueOrZero"), Args: []ast.Expr{l.ident(sizeTemp)}}}},
+			&ast.AssignStmt{Lhs: []ast.Expr{l.ident(capValTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{l.ident(sizeValTemp)}},
+			&ast.IfStmt{
+				Cond: l.maybeIsSomeExpr(l.ident(capTemp)),
+				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(capValTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{l.maybeValueExpr(l.ident(capTemp))}}}},
+			},
+		)
+		sizeVal = l.ident(sizeValTemp)
+		capVal = l.ident(capValTemp)
+	} else {
+		var sizeStmts []ast.Stmt
+		sizeStmts, sizeVal, _, err = l.lowerOptionalListIntArg(fn, expr.Args[0], &ast.BasicLit{Kind: token.INT, Value: "0"})
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		stmts = append(stmts, sizeStmts...)
+		if hasCap {
+			var capStmts []ast.Stmt
+			capStmts, capVal, capIsNone, err = l.lowerOptionalListIntArg(fn, expr.Args[1], sizeVal)
+			if err != nil {
+				return loweredExpr{}, err
+			}
+			stmts = append(stmts, capStmts...)
+		} else {
+			capIsNone = true
+		}
+	}
+	makeArgs := []ast.Expr{listType, sizeVal}
+	if hasCap && !capIsNone {
+		makeArgs = append(makeArgs, capVal)
 	}
 	return loweredExpr{
 		stmts: stmts,
-		expr:  &ast.CallExpr{Fun: l.ident("make"), Args: []ast.Expr{listType, value}},
+		expr:  &ast.CallExpr{Fun: l.ident("make"), Args: makeArgs},
 	}, nil
 }
 
@@ -8210,6 +8284,48 @@ func (l *lowerer) lowerListPush(fn air.Function, expr air.Expr) (loweredExpr, er
 	}
 	stmts = append(stmts, assign)
 	return loweredExpr{stmts: stmts, expr: &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{targetExpr}}}, nil
+}
+
+func (l *lowerer) lowerListTruncate(fn air.Function, expr air.Expr) (loweredExpr, error) {
+	if expr.Target == nil || len(expr.Args) != 1 {
+		return loweredExpr{}, fmt.Errorf("list truncate expects target and length")
+	}
+	target, err := l.lowerMutationTarget(fn, expr.Target, "list truncate")
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	size, err := l.lowerExpr(fn, expr.Args[0])
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	ops := [2]operand{target, sourcedOperand(size, expr.Args[0].Type, &expr.Args[0])}
+	stmts, err := l.sequenceOperands(ops[:])
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	// The target is used up to four times (len check, clear, slice, assign).
+	if stmts, err = l.evaluateOnce(stmts, &ops[0]); err != nil {
+		return loweredExpr{}, err
+	}
+	targetExpr := ops[0].expr
+	sizeName := l.nextTemp()
+	stmts = append(stmts,
+		&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeName)}, Tok: token.DEFINE, Rhs: []ast.Expr{ops[1].expr}},
+		&ast.IfStmt{
+			Cond: &ast.BinaryExpr{X: l.ident(sizeName), Op: token.LSS, Y: &ast.BasicLit{Kind: token.INT, Value: "0"}},
+			Body: &ast.BlockStmt{List: []ast.Stmt{
+				&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeName)}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.BasicLit{Kind: token.INT, Value: "0"}}},
+			}},
+		},
+		&ast.IfStmt{
+			Cond: &ast.BinaryExpr{X: l.ident(sizeName), Op: token.LSS, Y: &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{targetExpr}}},
+			Body: &ast.BlockStmt{List: []ast.Stmt{
+				&ast.ExprStmt{X: &ast.CallExpr{Fun: l.ident("clear"), Args: []ast.Expr{&ast.SliceExpr{X: targetExpr, Low: l.ident(sizeName)}}}},
+				&ast.AssignStmt{Lhs: []ast.Expr{targetExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.SliceExpr{X: targetExpr, High: l.ident(sizeName)}}},
+			}},
+		},
+	)
+	return loweredExpr{stmts: stmts, expr: l.ident("nil")}, nil
 }
 
 // lowerMutationTarget lowers the receiver of a built-in method that writes

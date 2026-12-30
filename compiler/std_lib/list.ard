@@ -1,6 +1,6 @@
 use ard/testing
 
-fn new(size: Int?) [$T] {
+fn new(size: Int?, cap: Int?) [$T] {
   let list: [$T] = []
   list
 }
