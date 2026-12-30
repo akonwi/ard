@@ -49,6 +49,15 @@ Implemented so far:
   was when the `defer` statement ran, so such a binding keeps the value of
   every pass through a loop until the function returns.
 - Printing frees the strings it builds.
+- A value that copies implicitly is moved instead where it is taken at the
+  last use of its binding: no path reads the binding again before it is
+  bound again, no pointer, closure, fiber, or deferred work can reach the
+  binding, and the statement that takes it reads it nowhere else. The copy
+  and the free of the original are both skipped, and no program can tell.
+  Where the check cannot prove the use is the last, the value is copied, so
+  the rule a program is written to stays the one below. The self-hosted
+  lexer, which returns and stores tokens that hold strings, copies 2.6
+  million strings a pass over 617 files instead of 6.5 million.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter

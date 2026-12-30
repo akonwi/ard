@@ -680,3 +680,180 @@ fn lists(n: Int) ([Int], [Int]) {
 		})
 	}
 }
+
+// TestPlanMovesAValueThatCopiesAtItsLastUse checks which reads that take a
+// value that copies implicitly are planned as moves, because nothing reads
+// the binding afterwards, and which stay copies.
+func TestPlanMovesAValueThatCopiesAtItsLastUse(t *testing.T) {
+	program := lowerForTest(t, `struct Tok {
+  text: Str,
+  n: Int,
+}
+
+struct Holder {
+  tok: Tok,
+}
+
+fn make(i: Int) Tok {
+  Tok{text: "t{i}", n: i}
+}
+
+fn keep(own kept: Tok) Holder {
+  Holder{tok: kept}
+}
+
+fn text_of(t: &Tok) &Str {
+  &t.text
+}
+
+fn returned() Tok {
+  let a = make(1)
+  let b = a
+  b
+}
+
+fn stored() [Tok] {
+  mut list: [Tok] = []
+  let a = make(1)
+  list.push(a)
+  let s = "s"
+  list.push(Tok{text: s, n: 1})
+  list
+}
+
+fn arms(c: Bool) Tok {
+  if c {
+    let a = make(1)
+    a
+  } else {
+    let b = make(2)
+    b
+  }
+}
+
+fn carried() [Tok] {
+  mut list: [Tok] = []
+  mut a = make(0)
+  for mut i = 0; i < 3; i =+ 1 {
+    list.push(a)
+    a = make(i)
+  }
+  list
+}
+
+fn read_again() Int {
+  mut list: [Tok] = []
+  let a = make(1)
+  list.push(a)
+  a.n
+}
+
+fn every_pass() [Tok] {
+  mut list: [Tok] = []
+  let a = make(1)
+  for mut i = 0; i < 3; i =+ 1 {
+    list.push(a)
+  }
+  list
+}
+
+fn pointed() Str {
+  mut list: [Tok] = []
+  let a = make(1)
+  let p = text_of(&a)
+  list.push(a)
+  p.*
+}
+
+fn captured() Str {
+  mut list: [Tok] = []
+  let a = make(1)
+  let f = fn() Str { a.text }
+  list.push(a)
+  f()
+}
+
+fn twice() [Holder] {
+  mut list: [Holder] = []
+  let a = make(1)
+  list.push(Holder{tok: a})
+  list.push(Holder{tok: a})
+  let b = make(2)
+  list.push(keep(move b))
+  list
+}
+
+fn deferred() [Tok] {
+  mut list: [Tok] = []
+  let a = make(1)
+  defer {
+    a.n
+  }
+  list.push(a)
+  list
+}
+`)
+	diagnostics, plan := CheckWithPlan(program, Options{})
+	if len(diagnostics) != 0 {
+		t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+	}
+	tests := []struct {
+		function string
+		moved    string
+		copied   string
+	}{
+		// The last use of a binding, returned, bound, stored, or given to
+		// an own parameter, moves it.
+		{"returned", "a b", ""},
+		{"keep", "kept", ""},
+		{"stored", "a s", ""},
+		{"arms", "a b", ""},
+		// Bound again before the loop reads it next.
+		{"carried", "a", ""},
+		// Read after it is taken, on this pass or the next.
+		{"read_again", "", "a"},
+		{"every_pass", "", "a"},
+		// Something else may read the binding later: a pointer, a closure,
+		// or deferred work.
+		{"pointed", "", "a"},
+		{"captured", "", "a"},
+		{"deferred", "", "a"},
+		// The first of two takes copies; the second is the last.
+		{"twice", "a b", "a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.function, func(t *testing.T) {
+			var fn *air.Function
+			for i := range program.Functions {
+				if program.Functions[i].Name == tt.function {
+					fn = &program.Functions[i]
+				}
+			}
+			facts := plan.Functions[fn]
+			if fn == nil || facts == nil {
+				t.Fatalf("no plan for %s", tt.function)
+			}
+			reads := func(exprs map[*air.Expr]bool) string {
+				var names []string
+				for e := range exprs {
+					// The list each function returns moves as any list does.
+					if local, ok := localOf(e); ok && fn.Locals[local].Name != "list" {
+						names = append(names, fn.Locals[local].Name)
+					}
+				}
+				sort.Strings(names)
+				return strings.Join(names, " ")
+			}
+			moved := map[*air.Expr]bool{}
+			for e := range facts.Moves {
+				moved[e] = true
+			}
+			if got := reads(moved); got != tt.moved {
+				t.Errorf("moved = %q, want %q", got, tt.moved)
+			}
+			if got := reads(facts.Copies); got != tt.copied {
+				t.Errorf("copied = %q, want %q", got, tt.copied)
+			}
+		})
+	}
+}

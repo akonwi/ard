@@ -65,7 +65,8 @@ type FunctionPlan struct {
 	// Copies holds the expressions whose value is copied where it is taken,
 	// because its type copies implicitly: it holds strings and nothing else
 	// that owns storage. The expression reads the value out of a binding or
-	// a collection that keeps it, so the taker needs strings of its own.
+	// a collection that keeps it, so the taker needs strings of its own. A
+	// read of a binding at its last use is in Moves instead.
 	Copies map[*air.Expr]bool
 	// Temporaries holds the expressions that make a new value which nothing
 	// takes: it is read where it is made, as an argument to a parameter that
@@ -120,7 +121,10 @@ type FunctionPlan struct {
 	// Moves maps an expression that gives bindings up to those bindings. The
 	// expression is the read of a binding whose value is taken, or the
 	// creation of a closure that outlives the call and takes what it
-	// captures. A binding has no value to free after it is given up.
+	// captures. A binding has no value to free after it is given up. The
+	// read of a binding whose value copies implicitly is here when it is the
+	// binding's last use (see lastUses): the binding gives its value up
+	// instead of keeping it to free.
 	Moves map[*air.Expr][]air.LocalID
 }
 
@@ -181,18 +185,24 @@ type moveState struct {
 	// deferred holds the bindings that deferred work will read when the
 	// function returns.
 	deferred map[air.LocalID]air.SourcePos
+	// copied holds, for each binding, the reads that took a copy of its
+	// value and may be its last use when control is here: no read of the
+	// binding has followed them on the way. A read of the binding ends
+	// that for each of them; see lastUses.
+	copied map[air.LocalID]map[*air.Expr]bool
 	// dead marks a point control cannot reach.
 	dead bool
 }
 
 func newMoveState() *moveState {
-	return &moveState{moved: map[air.LocalID]moveSite{}, deferred: map[air.LocalID]air.SourcePos{}}
+	return &moveState{moved: map[air.LocalID]moveSite{}, deferred: map[air.LocalID]air.SourcePos{}, copied: map[air.LocalID]map[*air.Expr]bool{}}
 }
 
 func (s *moveState) clone() *moveState {
 	c := &moveState{
 		moved:    make(map[air.LocalID]moveSite, len(s.moved)),
 		deferred: make(map[air.LocalID]air.SourcePos, len(s.deferred)),
+		copied:   make(map[air.LocalID]map[*air.Expr]bool, len(s.copied)),
 		dead:     s.dead,
 	}
 	for local, site := range s.moved {
@@ -201,7 +211,25 @@ func (s *moveState) clone() *moveState {
 	for local, pos := range s.deferred {
 		c.deferred[local] = pos
 	}
+	for local, reads := range s.copied {
+		c.copied[local] = cloneReads(reads)
+	}
 	return c
+}
+
+func cloneReads(reads map[*air.Expr]bool) map[*air.Expr]bool {
+	c := make(map[*air.Expr]bool, len(reads))
+	for read := range reads {
+		c[read] = true
+	}
+	return c
+}
+
+// rebind records that local has been given a new value: it holds no moved
+// value, and no read before this point took its last copy of this value.
+func (s *moveState) rebind(local air.LocalID) {
+	delete(s.moved, local)
+	delete(s.copied, local)
 }
 
 // join merges the state of another path that reaches the same point. A
@@ -224,6 +252,16 @@ func (s *moveState) join(other *moveState) {
 			s.deferred[local] = pos
 		}
 	}
+	for local, reads := range other.copied {
+		mine := s.copied[local]
+		if mine == nil {
+			s.copied[local] = cloneReads(reads)
+			continue
+		}
+		for read := range reads {
+			mine[read] = true
+		}
+	}
 }
 
 // covers reports whether s already records everything other does.
@@ -242,6 +280,13 @@ func (s *moveState) covers(other *moveState) bool {
 	for local := range other.deferred {
 		if _, ok := s.deferred[local]; !ok {
 			return false
+		}
+	}
+	for local, reads := range other.copied {
+		for read := range reads {
+			if !s.copied[local][read] {
+				return false
+			}
 		}
 	}
 	return true
@@ -323,6 +368,29 @@ type mover struct {
 	// kept holds the bindings the compiler made for the collection a `for
 	// own` loop took. Each owns what is left of it.
 	kept map[air.LocalID]bool
+
+	// lastUse holds the reads that take a copy of a binding's value, each
+	// with the binding and the statement it is in; notLast holds those of
+	// them the binding is read again after. walked holds every read of a
+	// binding the walk went through, aliasedBy the names ever bound to part
+	// of each binding's value, and stmt is the statement being walked: the
+	// innermost one, or the result of a block. unsettled is set when a
+	// loop was given up on before another pass found nothing new. See
+	// lastUses.
+	lastUse   map[*air.Expr]copiedRead
+	notLast   map[*air.Expr]bool
+	walked    map[*air.Expr]bool
+	aliasedBy map[air.LocalID][]air.LocalID
+	stmt      any
+	unsettled bool
+	reads     int
+}
+
+// copiedRead is a read that takes a copy of the value of local, in the
+// statement stmt.
+type copiedRead struct {
+	local air.LocalID
+	stmt  any
 }
 
 // The owners a borrowed binding can belong to, as diagnostics name them.
@@ -344,6 +412,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
 		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{},
+		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -389,6 +458,7 @@ func (m *mover) plan() *FunctionPlan {
 			plan.Owners[local] = true
 		}
 	}
+	m.lastUses(plan)
 	return plan
 }
 
@@ -663,6 +733,9 @@ func (m *mover) operand(e *air.Expr) bool {
 func (m *mover) share(local air.LocalID, a alias) {
 	m.aliases[local] = a
 	m.shared[local] = true
+	if a.hasRoot {
+		m.aliasedBy[a.root] = append(m.aliasedBy[a.root], local)
+	}
 }
 
 func (m *mover) report(message, help string, related air.SourcePos, note string) {
@@ -723,9 +796,13 @@ func (m *mover) setPos(pos air.SourcePos) {
 // block walks b. how says what happens to the block's result: it is empty
 // when the result is read in place, and otherwise names what takes it.
 func (m *mover) block(b *air.Block, how string) {
+	outer := m.stmt
+	defer func() { m.stmt = outer }()
 	for i := range b.Stmts {
-		m.stmt(&b.Stmts[i])
+		m.stmt = &b.Stmts[i]
+		m.walkStmt(&b.Stmts[i])
 	}
+	m.stmt = b.Result
 	if _, seen := m.scopes[b]; !seen {
 		m.scopes[b] = true
 	}
@@ -745,7 +822,7 @@ func (m *mover) block(b *air.Block, how string) {
 	}
 }
 
-func (m *mover) stmt(st *air.Stmt) {
+func (m *mover) walkStmt(st *air.Stmt) {
 	m.setPos(st.Pos)
 	switch st.Kind {
 	case air.StmtLet, air.StmtAssign:
@@ -759,7 +836,7 @@ func (m *mover) stmt(st *air.Stmt) {
 			// compiler keeps it in owns what the names leave.
 			m.expr(st.Value, "taken apart")
 			m.kept[st.Local] = true
-			delete(m.state.moved, st.Local)
+			m.state.rebind(st.Local)
 			delete(m.aliases, st.Local)
 			return
 		}
@@ -784,7 +861,7 @@ func (m *mover) stmt(st *air.Stmt) {
 	case air.StmtForMap:
 		m.expr(st.Target, "")
 		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
-			delete(m.state.moved, local)
+			m.state.rebind(local)
 			if st.Take {
 				// `for own` gives each key and value to the body.
 				delete(m.aliases, local)
@@ -831,7 +908,7 @@ func (m *mover) takeInto(st *air.Stmt) {
 		m.expr(st.Value, "taken by `for own`")
 		m.kept[st.Local] = true
 	}
-	delete(m.state.moved, st.Local)
+	m.state.rebind(st.Local)
 	delete(m.aliases, st.Local)
 }
 
@@ -858,7 +935,7 @@ func (m *mover) takenApart(st *air.Stmt) bool {
 
 // bind records that local now holds value.
 func (m *mover) bind(local air.LocalID, value *air.Expr) {
-	delete(m.state.moved, local)
+	m.state.rebind(local)
 	delete(m.aliases, local)
 	if value == nil {
 		return
@@ -930,21 +1007,23 @@ func (m *mover) loop(condition *air.Expr, body *air.Block, bound []air.LocalID) 
 	frame := &loopFrame{}
 	m.loops = append(m.loops, frame)
 	var exit *moveState
-	// Each pass can only add moved bindings, so this ends within one pass per
-	// local.
-	for pass := 0; pass <= len(m.fn.Locals)+1; pass++ {
+	// Each pass can only add moved bindings and reads that may be a
+	// binding's last, so this ends within one pass for each of those.
+	settled := false
+	for pass := 0; pass <= len(m.fn.Locals)+m.readCount()+1; pass++ {
 		m.state = entry.clone()
 		frame.breaks = nil
 		m.expr(condition, "")
 		exit = m.state.clone()
 		for _, local := range bound {
-			delete(m.state.moved, local)
+			m.state.rebind(local)
 		}
 		m.block(body, "")
 		for _, state := range frame.breaks {
 			exit.join(state)
 		}
 		if entry.covers(m.state) {
+			settled = true
 			break
 		}
 		back := m.state.clone()
@@ -957,6 +1036,9 @@ func (m *mover) loop(condition *air.Expr, body *air.Block, bound []air.LocalID) 
 		next := entry.clone()
 		next.join(back)
 		entry = next
+	}
+	if !settled {
+		m.unsettled = true
 	}
 	m.loops = m.loops[:len(m.loops)-1]
 	m.state = exit
@@ -1039,6 +1121,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 		if !ok {
 			return
 		}
+		m.walked[e] = true
 		if how != "" && m.movable(e.Type) {
 			m.at = e
 			m.take(local, how)
@@ -1046,6 +1129,9 @@ func (m *mover) expr(e *air.Expr, how string) {
 		} else {
 			m.taken(e, how)
 			m.read(local)
+			if m.copies[e] {
+				m.copiedFrom(e, local)
+			}
 		}
 		return
 	case air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
@@ -1160,7 +1246,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 		if payload, _ := e.Payload.(*air.TryExprPayload); payload != nil {
 			// The catch block's value is returned in place of the function's.
 			m.branch(func() {
-				delete(m.state.moved, payload.CatchLocal)
+				m.state.rebind(payload.CatchLocal)
 				m.block(&payload.Catch, "returned")
 			})
 		}
@@ -1213,7 +1299,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 					m.operand(arm.Channel)
 					m.expr(arm.Value, "sent on a channel")
 					if arm.HasBind {
-						delete(m.state.moved, arm.BindLocal)
+						m.state.rebind(arm.BindLocal)
 					}
 					m.block(&arm.Body, how)
 				}))
@@ -1408,7 +1494,7 @@ func matchSubject(e *air.Expr, payload *air.MatchExprPayload, id air.MatchVarID)
 
 // bindPattern records a name a pattern binds to the subject or part of it.
 func (m *mover) bindPattern(local air.LocalID, subject *air.Expr) {
-	delete(m.state.moved, local)
+	m.state.rebind(local)
 	delete(m.aliases, local)
 	if a, ok := m.aliasOf(subject); ok {
 		m.share(local, a)
@@ -1456,6 +1542,12 @@ func (m *mover) closure(e *air.Expr) {
 func (m *mover) read(local air.LocalID) bool {
 	owner := local
 	for depth := 0; depth <= len(m.fn.Locals); depth++ {
+		// The reads that took a copy of the binding's value before this
+		// one were not its last.
+		for read := range m.state.copied[owner] {
+			m.notLast[read] = true
+		}
+		delete(m.state.copied, owner)
 		if site, ok := m.state.moved[owner]; ok {
 			m.usedAfterMove(owner, site)
 			return false

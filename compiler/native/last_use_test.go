@@ -61,7 +61,7 @@ type lastUseCase struct {
 }
 
 // lastUseMoves are the programs that take a value where its binding is
-// used for the last time.
+// used for the last time. Each moves the value and copies nothing.
 var lastUseMoves = []lastUseCase{
 	{
 		// A binding returned from its function.
@@ -80,7 +80,7 @@ fn main() {
 }
 `,
 		stdout: "100 t99\n",
-		copies: 100,
+		copies: 0,
 	},
 	{
 		// A binding bound to another, which is returned.
@@ -100,7 +100,7 @@ fn main() {
 }
 `,
 		stdout: "100 t99\n",
-		copies: 200,
+		copies: 0,
 	},
 	{
 		// A binding made in an arm of a conditional or a match, and the
@@ -139,7 +139,7 @@ fn main() {
 }
 `,
 		stdout: "100 t49\n",
-		copies: 100,
+		copies: 0,
 	},
 	{
 		// A binding pushed on a list, set in a map, and put in a field of
@@ -163,7 +163,7 @@ fn main() {
 }
 `,
 		stdout: "50 25 25 s24\n",
-		copies: 100,
+		copies: 0,
 	},
 	{
 		// A binding stored in a field of another binding, which is then
@@ -181,7 +181,7 @@ fn main() {
 }
 `,
 		stdout: "50 t49\n",
-		copies: 100,
+		copies: 0,
 	},
 	{
 		// A binding given to an own parameter, which the function stores.
@@ -196,7 +196,7 @@ fn main() {
 }
 `,
 		stdout: "50 t49\n",
-		copies: 100,
+		copies: 0,
 	},
 	{
 		// A binding taken in a loop and bound again before the loop reads
@@ -213,7 +213,7 @@ fn main() {
 }
 `,
 		stdout: "100 t99 t100\n",
-		copies: 100,
+		copies: 0,
 	},
 }
 
@@ -424,7 +424,8 @@ fn main() {
 	},
 	{
 		// Read after `move` gave it to an own parameter: a value that
-		// copies is copied there.
+		// copies is copied there. The function moves its own parameter
+		// into what it returns, so that copy is the only one.
 		name: "read after move",
 		program: `fn main() {
   mut holders: [Holder] = []
@@ -438,7 +439,7 @@ fn main() {
 }
 `,
 		stdout: "100 290\n",
-		copies: 200,
+		copies: 100,
 	},
 }
 

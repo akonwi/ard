@@ -25,7 +25,9 @@ import (
 //
 // A string is owned like any other value here: a value that holds one has
 // bytes of its own, copied when the value is read out of the place that keeps
-// it. That is what lets a string be freed with its owner.
+// it. That is what lets a string be freed with its owner. Where the read is
+// the last use of a binding, the ownership check plans it as a move instead,
+// and the binding gives its value up as one that owns storage does.
 //
 // A value that is made and never bound, such as a list built in an argument,
 // is freed when the statement that made it is done.
@@ -91,8 +93,9 @@ type FunctionDrops struct {
 	// the captures, by position, that it takes a copy of.
 	CaptureCopies map[*air.Expr]map[int]bool
 	// Moves maps an expression to the bindings it gives up: the read of a
-	// binding whose value is taken, or the creation of a closure that takes
-	// what it captures.
+	// binding whose value is taken, a value that copies implicitly included
+	// where the read is the binding's last use, or the creation of a
+	// closure that takes what it captures.
 	Moves map[*air.Expr][]air.LocalID
 }
 
