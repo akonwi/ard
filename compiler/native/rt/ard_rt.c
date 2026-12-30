@@ -949,7 +949,8 @@ static void mark_stacks(worker *collector) {
       // what it ran.
       if (f->finished) continue;
       mark_word((uintptr_t)f->env);
-      if (!f->running) mark_between(f->saved_sp, f->stack_base);
+      // One that has yet to run has no stack.
+      if (!f->running && f->saved_sp) mark_between(f->saved_sp, f->stack_base);
     }
   }
   for (int i = 0; i < nworkers; i++) {
