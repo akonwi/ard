@@ -1807,3 +1807,109 @@ fn lists() [[Int]] {
 		},
 	})
 }
+
+// An argument read in place is lent to the call while it runs. When
+// another argument of the same call lends what it is read from for
+// writing, the call can change it under the first: an argument that copies
+// implicitly is copied for the call, and one that owns storage is refused.
+func TestArgumentsReadFromWhatTheCallChanges(t *testing.T) {
+	const decl = `struct Box {
+  items: [Str],
+}
+
+impl Box {
+  fn mut swap_first(s: Str) {
+    self.items[0] = "z {3}"
+    io::print(s)
+  }
+}
+
+fn f(s: Str, xs: &mut [Str]) {
+  xs[0] = "z {2}"
+  xs.push("q")
+  io::print(s)
+}
+
+fn g(t: Tok, ts: &mut [Tok]) {
+  ts[0] = make(9)
+  io::print(t.text)
+}
+
+fn h(own s: Str, xs: &mut [Str]) {
+  xs[0] = "z {2}"
+  io::print(s)
+}
+
+`
+	runSoundCases(t, []soundCase{
+		{
+			name: "an element and the list",
+			program: decl + `fn main() {
+  mut xs = ["a {1}", "b"]
+  f(xs[0], &mut xs)
+  io::print(xs[0])
+}
+`,
+			stdout:         "a 1\nz 2\n",
+			changesInPlace: true,
+		},
+		{
+			name: "through a pointer",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  f(xs[0], xs)
+  let ts: &mut [Tok] = &mut [make(1)]
+  g(ts[0], ts)
+}
+`,
+			stdout: "a 1\nt1\n",
+		},
+		{
+			name: "a field of the receiver",
+			program: decl + `fn main() {
+  let b: &mut Box = &mut Box{items: ["a {1}"]}
+  b.swap_first(b.items[0])
+  io::print(b.items[0])
+}
+`,
+			stdout: "a 1\nz 3\n",
+		},
+		{
+			name: "an own parameter",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  h(xs[0], xs)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "pushed onto its own list",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}"]
+  xs.push(xs[0])
+  io::print("{xs[0]} {xs[1]}")
+}
+`,
+			stdout: "a 1 a 1\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "an element that owns storage",
+			program: `fn n(s: [Int], xs: &mut [[Int]]) {
+  xs[0] = [9]
+  io::print("{s.size()}")
+}
+
+fn main() {
+  let xs: &mut [[Int]] = &mut [[1, 2], [3]]
+  n(xs[0], xs)
+}
+`,
+			line:    8,
+			message: "`xs` is lent for writing while another argument of the call still borrows it",
+			stdout:  "2\n",
+		},
+	})
+}

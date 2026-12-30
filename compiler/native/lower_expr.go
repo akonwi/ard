@@ -36,6 +36,17 @@ func (c *fnCtx) ownedExpr(e *air.Expr) (Temp, error) {
 		return v, err
 	}
 	if c.drops.Temporaries[e] {
+		if c.drops.Copies[e] {
+			// A copy of a value read in place, made for one statement:
+			// see ownership's lentUnder.
+			id, err := c.cty(e.Type)
+			if err != nil {
+				return NoTemp, err
+			}
+			if v, err = c.deepCopy(id, v); err != nil {
+				return NoTemp, err
+			}
+		}
 		return v, c.holdTemporary(e, v)
 	}
 	if e.Kind == air.ExprDeref && len(c.drops.Moves[e]) > 0 {

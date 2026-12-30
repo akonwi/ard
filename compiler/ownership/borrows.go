@@ -1385,6 +1385,84 @@ func (b *borrowCheck) call(e *air.Expr) {
 			seen = append(seen, operandLoan{loan: key, operand: i})
 		}
 	}
+	b.lentUnder(e)
+}
+
+// lentUnder checks the value operands of a call that read what they lend
+// in place, as `xs[0]` does in `f(xs[0], &mut xs)`, against the operands
+// that lend something for writing. The call can change what it was lent
+// for writing while the first is still lent to it: an operand that copies
+// implicitly is copied for the call, and one that owns storage is refused.
+// An operand the call takes, a new value, or a copy, is not lent.
+func (b *borrowCheck) lentUnder(e *air.Expr) {
+	operands := b.callOperands(e)
+	var writes []loan
+	for i, operand := range operands {
+		if !b.holder(operand.Type) {
+			continue
+		}
+		arg := i
+		if e.Target != nil {
+			arg--
+		}
+		if !b.writesThrough(e, operand, arg) {
+			continue
+		}
+		carried, _ := b.loansOf(operand)
+		for key := range carried {
+			writes = append(writes, key)
+		}
+		if local, ok := localOf(operand); ok && b.pointer(local) {
+			writes = append(writes, loan{root: local})
+		}
+	}
+	if len(writes) == 0 {
+		return
+	}
+	for _, operand := range operands {
+		if b.holder(operand.Type) || !b.m.movable(operand.Type) && !b.m.implicit(operand.Type) {
+			continue
+		}
+		if b.m.fresh(operand) || b.m.copies[operand] || len(b.m.moves[operand]) > 0 {
+			continue
+		}
+		for key := range b.readsFrom(operand) {
+			for _, w := range writes {
+				if w.root != key.root || !overlap(w.path, key.path) {
+					continue
+				}
+				if b.m.implicit(operand.Type) {
+					b.m.copies[operand] = true
+					b.m.temporaries[operand] = true
+					continue
+				}
+				b.report(fmt.Sprintf("%s is lent for writing while another argument of the call still borrows it", b.subject(w.root)),
+					"pass a copy of the other argument, with `.copy()`", air.SourcePos{}, "")
+				return
+			}
+		}
+	}
+}
+
+// writesThrough reports whether the call may write through operand, a
+// pointer or a function value it is given: a `&mut` borrow, a pointer
+// that can be written through given to a parameter that is not `&`, or a
+// value that carries a loan for writing. arg is the operand's index among
+// the call's arguments, or -1 for its receiver.
+func (b *borrowCheck) writesThrough(e *air.Expr, operand *air.Expr, arg int) bool {
+	if local, ok := localOf(operand); ok && b.pointer(local) {
+		return !b.readOnly(local) && !(arg >= 0 && b.readsThrough(e, arg))
+	}
+	if payload, _ := operand.Payload.(*air.ReferenceExprPayload); operand.Kind == air.ExprMutRef && payload != nil {
+		return !payload.ReadOnly && !b.readOnlyValue(operand)
+	}
+	carried, _ := b.loansOf(operand)
+	for key := range carried {
+		if key.mutable {
+			return true
+		}
+	}
+	return false
 }
 
 // returned reports a result that borrows something the function owns, which
