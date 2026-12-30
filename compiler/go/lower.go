@@ -594,11 +594,7 @@ func (l *lowerer) goFunctionName(fn air.Function) string {
 }
 
 func modulePackageFileName(program *air.Program, module air.ModuleID) string {
-	name := modulePackageName(program, module)
-	if strings.HasSuffix(name, "_test") {
-		name += "_ard"
-	}
-	return name + ".go"
+	return safeGoFileBaseName(modulePackageName(program, module)) + ".go"
 }
 
 // typesForModule returns pointers to avoid copying large TypeInfo values. Go

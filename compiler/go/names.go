@@ -13,12 +13,21 @@ import (
 	"github.com/akonwi/ard/compiler/goname"
 )
 
-func moduleFileName(program *air.Program, module air.Module) string {
-	name := moduleFileBaseName(program, module.ID)
+func safeGoFileBaseName(name string) string {
+	if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+		name = "ard_" + strings.TrimLeft(name, "_.")
+	}
+	if name == "" {
+		name = "module"
+	}
 	if strings.HasSuffix(name, "_test") {
 		name += "_ard"
 	}
-	return name + ".go"
+	return name
+}
+
+func moduleFileName(program *air.Program, module air.Module) string {
+	return safeGoFileBaseName(moduleFileBaseName(program, module.ID)) + ".go"
 }
 
 func modulePackageName(program *air.Program, module air.ModuleID) string {
