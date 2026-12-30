@@ -1,0 +1,49 @@
+use ard/fs
+
+use go:fmt
+
+// Every way the runtime makes an empty string. A program without the
+// collector frees a string only when its bytes came from the allocator,
+// and takes an empty one never to have: an empty string that did would be
+// left live here, a few thousand times over.
+fn empties(round: Int, file: Str) [Str] {
+  let text = "a{round}"
+  let blank = ""
+  [
+    text.slice(1, 1).or("x"),
+    text.slice(start: text.size()).or("x"),
+    "   ".trim(),
+    "\t".trim_start(),
+    " ".trim_end(),
+    text.trim_prefix(text),
+    text.trim_suffix(text),
+    "a".replace("a", ""),
+    "aa".replace_all("a", ""),
+    text.repeat(0),
+    blank.to_lower(),
+    blank.to_upper(),
+    blank.pad_start(0, "0"),
+    Str::from(List::new<Byte>()),
+    Str::from(List::new<Rune>()),
+    Str::split(",", ",").at(0).or("x"),
+    Str::join([], ","),
+    blank + blank,
+    "{blank}",
+    fs::read(file).or("x"),
+    Str::from(fs::read_bytes(file).or([])),
+  ]
+}
+
+fn main() {
+  let file = "empty.txt"
+  fs::write(file, "").expect("write")
+  mut total = 0
+  for round in 2000 {
+    let made = empties(round, file)
+    for text in made {
+      total =+ text.size()
+    }
+    total =+ made.size()
+  }
+  fmt::Println(total)
+}

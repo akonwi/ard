@@ -659,10 +659,17 @@ static void *allocate(size_t size, int leaf, int raw) {
 // Only a program that manages its own memory calls it; freeing an object
 // twice, or one that was never allocated, is a fault in the compiler and
 // stops the program.
+static void free_in(block *b, void *p);
+
 void ard_free(void *p) {
   if (!p) return;
   block *b = unit_lookup((uintptr_t)p);
   if (!b) ard_panic_cstr("internal error: freed memory that was not allocated");
+  free_in(b, p);
+}
+
+// free_in releases the object at p, in the block b that holds it.
+static void free_in(block *b, void *p) {
   worker *w = tls_worker;
   if (b->kind == 1) {
     if (p != (void *)b->data) ard_panic_cstr("internal error: freed the middle of an object");
@@ -1174,8 +1181,13 @@ static ard_str own_bytes(ard_str s) {
 ard_str ard_str_dup(ard_str s) { return s.len > 0 ? str_new(s.ptr, s.len) : s; }
 
 void ard_str_free(ard_str s) {
+  // An empty string never has bytes from the allocator: str_new and every
+  // other maker of a string give back the literal "" for one. Most of the
+  // strings a program drops are empty, and this spares each the lookup.
+  if (s.len == 0) return;
   // Only bytes from the allocator are freed: a literal's are in the program.
-  if (s.ptr && unit_lookup((uintptr_t)s.ptr)) ard_free((void *)s.ptr);
+  block *b = s.ptr ? unit_lookup((uintptr_t)s.ptr) : NULL;
+  if (b) free_in(b, (void *)s.ptr);
 }
 
 ard_str ard_str_concat(ard_str a, ard_str b) {
