@@ -144,7 +144,7 @@ C types map to Ard types:
 | any other pointer result or struct field | `c::Pointer` |
 | integer and float macros, enum constants | constants |
 
-`long` and `size_t` follow the platform being built for. A struct is used through its typedef, and its fields by their C names:
+`long` and `size_t` follow the platform being built for. A struct is used through its typedef or its tag (see [Struct Names](#struct-names)), and its fields by their C names:
 
 ```c
 typedef struct { double x, y; } pt;
@@ -162,6 +162,16 @@ point::scale(&mut p, 2.0)
 A constant from a macro has no C type, so, like an untyped constant in Go, it takes the integer type its context expects when its value fits: `rc == sqlite3::SQLITE_OK` compares with `rc`'s `Int32`.
 
 `const` is not kept: a `const T *` parameter takes the same arguments as a `T *` one, and a `const char *` result is a `c::Pointer` like any other. A `T **` parameter takes `&mut c::Pointer` or a list of `c::Pointer`, or, for a typed pointer `T`, `&mut T` or a list of `T`.
+
+### Struct Names
+
+A struct or union has one type under all its spellings, whether it is complete or not: its tag and every typedef of it. `store::ticket` and `store::struct_ticket` are the same type for `typedef struct ticket { int id; } ticket`, and `gtk::GtkWidget` and `gtk::struct__GtkWidget` for `typedef struct _GtkWidget GtkWidget`. Messages and signatures use one of them as its name:
+
+1. the typedef with the tag's own name, as `typedef struct sqlite3 sqlite3` has;
+2. otherwise the first, in byte order, of the typedefs of the struct itself: `GtkWidget` for `typedef struct _GtkWidget GtkWidget`, `Color` for `typedef struct { int r; } color_t, Color`;
+3. otherwise the tag: `store::struct_tag` for `struct tag`.
+
+A typedef of a pointer, such as `typedef struct cursor *cursor_ref`, is a `c::Pointer`, and a typedef of another typedef is one more spelling of the struct. Since the spellings are one type, a union can list a struct only once for `match` to tell its members apart.
 
 ## Pointers and Strings
 
@@ -203,7 +213,7 @@ let surface = gpu::Surface(gpu::Descriptor{Layer: host::metal_layer()})
 
 ## Typed Pointers
 
-Many C libraries hand out pointers to structs they do not complete in their headers, such as sqlite3's `sqlite3 *` and `sqlite3_stmt *`. Such a pointer has the struct's name under the import, `sqlite3::sqlite3` and `sqlite3::sqlite3_stmt`, whether C takes it, returns it or keeps it in a struct field. A pointer to one struct is not a pointer to another:
+Many C libraries hand out pointers to structs they do not complete in their headers, such as sqlite3's `sqlite3 *` and `sqlite3_stmt *`. Such a pointer has the struct's [name](#struct-names) under the import, `sqlite3::sqlite3` and `sqlite3::sqlite3_stmt`, whether C takes it, returns it or keeps it in a struct field. A pointer to one struct is not a pointer to another:
 
 ```ard
 use ard/c
@@ -216,8 +226,6 @@ sqlite3::sqlite3_prepare_v2(db, "select 1", -1, &mut stmt, c::null())
 sqlite3::sqlite3_finalize(stmt)
 sqlite3::sqlite3_close(stmt)   // error: expected sqlite3::sqlite3, found sqlite3::sqlite3_stmt
 ```
-
-The name is the struct's typedef when it has the struct's own name, as `typedef struct sqlite3 sqlite3` does. Otherwise it is the tag: `store::struct_tag` for `struct tag`. Another typedef of the struct, such as `GtkWidget` for `typedef struct _GtkWidget GtkWidget`, names the same type, though messages use the tag.
 
 A typed pointer is a `c::Pointer` underneath, and converts to and from one wherever one is expected: `c::null()` makes one, `c::is_null(db)` tests one, and a `c::Pointer` passes where C takes a `sqlite3 *`, without a check. To convert a pointer to one struct into a pointer to another on purpose, as C casts one, go through `c::Pointer`:
 

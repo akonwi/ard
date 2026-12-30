@@ -40,23 +40,45 @@ These are not `c::Handle<T>`, which is an Ard value C holds. This ADR calls
 them typed pointers to keep the two apart.
 
 The type is defined by C's declarations, so any reader of headers gives the
-same one:
+same one. The same rule names every C struct and union an import reaches,
+complete or not, by value or through a pointer:
 
-- **Identity** is the struct's or union's tag: `struct sqlite3`. Two typed
-  pointers are the same type exactly when they point to the same tag in
-  the same import.
-- **Name** is the typedef whose name is the tag's own, `sqlite3` for
-  `typedef struct sqlite3 sqlite3`. A struct without one is named by its
-  tag as Ard spells it: `struct_tag` for `struct tag`, `union_blob` for
-  `union blob`. A typedef with another name, such as `widget` for `typedef
-  struct _widget widget`, names the same type in source, but messages use
-  the tag's name, `struct__widget`.
-- A typedef of the pointer itself, `typedef struct cursor *cursor_ref`, is
-  the typed pointer it names where C uses it. The typedef's own name stays
-  a `c::Pointer`, as on main.
+- **Identity** is the struct's or union's tag: `struct sqlite3`. A struct
+  without a tag, `typedef struct { int r; } color_t, Color`, is identified
+  by itself, which its typedefs name. Two types are the same exactly when
+  they are the same struct in the same import. A typedef and the struct it
+  names are therefore one type under every spelling: `store::ticket` and
+  `store::struct_ticket` for `typedef struct ticket {...} ticket`.
+- **Name**, used in messages and signatures, is chosen from the typedefs
+  that name the struct *directly*:
+  1. the typedef whose name is the tag's own, `sqlite3` for `typedef
+     struct sqlite3 sqlite3`;
+  2. otherwise the first of them in byte order: `Widget` for `typedef
+     struct _Widget Widget`, `Color` for `color_t, Color`, `Node` for
+     `typedef struct node node_t; typedef struct node Node`;
+  3. otherwise the tag as Ard spells it: `struct_tag` for `struct tag`,
+     `union_blob` for `union blob`.
 
-`compiler/cimport/testdata/typed-pointers` holds a header and the view of it
-these rules give, for a second reader of headers to check itself against.
+  Byte order breaks ties because it depends only on the names, not on the
+  order of declarations, which headers and readers do not agree on. Every
+  other spelling, the tag and each other typedef, names the same type in
+  source.
+- A typedef names a struct directly when its type is the struct itself. A
+  typedef of a pointer, `typedef struct cursor *cursor_ref`, or of another
+  typedef, `typedef Widget Widget2`, does not. The pointer typedef is the
+  typed pointer it names where C uses it, and its own name stays a
+  `c::Pointer`, as on main. The typedef of a typedef, `typedef const Color
+  Shade` included, is another spelling of the struct.
+- A typedef named like a tag, `typedef struct odd {...} struct_pair`,
+  neither names nor spells a struct: cgo reads `C.struct_pair` as `struct
+  pair`, so `struct_pair` under the import is the tag, as on main.
+- A typedef the program also uses as a constant, function or variable of
+  the import, as a later `#define Widget 123` makes it, is skipped as a
+  name, so that the binding never declares two things under one name.
+
+`compiler/cimport/testdata/c-names` holds a header and the view of it these
+rules give (`cimport.NamesView`). The cgo reader and the clang reader are
+both tested against it, and any other reader of headers should be.
 
 A typed pointer is a plain value that may be NULL, as a `c::Pointer` is.
 `c::null()` makes one and `c::is_null(p)` tests one. NULL is not mapped to
@@ -170,31 +192,63 @@ The fix each one needs is the annotation it names.
 
 ### How it is built
 
-The binding (ADR 0092) declares one Go alias per struct tag, of a new alias
-in ard/c, and an alias of that for the typedef with the tag's name. It
-writes signatures and fields with them:
+The binding (ADR 0092) declares one Go type per struct, under its name,
+and an alias of it for each other spelling the program uses. For a struct
+C does not complete, the type is an alias of a new alias in ard/c. It
+writes signatures and fields with the name:
 
 ```go
 // ard/c
 type Opaque = C_Pointer
 
 // the package for `use c:sqlite3`
-type C_struct_sqlite3 = ardc.Opaque
-type C_sqlite3 = C_struct_sqlite3
+type C_sqlite3 = ardc.Opaque
+type C_struct_sqlite3 = C_sqlite3
 
-func C_sqlite3_close(p0 C_struct_sqlite3) int32 { ... }
-func C_sqlite3_open[T0 ardc.Chars, T1 ardc.Array[C_struct_sqlite3]](p0 T0, p1 T1) int32 { ... }
-func C_sqlite3_db_handle(p0 C_struct_sqlite3_stmt) C_struct_sqlite3 { ... }
+func C_sqlite3_close(p0 C_sqlite3) int32 { ... }
+func C_sqlite3_open[T0 ardc.Chars, T1 ardc.Array[C_sqlite3]](p0 T0, p1 T1) int32 { ... }
+func C_sqlite3_db_handle(p0 C_sqlite3_stmt) C_sqlite3 { ... }
+
+// a complete struct: `typedef struct ticket { int id; } ticket`
+type C_ticket struct { C_id int32 }
+type C_struct_ticket = C_ticket
 ```
 
 An alias is the same type in Go, so the generated Go and the cgo calls are
 unchanged. go/types keeps alias chains, export data included, so the
-checker reads an alias that ends in `ardc.Opaque` as a typed pointer. cgo
-spells such a pointer by the struct's tag, `struct sqlite3 *`, even where
-the header wrote the typedef. So for each such struct, Ard asks cgo whether
-a typedef with the tag's own name exists. That is one more cgo pass while
-checking, only when a program reaches such a struct without naming its
-typedef itself.
+checker reads an alias that ends in `ardc.Opaque` as a typed pointer, and
+takes a struct's name from the Go type at the end of the chain.
+
+cgo spells a struct by its tag, `struct sqlite3 *`, even where the header
+wrote a typedef, and declares only the typedefs a program names. So Ard
+compiles the import's headers once more, with the C compiler and flags cgo
+uses to read types (`CC`; cgo's own flags, with those it adds for clang;
+`CGO_CPPFLAGS`; pkg-config's cflags, run as the go command runs it;
+`CGO_CFLAGS`; the import's own and platform flags with `${SRCDIR}`
+expanded; `-I` on its directory; cgo's flags for the target machine; `-I
+.` in the package directory) and after cgo's prolog, with DWARF debug
+information for every type, and reads each typedef and the type it names
+from the object. It turns off LTO, as cgo does, and split DWARF, so the object
+holds the information. A test runs both compiles through a C compiler
+that logs its arguments and compares them. That compile replaces the cgo
+pass main ran to ask for the typedef with the tag's own name. It runs
+only when the import's declarations reach a struct or union.
+
+- If that compile or the reading fails where cgo succeeded, the import's
+  structs are named by their tags, as before this rule, and the checker
+  warns once at the `use` saying why. Checking does not fail.
+- A compiler that writes CodeView beside DWARF, as `zig cc` does for
+  Windows, names a struct without a tag by its first typedef, and cgo then
+  spells it by a tag C never declared. Ard compiles a probe for each such
+  tag, finds the ones that do not exist, and treats their structs as
+  untagged, so they are named as on every other target. Where C also
+  declares a struct with that tag, cgo has already read the two as one,
+  so a program whose declarations reach either is an error that says to
+  give the unnamed struct a tag, rather than one struct's layout used for
+  the other. A program that reaches neither resolves as before.
+
+The clang reader, used by the native target, reads the same typedefs from
+clang's AST and applies the same rule.
 
 In the checker a typed pointer is the `c::Pointer` type with the struct it
 points to attached (`ForeignType.CPointee`), and whether Ard source declared
@@ -214,8 +268,29 @@ from the header itself, by the rules above.
   The message explains why.
 - Messages name the C struct: `expected sqlite3::sqlite3, found
   sqlite3::sqlite3_stmt`.
-- Checking a program that reaches such structs may take one more cgo pass,
-  to find their typedefs.
+- Checking a program that reaches C structs compiles the import's headers
+  once more, to find their typedefs (twice on a toolchain that writes
+  CodeView).
+- **One program shape stops compiling.** A union that lists two spellings
+  of one C struct and matches on each:
+
+  ```ard
+  type Either = store::ticket | store::struct_ticket
+  match e {
+    store::ticket => "typedef",
+    store::struct_ticket => "tag",
+  }
+  ```
+
+  On main the two spellings were different types, so this compiled and
+  ran. Now they are one type, as an Ard struct and its alias are, so each
+  pattern is ambiguous: `Invalid match pattern`, "qualify the union member
+  type". The old behaviour cannot be kept without making the spellings two
+  types again, which is the bug this rule fixes: a `store::ticket{...}`
+  literal would not pass where C takes `struct ticket`. This is a
+  deliberate exception to "every program on main still compiles", decided
+  by Akonwi. `TestAUnionOfTwoSpellingsOfOneCStructCannotMatchOnThem` pins
+  it. The fix is to list the struct once.
 
 ## Alternatives considered
 
