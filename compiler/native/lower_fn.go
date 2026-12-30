@@ -542,6 +542,13 @@ func (c *fnCtx) bindLocal(id air.LocalID, value Temp) error {
 	if c.typeOf(value) != v.typ {
 		return fmt.Errorf("native: internal type mismatch binding %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
 	}
+	if c.drops != nil && c.drops.Copied[id] {
+		// The name would read its value where another binding keeps it,
+		// and that binding changes while the name is in use.
+		if value, err = c.deepCopy(v.air, value); err != nil {
+			return err
+		}
+	}
 	// In a loop, the binding still holds the value of the previous pass. It
 	// is freed here, unless deferred work may read that pass's cell when
 	// the function returns: see pinLocals.

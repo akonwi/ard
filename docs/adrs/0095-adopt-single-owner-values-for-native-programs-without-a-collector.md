@@ -58,6 +58,11 @@ Implemented so far:
   the rule a program is written to stays the one below. The self-hosted
   lexer, which returns and stores tokens that hold strings, copies 2.6
   million strings a pass over 617 files instead of 6.5 million.
+- A name given a part of another binding's value that copies implicitly,
+  an element, a pattern's part or a loop's item, reads it where it is, as
+  the same kind of optimisation. Where that binding is changed, moved or
+  done with while the name is still in use, the name takes a copy where
+  it is bound instead, so it keeps the value it was given.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter

@@ -118,6 +118,12 @@ type FunctionPlan struct {
 	// the captures, by position, whose value copies implicitly. The closure
 	// keeps a copy, because the binding it read is freed without it.
 	CaptureCopies map[*air.Expr]map[int]bool
+	// Copied holds the names that read their value where another binding
+	// keeps it, an element, a pattern's part or a loop's item, of a type
+	// that copies implicitly, and that are still in use when that binding
+	// is changed, moved or done with. Each takes a copy of its value where
+	// it is bound, and owns it.
+	Copied map[air.LocalID]bool
 	// Held maps an operand whose value the expression around it takes to
 	// that expression, when an operand made after it may leave the
 	// function or a loop part way through: a `try`, or a `break` in a
@@ -377,6 +383,9 @@ type mover struct {
 	// held holds the operands an early exit may leave in flight; see
 	// FunctionPlan.Held.
 	held map[*air.Expr]*air.Expr
+	// copied holds the names the borrow check found have to copy their
+	// value where they are bound; see FunctionPlan.Copied.
+	copied map[air.LocalID]bool
 
 	// lastUse holds the reads that take a copy of a binding's value, each
 	// with the binding and the statement it is in; notLast holds those of
@@ -424,7 +433,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
 		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
-		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{}, held: map[*air.Expr]*air.Expr{},
+		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{}, held: map[*air.Expr]*air.Expr{}, copied: map[air.LocalID]bool{},
 		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID][]air.LocalID{},
 	}
 	for i, param := range fn.Signature.Params {
@@ -452,7 +461,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Emptied: m.emptied, Held: m.held, Scoped: map[*air.Block][]air.LocalID{}}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Emptied: m.emptied, Held: m.held, Copied: m.copied, Scoped: map[*air.Block][]air.LocalID{}}
 	for blk := range m.scopes {
 		if ending := m.scoped(blk); len(ending) > 0 {
 			plan.Scoped[blk] = ending
@@ -464,6 +473,11 @@ func (m *mover) plan() *FunctionPlan {
 			plan.Boxes[local] = true
 		}
 		holds := m.movable(m.fn.Locals[i].Type) || m.implicit(m.fn.Locals[i].Type)
+		if m.copied[local] {
+			// The name has a copy of its own.
+			plan.Owners[local] = true
+			continue
+		}
 		if _, callers := m.borrowed[local]; callers || m.shared[local] || !holds {
 			continue
 		}

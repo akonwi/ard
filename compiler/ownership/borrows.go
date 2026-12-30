@@ -46,6 +46,12 @@ type loan struct {
 	// empty for the whole binding.
 	path    string
 	mutable bool
+	// copies marks the loan of a name that reads a value copied implicitly
+	// where its binding keeps it. Such a name holds a value of its own in
+	// the program's terms, and only reads it in place as an optimisation:
+	// what would break the loan has the name copy its value where it is
+	// bound instead (see copied).
+	copies bool
 }
 
 // overlap reports whether two paths into one binding name storage in common:
@@ -230,6 +236,79 @@ type borrowCheck struct {
 	// catches holds the catch blocks of the function's tries, whose value
 	// the function returns in place of its own.
 	catches map[*air.Block]bool
+}
+
+// The names a program binds to part of another binding's value, an element
+// (`let x = xs[i]`), a pattern's part, a loop's item, read it where it is.
+// A name of a type that copies implicitly holds a value of its own in the
+// program's terms: reading it in place is an optimisation and must not be
+// seen. So it takes a loan of what it reads that conflicts with nothing,
+// and a change, move or end of that binding while the name is still in
+// use has the name copy its value where it is bound (FunctionPlan.Copied)
+// instead of being an error.
+
+// readsFrom returns the loans of the bindings the value of e is read from,
+// where e reads it in place: a binding or a part of one, an element of a
+// collection a binding holds, through wrappers, unwrappings, and the
+// values of blocks and conditionals. Any other expression is taken to read
+// every binding it mentions.
+func (b *borrowCheck) readsFrom(e *air.Expr) loans {
+	if e == nil {
+		return nil
+	}
+	if root, path, ok := place(e); ok {
+		if b.holder(b.localType(root)) {
+			return nil
+		}
+		// What a name reads in place reads in turn.
+		result := loans{}.add(b.held[root])
+		result[loan{root: root, path: path}] = b.pos
+		return result
+	}
+	if root, path, ok := via(e); ok && b.pointer(root) {
+		result := loans{}.add(b.held[root])
+		result[loan{root: root, path: path}] = b.pos
+		return result
+	}
+	switch e.Kind {
+	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:
+		// An element lies in its collection; which one is not known until
+		// the program runs.
+		return b.readsFrom(e.Target)
+	}
+	if b.m.fresh(e) {
+		return nil
+	}
+	var result loans
+	if wraps(e.Kind) || unwraps(e.Kind) {
+		eachChild(e, func(child *air.Expr) { result = result.add(b.readsFrom(child)) }, func(*air.Block) {})
+		return result
+	}
+	if eachResult(e, func(blk *air.Block) { result = result.add(b.readsFrom(blk.Result)) }, func(*air.Expr) {}) {
+		return result
+	}
+	eachExprIn(e, func(x *air.Expr) {
+		if root, ok := localOf(x); ok && !b.holder(b.localType(root)) {
+			result = result.add(b.held[root])
+			result = result.add(loans{loan{root: root}: b.pos})
+		}
+	})
+	return result
+}
+
+// nameLoans returns the loans the name local takes when it is bound to the
+// value of e where e keeps it, as a part of another binding's value.
+func (b *borrowCheck) nameLoans(local air.LocalID, e *air.Expr) loans {
+	if !b.m.shared[local] || !b.m.implicit(b.localType(local)) {
+		return nil
+	}
+	result := loans{}
+	for key, pos := range b.readsFrom(e) {
+		key.mutable = false
+		key.copies = true
+		result[key] = pos
+	}
+	return result
 }
 
 // checkBorrows reports the borrow errors in the function m has walked.
@@ -633,6 +712,11 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool) (holde
 			if key.root != root || !overlap(key.path, path) || (reads && !key.mutable) {
 				continue
 			}
+			if key.copies {
+				// The name copies its value where it is bound instead.
+				b.m.copied[local] = true
+				continue
+			}
 			// Report the same loan whatever order the map is walked in.
 			if !found || local < holder {
 				holder, made, mutable, found = local, pos, key.mutable, true
@@ -832,6 +916,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			// nothing, and neither does a tuple taken to be taken apart.
 			carried = carried.add(b.inPlace(st.Value))
 		}
+		carried = carried.add(b.nameLoans(st.Local, st.Value))
 		if len(carried) > 0 {
 			b.held[st.Local] = carried
 		} else {
@@ -843,7 +928,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			if st.Take {
 				continue
 			}
-			b.held[local] = b.held[local].add(b.inPlace(st.Target))
+			b.held[local] = b.held[local].add(b.inPlace(st.Target)).add(b.nameLoans(local, st.Target))
 		}
 	case air.StmtAssign:
 		if !b.holder(b.localType(st.Local)) {
@@ -928,8 +1013,9 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			for i := range payload.Arms {
 				for _, binding := range payload.Arms[i].Bindings {
 					b.rebound(binding.Local)
+					delete(b.held, binding.Local)
 					if subject := matchSubject(e, payload, binding.Var); subject != nil {
-						b.held[binding.Local] = b.held[binding.Local].add(b.inPlace(subject))
+						b.held[binding.Local] = b.held[binding.Local].add(b.inPlace(subject)).add(b.nameLoans(binding.Local, subject))
 					}
 				}
 			}
@@ -937,7 +1023,8 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	case air.ExprMatchMaybe:
 		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
 			b.rebound(payload.SomeLocal)
-			b.held[payload.SomeLocal] = b.held[payload.SomeLocal].add(b.inPlace(e.Target))
+			delete(b.held, payload.SomeLocal)
+			b.held[payload.SomeLocal] = b.held[payload.SomeLocal].add(b.inPlace(e.Target)).add(b.nameLoans(payload.SomeLocal, e.Target))
 		}
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
 		b.call(e)

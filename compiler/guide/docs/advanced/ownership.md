@@ -89,6 +89,19 @@ mut row = scores[0].copy()
 row = [100]
 ```
 
+A name given a part of another value, an element (`let x = xs[0]`), a
+part a pattern names, or a loop's item, holds a value of its own when the
+part's type is copied wherever it goes, as a string or a struct of
+strings is. The value it was given stays the same whatever then happens
+to where it came from:
+
+```ard
+mut names = ["ada", "grace"]
+let first = names[0]
+names = ["alan"]
+io::print(first)   // ada
+```
+
 ## Changing a value through its binding
 
 Without the collector a `mut` binding is enough to change the value it

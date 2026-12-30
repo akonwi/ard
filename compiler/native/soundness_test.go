@@ -61,6 +61,11 @@ type soundCase struct {
 	name    string
 	program string
 	stdout  string
+	// changesInPlace marks a program that changes a value through the
+	// `mut` binding that holds it, which only a project without the
+	// collector can do. Its stdout is what a program that does so through
+	// a pointer prints with the collector.
+	changesInPlace bool
 }
 
 // runSoundCases builds each program with the collector on, and with it off
@@ -75,18 +80,20 @@ func runSoundCases(t *testing.T, cases []soundCase) {
 	}
 	for _, tt := range cases {
 		source := soundnessPrelude + tt.program
-		t.Run(tt.name+"/collector", func(t *testing.T) {
-			t.Parallel()
-			cmd := exec.Command(buildForTest(t, source))
-			cmd.Env = virtualTime()
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("run: %v\nstdout:\n%s", err, out)
-			}
-			if string(out) != tt.stdout {
-				t.Fatalf("stdout = %q, want %q", out, tt.stdout)
-			}
-		})
+		if !tt.changesInPlace {
+			t.Run(tt.name+"/collector", func(t *testing.T) {
+				t.Parallel()
+				cmd := exec.Command(buildForTest(t, source))
+				cmd.Env = virtualTime()
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("run: %v\nstdout:\n%s", err, out)
+				}
+				if string(out) != tt.stdout {
+					t.Fatalf("stdout = %q, want %q", out, tt.stdout)
+				}
+			})
+		}
 		for _, debug := range []bool{true, false} {
 			mode := "release"
 			if debug {
@@ -819,4 +826,209 @@ func TestElementsThatMoveAreNotAssigned(t *testing.T) {
 			stdout:  "1\n3\n",
 		},
 	})
+}
+
+// A name bound to part of another binding's value, of a type that copies
+// implicitly, holds a value of its own in the program's terms, and reads
+// it in place only as an optimisation. When the binding it reads is moved,
+// reassigned or changed while the name is still in use, the name takes a
+// copy where it is bound. Before, it read what had been freed.
+func TestNamesReadInPlaceOutliveWhatTheyRead(t *testing.T) {
+	cases := []soundCase{
+		{
+			name: "an element of a list that is moved",
+			program: `fn main() {
+  let xs = ["a {1}", "b"]
+  let x = xs[0]
+  let n = sinkl(move xs)
+  io::print(x)
+  io::print("{n}")
+}
+`,
+			stdout: "a 1\n2\n",
+		},
+		{
+			name: "a pattern over an element of a list that is moved",
+			program: `fn main() {
+  let xs = ["a {1}", "b"]
+  match xs.at(0) {
+    s => {
+      sinkl(move xs)
+      io::print(s)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "an element of a fixed array that is reassigned",
+			program: `fn main() {
+  mut arr: [Str; 2] = ["a {1}", "b {2}"]
+  let x = arr[0]
+  arr = ["c {3}", "d {4}"]
+  io::print(x)
+  io::print(arr[1])
+}
+`,
+			stdout: "a 1\nd 4\n",
+		},
+		{
+			name: "an element of a fixed array that is changed",
+			program: `fn main() {
+  mut arr: [Tok; 2] = [make(1), make(2)]
+  let x = arr[0]
+  arr[0] = make(3)
+  io::print(x.text)
+  io::print(arr[0].text)
+}
+`,
+			stdout: "t1\nt3\n",
+		},
+		{
+			name: "a struct element of a list that is moved",
+			program: `fn main() {
+  let xs = [make(1)]
+  let x = xs[0]
+  sinkt(move xs)
+  io::print(x.text)
+}
+`,
+			stdout: "t1\n",
+		},
+		{
+			name: "an element of a list that is reassigned",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  let x = xs[0]
+  xs = ["c {2}"]
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "an element of a list that is changed in place",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  let x = xs[0]
+  xs.push("c")
+  xs[0] = "z"
+  io::print(x)
+  io::print(xs[0])
+}
+`,
+			stdout:         "a 1\nz\n",
+			changesInPlace: true,
+		},
+		{
+			name: "a pattern over a map's value that is set",
+			program: `fn main() {
+  mut m: [Str: Str] = ["k": "v {1}"]
+  match m.get("k") {
+    v => {
+      m.set("k", "w")
+      io::print(v)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout:         "v 1\n",
+			changesInPlace: true,
+		},
+		{
+			name: "a pattern over an element of a list that is reassigned",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  match xs.at(0) {
+    s => {
+      xs = ["q"]
+      io::print(s)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a pattern over a field that is reassigned",
+			program: `struct Opt {
+  tok: Tok?,
+}
+
+fn main() {
+  mut o = Opt{tok: Maybe::new(make(1))}
+  match o.tok {
+    s => {
+      o = Opt{tok: Maybe::new(make(2))}
+      io::print(s.text)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout: "t1\n",
+		},
+		{
+			name: "a name over a name",
+			program: `fn main() {
+  mut xs = [Maybe::new(make(1))]
+  let m = xs[0]
+  match m {
+    s => {
+      xs = [Maybe::new(make(2))]
+      io::print(s.text)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout: "t1\n",
+		},
+		{
+			name: "an element of a list that is borrowed for writing",
+			program: `fn grow(xs: &mut [Str]) {
+  xs.push("q")
+  xs[0] = "z"
+}
+
+fn main() {
+  mut xs = ["a {1}", "b"]
+  let x = xs[0]
+  grow(&mut xs)
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "in a loop",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  for i in [0, 1, 2] {
+    let x = xs[0]
+    xs = ["c {i}", "d"]
+    io::print(x)
+  }
+}
+`,
+			stdout: "a 1\nc 0\nc 1\n",
+		},
+		{
+			name: "read only before the change",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  let x = xs[0]
+  io::print(x)
+  xs = ["c {2}"]
+  io::print(xs[0])
+}
+`,
+			stdout: "a 1\nc 2\n",
+		},
+	}
+	runSoundCases(t, cases)
 }

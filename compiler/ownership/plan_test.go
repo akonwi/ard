@@ -873,3 +873,67 @@ fn deferred() [Tok] {
 		})
 	}
 }
+
+// A name that reads an element of a type that copies implicitly where its
+// collection keeps it copies the element only when the collection is
+// changed, moved or done with while the name is still in use.
+func TestPlanCopiesANameOnlyWhenWhatItReadsChanges(t *testing.T) {
+	const prelude = `fn sink(own xs: [Str]) Int {
+  xs.size()
+}
+
+fn show(s: Str) {}
+`
+	tests := []struct {
+		name   string
+		body   string
+		copied []string
+	}{
+		{
+			name: "read before the change",
+			body: "mut xs = [\"a\"]\n  let x = xs[0]\n  show(x)\n  xs = [\"b\"]\n  show(xs[0])",
+		},
+		{
+			name:   "read after the change",
+			body:   "mut xs = [\"a\"]\n  let x = xs[0]\n  xs = [\"b\"]\n  show(x)",
+			copied: []string{"x"},
+		},
+		{
+			name:   "read after a move",
+			body:   "let xs = [\"a\"]\n  let x = xs[0]\n  sink(move xs)\n  show(x)",
+			copied: []string{"x"},
+		},
+		{
+			name: "read after a read",
+			body: "let xs = [\"a\"]\n  let x = xs[0]\n  show(xs[0])\n  show(x)",
+		},
+		{
+			name:   "a pattern read after the change",
+			body:   "mut xs = [\"a\"]\n  match xs.at(0) {\n    s => {\n      xs = [\"b\"]\n      show(s)\n    },\n    _ => (),\n  }",
+			copied: []string{"s"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, prelude+"\nfn work() {\n  "+tt.body+"\n}\n")
+			diagnostics, plan := CheckWithPlan(program, Options{})
+			if len(diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+			}
+			for i := range program.Functions {
+				fn := &program.Functions[i]
+				if fn.Name != "work" {
+					continue
+				}
+				var got []string
+				for local := range plan.Functions[fn].Copied {
+					got = append(got, fn.Locals[local].Name)
+				}
+				sort.Strings(got)
+				if strings.Join(got, ",") != strings.Join(tt.copied, ",") {
+					t.Errorf("copied = %v, want %v", got, tt.copied)
+				}
+			}
+		})
+	}
+}

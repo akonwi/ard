@@ -92,6 +92,11 @@ type FunctionDrops struct {
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, that it takes a copy of.
 	CaptureCopies map[*air.Expr]map[int]bool
+	// Copied holds the names that read their value where another binding
+	// keeps it, and that take a copy where they are bound instead, because
+	// that binding is changed, moved or done with while they are in use.
+	// Each owns its copy.
+	Copied map[air.LocalID]bool
 	// Held maps an operand that the expression around it takes to that
 	// expression, when an operand made after it may leave part way
 	// through. It is kept where the function frees it on the way out
