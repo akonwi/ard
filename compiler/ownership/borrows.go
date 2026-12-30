@@ -55,6 +55,10 @@ type loan struct {
 	// reads it, and it is still the name that copies.
 	copies bool
 	name   air.LocalID
+	// alias marks the loan a copy of a pointer takes of the pointer it was
+	// copied from: the copy reaches what that pointer does. A change made
+	// through another copy does not end it, as it does not end the pointer.
+	alias bool
 }
 
 // overlap reports whether two paths into one binding name storage in common:
@@ -642,11 +646,11 @@ func (b *borrowCheck) carried(local air.LocalID) loans {
 	result := loans{}.add(b.held[local])
 	switch {
 	case b.m.boxes(local):
-		result = result.add(loans{loan{root: local}: b.pos})
+		result = result.add(loans{loan{root: local, alias: true}: b.pos})
 	case b.pointer(local):
 		// A copy of a pointer reaches what the pointer does, so the pointer
 		// is lent to it: for writing, unless it can only be read through.
-		result = result.add(loans{loan{root: local, mutable: !b.readOnly(local)}: b.pos})
+		result = result.add(loans{loan{root: local, mutable: !b.readOnly(local), alias: true}: b.pos})
 	}
 	return result
 }
@@ -667,6 +671,12 @@ func (b *borrowCheck) rebound(local air.LocalID) {
 			}
 		}
 	}
+}
+
+// function reports whether local holds a function value.
+func (b *borrowCheck) function(local air.LocalID) bool {
+	info := b.m.a.types.info(b.localType(local))
+	return info != nil && info.Kind == air.TypeFunction
 }
 
 // pointer reports whether local is a pointer binding, which can be borrowed
@@ -753,13 +763,18 @@ func (b *borrowCheck) report(message, help string, related air.SourcePos, note s
 // with path in root, and cannot coexist with the access described by reads:
 // any loan when the access changes or moves the storage, and a loan for
 // writing when it only reads.
-func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool) (holder air.LocalID, made air.SourcePos, mutable, found bool) {
+func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, through air.LocalID) (holder air.LocalID, made air.SourcePos, mutable, found bool) {
 	for local, carried := range b.held {
-		if !b.live.has(local) || local == b.replaced {
+		if !b.live.has(local) || local == b.replaced || local == through {
 			continue
 		}
 		for key, pos := range carried {
 			if key.root != root || !overlap(key.path, path) || (reads && !key.mutable) {
+				continue
+			}
+			if through >= 0 && key.alias && b.holder(b.localType(local)) {
+				// Another copy of the pointer the change is made through
+				// still points where it did.
 				continue
 			}
 			if key.copies {
@@ -774,6 +789,40 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool) (holde
 		}
 	}
 	return holder, made, mutable, found
+}
+
+// changedThrough checks a change made through the pointer or function
+// value in local where the change reaches another binding: a copy of a
+// pointer reaches what that pointer does, and a closure what a pointer it
+// captured does. A change through the copy, or a call of the closure, is
+// a change through that pointer, for the bindings that read through it in
+// place. A copy of a pointer that can be written through, or a closure
+// that captured a binding for writing, holds a loan for writing, which
+// lets nothing else use the pointer or the binding while it lasts; what is
+// left is a binding that owns the cell it points at, as `let xs = &mut
+// [..]` does, whose copies hold only a loan of the cell. It returns the
+// first conflict it finds, with the binding the change reaches.
+func (b *borrowCheck) changedThrough(local air.LocalID, what string) (root, holder air.LocalID, made air.SourcePos, mutable, found bool) {
+	t := b.localType(local)
+	if !b.holder(t) {
+		return 0, 0, air.SourcePos{}, false, false
+	}
+	function := !b.m.a.types.isPointer(t)
+	for key := range b.held[local] {
+		if !key.alias || key.mutable {
+			// A loan for writing lets nothing else use what it borrows
+			// while it lasts, so that is checked where it is made.
+			continue
+		}
+		if function && !(b.pointer(key.root) && !b.readOnly(key.root)) {
+			continue
+		}
+		h, m, mu, f := b.conflict(key.root, key.path, false, local)
+		if f && (!found || key.root < root) {
+			root, holder, made, mutable, found = key.root, h, m, mu, true
+		}
+	}
+	return root, holder, made, mutable, found
 }
 
 // borrower names the binding that holds a loan, for a message.
@@ -795,7 +844,10 @@ func (b *borrowCheck) note(mutable bool) string {
 // outstanding loan forbids. what completes the sentence "`root` is ... while
 // ...".
 func (b *borrowCheck) used(root air.LocalID, path string, reads bool, what string) {
-	holder, made, mutable, found := b.conflict(root, path, reads)
+	holder, made, mutable, found := b.conflict(root, path, reads, -1)
+	if !found && !reads {
+		root, holder, made, mutable, found = b.changedThrough(root, what)
+	}
 	if !found {
 		return
 	}
@@ -846,7 +898,7 @@ func (b *borrowCheck) leave(blk *air.Block) {
 			b.rebound(local)
 			continue
 		}
-		holder, made, mutable, found := b.conflict(local, "", false)
+		holder, made, mutable, found := b.conflict(local, "", false, -1)
 		if !found {
 			continue
 		}
@@ -1117,7 +1169,16 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				b.handed(local, b.readOnly(local) || b.readsThrough(e, i))
 				continue
 			}
+			if local, ok := localOf(&e.Args[i]); ok && b.function(local) {
+				// What it is given may call it.
+				b.used(local, "", false, "called")
+				continue
+			}
 			b.expr(&e.Args[i])
+		}
+		if local, ok := localOf(e.Target); ok && e.Kind == air.ExprCallClosure && b.function(local) {
+			b.used(local, "", false, "called")
+			return
 		}
 		b.expr(e.Target)
 		return

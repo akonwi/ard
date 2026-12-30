@@ -1608,3 +1608,97 @@ fn main() {
 		},
 	})
 }
+
+// A copy of a pointer, and a closure that captured one, reach what the
+// pointer does. A change through the copy, or a call of the closure,
+// changes what the names read through the pointer read, wherever the copy
+// or the closure was made.
+func TestChangesThroughCopiesOfPointers(t *testing.T) {
+	const decl = `fn each(f: fn()) {
+  f()
+}
+
+`
+	runSoundCases(t, []soundCase{
+		{
+			name: "a copy made before the name",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let ys = xs
+  let x = xs[0]
+  ys[0] = "z {2}"
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a closure made before the name",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let f = fn() { xs[0] = "z {2}" }
+  let x = xs[0]
+  f()
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a closure given to a call",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let f = fn() { xs[0] = "z {2}" }
+  let x = xs[0]
+  each(f)
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "two copies, each changed",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let ys = xs
+  let zs = ys
+  zs.push("c")
+  ys.push("d")
+  io::print("{xs.size()}")
+}
+`,
+			stdout: "4\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "a loop over the pointer while a copy changes it",
+			program: `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let ys = xs
+  for s in xs {
+    ys.push("q")
+    io::print(s)
+  }
+}
+`,
+			line:    5,
+			message: "`xs` is changed while the loop or match that is reading it still borrows it",
+			stdout:  "a 1\nb\n",
+		},
+		{
+			name: "a borrow of an element while a copy changes it",
+			program: `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let ys = xs
+  let r = &xs[0]
+  ys[0] = "z {2}"
+  io::print(r.*)
+}
+`,
+			line:    5,
+			message: "`xs` is changed while `r` still borrows it",
+			stdout:  "z 2\n",
+		},
+	})
+}
