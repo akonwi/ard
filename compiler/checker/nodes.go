@@ -1198,10 +1198,16 @@ func (b *Block) Type() Type {
 	if len(b.Stmts) == 0 {
 		return Void
 	}
-	// Find the last non-empty statement (skip trailing empty statements from blank lines)
+	// The last statement gives the value. An empty one, a comment or a
+	// statement that failed to check, is skipped; one that produces
+	// nothing, such as an assignment, a declaration or a break, ends the
+	// block without a value, whatever comes before it.
 	for i := len(b.Stmts) - 1; i >= 0; i-- {
-		if b.Stmts[i].Expr != nil {
+		switch {
+		case b.Stmts[i].Expr != nil:
 			return b.Stmts[i].Expr.Type()
+		case b.Stmts[i].Stmt != nil || b.Stmts[i].Break:
+			return Void
 		}
 	}
 	return Void

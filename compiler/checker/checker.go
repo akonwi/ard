@@ -9396,7 +9396,8 @@ func finalBlockExprStmt(block *Block) (Statement, bool) {
 	}
 	for i := len(block.Stmts) - 1; i >= 0; i-- {
 		stmt := block.Stmts[i]
-		if stmt.Expr == nil && stmt.Stmt == nil {
+		// A break ends the block without a value, as Block.Type has it.
+		if stmt.Expr == nil && stmt.Stmt == nil && !stmt.Break {
 			continue
 		}
 		if stmt.Expr == nil {
