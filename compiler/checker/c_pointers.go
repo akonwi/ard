@@ -3,7 +3,6 @@ package checker
 import (
 	"fmt"
 	"go/types"
-	"strings"
 
 	"github.com/akonwi/ard/compiler/cimport"
 	"github.com/akonwi/ard/compiler/parse"
@@ -18,11 +17,12 @@ type CPointee struct {
 	Namespace string
 	// Qualifier is that package's name, which messages qualify it with.
 	Qualifier string
-	// Tag is the struct's identity, its tag as Ard names it, such as
-	// struct_sqlite3, whichever typedef a declaration names it by.
+	// Tag is the struct's identity within its import: its name, which is
+	// one per struct, whichever spelling a declaration names it by.
 	Tag string
-	// Name is how messages name it: the typedef with the tag's own name,
-	// sqlite3 for `typedef struct sqlite3 sqlite3`, or else the tag.
+	// Name is how messages name it, by cimport's rule: the typedef with
+	// the tag's own name (sqlite3), or else the first typedef in byte
+	// order (Widget for struct _Widget), or else the tag (struct_tag).
 	Name string
 	// Declared marks a type written in Ard source, as opposed to one C
 	// gave a result, field or parameter. Pointers to different structs
@@ -42,10 +42,11 @@ const cOpaqueAlias = "Opaque"
 
 // cTypedPointerFromGo is the typed pointer a Go alias in a package for C
 // stands for, or nil. The package declares one alias of ard/c's Opaque per
-// struct tag, and an alias of that per typedef:
+// struct, under the struct's name, and an alias of that for each other
+// spelling a program uses:
 //
-//	type C_struct_sqlite3 = ardc.Opaque
-//	type C_sqlite3 = C_struct_sqlite3
+//	type C_Widget = ardc.Opaque
+//	type C_struct__Widget = C_Widget
 func cTypedPointerFromGo(alias *types.Alias) *ForeignType {
 	if alias.Obj().Pkg() == nil || !cimport.IsGoPath(alias.Obj().Pkg().Path()) {
 		return nil
@@ -70,43 +71,15 @@ func cTypedPointerFromGo(alias *types.Alias) *ForeignType {
 	if reason != "" || !ok {
 		return nil
 	}
-	tagName, _ := cimport.ArdName(tag.Obj().Name())
-	name := tagName
-	if typedef := cTypedefOf(tag); typedef != "" {
-		name = typedef
-	}
+	name, _ := cimport.ArdName(tag.Obj().Name())
 	typed := *pointer
-	typed.CPointee = &CPointee{Namespace: pkg.Path(), Qualifier: pkg.Name(), Tag: tagName, Name: name}
+	typed.CPointee = &CPointee{Namespace: pkg.Path(), Qualifier: pkg.Name(), Tag: name, Name: name}
 	return &typed
 }
 
 func isCOpaqueAlias(alias *types.Alias) bool {
 	obj := alias.Obj()
 	return obj.Pkg() != nil && obj.Pkg().Path() == cimport.RuntimeModulePath && obj.Name() == cOpaqueAlias
-}
-
-// cTypedefOf is the name of the typedef the package declares with the
-// tag's own name, sqlite3 for C_struct_sqlite3, or "": the name a typed
-// pointer has, as cimport.Decls.TypedPointerName gives it. Another typedef
-// of the struct names the same type, but not in messages.
-func cTypedefOf(tag *types.Alias) string {
-	tagName, _ := cimport.ArdName(tag.Obj().Name())
-	for _, prefix := range []string{"struct_", "union_"} {
-		name, ok := strings.CutPrefix(tagName, prefix)
-		if !ok {
-			continue
-		}
-		typeName, ok := tag.Obj().Pkg().Scope().Lookup(cimport.GoPrefix + name).(*types.TypeName)
-		if !ok {
-			return ""
-		}
-		if alias, ok := typeName.Type().(*types.Alias); ok {
-			if rhs, ok := alias.Rhs().(*types.Alias); ok && rhs.Obj() == tag.Obj() {
-				return name
-			}
-		}
-	}
-	return ""
 }
 
 // isCImportPath reports whether a Go package is one generated for a C
@@ -357,4 +330,19 @@ func (d cPointerMismatchDiagnostic) build() Diagnostic {
 	diagnostic := newLabeledDiagnostic(Warn, message+" "+note, "Pointers to different C structs", message+" "+note, DiagnosticLabel{Span: d.Span, Message: label})
 	diagnostic.Code = DiagnosticCodeCPointerMismatch
 	return diagnostic
+}
+
+// cImportNamingDiagnostic warns that a C import's structs are named by
+// their tags, since the typedefs that name them could not be read
+// (ADR 0135). Programs still check and build; messages say struct__Widget
+// where C programs say Widget.
+type cImportNamingDiagnostic struct {
+	Path    string
+	Problem string
+	Span    SourceSpan
+}
+
+func (d cImportNamingDiagnostic) build() Diagnostic {
+	text := fmt.Sprintf("Ard compiles the headers of C import `%s` to find the typedefs that name its structs, and that failed, so its structs are named by their tags, such as struct__Widget for `typedef struct _Widget Widget`. The C compiler said: %s", d.Path, d.Problem)
+	return newLabeledDiagnostic(Warn, text, "C structs named by their tags", text, DiagnosticLabel{Span: d.Span, Message: "its structs are named by their tags"})
 }

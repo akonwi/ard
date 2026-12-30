@@ -34,7 +34,22 @@ type cImportKey struct {
 type cImportResult struct {
 	path        string
 	unsupported map[string]string
-	err         error
+	// naming says why the import's structs are named by their tags.
+	naming string
+	err    error
+}
+
+// CImportNamingProblems is implemented by a CImportResolver that may fail
+// to read the typedefs that name an import's structs (ADR 0135).
+type CImportNamingProblems interface {
+	// CImportNamingProblem says why the C import name of the Ard package
+	// packageID names its structs by their tags, or is "".
+	CImportNamingProblem(packageID string, name string) string
+}
+
+// CImportNamingProblem implements CImportNamingProblems.
+func (r *GoPackagesResolver) CImportNamingProblem(packageID string, name string) string {
+	return r.cImports[cImportKey{packageID: packageID, name: name}].naming
 }
 
 // PrimeImports generates a Go package for each C import, then loads every Go
@@ -165,7 +180,7 @@ func (r *GoPackagesResolver) prepareCImport(mr *ModuleResolver, use CImportUse, 
 		}
 		staged[ExportHeaderName] = header
 	}
-	decls, err := cimport.Resolve(context.Background(), cimport.Request{Preamble: preamble, Files: staged, Names: use.Names, Env: env})
+	decls, err := cimport.Resolve(context.Background(), cimport.Request{Preamble: preamble, Files: staged, Names: use.Names, Env: env, Import: imp, Target: target})
 	if err != nil {
 		return fail(err)
 	}
@@ -197,7 +212,7 @@ func (r *GoPackagesResolver) prepareCImport(mr *ModuleResolver, use CImportUse, 
 		return fail(fmt.Errorf("write the Go package for C import %s: %w", use.Name, err))
 	}
 	r.addCModuleRoot(path, dir)
-	return cImportResult{path: path, unsupported: binding.Unsupported}
+	return cImportResult{path: path, unsupported: binding.Unsupported, naming: binding.NamingProblem}
 }
 
 // cSourceExtensions are the files of a project C directory cgo compiles, or
@@ -334,6 +349,11 @@ func (c *Checker) resolveCImport(imp parse.Import) *GoPackage {
 	path, unsupported, err := resolver.ResolveCImport(packageID, imp.Path)
 	if err != nil {
 		return fail(err)
+	}
+	if naming, ok := resolver.(CImportNamingProblems); ok {
+		if problem := naming.CImportNamingProblem(packageID, imp.Path); problem != "" {
+			c.addDiagnostic(cImportNamingDiagnostic{Path: imp.Path, Problem: problem, Span: c.sourceSpan(imp.PathLocation)}.build())
+		}
 	}
 	pkg, err := c.options.GoResolver.ResolveGoPackage(path)
 	if err != nil {

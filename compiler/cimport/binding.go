@@ -44,6 +44,9 @@ type Binding struct {
 	Source []byte
 	// Unsupported holds the names Ard cannot use, with why.
 	Unsupported map[string]string
+	// NamingProblem says why structs are named by their tags, when the
+	// typedefs that name them could not be read (Decls.NamingProblem).
+	NamingProblem string
 }
 
 // GenerateBinding writes the Go package named pkgName that calls the C
@@ -51,7 +54,7 @@ type Binding struct {
 // ADR 0092 maps them, a constant per C constant, and a Go struct laid out
 // as C's for each struct they use.
 func GenerateBinding(pkgName string, preamble string, decls *Decls) (*Binding, error) {
-	g := &generator{structs: map[*Type]bool{}, aliases: map[string]bool{}, unsupported: map[string]string{}}
+	g := &generator{names: decls, structs: map[string]bool{}, aliases: map[string]bool{}, unsupported: map[string]string{}}
 	for name, why := range decls.Unknown {
 		g.unsupported[name] = why
 	}
@@ -87,7 +90,7 @@ func GenerateBinding(pkgName string, preamble string, decls *Decls) (*Binding, e
 	if err != nil {
 		return nil, fmt.Errorf("format generated binding: %w\n%s", err, b.String())
 	}
-	return &Binding{Source: source, Unsupported: g.unsupported}, nil
+	return &Binding{Source: source, Unsupported: g.unsupported, NamingProblem: decls.NamingProblem}, nil
 }
 
 // PackageName is a Go package name for the C import named name, such as
@@ -123,7 +126,10 @@ type generator struct {
 	layouts strings.Builder
 	decls   strings.Builder
 	funcs   strings.Builder
-	structs map[*Type]bool
+	// names names structs and unions (ADR 0135).
+	names *Decls
+	// structs are the Go structs declared, by name.
+	structs map[string]bool
 	// aliases are the Go names of the typed pointers declared (ADR 0135).
 	aliases     map[string]bool
 	unsupported map[string]string
@@ -163,14 +169,15 @@ func (g *generator) typeDecl(name string, t *Type) error {
 }
 
 // typedPointer is the Go name of a typed pointer to t, a struct or union C
-// does not complete, declared once by its tag (ADR 0135). It is an alias of
-// ard/c's Opaque, itself an alias of C_Pointer, so Go passes it as one; the
-// checker reads the alias as a pointer with the struct's name.
+// does not complete, declared once under the struct's name (ADR 0135). It
+// is an alias of ard/c's Opaque, itself an alias of C_Pointer, so Go passes
+// it as one; the checker reads the alias as a pointer with the struct's
+// name. The struct's other spellings alias it (typeDecl).
 func (g *generator) typedPointer(t *Type) (string, bool) {
 	if t == nil || t.Kind != Opaque || t.Tag == "" {
 		return "", false
 	}
-	goName := GoPrefix + t.Tag
+	goName := GoPrefix + g.names.StructName(t.Tag)
 	if !g.aliases[goName] {
 		g.aliases[goName] = true
 		fmt.Fprintf(&g.decls, "type %s = ardc.Opaque\n", goName)
@@ -180,20 +187,24 @@ func (g *generator) typedPointer(t *Type) (string, bool) {
 
 // structType declares the Go struct for t, laid out as C's, and returns its
 // name. The declaration asserts at compile time that the layouts match.
+// A struct has one Go type, named by the struct's name (ADR 0135); its
+// other spellings alias it (typeDecl).
 func (g *generator) structType(t *Type) (string, error) {
-	if t.Cgo == "" {
+	key := g.names.StructKey(t)
+	if t.Cgo == "" || key == "" {
 		return "", fmt.Errorf("unnamed C struct; use it through its typedef")
 	}
-	goName := GoPrefix + t.Cgo
-	if g.structs[t] {
+	name := g.names.StructName(key)
+	goName := GoPrefix + name
+	if g.structs[goName] {
 		return goName, nil
 	}
-	g.structs[t] = true
+	g.structs[goName] = true
 	var fields []string
 	for _, field := range t.Fields {
 		fieldType, err := g.fieldGoType(field.Type)
 		if err != nil {
-			delete(g.structs, t)
+			delete(g.structs, goName)
 			return "", fmt.Errorf("field %s: %w", field.Name, err)
 		}
 		if field.Name == "_" {
@@ -204,14 +215,15 @@ func (g *generator) structType(t *Type) (string, error) {
 		fields = append(fields, fmt.Sprintf("\t%s%s %s\n", GoPrefix, field.Name, fieldType))
 	}
 	fmt.Fprintf(&g.structDecls, "type %s struct {\n%s}\n\n", goName, strings.Join(fields, ""))
-	zero := "_zero_" + t.Cgo
-	fmt.Fprintf(&g.structDecls, "var %s %s\nvar %s_c C.%s\n", zero, goName, zero, t.Cgo)
-	fmt.Fprintf(&g.structDecls, "var _ = [1]struct{}{}[unsafe.Sizeof(%s)-unsafe.Sizeof(%s_c)]\n", zero, zero)
+	// The Go and the C zero values, by prefixes no two names can share.
+	zero, zeroC := "_zero_go_"+name, "_zero_c_"+name
+	fmt.Fprintf(&g.structDecls, "var %s %s\nvar %s C.%s\n", zero, goName, zeroC, t.Cgo)
+	fmt.Fprintf(&g.structDecls, "var _ = [1]struct{}{}[unsafe.Sizeof(%s)-unsafe.Sizeof(%s)]\n", zero, zeroC)
 	for _, field := range t.Fields {
 		if field.Name == "_" {
 			continue
 		}
-		fmt.Fprintf(&g.structDecls, "var _ = [1]struct{}{}[unsafe.Offsetof(%s.%s%s)-unsafe.Offsetof(%s_c.%s)]\n", zero, GoPrefix, field.Name, zero, field.Cgo)
+		fmt.Fprintf(&g.structDecls, "var _ = [1]struct{}{}[unsafe.Offsetof(%s.%s%s)-unsafe.Offsetof(%s.%s)]\n", zero, GoPrefix, field.Name, zeroC, field.Cgo)
 	}
 	g.structDecls.WriteString("\n")
 	// Ard passes and copies the Go struct as the C struct, so the C

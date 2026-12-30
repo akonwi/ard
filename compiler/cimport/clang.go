@@ -126,10 +126,14 @@ func ResolveClang(ctx context.Context, req ClangRequest) (*ClangDecls, error) {
 			}
 			decls.Functions[name] = function
 			out.Params[name] = spellings
-		case r.typedefs[name] != nil:
-			decls.Types[name] = r.named(name)
+		case cSpelling(name) != name && !strings.Contains(name, "_"):
+			// cgo's own names for C's types: C.uint is `unsigned int`.
+			decls.Types[name] = r.read(cSpelling(name))
 		case r.tagged(name) != nil:
 			decls.Types[name] = r.tagged(name)
+		case r.typedefs[name] != nil && !isCgoReserved(name):
+			// cgo reads C.struct_x as `struct x`, never as a typedef.
+			decls.Types[name] = r.named(name)
 		case r.variables[name] != nil:
 			decls.Variables[name] = r.resolve(r.variables[name].Type.QualType)
 		default:
@@ -175,66 +179,88 @@ func ResolveClang(ctx context.Context, req ClangRequest) (*ClangDecls, error) {
 	if err := c.unionSizes(r); err != nil {
 		return nil, err
 	}
-	r.typedPointerNames(decls)
+	decls.Typedefs, decls.Spellings = r.structTypedefs()
 	return out, nil
 }
 
-// typedPointerNames adds, for each struct or union the declarations reach
-// only through a pointer, the typedef that has the struct's own name, as
-// `typedef struct sqlite3 sqlite3` does, so that Decls.TypedPointerName
-// names the typed pointer as C programs write it (ADR 0135). It is what
-// cgo's reader finds with a probe of its own.
-func (r *clangReader) typedPointerNames(decls *Decls) {
-	tags := map[string]bool{}
-	seen := map[*Type]bool{}
-	var walk func(t *Type)
-	walk = func(t *Type) {
-		if t == nil || seen[t] {
-			return
+// structTypedefs are the typedefs that name a struct or union directly,
+// and those that name one through other typedefs (spellings), each keyed to
+// that struct (Decls.Typedefs, Decls.Spellings), as cgo's reader finds
+// them in the headers' debug information (ADR 0135).
+func (r *clangReader) structTypedefs() (typedefs, spellings map[string]string) {
+	typedefs, spellings = map[string]string{}, map[string]string{}
+	unnamed := map[string][]string{}
+	through := map[string]*clangNode{}
+	for name, typedef := range r.typedefs {
+		if isCgoReserved(name) {
+			continue
 		}
-		seen[t] = true
-		if t.Kind == Pointer {
-			elem := t.Elem
-			if elem != nil && elem.Kind == Pointer {
-				elem = elem.Elem
+		target, direct := r.typedefTarget(typedef), true
+		if target == nil {
+			target, direct = r.typedefChainTarget(typedef, 0), false
+		}
+		if target == nil || target.Kind != "RecordDecl" || (target.TagUsed != "struct" && target.TagUsed != "union") {
+			continue
+		}
+		switch {
+		case target.Name != "" && direct:
+			typedefs[name] = target.TagUsed + "_" + target.Name
+		case target.Name != "":
+			spellings[name] = target.TagUsed + "_" + target.Name
+		case direct:
+			unnamed[target.ID] = append(unnamed[target.ID], name)
+		default:
+			through[name] = target
+		}
+	}
+	for _, names := range unnamed {
+		key := UnnamedStructKey(names)
+		for _, name := range names {
+			typedefs[name] = key
+		}
+	}
+	for name, target := range through {
+		if names := unnamed[target.ID]; len(names) > 0 {
+			spellings[name] = UnnamedStructKey(names)
+		}
+	}
+	return typedefs, spellings
+}
+
+// typedefChainTarget is the struct, union or enum a typedef of another
+// typedef names, through qualifiers and typedefs but not pointers.
+func (r *clangReader) typedefChainTarget(typedef *clangNode, depth int) *clangNode {
+	if depth > 64 {
+		return nil
+	}
+	var walk func(n *clangNode) *clangNode
+	walk = func(n *clangNode) *clangNode {
+		switch n.Kind {
+		case "PointerType", "FunctionProtoType", "FunctionNoProtoType", "ConstantArrayType", "IncompleteArrayType", "RecordType", "EnumType":
+			return nil
+		case "TypedefType":
+			if n.Decl == nil || r.typedefs[n.Decl.Name] == nil {
+				return nil
 			}
-			if elem != nil && elem.Kind == Opaque && elem.Tag != "" {
-				tags[elem.Tag] = true
+			inner := r.typedefs[n.Decl.Name]
+			if target := r.typedefTarget(inner); target != nil {
+				return target
+			}
+			return r.typedefChainTarget(inner, depth+1)
+		}
+		for _, inner := range n.Inner {
+			if found := walk(inner); found != nil {
+				return found
 			}
 		}
-		walk(t.Elem)
-		for _, field := range t.Fields {
-			walk(field.Type)
+		return nil
+	}
+	for _, inner := range typedef.Inner {
+		if found := walk(inner); found != nil {
+			return found
 		}
 	}
-	for _, f := range decls.Functions {
-		for _, t := range f.Params {
-			walk(t)
-		}
-		walk(f.Result)
-	}
-	for _, t := range decls.Types {
-		walk(t)
-	}
-	for tag := range tags {
-		kind, name, _ := strings.Cut(tag, "_")
-		if _, taken := decls.Types[name]; taken {
-			continue
-		}
-		if decls.Functions[name] != nil || decls.Variables[name] != nil {
-			continue
-		}
-		if _, taken := decls.Constants[name]; taken {
-			continue
-		}
-		typedef := r.typedefs[name]
-		if typedef == nil {
-			continue
-		}
-		if target := r.typedefTarget(typedef); target != nil && target.TagUsed == kind && target.Name == name {
-			decls.Types[name] = r.named(name)
-		}
-	}
+	return nil
 }
 
 // macroTypes finds the type each name that is a macro for a type stands
@@ -552,7 +578,8 @@ type clangNode struct {
 		QualType string `json:"qualType"`
 	} `json:"type"`
 	Decl *struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	} `json:"decl"`
 	Inner []*clangNode `json:"inner"`
 }
@@ -784,6 +811,12 @@ func (r *clangReader) read(spelling string) *Type {
 	}
 	inner := r.read(typedef.Type.QualType)
 	if param && inner.Kind == FuncPointer {
+		return inner
+	}
+	if inner.Kind == Struct || inner.Kind == Opaque && inner.Tag != "" {
+		// A typedef of a typedef of a struct is, as cgo spells it in
+		// signatures and fields, the struct: by its tag, or for an
+		// unnamed one, as the inner typedef spells it.
 		return inner
 	}
 	named := *inner

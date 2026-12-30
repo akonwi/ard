@@ -50,11 +50,12 @@ func resolveTestHeader(t *testing.T, names ...string) *Decls {
 	if err := os.WriteFile(filepath.Join(dir, "api.h"), []byte(testHeader), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	preamble, err := Preamble(Import{Name: "ffi/api", Dir: dir}, platform.Of(runtime.GOOS, runtime.GOARCH))
+	imp := Import{Name: "ffi/api", Dir: dir}
+	preamble, err := Preamble(imp, platform.Of(runtime.GOOS, runtime.GOARCH))
 	if err != nil {
 		t.Fatal(err)
 	}
-	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Names: names, Env: os.Environ()})
+	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Names: names, Env: os.Environ(), Import: imp, Target: platform.Of(runtime.GOOS, runtime.GOARCH)})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -171,16 +172,26 @@ func TestResolveFindsFunctionsTypesConstantsAndVariables(t *testing.T) {
 	}
 }
 
-// A struct reached only through a pointer is named by its typedef, when
-// the typedef has the struct's name, though the program does not name it
-// (ADR 0135).
-func TestResolveNamesTypedPointersByTheirTypedefs(t *testing.T) {
-	decls := resolveTestHeader(t, "sqlite3_open")
-	if got := decls.Types["sqlite3"]; got == nil || got.Kind != Opaque || got.Tag != "struct_sqlite3" {
-		t.Fatalf("Types[sqlite3] = %+v, want the opaque struct sqlite3", got)
+// Resolve reads the typedefs that name each struct directly, and names the
+// struct by them, though the program names none of them (ADR 0135).
+func TestResolveReadsTheTypedefsOfStructs(t *testing.T) {
+	decls := resolveTestHeader(t, "sqlite3_open", "nt_center")
+	if decls.NamingProblem != "" {
+		t.Fatalf("NamingProblem = %s", decls.NamingProblem)
 	}
-	if len(decls.Unknown) != 0 {
-		t.Fatalf("Unknown = %v", decls.Unknown)
+	for typedef, key := range map[string]string{"sqlite3": "struct_sqlite3", "nt_point": "unnamed nt_point", "nt_rec": "unnamed nt_rec"} {
+		if got := decls.Typedefs[typedef]; got != key {
+			t.Errorf("Typedefs[%s] = %q, want %q", typedef, got, key)
+		}
+	}
+	if _, ok := decls.Typedefs["nt_callback"]; ok {
+		t.Errorf("a typedef of a function pointer names no struct")
+	}
+	if got := decls.StructName("struct_sqlite3"); got != "sqlite3" {
+		t.Errorf("StructName(struct_sqlite3) = %q", got)
+	}
+	if got := decls.StructName("struct_nt_node"); got != "struct_nt_node" {
+		t.Errorf("StructName(struct_nt_node) = %q", got)
 	}
 }
 
@@ -199,11 +210,12 @@ func TestResolveReportsNamesItCannotUse(t *testing.T) {
 
 func TestResolveReportsAMissingHeader(t *testing.T) {
 	requireCC(t)
-	preamble, err := Preamble(Import{Name: "nothere", Config: manifest.CConfig{Headers: []string{"ard_no_such_header.h"}}}, platform.Of(runtime.GOOS, runtime.GOARCH))
+	imp := Import{Name: "nothere", Config: manifest.CConfig{Headers: []string{"ard_no_such_header.h"}}}
+	preamble, err := Preamble(imp, platform.Of(runtime.GOOS, runtime.GOARCH))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Resolve(context.Background(), Request{Preamble: preamble, Names: []string{"f"}, Env: os.Environ()})
+	_, err = Resolve(context.Background(), Request{Preamble: preamble, Names: []string{"f"}, Env: os.Environ(), Import: imp, Target: platform.Of(runtime.GOOS, runtime.GOARCH)})
 	if err == nil || !strings.Contains(err.Error(), "ard_no_such_header.h") {
 		t.Fatalf("Resolve error = %v, want one naming the header", err)
 	}
@@ -229,31 +241,116 @@ func TestPreambleSelectsFlagsForThePlatform(t *testing.T) {
 	}
 }
 
-// TestTypedPointerCorpus reads testdata/typed-pointers, the corpus that
-// says how any reader of C headers names typed pointers (ADR 0135), and
-// compares cgo's view with expected.txt.
-func TestTypedPointerCorpus(t *testing.T) {
+// cNamesCorpusNames are the names a program could use from
+// testdata/c-names: every function and type the header declares.
+var cNamesCorpusNames = []string{
+	"store_open", "store_close", "store_grid", "store_first", "store_each", "ticket_make", "ticket_id",
+	"widget_new", "widget_free", "widget_clone", "point_make", "point_move", "point_ref", "tag_id",
+	"pair_make", "odd_make", "gauge_make", "uint", "receipt_make", "color_of", "shade_of", "point2_x", "node_next", "rect_make", "rect_area", "blob_new",
+	"bits_clear", "cell_at", "holder_size", "hidden_use",
+	"store", "struct_store", "ticket", "struct_ticket", "Widget", "struct__Widget", "Widget2",
+	"Point", "struct__Point", "Point2", "struct_pair", "receipt", "Color", "color_t", "Shade", "Node", "node_t",
+	"Rect", "rect_t", "cursor_ref", "Blob", "struct_holder",
+}
+
+// TestCNamesCorpus reads testdata/c-names, the corpus that says how any
+// reader of C headers names structs and unions (ADR 0135), and compares
+// cgo's view with expected.txt.
+func TestCNamesCorpus(t *testing.T) {
 	requireCC(t)
-	dir := filepath.Join("testdata", "typed-pointers")
-	preamble, err := Preamble(Import{Name: "ffi/corpus", Dir: mustAbs(t, dir)}, platform.Of(runtime.GOOS, runtime.GOARCH))
+	dir := filepath.Join("testdata", "c-names")
+	imp := Import{Name: "ffi/corpus", Dir: mustAbs(t, dir)}
+	target := platform.Of(runtime.GOOS, runtime.GOARCH)
+	preamble, err := Preamble(imp, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"store_open", "store_close", "tag_id", "widget_new", "blob_free", "store_first", "store_each", "point_move", "holder_size", "store_grid", "struct_holder"}
-	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Names: names, Env: os.Environ()})
+	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Names: cNamesCorpusNames, Env: os.Environ(), Import: imp, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(decls.Unknown) > 0 {
-		t.Fatalf("Unknown = %v", decls.Unknown)
+	if len(decls.Unknown) > 0 || decls.NamingProblem != "" {
+		t.Fatalf("Unknown = %v, NamingProblem = %q", decls.Unknown, decls.NamingProblem)
 	}
-	got := TypedPointerView(decls)
+	got := NamesView(decls)
 	want, err := os.ReadFile(filepath.Join(dir, "expected.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != string(want) {
 		t.Fatalf("view =\n%s\nwant\n%s", got, want)
+	}
+	checkCNamesStructs(t, decls)
+}
+
+// zig cc writes CodeView beside DWARF for Windows, and so gives a struct
+// without a tag its first typedef's name, which cgo spells as a tag. The
+// corpus reads the same there.
+func TestCNamesCorpusWithCodeView(t *testing.T) {
+	if _, err := exec.LookPath("zig"); err != nil {
+		t.Skip("no zig")
+	}
+	dir := filepath.Join("testdata", "c-names")
+	imp := Import{Name: "ffi/corpus", Dir: mustAbs(t, dir)}
+	target := platform.Platform{OS: "windows", Arch: "amd64"}
+	preamble, err := Preamble(imp, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "CC=zig cc -target x86_64-windows-gnu", "CGO_ENABLED=1", "GOOS=windows", "GOARCH=amd64")
+	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Names: cNamesCorpusNames, Env: env, Import: imp, Target: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decls.Unknown) > 0 || decls.NamingProblem != "" {
+		t.Fatalf("Unknown = %v, NamingProblem = %q", decls.Unknown, decls.NamingProblem)
+	}
+	want, err := os.ReadFile(filepath.Join(dir, "expected.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := NamesView(decls); got != string(want) {
+		t.Fatalf("view =\n%s\nwant\n%s", got, want)
+	}
+	checkCNamesStructs(t, decls)
+	if color := decls.Struct("Color"); color.Tag != "" || color.Name != "Color" {
+		t.Errorf("Color: Tag = %q, Name = %q; C declares no struct color_t", color.Tag, color.Name)
+	}
+}
+
+// checkCNamesStructs checks that the corpus's structs are found by name,
+// with how C spells each, as every reader must find them.
+func checkCNamesStructs(t *testing.T, decls *Decls) {
+	t.Helper()
+	for _, want := range []struct {
+		name, spelling string
+		complete       bool
+	}{
+		{"Point", "struct _Point", true},
+		{"Color", "Color", true},
+		{"receipt", "receipt", true},
+		{"ticket", "struct ticket", true},
+		{"struct_pair", "struct pair", true},
+		{"Widget", "struct _Widget", false},
+		{"Blob", "union _Blob", false},
+		{"struct_tag", "struct tag", false},
+		{"struct___hidden", "struct __hidden", false},
+	} {
+		found := decls.Struct(want.name)
+		if found == nil {
+			t.Errorf("Struct(%s) = nil", want.name)
+			continue
+		}
+		key := decls.StructKey(found)
+		if got := decls.StructCSpelling(key); got != want.spelling {
+			t.Errorf("StructCSpelling(%s) = %q, want %q", key, got, want.spelling)
+		}
+		if complete := found.Kind == Struct; complete != want.complete {
+			t.Errorf("Struct(%s) complete = %v, want %v", want.name, complete, want.complete)
+		}
+	}
+	if found := decls.Struct("color_t"); found != nil {
+		t.Errorf("Struct(color_t) = %v; color_t is a spelling, not the name", found)
 	}
 }
 

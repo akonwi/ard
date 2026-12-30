@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,40 +42,16 @@ type Import struct {
 // absolute path, in name order.
 func Preamble(imp Import, target platform.Platform) (string, error) {
 	var b strings.Builder
-	cflags := append([]string(nil), imp.Config.Flags.CFlags...)
-	ldflags := append([]string(nil), imp.Config.Flags.LDFlags...)
-	names := make([]string, 0, len(imp.Config.Platforms))
-	for name := range imp.Config.Platforms {
-		names = append(names, name)
+	cflags, ldflags := Flags(imp.Config, target)
+	// By name: the package cgo compiles the preamble in holds a copy of each
+	// of a project directory's headers, beside ard_export.h, which they may
+	// include.
+	headers, err := Includes(imp)
+	if err != nil {
+		return "", err
 	}
-	sort.Strings(names)
-	for _, name := range names {
-		if platform.Matches(name, target) {
-			cflags = append(cflags, imp.Config.Platforms[name].CFlags...)
-			ldflags = append(ldflags, imp.Config.Platforms[name].LDFlags...)
-		}
-	}
-	var headers []string
 	if imp.Dir != "" {
-		entries, err := os.ReadDir(imp.Dir)
-		if err != nil {
-			return "", fmt.Errorf("read C directory %s: %w", imp.Name, err)
-		}
-		for _, entry := range entries {
-			// By name: the package cgo compiles the preamble in holds a
-			// copy of each, beside ard_export.h, which they may include.
-			if !entry.IsDir() && filepath.Ext(entry.Name()) == ".h" {
-				headers = append(headers, fmt.Sprintf("#include %q", entry.Name()))
-			}
-		}
-		if len(headers) == 0 {
-			return "", fmt.Errorf("C directory %s has no headers", imp.Name)
-		}
 		cflags = append(cflags, "-I"+imp.Dir)
-	} else {
-		for _, header := range imp.Config.Headers {
-			headers = append(headers, "#include <"+header+">")
-		}
 	}
 	if len(cflags) > 0 {
 		fmt.Fprintf(&b, "#cgo CFLAGS: %s\n", quoteFlags(cflags))
@@ -116,6 +93,10 @@ type Request struct {
 	// Env is the go command's environment, with the platform and the C
 	// compiler (ADR 0091). cgo is turned on.
 	Env []string
+	// Import and Target are the import Preamble was written for, whose
+	// headers Ard compiles to find their typedefs (ADR 0135).
+	Import Import
+	Target platform.Platform
 }
 
 // Decls are the C declarations found for a Request, by C name.
@@ -126,6 +107,20 @@ type Decls struct {
 	Variables map[string]*Type
 	// Unknown holds the names cgo could not resolve, with why.
 	Unknown map[string]string
+	// Typedefs maps each typedef that names a struct or union directly to
+	// that struct's key: its tag as cgo spells it, struct_sqlite3, or for
+	// an unnamed struct, UnnamedStructKey of its typedefs. It holds every
+	// such typedef the headers declare, and names structs (StructName).
+	Typedefs map[string]string
+	// Spellings maps each typedef that names a struct or union through
+	// other typedefs, `typedef Widget Widget2`, to that struct's key. It
+	// spells the struct but does not name it.
+	Spellings map[string]string
+	// NamingProblem says why Typedefs could not be read, when it could
+	// not: structs are then named by their tags.
+	NamingProblem string
+	// byKey indexes Typedefs by key, for StructName.
+	byKey map[string][]string
 }
 
 // Function is a C function's signature. Result is Void for none.
@@ -299,19 +294,55 @@ func Resolve(ctx context.Context, req Request) (*Decls, error) {
 			decls.Unknown[name] = "cgo does not say what it is"
 		}
 	}
-	if err := resolveTypedefs(ctx, dir, req, decls, &conv); err != nil {
-		return nil, err
+	if reachesStructs(decls) {
+		found, err := readTypedefs(ctx, dir, req)
+		if err != nil {
+			decls.NamingProblem = err.Error()
+		} else {
+			if tag := decls.madeUpConflict(found); tag != "" {
+				return nil, &TagConflictError{Tag: tag}
+			}
+			decls.Typedefs, decls.Spellings = found.typedefs, found.spellings
+			decls.untag(found.untagged)
+		}
 	}
 	return decls, nil
 }
 
-// resolveTypedefs adds the typedef that has the name of a struct the
-// declarations reach only through pointers, as `typedef struct sqlite3
-// sqlite3` does. cgo spells such a pointer by the struct's tag, `struct
-// sqlite3 *`, in signatures and fields; with the typedef, Ard names the
-// typed pointer as C programs write it (ADR 0135, TypedPointerName).
-func resolveTypedefs(ctx context.Context, dir string, req Request, decls *Decls, conv *converter) error {
-	tags := map[string]bool{}
+// madeUpConflict is the first tag the C compiler made up for an unnamed
+// struct that C declares too and the declarations reach, or "". C may
+// declare it complete (found.conflicts) or incomplete, which no unnamed
+// struct is: a struct by that tag the declarations reach as incomplete.
+func (d *Decls) madeUpConflict(found structTypedefs) string {
+	conflicts := found.conflicts
+	d.walkTypes(func(t *Type) {
+		if _, ok := found.untagged[t.Tag]; ok && t.Kind == Opaque && !slices.Contains(conflicts, t.Tag) {
+			conflicts = append(conflicts, t.Tag)
+		}
+	})
+	return d.reachedTag(conflicts)
+}
+
+// reachedTag is the first of tags the declarations reach, as a struct's
+// tag or name, or "".
+func (d *Decls) reachedTag(tags []string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	reached := ""
+	d.walkTypes(func(t *Type) {
+		if reached == "" && (slices.Contains(tags, t.Tag) || slices.Contains(tags, t.Cgo)) {
+			reached = t.Tag
+			if reached == "" {
+				reached = t.Cgo
+			}
+		}
+	})
+	return reached
+}
+
+// walkTypes calls visit on each type the declarations reach, once.
+func (d *Decls) walkTypes(visit func(t *Type)) {
 	seen := map[*Type]bool{}
 	var walk func(t *Type)
 	walk = func(t *Type) {
@@ -319,66 +350,67 @@ func resolveTypedefs(ctx context.Context, dir string, req Request, decls *Decls,
 			return
 		}
 		seen[t] = true
-		if tag := opaquePointerTag(t); tag != "" {
-			tags[tag] = true
-		}
+		visit(t)
 		walk(t.Elem)
 		for _, field := range t.Fields {
 			walk(field.Type)
 		}
 	}
-	for _, f := range decls.Functions {
-		for _, t := range f.Params {
-			walk(t)
+	for _, name := range sortedKeys(d.Functions) {
+		for _, p := range d.Functions[name].Params {
+			walk(p)
 		}
-		walk(f.Result)
+		walk(d.Functions[name].Result)
 	}
-	for _, t := range decls.Types {
-		walk(t)
+	for _, name := range sortedKeys(d.Types) {
+		walk(d.Types[name])
 	}
-	var candidates []string
-	for tag := range tags {
-		name := tagName(tag)
-		_, known := decls.Types[name]
-		_, function := decls.Functions[name]
-		_, constant := decls.Constants[name]
-		_, variable := decls.Variables[name]
-		_, unknown := decls.Unknown[name]
-		if !known && !function && !constant && !variable && !unknown && token.IsIdentifier(name) {
-			candidates = append(candidates, name)
+	for _, name := range sortedKeys(d.Variables) {
+		walk(d.Variables[name])
+	}
+}
+
+// untag gives each struct cgo spelled by a tag the compiler made up its
+// own key's name (readTypedefs), as C spells it.
+func (d *Decls) untag(untagged map[string]string) {
+	if len(untagged) == 0 {
+		return
+	}
+	d.walkTypes(func(t *Type) {
+		key, ok := untagged[t.Tag]
+		if ok {
+			t.Tag = ""
+		} else if key, ok = untagged[t.Cgo]; !ok {
+			return
+		}
+		// A struct with no name Ard can use stays unnamed, as cgo leaves
+		// it on other targets.
+		t.Cgo, t.Name = "", ""
+		if key != "" {
+			t.Cgo = d.StructName(key)
+			t.Name = t.Cgo
+		}
+	})
+}
+
+// isTag reports whether a cgo name is a struct's or union's tag, such as
+// struct_sqlite3, rather than a typedef or cgo's name for an unnamed one,
+// struct___0.
+func isTag(name string) bool {
+	for _, prefix := range []string{"struct_", "union_"} {
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			return rest != "" && !isCgoUnnamed(rest)
 		}
 	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	sort.Strings(candidates)
-	for len(candidates) > 0 {
-		p := newProbe(req.Preamble, candidates, nil)
-		pkg, err := load(ctx, dir, req.Env, p)
-		if err != nil {
-			return err
-		}
-		failed := failedNames(pkg, p)
-		if len(failed) > 0 {
-			candidates = without(candidates, failed)
-			continue
-		}
-		if cgoFailed(pkg) {
-			return nil
-		}
-		scope := pkg.Types.Scope()
-		for _, name := range candidates {
-			obj := scope.Lookup("_Ctype_" + name)
-			if obj == nil {
-				continue
-			}
-			if t := conv.convert(obj.Type()); t.Kind == Opaque && tags[t.Tag] && tagName(t.Tag) == name {
-				decls.Types[name] = t
-			}
-		}
-		return nil
-	}
-	return nil
+	return false
+}
+
+// isCgoUnnamed reports whether what follows struct_ in a cgo name is
+// cgo's number for an unnamed struct, __0, rather than a tag such as
+// __tag.
+func isCgoUnnamed(rest string) bool {
+	number, ok := strings.CutPrefix(rest, "__")
+	return ok && number != "" && strings.Trim(number, "0123456789") == ""
 }
 
 // tagName is the name in a struct's or union's tag: sqlite3 in
@@ -390,35 +422,6 @@ func tagName(tag string) string {
 		}
 	}
 	return tag
-}
-
-// TypedPointerName is the name of a typed pointer to the struct or union
-// with the given tag, as cgo spells it (struct_sqlite3), among decls: the
-// typedef of that struct with the struct's own name, sqlite3 for `typedef
-// struct sqlite3 sqlite3`, or else the tag. A second reader of headers names
-// it the same way (ADR 0135).
-func (d *Decls) TypedPointerName(tag string) string {
-	name := tagName(tag)
-	if t, ok := d.Types[name]; ok && t.Kind == Opaque && t.Tag == tag {
-		return name
-	}
-	return tag
-}
-
-// opaquePointerTag is the tag of the struct t points to, directly or
-// through one more pointer, when C does not complete it.
-func opaquePointerTag(t *Type) string {
-	if t == nil || t.Kind != Pointer {
-		return ""
-	}
-	elem := t.Elem
-	if elem.Kind == Pointer {
-		elem = elem.Elem
-	}
-	if elem != nil && elem.Kind == Opaque {
-		return elem.Tag
-	}
-	return ""
 }
 
 func lookupConst(scope *types.Scope, name string) *types.Const {
@@ -602,7 +605,7 @@ func (c *converter) convert(t types.Type) *Type {
 		named := *inner
 		named.Name = cSpelling(name)
 		named.Cgo = name
-		if named.Kind == Opaque && named.Tag == "" && (strings.HasPrefix(name, "struct_") || strings.HasPrefix(name, "union_")) {
+		if named.Kind == Opaque && named.Tag == "" && isTag(name) {
 			// cgo declares an incomplete union as an alias of its own
 			// Incomplete type.
 			named.Tag = name
@@ -634,11 +637,11 @@ func (c *converter) convert(t types.Type) *Type {
 				result.Len = u.Len()
 			}
 		case *types.Struct:
+			if isTag(name) {
+				result.Tag = name
+			}
 			if u.NumFields() == 1 && u.Field(0).Name() == "_" {
 				result.Kind = Opaque
-				if strings.HasPrefix(name, "struct_") || strings.HasPrefix(name, "union_") {
-					result.Tag = name
-				}
 				break
 			}
 			result.Kind = Struct
@@ -733,7 +736,7 @@ func cSpelling(name string) string {
 	}
 	for _, kind := range []string{"struct", "union", "enum"} {
 		if rest, ok := strings.CutPrefix(name, kind+"_"); ok {
-			if strings.HasPrefix(rest, "__") {
+			if isCgoUnnamed(rest) {
 				return "" // cgo's name for an unnamed struct
 			}
 			return kind + " " + rest

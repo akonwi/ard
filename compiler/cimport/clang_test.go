@@ -45,11 +45,12 @@ func cgoDecls(t *testing.T, header string, names ...string) *Decls {
 	if err := os.WriteFile(filepath.Join(dir, "api.h"), []byte(header), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	preamble, err := Preamble(Import{Name: "ffi/api", Dir: dir}, platform.Of(runtime.GOOS, runtime.GOARCH))
+	imp := Import{Name: "ffi/api", Dir: dir}
+	preamble, err := Preamble(imp, platform.Of(runtime.GOOS, runtime.GOARCH))
 	if err != nil {
 		t.Fatal(err)
 	}
-	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Files: map[string][]byte{"api.h": []byte(header)}, Names: names, Env: os.Environ()})
+	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Files: map[string][]byte{"api.h": []byte(header)}, Names: names, Env: os.Environ(), Import: imp, Target: platform.Of(runtime.GOOS, runtime.GOARCH)})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -81,8 +82,8 @@ func view(d *Decls) map[string]string {
 	for name := range d.Unknown {
 		out[name] = "unknown"
 	}
-	if lines := TypedPointerView(d); lines != "\n" {
-		out[" typed pointers"] = lines
+	if lines := NamesView(d); lines != "\n" {
+		out[" names"] = lines
 	}
 	return out
 }
@@ -180,7 +181,7 @@ func TestClangReadsWhatCgoReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries = append(entries, filepath.Join("testdata", "typed-pointers", "typed_pointers.h"))
+	entries = append(entries, filepath.Join("testdata", "c-names", "c_names.h"))
 	for _, path := range entries {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -206,7 +207,7 @@ func TestClangReadsWhatCgoReads(t *testing.T) {
 				fromCgo := cgoDecls(t, header, names...)
 				fromClang := clangDecls(t, []string{"clang"}, header, names...)
 				want, got := view(fromCgo), view(fromClang.Decls)
-				for _, n := range append(names, " typed pointers") {
+				for _, n := range append(names, " names") {
 					if want[n] != got[n] {
 						t.Errorf("%s\n  cgo:   %s\n  clang: %s", n, want[n], got[n])
 					}
@@ -219,17 +220,16 @@ func TestClangReadsWhatCgoReads(t *testing.T) {
 	}
 }
 
-// The clang reader names typed pointers as the corpus every reader of
+// The clang reader names structs and unions as the corpus every reader of
 // headers is held to says (ADR 0135).
-func TestClangReadsTheTypedPointerCorpus(t *testing.T) {
+func TestClangReadsTheCNamesCorpus(t *testing.T) {
 	requireClang(t)
-	dir := filepath.Join("testdata", "typed-pointers")
-	header, err := os.ReadFile(filepath.Join(dir, "typed_pointers.h"))
+	dir := filepath.Join("testdata", "c-names")
+	header, err := os.ReadFile(filepath.Join(dir, "c_names.h"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"store_open", "store_close", "tag_id", "widget_new", "blob_free", "store_first", "store_each", "point_move", "holder_size", "store_grid", "struct_holder"}
-	decls := clangDecls(t, []string{"clang"}, string(header), names...)
+	decls := clangDecls(t, []string{"clang"}, string(header), cNamesCorpusNames...)
 	if len(decls.Unknown) > 0 {
 		t.Fatalf("Unknown = %v", decls.Unknown)
 	}
@@ -237,9 +237,10 @@ func TestClangReadsTheTypedPointerCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := TypedPointerView(decls.Decls); got != string(want) {
+	if got := NamesView(decls.Decls); got != string(want) {
 		t.Fatalf("view =\n%s\nwant\n%s", got, want)
 	}
+	checkCNamesStructs(t, decls.Decls)
 }
 
 func TestClangReadsHeadersForTheTarget(t *testing.T) {

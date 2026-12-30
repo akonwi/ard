@@ -99,7 +99,7 @@ func TestCStructPointersStillPassAsCPointers(t *testing.T) {
 		"43: Pointers to different C structs: this points to `store::store`, not `store::cursor`",
 	})
 	got := runCProject(t, mainPath)
-	want := "4\nrows 3\nfalse 1\n3 7 0\n4 2\n2\n6\n1\n1\nvisit main 3\n"
+	want := "4\nrows 3\nfalse 1\n3 7 0\n4 2\n3 3\n2\n6\n1\n1\nvisit main 3\n"
 	if got != want {
 		t.Fatalf("output =\n%s\nwant\n%s", got, want)
 	}
@@ -149,6 +149,8 @@ fn main() {
   store::store_query(db, "q", &mut wrong)
   store::cursor_close(wrong)
   store::cursor_close(other)
+  let tk = store::struct_ticket{owner: db, id: 3}
+  fmt::Println(store::ticket_rows(tk), tk.id)
   let free_tag = match n > 0 {
     true => store::tag_free,
     false => store::cursor_close,

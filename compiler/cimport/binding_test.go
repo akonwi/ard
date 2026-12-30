@@ -85,12 +85,13 @@ func TestGeneratedBindingCallsC(t *testing.T) {
 	root := t.TempDir()
 	cdir := filepath.Join(root, "csrc")
 	writeFiles(t, cdir, map[string]string{"api.h": bindingHeader})
-	preamble, err := Preamble(Import{Name: "ffi/api", Dir: cdir}, platform.Of(runtime.GOOS, runtime.GOARCH))
+	imp := Import{Name: "ffi/api", Dir: cdir}
+	preamble, err := Preamble(imp, platform.Of(runtime.GOOS, runtime.GOARCH))
 	if err != nil {
 		t.Fatal(err)
 	}
 	names := []string{"mid", "length", "greet", "scale", "count_into", "open_handle", "handle_name", "is_green", "sum_pair", "pt", "color", "RED", "GREEN", "LIMIT"}
-	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Names: names, Env: os.Environ()})
+	decls, err := Resolve(context.Background(), Request{Preamble: preamble, Names: names, Env: os.Environ(), Import: imp, Target: platform.Of(runtime.GOOS, runtime.GOARCH)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,13 +103,12 @@ func TestGeneratedBindingCallsC(t *testing.T) {
 		t.Fatalf("Unsupported = %v", binding.Unsupported)
 	}
 	// A pointer to a struct C does not complete is a typed pointer, an
-	// alias of ard/c's Opaque named by the struct's tag and typedef
+	// alias of ard/c's Opaque under the struct's name, its typedef
 	// (ADR 0135).
 	for _, want := range []string{
-		"type C_struct_handle = ardc.Opaque\n",
-		"type C_handle = C_struct_handle\n",
-		"func C_handle_name(p0 C_struct_handle)",
-		"func C_open_handle[T0 ardc.Chars, T1 ardc.Array[C_struct_handle]]",
+		"type C_handle = ardc.Opaque\n",
+		"func C_handle_name(p0 C_handle)",
+		"func C_open_handle[T0 ardc.Chars, T1 ardc.Array[C_handle]]",
 	} {
 		if !strings.Contains(string(binding.Source), want) {
 			t.Errorf("binding does not declare %q:\n%s", want, binding.Source)

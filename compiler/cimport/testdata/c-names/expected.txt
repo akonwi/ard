@@ -1,0 +1,63 @@
+Color.r -
+Point.x -
+Point.y -
+Rect.w -
+bits_clear(*union bits (union_bits)) -
+blob_new() *union _Blob (Blob)
+cell_at(-) *union cell (cell)
+color_of(-) unnamed struct (Color)
+gauge_make() struct gauge (struct_gauge)
+hidden_use(*struct __hidden (struct___hidden)) -
+holder_size(*struct holder (struct_holder)) -
+node_next(*struct node (Node)) *struct node (Node)
+odd_make(-) struct odd (struct_odd)
+pair_make(-) struct pair (struct_pair)
+point2_x(struct _Point (Point)) -
+point_make(-, -) struct _Point (Point)
+point_move(*struct _Point (Point), -) -
+point_ref() *struct _Point (Point)
+receipt.id -
+receipt_make(-) unnamed struct (receipt)
+rect_area(struct _Rect (Rect)) -
+rect_make(-) struct _Rect (Rect)
+shade_of(-) unnamed struct (Color)
+store_close(*struct store (store)) -
+store_each(*struct store (store), -, -) -
+store_first(*struct store (store)) *struct cursor (struct_cursor)
+store_grid() -
+store_open(-, **struct store (store)) *struct store (store)
+struct_holder.at struct _Point (Point)
+struct_holder.owner *struct store (store)
+struct_holder.ref *struct _Point (Point)
+struct_holder.tags [2]*struct tag (struct_tag)
+struct_holder.visit -
+struct_pair.a -
+tag_id(*struct tag (struct_tag)) -
+ticket.id -
+ticket_id(struct ticket (ticket)) -
+ticket_make(-) struct ticket (ticket)
+type Blob = union _Blob (Blob)
+type Color = unnamed struct (Color)
+type Node = struct node (Node)
+type Point = struct _Point (Point)
+type Point2 = struct _Point (Point)
+type Rect = struct _Rect (Rect)
+type Shade = unnamed struct (Color)
+type Widget = struct _Widget (Widget)
+type Widget2 = struct _Widget (Widget)
+type color_t = unnamed struct (Color)
+type cursor_ref = *struct cursor (struct_cursor)
+type node_t = struct node (Node)
+type receipt = unnamed struct (receipt)
+type rect_t = struct _Rect (Rect)
+type store = struct store (store)
+type struct__Point = struct _Point (Point)
+type struct__Widget = struct _Widget (Widget)
+type struct_holder = struct holder (struct_holder)
+type struct_pair = struct pair (struct_pair)
+type struct_store = struct store (store)
+type struct_ticket = struct ticket (ticket)
+type ticket = struct ticket (ticket)
+widget_clone(*struct _Widget (Widget)) *struct _Widget (Widget)
+widget_free(*struct _Widget (Widget)) -
+widget_new() *struct _Widget (Widget)
