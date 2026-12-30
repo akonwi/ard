@@ -513,6 +513,33 @@ impl Box {
 }`,
 		},
 		{
+			name: "a pattern's name is not in use before the match binds it again",
+			body: `fn main() {
+  mut m: [Int]? = Maybe::new([1])
+  for i in [1, 2] {
+    match m {
+      xs => xs.size(),
+      _ => 0,
+    }
+    m = Maybe::new([i, i])
+  }
+}`,
+		},
+		{
+			name: "a pattern's name in use after the match still borrows",
+			body: `fn main() {
+  mut m: [Int]? = Maybe::new([1])
+  let n = match m {
+    xs => {
+      m = Maybe::new([2])
+      xs.size()
+    },
+    _ => 0,
+  }
+}`,
+			want: []string{"5: `m` is assigned while `xs` still borrows it [3: borrowed here]"},
+		},
+		{
 			name: "a borrow cannot be stored in a struct",
 			body: `fn main() {
   let bag = Bag{items: [1]}

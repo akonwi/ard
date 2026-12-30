@@ -430,6 +430,11 @@ func (b *borrowCheck) liveExpr(e *air.Expr, out localSet) localSet {
 		for _, branch := range branches {
 			in.union(b.liveBlock(branch, out.clone()))
 		}
+		// A name a pattern binds is bound anew each time the expression
+		// runs, before any branch reads it.
+		for _, local := range patternNames(e) {
+			in.remove(local)
+		}
 		for i := len(before) - 1; i >= 0; i-- {
 			in = b.liveExpr(before[i], in)
 		}
@@ -804,6 +809,31 @@ func (b *borrowCheck) leave(blk *air.Block) {
 			fmt.Sprintf("declare `%s` before the block, or finish using the borrow inside it", b.name(local)), made, b.note(mutable))
 	}
 	b.live = outer
+}
+
+// patternNames lists the names e binds for its branches to read: a match's
+// patterns, and a try's catch.
+func patternNames(e *air.Expr) []air.LocalID {
+	var names []air.LocalID
+	switch payload := e.Payload.(type) {
+	case *air.MatchExprPayload:
+		if payload != nil {
+			for i := range payload.Arms {
+				for _, binding := range payload.Arms[i].Bindings {
+					names = append(names, binding.Local)
+				}
+			}
+		}
+	case *air.MaybeMatchExprPayload:
+		if payload != nil && payload.SomeLocal >= 0 {
+			names = append(names, payload.SomeLocal)
+		}
+	case *air.TryExprPayload:
+		if payload != nil && payload.CatchLocal >= 0 {
+			names = append(names, payload.CatchLocal)
+		}
+	}
+	return names
 }
 
 // boundWithin lists every binding that is bound somewhere inside blk: by a
