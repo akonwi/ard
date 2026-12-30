@@ -330,6 +330,34 @@ func (l *lowerer) tryLowerMaybePair(fn air.Function, expr air.Expr, needValue bo
 			return loweredMaybe{stmts: l.appendVoidValueEval(target.stmts, target.expr), cond: l.ident("true")}, true, nil
 		}
 		return loweredMaybe{stmts: target.stmts, cond: l.ident("true"), value: target.expr}, true, nil
+	case air.ExprStrAt:
+		stmts, call, elemTypeID, err := l.lowerStrAtCall(fn, expr)
+		if err != nil {
+			return loweredMaybe{}, false, err
+		}
+		if elemTypeID == air.NoType {
+			return loweredMaybe{}, false, nil
+		}
+		okTemp := l.nextTemp()
+		if !needValue || l.isVoidType(elemTypeID) {
+			stmts = append(stmts, &ast.AssignStmt{
+				Lhs: []ast.Expr{l.ident("_"), l.ident(okTemp)},
+				Tok: token.DEFINE,
+				Rhs: []ast.Expr{call},
+			})
+			return loweredMaybe{stmts: stmts, cond: l.ident(okTemp)}, true, nil
+		}
+		valueTemp := l.nextTemp()
+		stmts = append(stmts, &ast.AssignStmt{
+			Lhs: []ast.Expr{l.ident(valueTemp), l.ident(okTemp)},
+			Tok: token.DEFINE,
+			Rhs: []ast.Expr{call},
+		})
+		value := ast.Expr(l.ident(valueTemp))
+		if validTypeID(l.program, elemTypeID) && l.program.Types[elemTypeID-1].Kind == air.TypeStr {
+			value = &ast.CallExpr{Fun: l.ident("string"), Args: []ast.Expr{value}}
+		}
+		return loweredMaybe{stmts: stmts, cond: l.ident(okTemp), value: value}, true, nil
 	case air.ExprListAtChecked:
 		stmts, inBounds, elem, err := l.lowerListAtBounds(fn, expr)
 		if err != nil {
@@ -505,6 +533,29 @@ func (l *lowerer) lowerMaybeABIReturn(fn air.Function, expr air.Expr, returnType
 			)
 			return stmts, nil
 		}
+	case air.ExprStrAt:
+		if expr.Type == returnType {
+			stmts, call, elemTypeID, err := l.lowerStrAtCall(fn, expr)
+			if err != nil {
+				return nil, err
+			}
+			if elemTypeID == air.NoType {
+				return nil, nil
+			}
+			if validTypeID(l.program, elemTypeID) && l.program.Types[elemTypeID-1].Kind == air.TypeStr {
+				valueTemp := l.nextTemp()
+				okTemp := l.nextTemp()
+				return append(stmts,
+					&ast.AssignStmt{Lhs: []ast.Expr{l.ident(valueTemp), l.ident(okTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{call}},
+					&ast.IfStmt{
+						Cond: l.ident(okTemp),
+						Body: &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{&ast.CallExpr{Fun: l.ident("string"), Args: []ast.Expr{l.ident(valueTemp)}}, l.ident("true")}}}},
+					},
+					&ast.ReturnStmt{Results: []ast.Expr{&ast.BasicLit{Kind: token.STRING, Value: `""`}, l.ident("false")}},
+				), nil
+			}
+			return append(stmts, &ast.ReturnStmt{Results: []ast.Expr{call}}), nil
+		}
 	case air.ExprStrSlice, air.ExprListSlice:
 		if expr.Type == returnType {
 			stmts, inBounds, sliceExpr, err := l.lowerCheckedSliceBounds(fn, expr, expr.Kind == air.ExprListSlice)
@@ -596,4 +647,33 @@ func (l *lowerer) lowerIfIntoABIReturn(fn air.Function, expr air.Expr, returnTyp
 		Body: &ast.BlockStmt{List: thenBody},
 		Else: elseOf(elseBody),
 	}), nil
+}
+
+// lowerStrAtCall lowers a Maybe-returning Str.at(index) call to ard.StrAt(s, index)
+// so callers avoid allocating []rune(s). It returns elemTypeID == air.NoType
+// without lowering operands when expr.Type is not a Maybe.
+func (l *lowerer) lowerStrAtCall(fn air.Function, expr air.Expr) ([]ast.Stmt, ast.Expr, air.TypeID, error) {
+	if !validTypeID(l.program, expr.Type) || l.program.Types[expr.Type-1].Kind != air.TypeMaybe {
+		return nil, nil, air.NoType, nil
+	}
+	if expr.Target == nil {
+		return nil, nil, air.NoType, fmt.Errorf("str at missing target")
+	}
+	if len(expr.Args) != 1 {
+		return nil, nil, air.NoType, fmt.Errorf("str at expects one arg")
+	}
+	target, err := l.lowerExpr(fn, *expr.Target)
+	if err != nil {
+		return nil, nil, air.NoType, err
+	}
+	index, err := l.lowerExpr(fn, expr.Args[0])
+	if err != nil {
+		return nil, nil, air.NoType, err
+	}
+	stmts, err := l.sequenceOperandPair(&target, expr.Target, &index, expr.Args[0].Type)
+	if err != nil {
+		return nil, nil, air.NoType, err
+	}
+	call := &ast.CallExpr{Fun: l.runtimeQualified("StrAt"), Args: []ast.Expr{target.expr, index.expr}}
+	return stmts, call, l.program.Types[expr.Type-1].Elem, nil
 }

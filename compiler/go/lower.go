@@ -3388,59 +3388,49 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		}
 		return loweredExpr{stmts: target.stmts, expr: &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{target.expr}}}, nil
 	case air.ExprStrAt:
-		if expr.Target == nil {
-			return loweredExpr{}, fmt.Errorf("str at missing target")
+		stmts, call, elemTypeID, err := l.lowerStrAtCall(fn, expr)
+		if err != nil {
+			return loweredExpr{}, err
+		}
+		if elemTypeID != air.NoType {
+			if validTypeID(l.program, elemTypeID) && l.program.Types[elemTypeID-1].Kind == air.TypeStr {
+				rTemp := l.nextTemp()
+				okTemp := l.nextTemp()
+				elemType := mustTypeExpr(l, elemTypeID)
+				noneCall := &ast.CallExpr{Fun: &ast.ParenExpr{X: &ast.StarExpr{X: elemType}}, Args: []ast.Expr{l.ident("nil")}}
+				someCall := &ast.CallExpr{Fun: &ast.IndexExpr{X: l.runtimeQualified("Some"), Index: elemType}, Args: []ast.Expr{&ast.CallExpr{Fun: l.ident("string"), Args: []ast.Expr{l.ident(rTemp)}}}}
+				resultTemp := l.nextTemp()
+				decls, err := l.declareTemp(expr.Type, resultTemp)
+				if err != nil {
+					return loweredExpr{}, err
+				}
+				stmts = append(stmts, decls...)
+				stmts = append(stmts,
+					&ast.AssignStmt{Lhs: []ast.Expr{l.ident(rTemp), l.ident(okTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{call}},
+					&ast.IfStmt{
+						Cond: l.ident(okTemp),
+						Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(resultTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{someCall}}}},
+						Else: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(resultTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{noneCall}}}},
+					},
+				)
+				return loweredExpr{stmts: stmts, expr: l.ident(resultTemp)}, nil
+			}
+			return loweredExpr{stmts: stmts, expr: &ast.CallExpr{Fun: l.runtimeQualified("MaybeFromGo"), Args: []ast.Expr{call}}}, nil
 		}
 		target, err := l.lowerExpr(fn, *expr.Target)
 		if err != nil {
 			return loweredExpr{}, err
 		}
-		if len(expr.Args) != 1 {
-			return loweredExpr{}, fmt.Errorf("str at expects one arg")
-		}
 		index, err := l.lowerExpr(fn, expr.Args[0])
 		if err != nil {
 			return loweredExpr{}, err
 		}
-		stmts, err := l.sequenceOperandPair(&target, expr.Target, &index, expr.Args[0].Type)
+		seqStmts, err := l.sequenceOperandPair(&target, expr.Target, &index, expr.Args[0].Type)
 		if err != nil {
 			return loweredExpr{}, err
 		}
-		if validTypeID(l.program, expr.Type) && l.program.Types[expr.Type-1].Kind == air.TypeMaybe {
-			resultTemp := l.nextTemp()
-			decls, err := l.declareTemp(expr.Type, resultTemp)
-			if err != nil {
-				return loweredExpr{}, err
-			}
-			stmts = append(stmts, decls...)
-			runesTemp := l.nextTemp()
-			indexTemp := l.nextTemp()
-			stmts = append(stmts,
-				&ast.AssignStmt{Lhs: []ast.Expr{l.ident(runesTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{&ast.CallExpr{Fun: &ast.ArrayType{Elt: l.ident("rune")}, Args: []ast.Expr{target.expr}}}},
-				&ast.AssignStmt{Lhs: []ast.Expr{l.ident(indexTemp)}, Tok: token.DEFINE, Rhs: []ast.Expr{index.expr}},
-			)
-			cond := &ast.BinaryExpr{
-				X:  &ast.BinaryExpr{X: l.ident(indexTemp), Op: token.LSS, Y: &ast.BasicLit{Kind: token.INT, Value: "0"}},
-				Op: token.LOR,
-				Y:  &ast.BinaryExpr{X: l.ident(indexTemp), Op: token.GEQ, Y: &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{l.ident(runesTemp)}}},
-			}
-			elemTypeID := l.program.Types[expr.Type-1].Elem
-			elemType := mustTypeExpr(l, elemTypeID)
-			noneCall := &ast.CallExpr{Fun: &ast.ParenExpr{X: &ast.StarExpr{X: elemType}}, Args: []ast.Expr{l.ident("nil")}}
-			someValue := ast.Expr(&ast.IndexExpr{X: l.ident(runesTemp), Index: l.ident(indexTemp)})
-			if validTypeID(l.program, elemTypeID) && l.program.Types[elemTypeID-1].Kind == air.TypeStr {
-				someValue = &ast.CallExpr{Fun: l.ident("string"), Args: []ast.Expr{someValue}}
-			}
-			someCall := &ast.CallExpr{Fun: &ast.IndexExpr{X: l.runtimeQualified("Some"), Index: elemType}, Args: []ast.Expr{someValue}}
-			stmts = append(stmts, &ast.IfStmt{
-				Cond: cond,
-				Body: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(resultTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{noneCall}}}},
-				Else: &ast.BlockStmt{List: []ast.Stmt{&ast.AssignStmt{Lhs: []ast.Expr{l.ident(resultTemp)}, Tok: token.ASSIGN, Rhs: []ast.Expr{someCall}}}},
-			})
-			return loweredExpr{stmts: stmts, expr: l.ident(resultTemp)}, nil
-		}
 		byteExpr := &ast.IndexExpr{X: target.expr, Index: index.expr}
-		return loweredExpr{stmts: stmts, expr: &ast.CallExpr{Fun: l.ident("string"), Args: []ast.Expr{byteExpr}}}, nil
+		return loweredExpr{stmts: seqStmts, expr: &ast.CallExpr{Fun: l.ident("string"), Args: []ast.Expr{byteExpr}}}, nil
 	case air.ExprStrSlice:
 		return l.lowerCheckedSlice(fn, expr, false)
 	case air.ExprListSize:
