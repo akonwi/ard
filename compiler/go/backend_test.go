@@ -307,15 +307,12 @@ func TestLowerExprQualifiesCrossModuleUnionWrapAndMatchInModulePackageMode(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	lit, ok := wrap.expr.(*ast.CompositeLit)
+	call, ok := wrap.expr.(*ast.CallExpr)
 	if !ok {
-		t.Fatalf("union wrap lowered to %T, want *ast.CompositeLit", wrap.expr)
+		t.Fatalf("union wrap lowered to %T, want *ast.CallExpr", wrap.expr)
 	}
-	if got := astExprName(lit.Type); got != "value.Value" {
-		t.Fatalf("cross-module union wrap type = %q, want value.Value", got)
-	}
-	if !compositeLitHasKey(lit, "ArdTag") || !compositeLitHasKey(lit, "Int") {
-		t.Fatalf("union wrap literal missing exported keys ArdTag/Int: %#v", lit.Elts)
+	if got := astExprName(call.Fun); got != "value.ArdWrap_Value_0" {
+		t.Fatalf("cross-module union wrap call = %q, want value.ArdWrap_Value_0", got)
 	}
 
 	fn := air.Function{Module: 1, Locals: []air.Local{{ID: 0, Name: "input", Type: 3}, {ID: 1, Name: "value", Type: 1}}}
@@ -346,8 +343,8 @@ func TestLowerExprQualifiesCrossModuleUnionWrapAndMatchInModulePackageMode(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !stmtsHaveSelector(match.stmts, "ArdTag") || !stmtsHaveSelector(match.stmts, "Int") {
-		t.Fatalf("union match did not use exported selectors ArdTag/Int: %#v", match.stmts)
+	if !stmtsHaveSelector(match.stmts, "ArdTag") || !stmtsHaveSelector(match.stmts, "ArdMember_0") {
+		t.Fatalf("union match did not use exported selectors ArdTag/ArdMember_0: %#v", match.stmts)
 	}
 	if got := l.currentImports["value"]; got != "generated/models/value" {
 		t.Fatalf("registered import = %q, want generated/models/value", got)

@@ -247,7 +247,7 @@ Enums support equality and relational comparisons, including comparisons that mi
 
 #### Unions
 
-A `union` lowers to a generated tagged struct: a discriminant field plus one field per member type. It is not lowered to `any` with a type switch, which would discard type safety and reintroduce universal `any`. The tagged struct is the representation of that specific union type, not a cross-cutting helper. The union type follows the union's visibility, but its discriminant and member fields are always exported so generated match code can read them across packages. A union is not directly JSON-marshallable; see the JSON and marshalling section.
+A `union` lowers to a generated tagged struct: a discriminant field plus payload storage. It is not lowered to `any` with a type switch, which would discard type safety and reintroduce universal `any`. The tagged struct is the representation of that specific union type, not a cross-cutting helper. When overlapping payload slots strictly shrink the union on 64-bit Go layout rules, members share typed slot banks (`ArdScalars [S]uint64`, `ArdPtrs [P]unsafe.Pointer`, `ArdRefs [R]any`, and shared `ArdOpaque_*` fields for non-decomposable foreign values), with generated `ArdWrap_<Union>_<Tag>` / `ArdMember_<Tag>` pack/unpack helpers that keep GC pointer tracking exact and omit unused banks (so pure-scalar unions remain `NOSCAN`). Unions where slot banks would not save space keep a simple one-field-per-member struct. The union type follows the union's visibility, but its discriminant and generated member accessors/fields are always exported so generated match code can read them across packages. A union is not directly JSON-marshallable; see the JSON and marshalling section.
 
 #### Generic type declarations
 

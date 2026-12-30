@@ -609,7 +609,7 @@ func (m *matchLowering) varExpr(id air.MatchVarID) (ast.Expr, error) {
 		}
 		for _, member := range union.Members {
 			if member.Tag == v.Tag {
-				return selectorExpr(parent, unionMemberFieldName(union, member)), nil
+				return m.l.unionMemberReadExpr(union, member, parent), nil
 			}
 		}
 		return nil, fmt.Errorf("invalid union member tag %d", v.Tag)
@@ -701,7 +701,7 @@ func (m *matchLowering) test(id air.MatchVarID, test air.MatchTest) (ast.Expr, a
 		if err != nil {
 			return nil, nil, err
 		}
-		return &ast.BinaryExpr{X: selectorExpr(value, unionTagFieldName(union)), Op: token.EQL, Y: &ast.BasicLit{Kind: token.INT, Value: strconv.FormatUint(uint64(test.Tag), 10)}}, nil, nil
+		return &ast.BinaryExpr{X: selectorExpr(value, m.l.unionTagFieldNameFor(union)), Op: token.EQL, Y: &ast.BasicLit{Kind: token.INT, Value: strconv.FormatUint(uint64(test.Tag), 10)}}, nil, nil
 	case air.MatchTestForeignType:
 		typ, err := m.l.goType(test.Type)
 		if err != nil {
