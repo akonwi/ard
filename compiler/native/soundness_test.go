@@ -1071,3 +1071,42 @@ func TestNamesForElementsThatMoveBorrowTheCollection(t *testing.T) {
 		},
 	})
 }
+
+// A loop lends each item to its body, so the value it walks cannot be
+// changed or moved while the loop runs, whatever its type. The loan was
+// only made for a list or a map, and a loop over a fixed array of strings
+// walked freed strings once the body replaced the array. With the
+// collector the program is valid.
+func TestLoopsBorrowWhatTheyWalk(t *testing.T) {
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "a fixed array",
+			program: `fn main() {
+  mut arr: [Str; 2] = ["a {1}", "b {2}"]
+  for x in arr {
+    arr = ["c {3}", "d {4}"]
+    io::print(x)
+  }
+  io::print(arr[0])
+}
+`,
+			line:    4,
+			message: "`arr` is assigned while the loop or match that is reading it still borrows it",
+			stdout:  "a 1\nb 2\nc 3\n",
+		},
+		{
+			name: "what a Maybe holds",
+			program: `fn main() {
+  mut found: [Str]? = Maybe::new(["a {1}", "b {2}"])
+  for x in found.or([]) {
+    found = Maybe::new(["c {3}"])
+    io::print(x)
+  }
+}
+`,
+			line:    4,
+			message: "`found` is assigned while the loop or match that is reading it still borrows it",
+			stdout:  "a 1\nb 2\n",
+		},
+	})
+}

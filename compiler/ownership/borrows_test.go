@@ -575,6 +575,63 @@ impl Box {
 }`,
 		},
 		{
+			name: "a loop over a fixed array of strings borrows it",
+			body: `fn main() {
+  mut arr: [Str; 2] = ["a", "b"]
+  for x in arr {
+    arr = ["c", "d"]
+    x.size()
+  }
+}`,
+			want: []string{"4: `arr` is assigned while the loop or match that is reading it still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a loop over a fixed array in a field borrows the field",
+			body: `struct Names {
+  arr: [Str; 2],
+}
+
+fn main() {
+  mut names = Names{arr: ["a", "b"]}
+  for x in names.arr {
+    names.arr = ["c", "d"]
+    x.size()
+  }
+}`,
+			want: []string{"8: `names` is changed while the loop or match that is reading it still borrows it [7: borrowed here]"},
+		},
+		{
+			name: "a loop over what a Maybe holds borrows the Maybe",
+			body: `fn main() {
+  mut found: [Int]? = Maybe::new([1, 2])
+  for x in found.or([]) {
+    found = Maybe::new([3])
+    x
+  }
+}`,
+			want: []string{"4: `found` is assigned while the loop or match that is reading it still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a fixed array may change after a loop over it",
+			body: `fn main() {
+  mut arr: [Str; 2] = ["a", "b"]
+  for x in arr {
+    x.size()
+  }
+  arr = ["c", "d"]
+  arr.size()
+}`,
+		},
+		{
+			name: "a range's end may change in the loop",
+			body: `fn main() {
+  mut n = 2
+  for i in 0..n {
+    n = n + 1
+  }
+}`,
+		},
+		{
 			name: "a borrow cannot be stored in a struct",
 			body: `fn main() {
   let bag = Bag{items: [1]}

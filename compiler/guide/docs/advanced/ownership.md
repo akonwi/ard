@@ -207,7 +207,9 @@ trait value made from the value itself owns it.
 
 ## Taking the items of a list
 
-A `for` loop lends each item to its body. To keep the items, write `own`
+A `for` loop lends each item to its body, so what it walks, a list, a map
+or a fixed array, cannot be changed or given away until the loop is done.
+To keep the items, write `own`
 before the loop's variable. The loop then takes the list, and each item is
 the body's: to give away with `move`, or to leave, in which case it is freed
 as the loop moves on.

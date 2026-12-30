@@ -296,6 +296,24 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 	return result
 }
 
+// compilerLoans returns the loans a binding the compiler makes takes of what
+// it reads in place: every binding it is read from, through elements,
+// wrappers and blocks as readsFrom finds them. A value that owns nothing,
+// such as the end of a range, is a copy and borrows nothing.
+func (b *borrowCheck) compilerLoans(local air.LocalID, e *air.Expr) loans {
+	t := b.localType(local)
+	if b.holder(t) || !b.m.movable(t) && !b.m.implicit(t) || b.m.holdsNewValues(local) {
+		return nil
+	}
+	result := loans{}
+	for key, pos := range b.readsFrom(e) {
+		key.mutable = false
+		key.copies = false
+		result[key] = pos
+	}
+	return result
+}
+
 // nameLoans returns the loans the name local takes when it is bound to the
 // value of e where e keeps it, as a part of another binding's value. A
 // part that owns storage never copies implicitly, so a name for one
@@ -946,14 +964,19 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.used(st.Local, "", false, "bound again")
 		}
 		carried, _ := b.loansOf(st.Value)
-		if !isSourceBinding(b.m.fn, st.Local) && !st.Take && !b.m.kept[st.Local] {
-			// A binding the compiler makes for a value it reads in place,
-			// such as the list a `for` loop walks, borrows that value for as
-			// long as it is used. A loop that takes the list borrows
-			// nothing, and neither does a tuple taken to be taken apart.
-			carried = carried.add(b.inPlace(st.Value))
+		if !isSourceBinding(b.m.fn, st.Local) {
+			if !st.Take && !b.m.kept[st.Local] {
+				// A binding the compiler makes for a value it reads in
+				// place, such as the list a `for` loop walks, borrows that
+				// value for as long as it is used, whatever its type: the
+				// guide has a loop lend each item to its body. A loop that
+				// takes the list borrows nothing, and neither does a tuple
+				// taken to be taken apart.
+				carried = carried.add(b.inPlace(st.Value)).add(b.compilerLoans(st.Local, st.Value))
+			}
+		} else {
+			carried = carried.add(b.nameLoans(st.Local, st.Value))
 		}
-		carried = carried.add(b.nameLoans(st.Local, st.Value))
 		if len(carried) > 0 {
 			b.held[st.Local] = carried
 		} else {
