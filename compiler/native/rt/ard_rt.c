@@ -8190,11 +8190,17 @@ void ard_c_free(uint64_t p) { free((void *)(uintptr_t)p); }
 
 // The live handles, in a table of their addresses and boxes that is open
 // addressed: an address of 0 is a free slot, and a box of NULL a deleted
-// one. The collector marks every box in it.
+// one. The collector marks every box in it. In a program without the
+// collector a handle owns its value, which drop frees: lends counts the
+// statements its value is lent to, and a handle deleted while it is lent
+// stays, marked deleted, until the last lend ends.
 typedef struct handle_slot {
   uintptr_t address;
   void *box;
   ard_str type;
+  void (*drop)(void *);
+  int64_t lends;
+  uint8_t deleted;
 } handle_slot;
 
 static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -8220,7 +8226,7 @@ static handle_slot *handle_find(uintptr_t address) {
   }
 }
 
-static void handle_insert(uintptr_t address, void *box, ard_str type) {
+static void handle_insert(uintptr_t address, void *box, ard_str type, void (*drop)(void *)) {
   if ((handles_used + 1) * 4 > handles_cap * 3) {
     // Grows when live handles fill half of it, and is only rehashed
     // otherwise, to drop the deleted slots.
@@ -8245,7 +8251,7 @@ static void handle_insert(uintptr_t address, void *box, ard_str type) {
   }
   size_t i = handle_hash(address, handles_cap);
   while (handles[i].address) i = (i + 1) & (handles_cap - 1);
-  handles[i] = (handle_slot){address, box, type};
+  handles[i] = (handle_slot){address, box, type, drop, 0, 0};
   handles_used++;
   handles_live++;
 }
@@ -8266,10 +8272,10 @@ static uintptr_t handle_address(void) {
   return (uintptr_t)(handle_block + handle_next++);
 }
 
-uint64_t ard_c_handle_new(void *box, ard_str type) {
+uint64_t ard_c_handle_new(void *box, ard_str type, void (*drop)(void *)) {
   pthread_mutex_lock(&handles_lock);
   uintptr_t address = handle_address();
-  handle_insert(address, box, type);
+  handle_insert(address, box, type, drop);
   pthread_mutex_unlock(&handles_lock);
   return (uint64_t)address;
 }
@@ -8279,7 +8285,7 @@ uint64_t ard_c_handle_new(void *box, ard_str type) {
 static handle_slot *handle_live(uint64_t handle, ard_str type, const char *what) {
   handle_slot *s = handle_find((uintptr_t)handle);
   char message[256];
-  if (!s || !s->box) {
+  if (!s || !s->box || s->deleted) {
     pthread_mutex_unlock(&handles_lock);
     snprintf(message, sizeof message, "ard/c: %s of a deleted or invalid c::Handle", what);
     ard_panic_cstr(message);
@@ -8294,23 +8300,54 @@ static handle_slot *handle_live(uint64_t handle, ard_str type, const char *what)
   return s;
 }
 
-void *ard_c_handle_value(uint64_t handle, ard_str type, uint8_t hold) {
+void *ard_c_handle_value(uint64_t handle, ard_str type, uint8_t lend) {
   pthread_mutex_lock(&handles_lock);
-  void *box = handle_live(handle, type, "use")->box;
-  if (!hold) pthread_mutex_unlock(&handles_lock);
+  handle_slot *s = handle_live(handle, type, "use");
+  if (lend) s->lends++;
+  void *box = s->box;
+  pthread_mutex_unlock(&handles_lock);
   return box;
 }
 
-void ard_c_handle_release(void) { pthread_mutex_unlock(&handles_lock); }
-
-void *ard_c_handle_delete(uint64_t handle, ard_str type) {
-  pthread_mutex_lock(&handles_lock);
-  handle_slot *s = handle_live(handle, type, "delete");
+// handle_remove takes s out of the table, and frees what it owns once the
+// table is unlocked: its drop may take a while, and runs Ard's code.
+static void handle_remove(handle_slot *s) {
   void *box = s->box;
+  void (*drop)(void *) = s->drop;
   s->box = NULL;
+  s->deleted = 0;
   handles_live--;
   pthread_mutex_unlock(&handles_lock);
-  return box;
+  if (drop) {
+    drop(box);
+    ard_free(box);
+  }
+}
+
+void ard_c_handle_return(uint64_t handle) {
+  pthread_mutex_lock(&handles_lock);
+  handle_slot *s = handle_find((uintptr_t)handle);
+  if (!s || !s->box || s->lends <= 0) {
+    pthread_mutex_unlock(&handles_lock);
+    ard_panic_cstr("internal error: the value of a c::Handle was given back without a lend");
+  }
+  if (--s->lends == 0 && s->deleted) {
+    handle_remove(s);
+    return;
+  }
+  pthread_mutex_unlock(&handles_lock);
+}
+
+void ard_c_handle_delete(uint64_t handle, ard_str type) {
+  pthread_mutex_lock(&handles_lock);
+  handle_slot *s = handle_live(handle, type, "delete");
+  if (s->lends > 0) {
+    // Freed when the last statement it is lent to ends.
+    s->deleted = 1;
+    pthread_mutex_unlock(&handles_lock);
+    return;
+  }
+  handle_remove(s);
 }
 
 static void mark_handles(void) {

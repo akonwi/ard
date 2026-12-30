@@ -327,12 +327,6 @@ func TestNativeRefusesWhatItDoesNotCallCWithYet(t *testing.T) {
 			main: "use c:ffi/point\n\nfn main() {\n  let f = point::twice\n  let n = f(2)\n}\n",
 			want: "a C function is not held as a value on the native target yet: twice",
 		},
-		{
-			name:    "a handle of a function, without the collector",
-			main:    "use ard/c\n\nfn main() {\n  let h = c::handle<fn()>(fn() {})\n  h.delete()\n}\n",
-			want:    "a c::Handle of fn() Void needs the collector",
-			without: true,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

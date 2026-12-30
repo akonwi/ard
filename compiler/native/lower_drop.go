@@ -319,7 +319,7 @@ func (c *fnCtx) dropOwners() error {
 		}
 	}
 	for _, slot := range c.slots {
-		if err := c.dropAt(slot.air, c.addrOf(slot.temp)); err != nil {
+		if err := c.dropSlot(slot); err != nil {
 			return err
 		}
 	}
@@ -333,6 +333,42 @@ func (c *fnCtx) dropOwners() error {
 type tempSlot struct {
 	air  air.TypeID
 	temp Temp
+	// lend marks a slot that holds a c::Handle whose value a statement is
+	// lent (ADR 0137), or 0, and gives the lend back instead of freeing.
+	lend bool
+}
+
+// dropSlot frees what a slot holds, or gives back the lend it holds, and
+// leaves it zeroed.
+func (c *fnCtx) dropSlot(slot tempSlot) error {
+	if !slot.lend {
+		return c.dropAt(slot.air, c.addrOf(slot.temp))
+	}
+	return c.ifThen(c.cmp(CmpNe, slot.temp, c.constInt(c.l.u64, 0)), func() error {
+		c.rt("ard_c_handle_return", slot.temp)
+		c.emit(Instr{Op: OpCopy, Dst: slot.temp, A: c.constInt(c.l.u64, 0)})
+		return nil
+	})
+}
+
+// holdLend keeps handle, whose value e is lent, to give the lend back when
+// the current statement is done.
+func (c *fnCtx) holdLend(e *air.Expr, handle Temp) {
+	slot, ok := c.slotFor[e]
+	if !ok {
+		slot = tempSlot{temp: c.temp(c.l.u64), lend: true}
+		c.slotFor[e] = slot
+		c.slots = append(c.slots, slot)
+		c.f.Body = append([]Instr{{Op: OpZero, Dst: slot.temp, Line: c.fn.Pos.Line}}, c.f.Body...)
+	}
+	// A statement left through `break` skips its cleanup; the lend it left
+	// is given back before the slot is filled again.
+	if err := c.dropSlot(slot); err != nil {
+		// dropSlot fails only when its body does, which it cannot.
+		panic(err)
+	}
+	c.emit(Instr{Op: OpCopy, Dst: slot.temp, A: handle})
+	c.pending = append(c.pending, slot)
 }
 
 // holdTemporary keeps v, the value of an expression nothing takes, to be
@@ -400,7 +436,7 @@ func (c *fnCtx) heldPlace(e *air.Expr) (addr Temp, ok bool, err error) {
 // the pending list when the statement began.
 func (c *fnCtx) releaseTemporaries(mark int) error {
 	for _, slot := range c.pending[mark:] {
-		if err := c.dropAt(slot.air, c.addrOf(slot.temp)); err != nil {
+		if err := c.dropSlot(slot); err != nil {
 			return err
 		}
 	}

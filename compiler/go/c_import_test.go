@@ -654,3 +654,61 @@ func TestAFailingCImportInADependencyIsReportedOnce(t *testing.T) {
 		t.Fatalf("want the header in full, %q:\n%s", want, out)
 	}
 }
+
+// What a handle's value() gives is the handle's own value, and changing it
+// takes a copy. A program that the native target also builds without the
+// collector prints the same on it, with the collector and without
+// (cli's TestNativeHandlesMeanTheSameOnEveryTarget, ADR 0137).
+func TestHandlesMeanTheSameOnEveryTarget(t *testing.T) {
+	requireHostCCompiler(t)
+	mainPath := writeCProject(t, "", map[string]string{
+		"main.ard": `use ard/c
+use go:fmt
+
+struct Counter {
+  n: Int,
+  seen: [Int],
+}
+
+fn main() {
+  // What value() lends is the handle's own value; changing it takes a
+  // copy, on every target.
+  let lh = c::handle<[Int]>([1, 2, 3])
+  mut xs = lh.value().copy()
+  let items = &mut xs
+  items.set(0, 9)
+  items.push(4)
+  fmt::Println("list: {lh.value().at(0).or(-1)} {lh.value().size()} {xs.size()}")
+  lh.delete()
+
+  let mh = c::handle<[Str:Int]>(["a": 1])
+  mut m = mh.value().copy()
+  let entries = &mut m
+  entries.set("b", 2)
+  fmt::Println("map: {mh.value().size()} {m.size()}")
+  mh.delete()
+
+  let sh = c::handle<Counter>(Counter{n: 0, seen: []})
+  mut s = sh.value().copy()
+  s.n = 5
+  let seen = &mut s.seen
+  seen.push(1)
+  fmt::Println("struct: {sh.value().n} {sh.value().seen.size()} {s.n}")
+  sh.delete()
+
+  // A function is called where it is lent, and its captures are its own.
+  mut count = 0
+  let fh = c::handle<fn()>(fn() {
+    count = count + 1
+    fmt::Println("closure: {count}")
+  })
+  fh.value()()
+  fh.value()()
+  fh.delete()
+}
+`,
+	})
+	if got, want := runCProject(t, mainPath), "list: 1 3 4\nmap: 1 2\nstruct: 0 0 5\nclosure: 1\nclosure: 2\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}

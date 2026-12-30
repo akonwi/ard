@@ -366,6 +366,9 @@ func (c *fnCtx) cConstant(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) 
 // ardC lowers a call to a function of ard/c.
 func (c *fnCtx) ardC(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
 	name, _ := cimport.ArdName(p.Symbol)
+	if name == "handle" {
+		return c.newCHandle(e)
+	}
 	args, err := c.exprs(e.Args, nil)
 	if err != nil {
 		return NoTemp, err
@@ -407,40 +410,52 @@ func (c *fnCtx) ardC(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
 			return NoTemp, err
 		}
 		return c.rt("ard_c_list", args[0], args[1], c.sizeOf(elemT), c.leafOf(elemT)), nil
-	case "handle":
-		return c.newCHandle(e, p, args[0])
 	}
 	return NoTemp, fmt.Errorf("native: c::%s is not available on the native target", name)
 }
 
-// newCHandle makes a c::Handle for v, the value of arg (ADR 0137). The
-// value is kept in a box of its own, which the runtime's table of handles
-// keeps alive. A program that frees its values gives the box a copy, which
-// the handle owns until it is deleted.
-func (c *fnCtx) newCHandle(e *air.Expr, p *air.ForeignExprPayload, v Temp) (Temp, error) {
+// newCHandle makes a c::Handle of the value `c::handle` is passed (ADR
+// 0137). The value is kept in a box of its own, which the runtime's table
+// of handles keeps alive. In a program that frees its values the handle
+// takes the value, and frees it with the box once it is deleted and no
+// longer lent.
+func (c *fnCtx) newCHandle(e *air.Expr) (Temp, error) {
+	if len(e.Args) != 1 {
+		return NoTemp, fmt.Errorf("native: c::handle takes one value")
+	}
 	valueID, valueT, err := c.handleValueType(e.Type)
 	if err != nil {
 		return NoTemp, err
 	}
-	if len(p.ArgABI) > 0 && p.ArgABI[0] == air.ABIParamDescriptorValue {
-		// A list or a map is passed by reference to its descriptor, which
-		// for a map is itself a pointer.
-		if c.typeOf(v) != c.l.ptr {
-			return NoTemp, fmt.Errorf("native: a c::Handle of %s made from a reference held as %s", valueT, c.typeOf(v))
-		}
-		v = c.load(v, valueT)
+	// A list or a map is passed by reference to its descriptor; the handle
+	// holds the value the reference is to.
+	arg := &e.Args[0]
+	if p, _ := e.Payload.(*air.ForeignExprPayload); p != nil && len(p.ArgABI) > 0 && p.ArgABI[0] == air.ABIParamDescriptorValue && arg.Kind == air.ExprMutRef && arg.Target != nil {
+		// As the ownership check reads it (ownership.handleArgument).
+		arg = arg.Target
+	}
+	v, err := c.expr(arg)
+	if err != nil {
+		return NoTemp, err
 	}
 	if c.typeOf(v) != valueT {
 		return NoTemp, fmt.Errorf("native: a c::Handle of %s made from a value held as %s", valueT, c.typeOf(v))
 	}
+	drop := c.null()
 	if c.l.drops != nil {
-		copied, err := c.deepCopy(valueID, v)
+		owns, err := c.l.ownsStorage(valueID)
 		if err != nil {
-			return NoTemp, c.handleRefusal(valueID, err)
+			return NoTemp, err
 		}
-		v = copied
+		if owns {
+			fn, err := c.l.dropFn(valueID)
+			if err != nil {
+				return NoTemp, err
+			}
+			drop = c.funcAddr(fn)
+		}
 	}
-	return c.rt("ard_c_handle_new", c.box(v), c.constStr(c.handleTypeName(valueID))), nil
+	return c.rt("ard_c_handle_new", c.box(v), c.constStr(c.handleTypeName(valueID)), drop), nil
 }
 
 // handleTypeName names the type of a handle's value, which the runtime
@@ -467,16 +482,6 @@ func (c *fnCtx) handleValueType(handle air.TypeID) (air.TypeID, *Type, error) {
 	return info.GenericArgs[0], t, err
 }
 
-// handleRefusal explains a value a c::Handle cannot hold without the
-// collector: one that cannot be copied, such as a function.
-func (c *fnCtx) handleRefusal(id air.TypeID, err error) error {
-	info, infoErr := c.l.tt.info(id)
-	if infoErr != nil {
-		return err
-	}
-	return fmt.Errorf("native: a c::Handle of %s needs the collector: a program that frees its values gives a handle a copy of its value, and %s values cannot be copied", info.Name, info.Name)
-}
-
 // cHandleMethod lowers a method of a c::Handle.
 func (c *fnCtx) cHandleMethod(e *air.Expr) (Temp, error) {
 	p, _ := e.Payload.(*air.ForeignExprPayload)
@@ -497,23 +502,14 @@ func (c *fnCtx) cHandleMethod(e *air.Expr) (Temp, error) {
 		if c.l.drops == nil {
 			return c.load(c.rt("ard_c_handle_value", handle, typeName, c.constInt(c.l.u8, 0)), valueT), nil
 		}
-		// What a method outside the program returns is the caller's: a
-		// copy, made before the handle can be deleted and its value freed.
-		v := c.load(c.rt("ard_c_handle_value", handle, typeName, c.constInt(c.l.u8, 1)), valueT)
-		copied, err := c.deepCopy(valueID, v)
-		if err != nil {
-			return NoTemp, c.handleRefusal(valueID, err)
-		}
-		c.rt("ard_c_handle_release")
-		return copied, nil
+		// The value is lent until the statement ends, which the ownership
+		// check holds the program to, and is not freed before then even if
+		// the handle is deleted meanwhile.
+		box := c.rt("ard_c_handle_value", handle, typeName, c.constInt(c.l.u8, 1))
+		c.holdLend(e, handle)
+		return c.load(box, valueT), nil
 	case "delete":
-		box := c.rt("ard_c_handle_delete", handle, typeName)
-		if c.l.drops != nil {
-			if err := c.dropAt(valueID, box); err != nil {
-				return NoTemp, err
-			}
-			c.rt("ard_free", box)
-		}
+		c.rt("ard_c_handle_delete", handle, typeName)
 		return c.zeroOf(e.Type)
 	case "uintptr", "pointer":
 		t, err := c.ty(e.Type)

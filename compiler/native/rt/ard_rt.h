@@ -487,15 +487,16 @@ ard_list ard_c_list(uint64_t p, int64_t count, size_t elem_size, uint8_t leaf);
 // value lives in a box the collector keeps alive until the handle is
 // deleted. The address is reserved and never used for anything else, so a
 // handle that was deleted stays invalid. type names the value's type.
-// ard_c_handle_value and ard_c_handle_delete return the box, and panic on a
-// handle that is not live or holds a value of another type. With hold set,
-// ard_c_handle_value returns with the table locked, so that the handle is
-// not deleted until ard_c_handle_release: a program without the collector
-// copies the value meanwhile.
-uint64_t ard_c_handle_new(void *box, ard_str type);
-void *ard_c_handle_value(uint64_t handle, ard_str type, uint8_t hold);
-void ard_c_handle_release(void);
-void *ard_c_handle_delete(uint64_t handle, ard_str type);
+// ard_c_handle_value returns the box, and it and ard_c_handle_delete panic
+// on a handle that is not live or holds a value of another type. In a
+// program without the collector the handle owns its value, which drop
+// frees, and ard_c_handle_value lends it, with lend set, until
+// ard_c_handle_return: a handle deleted meanwhile frees its value when the
+// last lend is given back.
+uint64_t ard_c_handle_new(void *box, ard_str type, void (*drop)(void *));
+void *ard_c_handle_value(uint64_t handle, ard_str type, uint8_t lend);
+void ard_c_handle_return(uint64_t handle);
+void ard_c_handle_delete(uint64_t handle, ard_str type);
 // c::free, and c::string, which is 0 for NULL and otherwise copies the
 // NUL-terminated string at p, or len bytes of it when has_len is set, into
 // *out.

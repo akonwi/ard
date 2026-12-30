@@ -26,15 +26,16 @@ void emit(int32_t code) { on_event(code, (void *)saved); }
 const char *label(void) { return ard_label(); }
 `
 
-// Main's TestCCallsExportedArdFunctions, on the native target. A handle of
-// a function needs the collector (TestNativeRefusesWhatItDoesNotCallCWithYet).
+// Main's TestCCallsExportedArdFunctions, on the native target, with ADR
+// 0092's handle of a function, with the collector and without it.
 func TestNativeCCallsExportedArdFunctions(t *testing.T) {
 	requireNativeC(t)
-	mainPath := writeNativeCProject(t, "", false, map[string]string{
-		"ffi/events/events.h": eventsHeader,
-		"ffi/events/events.c": eventsSource,
-		"ffi/libc/libc.h":     "#include <string.h>\n",
-		"labels.ard": `use ard/c
+	eachCollector(t, func(t *testing.T, withoutCollector bool) {
+		mainPath := writeNativeCProject(t, "", withoutCollector, map[string]string{
+			"ffi/events/events.h": eventsHeader,
+			"ffi/events/events.c": eventsSource,
+			"ffi/libc/libc.h":     "#include <string.h>\n",
+			"labels.ard": `use ard/c
 use c:ffi/libc
 
 let text = libc::strdup("from ard")
@@ -44,7 +45,7 @@ fn ard_label() c::Pointer {
   text
 }
 `,
-		"main.ard": `use ard/c
+			"main.ard": `use ard/c
 use ard/io
 use c:ffi/events
 use capp/labels
@@ -78,12 +79,13 @@ fn main() {
   io::print(c::string(events::label()).or("NULL"))
 }
 `,
+		})
+		got := runNativeCChecked(t, mainPath, withoutCollector)
+		want := "code 7\nmeasure 10\nhandled 9\nfrom ard\n"
+		if got != want {
+			t.Fatalf("output =\n%s\nwant\n%s", got, want)
+		}
 	})
-	got := runNativeCChecked(t, mainPath, false)
-	want := "code 7\nmeasure 10\nhandled 9\nfrom ard\n"
-	if got != want {
-		t.Fatalf("output =\n%s\nwant\n%s", got, want)
-	}
 }
 
 const callbackHeader = `typedef void (*visit_fn)(void *context, int value);
@@ -111,10 +113,11 @@ void reset_values(void) { values[0] = 3; values[1] = 1; values[2] = 4; values[3]
 // stacks.
 func TestNativeCCallsExportsThroughFunctionPointers(t *testing.T) {
 	requireNativeC(t)
-	mainPath := writeNativeCProject(t, "", false, map[string]string{
-		"ffi/callback/callback.h": callbackHeader,
-		"ffi/callback/callback.c": callbackSource,
-		"order.ard": `use ard/c
+	eachCollector(t, func(t *testing.T, withoutCollector bool) {
+		mainPath := writeNativeCProject(t, "", withoutCollector, map[string]string{
+			"ffi/callback/callback.h": callbackHeader,
+			"ffi/callback/callback.c": callbackSource,
+			"order.ard": `use ard/c
 use c:ffi/callback
 
 #export("ard_compare")
@@ -122,7 +125,7 @@ fn compare(a: c::Pointer, b: c::Pointer) Int32 {
   callback::read_int(a) - callback::read_int(b)
 }
 `,
-		"main.ard": `use ard/async
+			"main.ard": `use ard/async
 use ard/c
 use ard/io
 use c:ffi/callback
@@ -131,8 +134,9 @@ use capp/order
 fn visit_all(label: Str) {
   callback::reset_values()
   callback::sort_values(order::compare)
+  let name = label.copy()
   let print = c::handle<fn(Int32)>(fn(value: Int32) {
-    io::print("{label} {value}")
+    io::print("{name} {value}")
   })
   callback::each_value(visit, print)
   print.delete()
@@ -153,12 +157,13 @@ fn visit(context: c::Handle<fn(Int32)>, value: Int32) {
   context.value()(value)
 }
 `,
+		})
+		got := runNativeCChecked(t, mainPath, withoutCollector)
+		want := "main 1\nmain 2\nmain 3\nmain 4\nfiber 1\nfiber 2\nfiber 3\nfiber 4\n"
+		if got != want {
+			t.Fatalf("output =\n%s\nwant\n%s", got, want)
+		}
 	})
-	got := runNativeCChecked(t, mainPath, false)
-	want := "main 1\nmain 2\nmain 3\nmain 4\nfiber 1\nfiber 2\nfiber 3\nfiber 4\n"
-	if got != want {
-		t.Fatalf("output =\n%s\nwant\n%s", got, want)
-	}
 }
 
 // Main's TestExportsUseTheCTypesTheirHeaderDeclares, on the native target.
@@ -485,8 +490,7 @@ fn main() {
   }
   let other = c::handle<[Str]>([])
   other.delete()
-  let tags = handle.value()
-  io::print("{tags.size()} {tags.at(48).or("none")} {handle.uintptr() == other.uintptr()} {holder::is_held(handle)}")
+  io::print("{handle.value().size()} {handle.value().at(48).or("none")} {handle.uintptr() == other.uintptr()} {holder::is_held(handle)}")
   handle.delete()
 }
 `,
@@ -749,4 +753,149 @@ fn main() {
 	if want := "list: 9 3\nmap: 2\nstruct: 0 0\nclosure: 2\n"; got != want {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
+}
+
+// go's TestHandlesMeanTheSameOnEveryTarget, with the collector and without
+// it: what value() lends is the handle's own value, changing it takes a
+// copy, and a function is called where it is lent, with captures of its own.
+func TestNativeHandlesMeanTheSameOnEveryTarget(t *testing.T) {
+	requireNativeC(t)
+	eachCollector(t, func(t *testing.T, withoutCollector bool) {
+		mainPath := writeNativeCProject(t, "", withoutCollector, map[string]string{
+			"main.ard": `use ard/c
+use ard/io
+
+struct Counter {
+  n: Int,
+  seen: [Int],
+}
+
+fn main() {
+  // What value() lends is the handle's own value; changing it takes a
+  // copy, on every target.
+  let lh = c::handle<[Int]>([1, 2, 3])
+  mut xs = lh.value().copy()
+  let items = &mut xs
+  items.set(0, 9)
+  items.push(4)
+  io::print("list: {lh.value().at(0).or(-1)} {lh.value().size()} {xs.size()}")
+  lh.delete()
+
+  let mh = c::handle<[Str:Int]>(["a": 1])
+  mut m = mh.value().copy()
+  let entries = &mut m
+  entries.set("b", 2)
+  io::print("map: {mh.value().size()} {m.size()}")
+  mh.delete()
+
+  let sh = c::handle<Counter>(Counter{n: 0, seen: []})
+  mut s = sh.value().copy()
+  s.n = 5
+  let seen = &mut s.seen
+  seen.push(1)
+  io::print("struct: {sh.value().n} {sh.value().seen.size()} {s.n}")
+  sh.delete()
+
+  // A function is called where it is lent, and its captures are its own.
+  mut count = 0
+  let fh = c::handle<fn()>(fn() {
+    count = count + 1
+    io::print("closure: {count}")
+  })
+  fh.value()()
+  fh.value()()
+  fh.delete()
+}
+`,
+		})
+		if got, want := runNativeCChecked(t, mainPath, withoutCollector), "list: 1 3 4\nmap: 1 2\nstruct: 0 0 5\nclosure: 1\nclosure: 2\n"; got != want {
+			t.Fatalf("output = %q, want %q", got, want)
+		}
+	})
+}
+
+const closeHeader = `void close_now(void *handle);
+void close_on_thread(void *handle);
+`
+
+const closeSource = `#include <pthread.h>
+#include "close.h"
+#include "ard_export.h"
+void close_now(void *handle) { on_close(handle); }
+static void *run(void *handle) { on_close(handle); return 0; }
+void close_on_thread(void *handle) {
+  pthread_t thread;
+  pthread_create(&thread, 0, run, handle);
+  pthread_join(thread, 0);
+}
+`
+
+// A handle deleted while its value is lent keeps the value until the
+// statement it is lent to ends, and then frees it once: deleted by a
+// callback, from the fiber that lent it and from a thread C made, and by
+// another fiber. The collector runs at every allocation in one build, and
+// the other frees everything it made.
+func TestNativeHandlesDeletedWhileLent(t *testing.T) {
+	requireNativeC(t)
+	eachCollector(t, func(t *testing.T, withoutCollector bool) {
+		mainPath := writeNativeCProject(t, "", withoutCollector, map[string]string{
+			"ffi/close/close.h": closeHeader,
+			"ffi/close/close.c": closeSource,
+			"main.ard": `use ard/async
+use ard/c
+use ard/io
+use c:ffi/close
+
+#export
+fn on_close(context: c::Handle<[Str]>) {
+  context.delete()
+}
+
+fn first_after_close(names: [Str], handle: c::Handle<[Str]>, on_thread: Bool) Str {
+  if on_thread {
+    close::close_on_thread(handle)
+  } else {
+    close::close_now(handle)
+  }
+  names.at(0).or("none")
+}
+
+fn first_after_signal(names: [Str], go: Chan<Bool>, done: Chan<Bool>) Str {
+  go.send(true)
+  done.recv()
+  names.at(0).or("none")
+}
+
+fn main() {
+  mut kept = 0
+  for i in 1..200 {
+    let handle = c::handle<[Str]>(["name-{i}", "other"])
+    if first_after_close(handle.value(), handle, i % 2 == 0) == "name-{i}" {
+      kept = kept + 1
+    }
+  }
+  io::print("by a callback: {kept}")
+  kept = 0
+  for i in 1..200 {
+    let handle = c::handle<[Str]>(["name-{i}"])
+    let go = Chan::new<Bool>(1)
+    let done = Chan::new<Bool>(1)
+    async::start(fn() {
+      go.recv()
+      handle.delete()
+      done.send(true)
+    })
+    if first_after_signal(handle.value(), go, done) == "name-{i}" {
+      kept = kept + 1
+    }
+  }
+  io::print("by another fiber: {kept}")
+}
+`,
+		})
+		got := runNativeCChecked(t, mainPath, withoutCollector)
+		if want := "by a callback: 200\nby another fiber: 200\n"; got != want {
+			t.Fatalf("output = %q, want %q", got, want)
+		}
+	})
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/cimport"
 )
 
 // Diagnostic is one violation of the ownership rules (ADR 0095).
@@ -430,8 +431,9 @@ func (m *mover) fresh(e *air.Expr) bool {
 		return true
 	case air.ExprForeignCall, air.ExprForeignMethodCall:
 		// What a function outside the program returns is the caller's, as
-		// what one inside it returns is.
-		return true
+		// what one inside it returns is, except the value a c::Handle
+		// lends.
+		return !isHandleValue(e)
 	case air.ExprScalarConvert:
 		// `Str::from` of a list of bytes or runes, or of a slice of one,
 		// makes a string with bytes of its own. Every other conversion is
@@ -1131,6 +1133,22 @@ func (m *mover) expr(e *air.Expr, how string) {
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
 		m.call(e)
 		return
+	case air.ExprForeignCall:
+		if arg := handleArgument(e); arg != nil {
+			// c::handle takes the value it holds.
+			m.expr(arg, "passed to `c::handle`")
+			return
+		}
+	case air.ExprForeignMethodCall:
+		if isHandleValue(e) {
+			m.expr(e.Target, "")
+			if how != "" && m.movable(e.Type) {
+				m.report("the value a `c::Handle` lends is lent only until the statement ends, so it cannot be "+how,
+					"use it where it is, or write `.copy()` on it", air.SourcePos{}, "")
+			}
+			m.taken(e, how)
+			return
+		}
 	case air.ExprTryResult, air.ExprTryMaybe:
 		if e.Kind == air.ExprTryMaybe && e.Target != nil && (how != "" || m.fresh(e.Target)) {
 			m.unwrapped[e] = true
@@ -1613,4 +1631,27 @@ func (m *mover) boxes(local air.LocalID) bool {
 
 func (m *mover) describe(e *air.Expr) string {
 	return describePlace(m.a, m.fn, e)
+}
+
+// handleArgument is the value `c::handle(v)` takes, when e is that call. A
+// list or a map is passed to it by reference to its descriptor, which is
+// the binding or the new value the reference is to.
+func handleArgument(e *air.Expr) *air.Expr {
+	p, _ := e.Payload.(*air.ForeignExprPayload)
+	if e.Kind != air.ExprForeignCall || p == nil || p.Namespace != cimport.RuntimeModulePath || p.Symbol != cimport.GoPrefix+"handle" || len(e.Args) != 1 {
+		return nil
+	}
+	arg := &e.Args[0]
+	if p != nil && len(p.ArgABI) > 0 && p.ArgABI[0] == air.ABIParamDescriptorValue && arg.Kind == air.ExprMutRef && arg.Target != nil {
+		return arg.Target
+	}
+	return arg
+}
+
+// isHandleValue reports whether e is `h.value()` on a c::Handle, which lends
+// the handle's value until the statement ends (ADR 0137).
+func isHandleValue(e *air.Expr) bool {
+	p, _ := e.Payload.(*air.ForeignExprPayload)
+	return e.Kind == air.ExprForeignMethodCall && p != nil && p.Namespace == cimport.RuntimeModulePath &&
+		p.Receiver == cimport.GoPrefix+"Handle" && p.Symbol == cimport.GoPrefix+"value"
 }
