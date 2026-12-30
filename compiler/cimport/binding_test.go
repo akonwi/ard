@@ -74,7 +74,11 @@ func main() {
 	name, _ := ardc.C_string(api.C_handle_name(h))
 	fmt.Println(name)
 	fmt.Println(api.C_is_green(api.C_GREEN), api.C_is_green(api.C_RED), api.C_LIMIT)
-	fmt.Println(api.C_sum_pair(api.C_struct_pair{C_a: 1, C_p: api.C_pt{C_x: 2, C_y: 3}, C_tag: [4]int8{4}}))
+	// C's char is signed or unsigned by platform, and so is the tag's
+	// element type: the constant fits either.
+	pair := api.C_struct_pair{C_a: 1, C_p: api.C_pt{C_x: 2, C_y: 3}}
+	pair.C_tag[0] = 4
+	fmt.Println(api.C_sum_pair(pair))
 	_, ok := ardc.C_string(ardc.C_null())
 	fmt.Println(ok)
 }

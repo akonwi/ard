@@ -4,6 +4,13 @@
 
 Accepted
 
+Corrected: the table under "Names and types" said plain `char` is `Int8`
+and `unsigned char` is `Uint8` on every platform. Plain `char` has always
+followed the platform's C, as cgo and the clang reader do: `Int8` where
+C's `char` is signed, `Byte` where it is unsigned, as on arm64 and other
+ARM Linux. An 8-bit unsigned type is `Byte`. This is a correction of the
+documentation, decided by Akonwi, not a change of behaviour.
+
 ## Context
 
 Ard reaches C only through Go. A project that needs C writes a Go package
@@ -148,7 +155,8 @@ C types map to Ard types:
 
 | C | Ard |
 | --- | --- |
-| `char`, `signed char`, `unsigned char` | `Int8`, `Int8`, `Uint8` |
+| `char` | `Int8` where C's `char` is signed, `Byte` where it is unsigned (arm64 and other ARM Linux) |
+| `signed char`, `unsigned char` | `Int8`, `Byte` |
 | `short`, `int`, `long`, `long long` and unsigned | `Int16`, `Int32`, `Int64`... by the platform's sizes |
 | `float`, `double` | `Float32`, `Float64` |
 | `_Bool` / `bool` | `Bool` |

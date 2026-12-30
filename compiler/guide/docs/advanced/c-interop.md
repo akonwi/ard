@@ -128,9 +128,10 @@ C types map to Ard types:
 
 | C | Ard |
 | --- | --- |
-| `char`, `signed char`, `unsigned char` | `Int8`, `Int8`, `Uint8` |
+| `char` | `Int8` where C's `char` is signed, `Byte` where it is unsigned |
+| `signed char`, `unsigned char` | `Int8`, `Byte` |
 | `short`, `int`, `long`, `long long`, and unsigned | `Int16`, `Int32`, `Int64`, ... by the platform's sizes |
-| `int8_t` ... `uint64_t` | `Int8` ... `Uint64` |
+| `int8_t` ... `uint64_t` | `Int8`, `Byte`, `Int16` ... `Uint64` |
 | `float`, `double` | `Float32`, `Float64` |
 | `bool` | `Bool` |
 | `size_t`, `uintptr_t` | `Uint`, `Uintptr` |
@@ -144,7 +145,7 @@ C types map to Ard types:
 | any other pointer result or struct field | `c::Pointer` |
 | integer and float macros, enum constants | constants |
 
-`long` and `size_t` follow the platform being built for. A struct is used through its typedef or its tag (see [Struct Names](#struct-names)), and its fields by their C names:
+`char`, `long` and `size_t` follow the platform being built for: `char` is unsigned on arm64 and other ARM Linux, so a `char` there is a `Byte`, and the `(char)200` that is `-56` on x86 and Apple's platforms is `200`. To check that code using them compiles for another platform, check for it with a C compiler for it, such as `ard check --platform linux/arm64 --cc "zig cc -target aarch64-linux-gnu" main.ard`; `--all-platforms` checks only the platforms `#platform` attributes tell apart, and cannot be given a C compiler. A struct is used through its typedef or its tag (see [Struct Names](#struct-names)), and its fields by their C names:
 
 ```c
 typedef struct { double x, y; } pt;
