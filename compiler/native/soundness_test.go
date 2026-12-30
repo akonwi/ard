@@ -710,3 +710,77 @@ fn main() {
 	}
 	runSoundCases(t, cases)
 }
+
+// A binding that is bound both to an element read where it is and to a
+// value of its own cannot both own what it holds and not: it owns it, and
+// takes a copy of an element it is bound to. It owned nothing before, and
+// the values of its own it held were never freed.
+func TestBindingsAssignedAnElement(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "assigned an element of a fixed array",
+			program: `fn main() {
+  let arr: [Str; 2] = ["a {1}", "b {2}"]
+  mut x = "z {3}"
+  io::print(x)
+  x = arr[1]
+  io::print(x)
+}
+`,
+			stdout: "z 3\nb 2\n",
+		},
+		{
+			name: "assigned elements in a loop",
+			program: `fn main() {
+  let xs = ["a {1}", "b {2}"]
+  mut x = "z {3}"
+  for i in [0, 1] {
+    x = xs[i]
+    io::print(x)
+  }
+  io::print(x)
+}
+`,
+			stdout: "a 1\nb 2\nb 2\n",
+		},
+		{
+			name: "declared from an element and assigned another value",
+			program: `fn main() {
+  let xs = ["a {1}", "b {2}"]
+  mut x = xs[0]
+  io::print(x)
+  x = "q {3}"
+  io::print(x)
+}
+`,
+			stdout: "a 1\nq 3\n",
+		},
+		{
+			name: "a struct of strings",
+			program: `fn main() {
+  let ts = [make(1), make(2)]
+  mut x = make(3)
+  x = ts[1]
+  io::print(x.text)
+  mut y = ts[0]
+  y = make(4)
+  io::print(y.text)
+}
+`,
+			stdout: "t2\nt4\n",
+		},
+		{
+			name: "only ever elements",
+			program: `fn main() {
+  let xs = ["a {1}", "b {2}"]
+  mut x = xs[0]
+  for i in [0, 1] {
+    x = xs[i]
+  }
+  io::print(x)
+}
+`,
+			stdout: "b 2\n",
+		},
+	})
+}

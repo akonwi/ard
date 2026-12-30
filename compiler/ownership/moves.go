@@ -888,8 +888,12 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		}
 		how := ""
 		// `let x = xs[i]` names the element where it is, and bind records
-		// that; it is refused only if the name is then moved.
-		if isSourceBinding(m.fn, st.Local) && (st.Value == nil || st.Value.Kind != air.ExprListAt) {
+		// that; it is refused only if the name is then moved. A binding
+		// that is also bound to a value of its own owns what it holds, so
+		// it takes the element whenever it is bound to one: a copy of one
+		// that copies implicitly, and an error for one that moves.
+		inPlace := st.Value != nil && st.Value.Kind == air.ExprListAt && (m.namesElements(st.Local) || m.movable(st.Value.Type))
+		if isSourceBinding(m.fn, st.Local) && !inPlace {
 			how = fmt.Sprintf("bound to `%s`", m.localName(st.Local))
 			if st.Kind == air.StmtAssign {
 				how = fmt.Sprintf("assigned to `%s`", m.localName(st.Local))
@@ -902,7 +906,7 @@ func (m *mover) walkStmt(st *air.Stmt) {
 			how = "taken by the loop"
 		}
 		m.expr(st.Value, how)
-		m.bind(st.Local, st.Value)
+		m.bind(st.Local, st.Value, how != "")
 		if how == "" && st.Value != nil && !m.fresh(st.Value) {
 			// The name reads its value where it is.
 			m.tie(st.Local, st.Value)
@@ -943,6 +947,19 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		m.expr(st.Condition, "")
 		m.block(&st.Body, "")
 	}
+}
+
+// namesElements reports whether every value local is bound to is an element
+// read where it is, `xs[i]`: the binding then names an element and never
+// owns what it holds.
+func (m *mover) namesElements(local air.LocalID) bool {
+	defs := m.defs[local]
+	for _, def := range defs {
+		if def == nil || def.Kind != air.ExprListAt {
+			return false
+		}
+	}
+	return len(defs) > 0
 }
 
 // takeInto walks a binding made by a `for own` loop, which takes its value
@@ -990,11 +1007,12 @@ func (m *mover) takenApart(st *air.Stmt) bool {
 	return m.apart[st.Local]
 }
 
-// bind records that local now holds value.
-func (m *mover) bind(local air.LocalID, value *air.Expr) {
+// bind records that local now holds value. taken says the binding took
+// the value, so that it holds a value of its own.
+func (m *mover) bind(local air.LocalID, value *air.Expr, taken bool) {
 	m.state.rebind(local)
 	delete(m.aliases, local)
-	if value == nil {
+	if value == nil || taken {
 		return
 	}
 	switch value.Kind {
