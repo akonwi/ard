@@ -233,6 +233,8 @@ func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 		return c.embedded(e)
 	case air.ExprForeignCall:
 		return c.hostCall(e)
+	case air.ExprForeignMethodCall:
+		return c.cHandleMethod(e)
 	case air.ExprForeignStructInstance:
 		return c.makeCStruct(e)
 	case air.ExprForeignFieldAccess:
@@ -243,7 +245,7 @@ func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 		}
 		return NoTemp, fmt.Errorf("native: foreign values are not available on the native target")
 	case air.ExprCFunctionAddress:
-		return NoTemp, fmt.Errorf("native: an Ard function is not passed to C as a function pointer on the native target yet")
+		return c.cFunctionAddress(e)
 	case air.ExprMath:
 		return c.math(e)
 	case air.ExprStrOp:

@@ -38,7 +38,7 @@ typedef struct ard_list {
   int64_t len;
   int64_t cap;
 } ard_list;
-void ard_c_call(void (*call)(void *), void *frame);
+void ard_c_call(void (*call)(void *), void *frame, size_t size);
 _Noreturn void ard_panic_cstr(const char *message);
 
 // ard_c_text is a NUL-terminated copy of s, for C.
@@ -173,7 +173,7 @@ func writeCFunc(b *strings.Builder, f *CFunc) {
 			fmt.Fprintf(b, "  ard_c_frame.a%d = e%d ? e%d : l%d->ptr;\n", i, i, i, i)
 		}
 	}
-	fmt.Fprintf(b, "  ard_c_call(%s_run, &ard_c_frame);\n", f.Sym)
+	fmt.Fprintf(b, "  ard_c_call(%s_run, &ard_c_frame, sizeof ard_c_frame);\n", f.Sym)
 	for i, p := range f.Params {
 		switch p.Kind {
 		case CArgText, CArgList:

@@ -465,15 +465,37 @@ ard_str ard_x509_verify(ard_list shown, ard_list roots, ard_str host, int64_t no
 
 // ---- C imports (ADR 0136) ----
 // ard_c_call makes a call into a program's C, which the C file made for
-// each `use c:` import runs as call(frame). The calling fiber keeps its
-// worker for the call, and the worker counts as stopped meanwhile, so the
-// collector runs without waiting for C to return. C is handed nothing the
-// collector manages but what the fiber's own stack keeps alive.
-void ard_c_call(void (*call)(void *), void *frame);
+// each `use c:` import runs as call(frame), on a copy of the frame of size
+// bytes. The calling fiber keeps its worker for the call, and the worker
+// counts as stopped meanwhile, so the collector runs without waiting for C
+// to return. C is handed nothing the collector manages but what the
+// fiber's own stack keeps alive.
+void ard_c_call(void (*call)(void *), void *frame, size_t size);
+// ard_export_call runs body(frame) for C, which called the function the
+// program exports as name (ADR 0137): on the fiber whose call into C called
+// back, or on a fiber started for a thread C made, which waits for it.
+void ard_export_call(void (*body)(void *), void *frame, const char *name);
+// ard_rt_use_c is called before ard_rt_init by a program that imports C,
+// which holds its main fiber on the process's first thread. exports is set
+// when C may call the program back.
+void ard_rt_use_c(uint8_t exports);
 // c::list copies count elements of elem_size bytes from the C array at p
 // into a new list. It panics on a negative count, on more elements than
 // memory holds, and on NULL with a count other than zero.
 ard_list ard_c_list(uint64_t p, int64_t count, size_t elem_size, uint8_t leaf);
+// A c::Handle (ADR 0137) is an address that stands for a value, which
+// value lives in a box the collector keeps alive until the handle is
+// deleted. The address is reserved and never used for anything else, so a
+// handle that was deleted stays invalid. type names the value's type.
+// ard_c_handle_value and ard_c_handle_delete return the box, and panic on a
+// handle that is not live or holds a value of another type. With hold set,
+// ard_c_handle_value returns with the table locked, so that the handle is
+// not deleted until ard_c_handle_release: a program without the collector
+// copies the value meanwhile.
+uint64_t ard_c_handle_new(void *box, ard_str type);
+void *ard_c_handle_value(uint64_t handle, ard_str type, uint8_t hold);
+void ard_c_handle_release(void);
+void *ard_c_handle_delete(uint64_t handle, ard_str type);
 // c::free, and c::string, which is 0 for NULL and otherwise copies the
 // NUL-terminated string at p, or len bytes of it when has_len is set, into
 // *out.

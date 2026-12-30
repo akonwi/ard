@@ -243,6 +243,10 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_c_free":                 {"u", 'v', false},
 	"ard_c_list":                 {"uizb", 'l', false},
 	"ard_c_string":               {"uibp", 'b', false},
+	"ard_c_handle_new":           {"ps", 'u', false},
+	"ard_c_handle_value":         {"usb", 'p', false},
+	"ard_c_handle_release":       {"", 'v', false},
+	"ard_c_handle_delete":        {"us", 'p', false},
 }
 
 func (l *lowerer) rtType(code byte) *Type {

@@ -51,9 +51,10 @@ func newTypeTable(program *air.Program) *typeTable {
 		substs: map[substKey]air.TypeID{},
 	}
 	for i := range t.infos {
-		if isCPointer(&t.infos[i]) {
+		if isCPointer(&t.infos[i]) || isCHandle(&t.infos[i]) {
 			// A C pointer is held as a pointer-sized integer (ADR 0136),
-			// which every operation on a value already knows.
+			// which every operation on a value already knows, and so is the
+			// address a c::Handle stands for (ADR 0137).
 			t.infos[i].Kind, t.infos[i].Name = air.TypeScalar, "Uintptr"
 		}
 	}

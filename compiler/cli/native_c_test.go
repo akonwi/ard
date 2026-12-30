@@ -320,6 +320,7 @@ func TestNativeRefusesWhatItDoesNotCallCWithYet(t *testing.T) {
 		name, main string
 		files      map[string]string
 		want       string
+		without    bool
 	}{
 		{
 			name: "a C function as a value",
@@ -327,14 +328,10 @@ func TestNativeRefusesWhatItDoesNotCallCWithYet(t *testing.T) {
 			want: "a C function is not held as a value on the native target yet: twice",
 		},
 		{
-			name: "a handle",
-			main: "use ard/c\n\nfn main() {\n  let h = c::handle<Int>(1)\n  h.delete()\n}\n",
-			want: "c::Handle is not available on the native target yet",
-		},
-		{
-			name: "a function for C to call",
-			main: "use c:ffi/point\n\n#export\nfn on_code(code: Int32) {}\n\nfn main() {\n  let total = point::sum(c::null(), 0)\n}\n",
-			want: "`#export` is not read on the native target yet: on_code",
+			name:    "a handle of a function, without the collector",
+			main:    "use ard/c\n\nfn main() {\n  let h = c::handle<fn()>(fn() {})\n  h.delete()\n}\n",
+			want:    "a c::Handle of fn() Void needs the collector",
+			without: true,
 		},
 	}
 	for _, tt := range tests {
@@ -343,7 +340,7 @@ func TestNativeRefusesWhatItDoesNotCallCWithYet(t *testing.T) {
 			if strings.Contains(main, "c::null") && !strings.Contains(main, "use ard/c") {
 				main = "use ard/c\n" + main
 			}
-			mainPath := writeNativeCProject(t, "", false, map[string]string{
+			mainPath := writeNativeCProject(t, "", tt.without, map[string]string{
 				"ffi/point/point.h": pointHeader,
 				"ffi/point/point.c": pointSource,
 				"main.ard":          main,

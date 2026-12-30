@@ -351,6 +351,12 @@ type Program struct {
 	// RootsGlobal names the global holding every Ard module-level binding;
 	// the collector scans it.
 	RootsGlobal string
+	// UsesC is set for a program that imports C, which holds its main fiber
+	// on the process's first thread, and CExports when C may call it back
+	// (ADR 0137).
+	UsesC, CExports bool
+	// Exports are the functions C calls.
+	Exports []CExport
 	// MbedTLS is how much of Mbed TLS the program is built with: as much
 	// as the runtime's functions over it that it calls need (mbedtls.go).
 	MbedTLS MbedTLSPart

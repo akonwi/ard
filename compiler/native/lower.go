@@ -34,6 +34,7 @@ func lowerProgram(program *air.Program, drops *DropPlan, cimports *CImports) (*P
 	l := newLowerer(program)
 	l.drops = drops
 	l.cimports = cimports
+	l.out.UsesC = len(cimports.All()) > 0
 	if err := l.lowerGlobals(); err != nil {
 		return nil, err
 	}
@@ -42,6 +43,9 @@ func lowerProgram(program *air.Program, drops *DropPlan, cimports *CImports) (*P
 		return nil, err
 	}
 	l.out.Entry = entry.sym
+	if err := l.lowerExports(); err != nil {
+		return nil, err
+	}
 	if err := l.drain(); err != nil {
 		return nil, err
 	}
@@ -53,15 +57,9 @@ func lowerProgram(program *air.Program, drops *DropPlan, cimports *CImports) (*P
 }
 
 // refused names what a program asks for that this target does not do yet:
-// a function C calls (ADR 0092), and the C types of ADR 0092 it does not
-// hold yet (ADR 0136). Leaving either out without a word would build a
-// program that is wrong.
+// the C types of ADR 0092 it does not hold yet (ADR 0136). Leaving one out
+// without a word would build a program that is wrong.
 func refused(program *air.Program) error {
-	for _, fn := range program.Functions {
-		if fn.Export != nil {
-			return fmt.Errorf("native: `#export` is not read on the native target yet: %s", fn.Name)
-		}
-	}
 	for i := range program.Types {
 		if why := cTypeRefusal(&program.Types[i]); why != "" {
 			return fmt.Errorf("native: %s", why)
@@ -87,6 +85,7 @@ func lowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan, c
 	l := newLowerer(program)
 	l.drops = drops
 	l.cimports = cimports
+	l.out.UsesC = len(cimports.All()) > 0
 	if err := l.lowerGlobals(); err != nil {
 		return nil, err
 	}
@@ -105,6 +104,9 @@ func lowerTests(program *air.Program, tests []air.FunctionID, drops *DropPlan, c
 		}
 		l.out.TestResult = result
 		l.out.Tests = append(l.out.Tests, test.sym)
+	}
+	if err := l.lowerExports(); err != nil {
+		return nil, err
 	}
 	if err := l.drain(); err != nil {
 		return nil, err

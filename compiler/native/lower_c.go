@@ -28,16 +28,15 @@ func isCPointer(info *air.TypeInfo) bool {
 	return info.Kind == air.TypeForeignType && info.ForeignNamespace == cimport.RuntimeModulePath && info.ForeignSymbol == cimport.GoPrefix+"Pointer"
 }
 
+// isCHandle reports whether a foreign type is ard/c's c::Handle<T>, which
+// is held as the address that stands for its value (ADR 0137).
+func isCHandle(info *air.TypeInfo) bool {
+	return info.Kind == air.TypeForeignType && info.ForeignNamespace == cimport.RuntimeModulePath && info.ForeignSymbol == cimport.GoPrefix+"Handle"
+}
+
 // cTypeRefusal is why a program that holds a C type this target does not
 // hold yet is refused, or "".
 func cTypeRefusal(info *air.TypeInfo) string {
-	if info.Kind != air.TypeForeignType {
-		return ""
-	}
-	switch {
-	case info.ForeignNamespace == cimport.RuntimeModulePath && info.ForeignSymbol == cimport.GoPrefix+"Handle":
-		return "c::Handle is not available on the native target yet"
-	}
 	return ""
 }
 
@@ -409,7 +408,119 @@ func (c *fnCtx) ardC(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
 		}
 		return c.rt("ard_c_list", args[0], args[1], c.sizeOf(elemT), c.leafOf(elemT)), nil
 	case "handle":
-		return NoTemp, fmt.Errorf("native: c::Handle is not available on the native target yet")
+		return c.newCHandle(e, p, args[0])
 	}
 	return NoTemp, fmt.Errorf("native: c::%s is not available on the native target", name)
+}
+
+// newCHandle makes a c::Handle for v, the value of arg (ADR 0137). The
+// value is kept in a box of its own, which the runtime's table of handles
+// keeps alive. A program that frees its values gives the box a copy, which
+// the handle owns until it is deleted.
+func (c *fnCtx) newCHandle(e *air.Expr, p *air.ForeignExprPayload, v Temp) (Temp, error) {
+	valueID, valueT, err := c.handleValueType(e.Type)
+	if err != nil {
+		return NoTemp, err
+	}
+	if len(p.ArgABI) > 0 && p.ArgABI[0] == air.ABIParamDescriptorValue {
+		// A list or a map is passed by reference to its descriptor, which
+		// for a map is itself a pointer.
+		if c.typeOf(v) != c.l.ptr {
+			return NoTemp, fmt.Errorf("native: a c::Handle of %s made from a reference held as %s", valueT, c.typeOf(v))
+		}
+		v = c.load(v, valueT)
+	}
+	if c.typeOf(v) != valueT {
+		return NoTemp, fmt.Errorf("native: a c::Handle of %s made from a value held as %s", valueT, c.typeOf(v))
+	}
+	if c.l.drops != nil {
+		copied, err := c.deepCopy(valueID, v)
+		if err != nil {
+			return NoTemp, c.handleRefusal(valueID, err)
+		}
+		v = copied
+	}
+	return c.rt("ard_c_handle_new", c.box(v), c.constStr(c.handleTypeName(valueID))), nil
+}
+
+// handleTypeName names the type of a handle's value, which the runtime
+// keeps with the value and checks where the handle is used: C does not
+// know a handle's type, and may pass one of another.
+func (c *fnCtx) handleTypeName(id air.TypeID) string {
+	info, err := c.info(id)
+	if err != nil {
+		return "?"
+	}
+	return info.Name
+}
+
+// handleValueType is the type of the value a c::Handle type holds.
+func (c *fnCtx) handleValueType(handle air.TypeID) (air.TypeID, *Type, error) {
+	info, err := c.info(handle)
+	if err != nil {
+		return air.NoType, nil, err
+	}
+	if len(info.GenericArgs) != 1 {
+		return air.NoType, nil, fmt.Errorf("native: a c::Handle without its value's type")
+	}
+	t, err := c.ty(info.GenericArgs[0])
+	return info.GenericArgs[0], t, err
+}
+
+// handleRefusal explains a value a c::Handle cannot hold without the
+// collector: one that cannot be copied, such as a function.
+func (c *fnCtx) handleRefusal(id air.TypeID, err error) error {
+	info, infoErr := c.l.tt.info(id)
+	if infoErr != nil {
+		return err
+	}
+	return fmt.Errorf("native: a c::Handle of %s needs the collector: a program that frees its values gives a handle a copy of its value, and %s values cannot be copied", info.Name, info.Name)
+}
+
+// cHandleMethod lowers a method of a c::Handle.
+func (c *fnCtx) cHandleMethod(e *air.Expr) (Temp, error) {
+	p, _ := e.Payload.(*air.ForeignExprPayload)
+	if p == nil || e.Target == nil || p.Namespace != cimport.RuntimeModulePath || p.Receiver != cimport.GoPrefix+"Handle" {
+		return NoTemp, fmt.Errorf("native: foreign methods are not available on the native target")
+	}
+	handle, err := c.expr(e.Target)
+	if err != nil {
+		return NoTemp, err
+	}
+	valueID, valueT, err := c.handleValueType(e.Target.Type)
+	if err != nil {
+		return NoTemp, err
+	}
+	typeName := c.constStr(c.handleTypeName(valueID))
+	switch name, _ := cimport.ArdName(p.Symbol); name {
+	case "value":
+		if c.l.drops == nil {
+			return c.load(c.rt("ard_c_handle_value", handle, typeName, c.constInt(c.l.u8, 0)), valueT), nil
+		}
+		// What a method outside the program returns is the caller's: a
+		// copy, made before the handle can be deleted and its value freed.
+		v := c.load(c.rt("ard_c_handle_value", handle, typeName, c.constInt(c.l.u8, 1)), valueT)
+		copied, err := c.deepCopy(valueID, v)
+		if err != nil {
+			return NoTemp, c.handleRefusal(valueID, err)
+		}
+		c.rt("ard_c_handle_release")
+		return copied, nil
+	case "delete":
+		box := c.rt("ard_c_handle_delete", handle, typeName)
+		if c.l.drops != nil {
+			if err := c.dropAt(valueID, box); err != nil {
+				return NoTemp, err
+			}
+			c.rt("ard_free", box)
+		}
+		return c.zeroOf(e.Type)
+	case "uintptr", "pointer":
+		t, err := c.ty(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.conv(handle, t), nil
+	}
+	return NoTemp, fmt.Errorf("native: c::Handle has no method %s on the native target", p.Symbol)
 }

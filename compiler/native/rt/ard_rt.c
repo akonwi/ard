@@ -150,6 +150,15 @@ typedef struct fiber {
   uint8_t io_from[28], io_from_size; // where the datagram the fiber last received came from
   struct child_run *last_run;        // the program the fiber last ran, until it has taken its output
   int64_t started[3];                // the pipes of the program the fiber last started
+  // C (ADR 0137). bound is the worker the fiber may only run on while it
+  // is set. c_depth counts the calls into C the fiber is in, and callback
+  // names the function exported to C it runs for the innermost of them.
+  // foreign marks a fiber started for a thread C made, whose env is that
+  // thread's.
+  worker *bound;
+  int32_t c_depth;
+  uint8_t foreign;
+  const char *callback;
 } fiber;
 
 struct worker {
@@ -221,10 +230,29 @@ struct worker {
   // Where a read from a socket lands before it is copied into a string.
   uint8_t *io_buffer;
   size_t io_buffer_size;
+
+  // C (ADR 0137). c_fiber_sp is how far down the running fiber's stack is
+  // in use at its innermost call into C, and c_direct whether that call
+  // runs on the fiber's own stack. c_next is where on this thread's stack a
+  // call into C made from a callback starts, below the C that called back,
+  // or NULL. resume is a fiber bound here that was made ready, and own_wake
+  // wakes the thread for it. blocked_in names the callback whose fiber
+  // holds this thread while it waits. in_c is set while a fiber is in C
+  // here, and not back in a callback.
+  void *c_fiber_sp;
+  void *c_next;
+  uint8_t c_direct;
+  _Atomic uint8_t in_c;
+  fiber *resume;
+  pthread_cond_t own_wake;
+  _Atomic(const char *) blocked_in;
 } __attribute__((aligned(128)));
 
 static worker *workers;
-static int nworkers = 1;
+// nworkers is how many workers there are room for, and nwanted how many
+// the program starts with. A program that imports C starts more when every
+// one is in C (ADR 0137); any other has room for only those it wants.
+static int nworkers = 1, nwanted = 1;
 
 static _Thread_local worker *tls_worker;
 
@@ -958,6 +986,8 @@ static void mark_stacks(worker *collector) {
   }
 }
 
+static void mark_handles(void);
+
 __attribute__((noinline))
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((no_sanitize("address")))
@@ -972,6 +1002,7 @@ static void collect(worker *w) {
   mark_between((void *)&marker, w->current->stack_base);
   mark_between(&registers, (uint8_t *)&registers + sizeof registers);
   for (size_t i = 0; i < roots_count; i++) mark_range(roots[i].start, roots[i].size);
+  mark_handles();
   mark_stacks(w);
   mark_drain();
   sweep();
@@ -1007,6 +1038,7 @@ int64_t ard_gc_cycles(void) { return gc_cycles; }
 
 static void workers_init(void *base);
 static void wait_for_quiet(void);
+static void sched_report(void);
 
 // With ARD_GC_TRACE set in the environment, a program reports how many
 // collections it ran when it exits.
@@ -1033,6 +1065,7 @@ void ard_rt_init(void *base) {
   atomic_store(&virtual_time, virtual_always);
   workers_init(base);
   if (getenv("ARD_GC_TRACE")) atexit(gc_report);
+  if (getenv("ARD_SCHED_TRACE")) atexit(sched_report);
   const char *stress = getenv("ARD_GC_STRESS");
   if (stress) gc_stress = atol(stress);
 }
@@ -2176,6 +2209,11 @@ uint8_t ard_map_next(void *map, int64_t *cursor, void **key, void **value) {
 // ---------------------------------------------------------------------------
 
 #define FIBER_STACK ((size_t)1 << 20)
+// The stack of a worker's thread, where C runs, in a program that imports C.
+#define C_THREAD_STACK ((size_t)8 << 20)
+// How many workers a program that imports C may start beyond those it
+// wants, for fibers that wait while every worker is in C.
+#define C_SPARE_WORKERS 64
 #define FIBER_GUARD ((size_t)1 << 16)
 
 // ard_switch saves the callee-saved registers on the running stack, stores
@@ -2416,8 +2454,67 @@ static void *fiber_frame(void *stack_top, void (*entry)(void)) {
 #error "the Ard native runtime has no fiber switch for this architecture"
 #endif
 
+// ard_call_on calls fn(arg) on the stack whose top is sp, and stores in
+// *saved how far down the calling stack is in use meanwhile. A fiber's call
+// into C runs on its thread's own stack through it, and a callback from
+// that C runs on the fiber's stack again (ADR 0137). Windows keeps the
+// bounds of the stack a thread is on, and there C runs on the fiber's
+// stack, as it did before.
+#if !defined(_WIN32) && (defined(__aarch64__) || defined(__x86_64__))
+#define ARD_C_STACK 1
+void ard_call_on(void (*fn)(void *), void *arg, void *sp, void **saved) __asm__("ard_call_on");
+#if defined(__aarch64__)
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    "ard_call_on:\n"
+    "  .cfi_startproc\n"
+    "  stp x29, x30, [sp, #-16]!\n"
+    "  .cfi_def_cfa_offset 16\n"
+    "  .cfi_offset x30, -8\n"
+    "  .cfi_offset x29, -16\n"
+    "  mov x29, sp\n"
+    "  .cfi_def_cfa x29, 16\n"
+    "  mov x9, sp\n"
+    "  str x9, [x3]\n"
+    "  and x2, x2, #-16\n"
+    "  mov sp, x2\n"
+    "  mov x9, x0\n"
+    "  mov x0, x1\n"
+    "  blr x9\n"
+    "  mov sp, x29\n"
+    "  ldp x29, x30, [sp], #16\n"
+    "  ret\n"
+    "  .cfi_endproc\n");
+#else
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    "ard_call_on:\n"
+    "  .cfi_startproc\n"
+    "  pushq %rbp\n"
+    "  .cfi_def_cfa_offset 16\n"
+    "  .cfi_offset %rbp, -16\n"
+    "  movq %rsp, %rbp\n"
+    "  .cfi_def_cfa_register %rbp\n"
+    "  movq %rsp, (%rcx)\n"
+    "  andq $-16, %rdx\n"
+    "  movq %rdx, %rsp\n"
+    "  movq %rdi, %rax\n"
+    "  movq %rsi, %rdi\n"
+    "  callq *%rax\n"
+    "  movq %rbp, %rsp\n"
+    "  popq %rbp\n"
+    "  .cfi_def_cfa %rsp, 8\n"
+    "  retq\n"
+    "  .cfi_endproc\n");
+#endif
+#endif
+
 static fiber main_fiber;
-static int threads_started;
+static _Atomic int threads_started;
+// The workers the main fiber has run on, as bits, for ARD_SCHED_TRACE.
+static _Atomic uint64_t main_threads = 1;
 // The number of workers whose threads exist, and how many of those are
 // asleep with nothing to run.
 static _Atomic int nstarted = 1, nidle, nspinning;
@@ -2426,6 +2523,35 @@ static pthread_cond_t sched_wake = PTHREAD_COND_INITIALIZER;
 // The number of fibers waiting for a time to come. They are in no queue, but
 // they will be, so a program that has any is not deadlocked.
 static _Atomic int64_t sleeping;
+
+// A program that imports C holds its main fiber on the process's first
+// thread, worker 0, which runs nothing else, for the libraries that answer
+// only there (ADR 0137). A fiber may also be bound to the worker it is on
+// for a while: one that waits in a callback from C, whose C is on that
+// worker's thread. A bound fiber made ready is handed to its worker, which
+// waits for it, and never queued. Other programs bind nothing, and are
+// scheduled as they were.
+static int hold_main;
+// c_exports is set when C may call the program at any time, from threads
+// of its own, so a program that only waits may be waiting for C.
+static int c_exports;
+// Fibers bound now; bound fibers made ready and not yet resumed; workers
+// held by a callback whose fiber waits; and whether worker 0 waits for the
+// main fiber.
+static _Atomic int nbound, nresume, nblocked, main_waiting;
+
+void ard_rt_use_c(uint8_t exports) {
+  hold_main = 1;
+  c_exports = exports;
+}
+
+// waiting_workers counts the workers waiting for a fiber: idle, or held for
+// one that is bound to them.
+static int waiting_workers(void) {
+  int n = atomic_load(&nidle);
+  if (hold_main) n += atomic_load(&main_waiting) + atomic_load(&nblocked);
+  return n;
+}
 
 // Virtual time, for testing a program that waits without waiting for it.
 // A test asks for it with `testing::virtual_time()`, and has it until the
@@ -2545,7 +2671,30 @@ static fiber *shared_head, *shared_tail;
 static _Atomic int64_t shared_len;
 
 // shared_put adds a chain of count fibers, linked through next.
+static void deliver_bound(fiber *f);
+
 static void shared_put(fiber *first, fiber *last, int64_t count) {
+  if (atomic_load_explicit(&nbound, memory_order_relaxed)) {
+    // A bound fiber goes to its worker instead.
+    last->next = NULL;
+    fiber *kept = NULL, *tail = NULL;
+    count = 0;
+    for (fiber *f = first, *next; f; f = next) {
+      next = f->next;
+      if (f->bound) {
+        deliver_bound(f);
+        continue;
+      }
+      f->next = NULL;
+      if (tail) tail->next = f;
+      else kept = f;
+      tail = f;
+      count++;
+    }
+    if (!kept) return;
+    first = kept;
+    last = tail;
+  }
   if (atomic_load_explicit(&virtual_time, memory_order_relaxed)) atomic_fetch_add(&activity, 1);
   last->next = NULL;
   spin_lock(&shared_lock);
@@ -2647,9 +2796,31 @@ static fiber *shared_take(worker *w) {
 // ready puts a parked fiber on the calling worker's queue. A sleeping worker
 // is woken to take it unless one is already looking for work.
 static void ready(fiber *f) {
+  if (atomic_load_explicit(&nbound, memory_order_relaxed) && f->bound) {
+    deliver_bound(f);
+    return;
+  }
+  worker *w = self();
+  if (hold_main && w == &workers[0]) {
+    // Worker 0 runs only the main fiber.
+    shared_put(f, f, 1);
+    wake_one();
+    return;
+  }
   if (atomic_load_explicit(&virtual_time, memory_order_relaxed)) atomic_fetch_add(&activity, 1);
-  run_put(self(), f);
+  run_put(w, f);
   wake_one();
+}
+
+// deliver_bound hands a bound fiber that was made ready to its worker.
+static void deliver_bound(fiber *f) {
+  if (atomic_load_explicit(&virtual_time, memory_order_relaxed)) atomic_fetch_add(&activity, 1);
+  worker *w = f->bound;
+  pthread_mutex_lock(&sched_lock);
+  atomic_fetch_add(&nresume, 1);
+  w->resume = f;
+  pthread_cond_signal(&w->own_wake);
+  pthread_mutex_unlock(&sched_lock);
 }
 
 static uint64_t now_ns(void) {
@@ -2707,7 +2878,7 @@ static int any_stealable(worker *w, uint64_t now) {
 }
 
 static int any_queued(void) {
-  if (atomic_load(&shared_len) > 0) return 1;
+  if (atomic_load(&shared_len) > 0 || atomic_load(&nresume) > 0) return 1;
   int started = atomic_load(&nstarted);
   for (int i = 0; i < started; i++) {
     if (run_len(&workers[i]) > 0) return 1;
@@ -2725,6 +2896,35 @@ static void monitor_kick(void);
 // more than this one can run.
 static void stop_looking(void) {
   if (atomic_fetch_sub(&nspinning, 1) == 1 && any_queued()) wake_one();
+}
+
+// check_stuck panics when a program that imports C can never go on: every
+// worker waits, no fiber waits for a time to come or a call to end, and no
+// ready fiber has a worker free to run it. A program that C may call from
+// threads of its own may only be waiting for C, unless a callback holds
+// every worker. sched_lock is held.
+static void check_stuck(void) {
+  int started = atomic_load(&nstarted);
+  if (waiting_workers() != started || atomic_load(&sleeping) != 0 || atomic_load(&nresume) != 0) return;
+  int blocked = atomic_load(&nblocked);
+  int queued = any_queued();
+  // Worker 0 runs only the main fiber. A worker that is idle may yet run a
+  // callback from a thread C made, so callbacks that wait are a deadlock
+  // only once they hold every other worker.
+  if (blocked < started - 1) {
+    if (!c_exports && !queued) ard_panic_cstr("all fibers are asleep - deadlock!");
+    return;
+  }
+  if (blocked > 0) {
+    const char *name = NULL;
+    for (int i = 0; i < started && !name; i++) name = atomic_load(&workers[i].blocked_in);
+    char message[512];
+    snprintf(message, sizeof message,
+             "all fibers are asleep - deadlock! The callback %s waits for another fiber, and no worker is free to "
+             "run one: a callback from C that waits needs another worker free to wake it",
+             name ? name : "from C");
+    ard_panic_cstr(message);
+  }
 }
 
 // find_work returns the next fiber for w to run. With none in its own queue
@@ -2766,6 +2966,7 @@ static fiber *find_work(worker *w) {
     // ready before the count went up woke nobody.
     uint64_t now = now_ns();
     int found = run_len(w) > 0 || atomic_load(&shared_len) > 0 || any_stealable(w, now);
+    if (!found && hold_main) check_stuck();
     if (!found && atomic_load(&nidle) == atomic_load(&nstarted)) {
       // Nothing is running, so no fiber can be made ready any more.
       // The count of sleeping fibers is read before the queues: a fiber
@@ -2811,6 +3012,9 @@ static void fiber_entry(void);
 
 // enter gets a fiber ready to be switched to on w.
 static void enter(worker *w, fiber *next) {
+  // A fiber started for a thread C made joins the list of the worker that
+  // first runs it.
+  if (!next->home) link_fiber(w, next);
   if (!next->stack_base) {
     // A fiber gets its stack when it first runs, not when it is started, so
     // fibers that are started together and finish quickly share a few stacks.
@@ -2819,7 +3023,24 @@ static void enter(worker *w, fiber *next) {
     next->saved_sp = fiber_frame(next->stack_base, fiber_entry);
   }
   w->current = next;
+  if (next == &main_fiber && w->id < 64) atomic_fetch_or_explicit(&main_threads, (uint64_t)1 << w->id, memory_order_relaxed);
   atomic_store_explicit(&w->tick, atomic_load_explicit(&w->tick, memory_order_relaxed) + 1, memory_order_relaxed);
+}
+
+// wait_bound returns the fiber bound to w once it is made ready, waiting
+// for it with w's thread. counter counts the workers that wait so.
+static fiber *wait_bound(worker *w, _Atomic int *counter) {
+  pthread_mutex_lock(&sched_lock);
+  atomic_fetch_add(counter, 1);
+  if (!w->resume) check_stuck();
+  while (!w->resume) pthread_cond_wait(&w->own_wake, &sched_lock);
+  fiber *f = w->resume;
+  w->resume = NULL;
+  atomic_fetch_sub(&nresume, 1);
+  atomic_fetch_sub(counter, 1);
+  pthread_mutex_unlock(&sched_lock);
+  if (atomic_load_explicit(&monitor_asleep, memory_order_relaxed)) monitor_kick();
+  return f;
 }
 
 // schedule is the loop a worker runs between fibers, on a stack of its own.
@@ -2830,7 +3051,7 @@ static _Noreturn void schedule(void) {
     w->current = NULL;
     finish_switch();
     atomic_store(&w->safe, 1);
-    fiber *f = find_work(w);
+    fiber *f = hold_main && w == &workers[0] ? wait_bound(w, &main_waiting) : find_work(w);
     leave_safe(w);
     enter(w, f);
     ard_switch(&w->sched_sp, f->saved_sp);
@@ -2851,6 +3072,7 @@ static void *worker_main(void *arg) {
 static void leave(worker *w, void **save) {
   bury(w);
   fiber *next = NULL;
+  if (hold_main && w == &workers[0]) goto scheduler;
   // Every so often the shared queue goes first, so that a worker kept busy
   // by its own fibers still gets to what is waiting there.
   if (atomic_load_explicit(&w->tick, memory_order_relaxed) % 61 == 0 && run_len(w) < RUN_RING / 2) next = shared_take(w);
@@ -2860,6 +3082,7 @@ static void leave(worker *w, void **save) {
     ard_switch(save, next->saved_sp);
     return;
   }
+scheduler:
   if (!w->sched_sp) {
     // The main thread started on the main fiber's stack, so its scheduler
     // gets one when it is first needed.
@@ -2869,8 +3092,16 @@ static void leave(worker *w, void **save) {
   ard_switch(save, w->sched_sp);
 }
 
+static void park_in_callback(worker *w, fiber *f, void (*after)(void *), void *arg);
+
 static void park(void (*after)(void *), void *arg) {
   worker *w = self();
+  fiber *f = w->current;
+  if (f->c_depth > 0 && f != &main_fiber) {
+    // C that called back is on this thread's stack (ADR 0137).
+    park_in_callback(w, f, after, arg);
+    return;
+  }
   w->after = after;
   w->after_arg = arg;
   leave(w, &w->current->saved_sp);
@@ -2932,8 +3163,26 @@ __attribute__((noinline)) static void give_way(void) {
   if (!atomic_load_explicit(&w->give_way, memory_order_relaxed) || !atomic_exchange(&w->give_way, 0)) return;
   taken_back();
   fiber *f = w->current;
-  if (!f) return;
+  // A fiber bound to its worker has nobody there to give way to.
+  if (!f || f->bound || f->c_depth > 0) return;
   park(requeue, f);
+}
+
+static void start_worker(int i);
+
+// start_for_c starts another worker when every worker but main's is held
+// and fibers wait to run, and some worker, main's among them, is in C: a
+// fiber in C keeps its thread, as under cgo, but not every thread the
+// program has for fibers, which C may be waiting on. Workers held only by
+// callbacks that wait are left to the deadlock check (check_stuck).
+static void start_for_c(int started) {
+  int in_c = atomic_load_explicit(&workers[0].in_c, memory_order_relaxed);
+  for (int i = 1; i < started; i++) {
+    worker *w = &workers[i];
+    if (atomic_load_explicit(&w->in_c, memory_order_relaxed)) in_c++;
+    else if (!atomic_load_explicit(&w->blocked_in, memory_order_relaxed)) return;
+  }
+  if (in_c > 0 && started < nworkers) start_worker(started);
 }
 
 static void *monitor_main(void *arg) {
@@ -2943,19 +3192,20 @@ static void *monitor_main(void *arg) {
     struct timespec pause = {0, GIVE_WAY_NS};
     nanosleep(&pause, NULL);
     int started = atomic_load(&nstarted);
-    if (atomic_load(&nidle) == started) {
+    if (waiting_workers() == started) {
       // Nothing is running, so there is nothing to look at until a worker
       // wakes, and a program that only waits is left asleep.
       pthread_mutex_lock(&monitor_lock);
       atomic_store(&monitor_asleep, 1);
-      while (atomic_load(&monitor_asleep) && atomic_load(&nidle) == atomic_load(&nstarted))
+      while (atomic_load(&monitor_asleep) && waiting_workers() == atomic_load(&nstarted))
         pthread_cond_wait(&monitor_wake, &monitor_lock);
       atomic_store(&monitor_asleep, 0);
       pthread_mutex_unlock(&monitor_lock);
       continue;
     }
     int waiting = any_queued();
-    for (int i = 0; i < started; i++) {
+    // Worker 0 of a program that imports C runs only the main fiber.
+    for (int i = hold_main ? 1 : 0; i < started; i++) {
       worker *w = &workers[i];
       uint64_t tick = atomic_load_explicit(&w->tick, memory_order_relaxed);
       int stuck = waiting && tick == seen[i] && !atomic_load(&w->safe);
@@ -2974,6 +3224,7 @@ static void *monitor_main(void *arg) {
         atomic_store(&w->give_way, 1);
       }
     }
+    if (hold_main && waiting) start_for_c(started);
   }
   return NULL;
 }
@@ -2992,7 +3243,7 @@ static void fiber_entry(void) {
   ((uint8_t (*)(void *))f->fn)(f->env);
 #ifdef ARD_NO_COLLECTOR
   // The fiber owned the closure it ran.
-  ard_env_free(f->env);
+  if (!f->foreign) ard_env_free(f->env);
 #endif
   // The stack is still in use here, so it is given back once another
   // context runs. The worker that started the fiber frees the fiber itself,
@@ -3012,6 +3263,17 @@ static void fiber_entry(void) {
   abort(); // a finished fiber is never resumed
 }
 
+// With ARD_SCHED_TRACE set in the environment, a program reports how many
+// workers it had, whether it held its main fiber on the first thread, and
+// on how many threads the main fiber ran, when it exits.
+static void sched_report(void) {
+  int more = atomic_load(&nstarted) - nwanted;
+  fprintf(stderr, "ard: %d workers, main held %s, main ran on %d threads", nwanted, hold_main ? "yes" : "no",
+          __builtin_popcountll(atomic_load(&main_threads)));
+  if (more > 0) fprintf(stderr, ", %d more for C", more);
+  fputc('\n', stderr);
+}
+
 static void workers_init(void *base) {
 #ifdef _WIN32
   long count = win_processors();
@@ -3021,8 +3283,13 @@ static void workers_init(void *base) {
   const char *wanted = getenv("ARD_THREADS");
   if (wanted && *wanted) count = strtol(wanted, NULL, 10);
   if (count < 1) count = 1;
+  // Worker 0 of a program that imports C runs only the main fiber, so the
+  // others need a worker of their own.
+  if (hold_main && count < 2) count = 2;
   if (count > MAX_WORKERS) count = MAX_WORKERS;
-  nworkers = (int)count;
+  nwanted = (int)count;
+  nworkers = nwanted;
+  if (hold_main) nworkers = nwanted + C_SPARE_WORKERS > MAX_WORKERS ? MAX_WORKERS : nwanted + C_SPARE_WORKERS;
   if (posix_memalign((void **)&workers, 128, (size_t)nworkers * sizeof *workers) != 0) ard_panic_cstr("out of memory");
   memset(workers, 0, (size_t)nworkers * sizeof *workers);
   for (int i = 0; i < nworkers; i++) {
@@ -3033,27 +3300,43 @@ static void workers_init(void *base) {
     for (int j = 0; j < nworkers; j++) w->seen_tick[j] = UINT64_MAX;
     // A worker without a thread is as good as one in its scheduler.
     atomic_store(&w->safe, i != 0);
+    pthread_cond_init(&w->own_wake, NULL);
   }
   tls_worker = &workers[0];
   main_fiber.stack_base = base;
+  if (hold_main) {
+    main_fiber.bound = &workers[0];
+    atomic_store(&nbound, 1);
+  }
   workers[0].current = &main_fiber;
   link_fiber(&workers[0], &main_fiber);
+}
+
+// start_worker starts the thread of worker i, the next one there is. C runs
+// on the threads' own stacks (ADR 0137), which are made as large as the
+// main thread's usually is.
+static void start_worker(int i) {
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  if (hold_main) pthread_attr_setstacksize(&attr, C_THREAD_STACK);
+  atomic_fetch_add(&nstarted, 1);
+  if (pthread_create(&workers[i].thread, &attr, worker_main, &workers[i]) != 0) {
+    ard_panic_cstr("could not start a thread");
+  }
+  pthread_attr_destroy(&attr);
 }
 
 // The other workers' threads are created when the program starts its first
 // fiber, so a program with one fiber stays on one thread.
 static void start_workers(void) {
-  threads_started = 1;
+  int started = 0;
+  if (!atomic_compare_exchange_strong(&threads_started, &started, 1)) return;
+  for (int i = 1; i < nwanted; i++) start_worker(i);
   // With one fiber there is nobody to give way to, so the monitor starts
   // with the second. The program runs without it if it cannot be started.
+  // It is started last: it starts workers of its own.
   pthread_t monitor;
   if (pthread_create(&monitor, NULL, monitor_main, NULL) == 0) pthread_detach(monitor);
-  for (int i = 1; i < nworkers; i++) {
-    atomic_fetch_add(&nstarted, 1);
-    if (pthread_create(&workers[i].thread, NULL, worker_main, &workers[i]) != 0) {
-      ard_panic_cstr("could not start a thread");
-    }
-  }
 }
 
 // wait_for_quiet returns once every other worker has run out of fibers, or
@@ -3077,7 +3360,7 @@ void ard_async_start(void *fn, void *env) {
   f->fn = fn;
   f->env = env;
   link_fiber(self(), f);
-  if (!threads_started) start_workers();
+  if (!atomic_load(&threads_started)) start_workers();
   ready(f);
 }
 
@@ -3196,7 +3479,7 @@ static int poller_pending(void);
 // workers, and the system holds no report for a socket that the poller has
 // yet to read.
 static int program_is_waiting(void) {
-  return atomic_load(&nidle) == atomic_load(&nstarted) && !any_queued() && atomic_load(&calls_out) == 0 && !poller_pending();
+  return waiting_workers() == atomic_load(&nstarted) && !any_queued() && atomic_load(&calls_out) == 0 && !poller_pending();
 }
 
 static void *timer_main(void *arg) {
@@ -4835,7 +5118,8 @@ static void offload_call_counted(void (*call)(void *), void *arg, int for_long) 
   worker *w = self();
   // With one fiber there is nothing else to run. Otherwise the last worker
   // that is not in a call stays out of one.
-  int here = !threads_started;
+  // Worker 0 of a program that imports C has no other fiber to run.
+  int here = !atomic_load(&threads_started) || (hold_main && w == &workers[0]);
   if (!here && !for_long) {
     if (atomic_fetch_add(&blocked_workers, 1) < atomic_load(&nstarted) - 1) here = 1;
     else atomic_fetch_sub(&blocked_workers, 1);
@@ -4844,7 +5128,8 @@ static void offload_call_counted(void (*call)(void *), void *arg, int for_long) 
     // What this worker has queued is for the others to take meanwhile.
     if (run_len(w) > 0) wake_one();
     blocking(call, arg);
-    if (threads_started) {
+    if (hold_main && w == &workers[0]) return;
+    if (atomic_load(&threads_started)) {
       atomic_fetch_sub(&blocked_workers, 1);
       // A call made here comes straight back to the fiber that made it. A
       // fiber that makes one call after another would then keep its worker
@@ -7694,15 +7979,345 @@ uint8_t ard_embed_read_dir(const ard_embed_fs *fs, ard_str path, ard_list *out, 
 // C imports (ADR 0136)
 // ---------------------------------------------------------------------------
 
-void ard_c_call(void (*call)(void *), void *frame) {
+// A call into C (ADR 0137). The fiber's worker counts as stopped for the
+// collector while C runs, so the collector does not wait for C, and the
+// fiber is bound to the worker until C returns. C runs on the worker
+// thread's own stack, as cgo runs it, below where the worker's scheduler
+// is suspended, and the main fiber's C on the process stack it already
+// runs on. The call's frame, its arguments and its result, is copied for
+// C to memory the collector does not scan, below where the fiber's stack
+// is in use, and copied back once the worker is running again: C writes
+// nothing the collector may be reading.
+
+typedef struct c_request {
+  void (*call)(void *);
+  void *frame;
+  size_t size;
+  worker *w;
+} c_request;
+
+// c_run makes the call, on the stack C runs on.
+static void c_run(void *arg) {
+  c_request *r = arg;
+  void *copy = alloca(r->size);
+  memcpy(copy, r->frame, r->size);
+  r->call(copy);
+  leave_safe(r->w);
+  memcpy(r->frame, copy, r->size);
+}
+
+// c_stack_top is where on its thread's stack a fiber's call into C starts,
+// or NULL for a call that runs on the fiber's own stack.
+static void *c_stack_top(worker *w, fiber *f) {
+#ifdef ARD_C_STACK
+  if (f == &main_fiber) return NULL;
+  // Below the C that called back, for a call made from a callback.
+  if (w->c_next) return (uint8_t *)w->c_next - 128;
+  if (!w->sched_sp) return NULL;
+  // Below what the suspended scheduler keeps there.
+  return (uint8_t *)w->sched_sp - 256;
+#else
+  (void)w;
+  (void)f;
+  return NULL;
+#endif
+}
+
+__attribute__((noinline)) static void c_call_stopped(void (*call)(void *), void *frame, size_t size) {
+  worker *w = self();
+  fiber *f = w->current;
+  volatile uintptr_t marker = 0;
+  c_request r = {call, frame, size, w};
+  void *fiber_sp = w->c_fiber_sp;
+  uint8_t direct = w->c_direct;
+  uint8_t in_c = atomic_load_explicit(&w->in_c, memory_order_relaxed);
+  f->c_depth++;
+  atomic_store_explicit(&w->in_c, 1, memory_order_relaxed);
+  void *top = c_stack_top(w, f);
+  w->c_direct = top == NULL;
+  w->c_fiber_sp = (void *)&marker;
+  w->safe_sp = (void *)&marker;
+  atomic_store(&w->safe, 1);
+#ifdef ARD_C_STACK
+  if (top) ard_call_on(c_run, &r, top, &w->c_fiber_sp);
+  else c_run(&r);
+#else
+  c_run(&r);
+#endif
+  w->c_fiber_sp = fiber_sp;
+  w->c_direct = direct;
+  atomic_store_explicit(&w->in_c, in_c, memory_order_relaxed);
+  f->c_depth--;
+}
+
+void ard_c_call(void (*call)(void *), void *frame, size_t size) {
   // A virtual clock stands still while C runs, as it does for any call
   // that waits, and a program waiting on C is not deadlocked.
   atomic_fetch_add(&calls_out, 1);
-  blocking(call, frame);
+  jmp_buf registers;
+  spill_registers(registers);
+  __builtin_unwind_init();
+  c_call_stopped(call, frame, size);
+  __asm__ volatile("" : : "r"(&registers) : "memory");
   atomic_fetch_sub(&calls_out, 1);
 }
 
+// park_in_callback parks a fiber that runs a callback from C on a worker
+// whose thread's stack holds that C. The thread waits for the fiber, which
+// is bound to it until then; the worker runs nothing else meanwhile. A
+// program in which every worker that runs fibers waits so can never go on.
+__attribute__((noinline)) static void park_in_callback_stopped(worker *w, fiber *f, void (*after)(void *), void *arg) {
+  volatile uintptr_t marker = 0;
+  f->bound = w;
+  atomic_fetch_add(&nbound, 1);
+  atomic_store(&w->blocked_in, f->callback);
+  w->safe_sp = (void *)&marker;
+  atomic_store(&w->safe, 1);
+  // What this worker has queued is for the others now.
+  for (fiber *queued; (queued = run_get(w));) shared_put(queued, queued, 1);
+  wake_one();
+  if (after) after(arg);
+  fiber *resumed = wait_bound(w, &nblocked);
+  (void)resumed;
+  atomic_store(&w->blocked_in, NULL);
+  f->bound = NULL;
+  atomic_fetch_sub(&nbound, 1);
+  leave_safe(w);
+}
+
+static void park_in_callback(worker *w, fiber *f, void (*after)(void *), void *arg) {
+  jmp_buf registers;
+  spill_registers(registers);
+  __builtin_unwind_init();
+  park_in_callback_stopped(w, f, after, arg);
+  __asm__ volatile("" : : "r"(&registers) : "memory");
+}
+
+// A callback: C calling a function the program exports (ADR 0137). C that
+// a fiber called runs the function on that fiber, back on its own stack,
+// with the worker running for as long as it does. C on a thread of its own
+// starts a fiber for it and waits until the fiber is done; a thread C made
+// could later be made a worker of its own instead, without a change to
+// programs.
+
+__attribute__((noinline)) static void export_run(worker *w, fiber *f, void (*body)(void *), void *frame, const char *name) {
+  void *fiber_sp = w->c_fiber_sp;
+  uint8_t direct = w->c_direct;
+  void *next = w->c_next;
+  const char *callback = f->callback;
+  uint8_t in_c = atomic_load_explicit(&w->in_c, memory_order_relaxed);
+  leave_safe(w);
+  atomic_store_explicit(&w->in_c, 0, memory_order_relaxed);
+  // The call into C that called back is not waiting while its callback
+  // runs, so a virtual clock may move for what the callback waits on.
+  atomic_fetch_sub(&calls_out, 1);
+  f->callback = name;
+#ifdef ARD_C_STACK
+  if (!direct) {
+    // Back to the fiber's stack, below where it called C. A call into C
+    // that the callback makes starts below this C.
+    ard_call_on(body, frame, (uint8_t *)fiber_sp - 128, &w->c_next);
+  } else {
+    body(frame);
+  }
+#else
+  body(frame);
+#endif
+  f->callback = callback;
+  atomic_fetch_add(&calls_out, 1);
+  atomic_store_explicit(&w->in_c, in_c, memory_order_relaxed);
+  w->c_next = next;
+  w->c_fiber_sp = fiber_sp;
+  w->c_direct = direct;
+  w->safe_sp = fiber_sp;
+  atomic_store(&w->safe, 1);
+}
+
+typedef struct foreign_call {
+  void (*body)(void *);
+  void *frame;
+  pthread_mutex_t lock;
+  pthread_cond_t finished;
+  int done;
+} foreign_call;
+
+static uint8_t foreign_run(void *env) {
+  foreign_call *call = env;
+  call->body(call->frame);
+  pthread_mutex_lock(&call->lock);
+  call->done = 1;
+  pthread_cond_signal(&call->finished);
+  pthread_mutex_unlock(&call->lock);
+  return 0;
+}
+
+static void foreign_export_call(void (*body)(void *), void *frame, const char *name) {
+  foreign_call call = {body, frame};
+  pthread_mutex_init(&call.lock, NULL);
+  pthread_cond_init(&call.finished, NULL);
+  fiber *f = calloc(1, sizeof *f);
+  if (!f) ard_panic_cstr("out of memory");
+  f->fn = (void *)foreign_run;
+  f->env = &call;
+  f->foreign = 1;
+  f->callback = name;
+  start_workers();
+  shared_put(f, f, 1);
+  wake_one();
+  pthread_mutex_lock(&call.lock);
+  while (!call.done) pthread_cond_wait(&call.finished, &call.lock);
+  pthread_mutex_unlock(&call.lock);
+  pthread_cond_destroy(&call.finished);
+  pthread_mutex_destroy(&call.lock);
+}
+
+void ard_export_call(void (*body)(void *), void *frame, const char *name) {
+  worker *w = tls_worker;
+  if (!w) {
+    foreign_export_call(body, frame, name);
+    return;
+  }
+  fiber *f = w->current;
+  if (!f || f->c_depth == 0) {
+    char message[256];
+    snprintf(message, sizeof message, "C called %s on a thread that runs Ard, outside a call into C", name);
+    ard_panic_cstr(message);
+  }
+  export_run(w, f, body, frame, name);
+}
+
 void ard_c_free(uint64_t p) { free((void *)(uintptr_t)p); }
+
+// The live handles, in a table of their addresses and boxes that is open
+// addressed: an address of 0 is a free slot, and a box of NULL a deleted
+// one. The collector marks every box in it.
+typedef struct handle_slot {
+  uintptr_t address;
+  void *box;
+  ard_str type;
+} handle_slot;
+
+static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
+static handle_slot *handles;
+static size_t handles_cap, handles_used, handles_live;
+// The block of addresses handles are handed out from, a byte each: a
+// gigabyte on a 64-bit system, reserved and never made usable.
+static uint8_t *handle_block;
+static size_t handle_next, handle_size;
+#define HANDLE_BLOCK ((size_t)1 << (14 + 2 * sizeof(void *)))
+
+static size_t handle_hash(uintptr_t address, size_t cap) {
+  uint64_t h = (uint64_t)address * 0x9E3779B97F4A7C15ull;
+  return (size_t)(h >> 17) & (cap - 1);
+}
+
+static handle_slot *handle_find(uintptr_t address) {
+  if (!handles || address == 0) return NULL;
+  for (size_t i = handle_hash(address, handles_cap);; i = (i + 1) & (handles_cap - 1)) {
+    handle_slot *s = &handles[i];
+    if (s->address == address) return s;
+    if (s->address == 0) return NULL;
+  }
+}
+
+static void handle_insert(uintptr_t address, void *box, ard_str type) {
+  if ((handles_used + 1) * 4 > handles_cap * 3) {
+    // Grows when live handles fill half of it, and is only rehashed
+    // otherwise, to drop the deleted slots.
+    size_t cap = handles_cap ? handles_cap : 64;
+    while ((handles_live + 1) * 2 > cap) cap *= 2;
+    handle_slot *old = handles;
+    size_t old_cap = handles_cap;
+    handle_slot *fresh = calloc(cap, sizeof *fresh);
+    if (!fresh) ard_panic_cstr("out of memory");
+    for (size_t i = 0; i < old_cap; i++) {
+      if (!old[i].box) continue;
+      size_t j = handle_hash(old[i].address, cap);
+      while (fresh[j].address) j = (j + 1) & (cap - 1);
+      fresh[j] = old[i];
+    }
+    // The collector reads the table with the world stopped, and no worker
+    // stops while it holds the lock, so the old table can go.
+    handles = fresh;
+    handles_cap = cap;
+    handles_used = handles_live;
+    free(old);
+  }
+  size_t i = handle_hash(address, handles_cap);
+  while (handles[i].address) i = (i + 1) & (handles_cap - 1);
+  handles[i] = (handle_slot){address, box, type};
+  handles_used++;
+  handles_live++;
+}
+
+static uintptr_t handle_address(void) {
+  if (!handle_block || handle_next == handle_size) {
+#ifdef _WIN32
+    uint8_t *block = VirtualAlloc(NULL, HANDLE_BLOCK, MEM_RESERVE, PAGE_NOACCESS);
+#else
+    uint8_t *block = mmap(NULL, HANDLE_BLOCK, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (block == MAP_FAILED) block = NULL;
+#endif
+    if (!block) ard_panic_cstr("ard/c: no address space for a handle");
+    handle_block = block;
+    handle_next = 0;
+    handle_size = HANDLE_BLOCK;
+  }
+  return (uintptr_t)(handle_block + handle_next++);
+}
+
+uint64_t ard_c_handle_new(void *box, ard_str type) {
+  pthread_mutex_lock(&handles_lock);
+  uintptr_t address = handle_address();
+  handle_insert(address, box, type);
+  pthread_mutex_unlock(&handles_lock);
+  return (uint64_t)address;
+}
+
+// handle_live is the live slot of handle, of a value of type, or panics,
+// with the table unlocked. what is "use" or "delete".
+static handle_slot *handle_live(uint64_t handle, ard_str type, const char *what) {
+  handle_slot *s = handle_find((uintptr_t)handle);
+  char message[256];
+  if (!s || !s->box) {
+    pthread_mutex_unlock(&handles_lock);
+    snprintf(message, sizeof message, "ard/c: %s of a deleted or invalid c::Handle", what);
+    ard_panic_cstr(message);
+  }
+  if (s->type.len != type.len || memcmp(s->type.ptr, type.ptr, (size_t)type.len) != 0) {
+    ard_str held = s->type;
+    pthread_mutex_unlock(&handles_lock);
+    snprintf(message, sizeof message, "ard/c: %s of a c::Handle<%.*s> as a c::Handle<%.*s>", what, (int)held.len,
+             (const char *)held.ptr, (int)type.len, (const char *)type.ptr);
+    ard_panic_cstr(message);
+  }
+  return s;
+}
+
+void *ard_c_handle_value(uint64_t handle, ard_str type, uint8_t hold) {
+  pthread_mutex_lock(&handles_lock);
+  void *box = handle_live(handle, type, "use")->box;
+  if (!hold) pthread_mutex_unlock(&handles_lock);
+  return box;
+}
+
+void ard_c_handle_release(void) { pthread_mutex_unlock(&handles_lock); }
+
+void *ard_c_handle_delete(uint64_t handle, ard_str type) {
+  pthread_mutex_lock(&handles_lock);
+  handle_slot *s = handle_live(handle, type, "delete");
+  void *box = s->box;
+  s->box = NULL;
+  handles_live--;
+  pthread_mutex_unlock(&handles_lock);
+  return box;
+}
+
+static void mark_handles(void) {
+  for (size_t i = 0; i < handles_cap; i++) {
+    if (handles[i].box) mark_word((uintptr_t)handles[i].box);
+  }
+}
 
 ard_list ard_c_list(uint64_t p, int64_t count, size_t elem_size, uint8_t leaf) {
   if (count < 0) ard_panic_cstr("ard/c: c::list with a negative count");

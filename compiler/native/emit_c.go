@@ -67,6 +67,7 @@ func EmitC(p *Program) ([]byte, error) {
 			return nil, fmt.Errorf("emit %s: %w", f.Name, err)
 		}
 	}
+	e.exports()
 	e.entry()
 	return []byte(e.sb.String()), nil
 }
@@ -161,6 +162,9 @@ func EmitUnits(p *Program) (map[string][]byte, error) {
 	for _, sym := range p.Tests {
 		used[sym] = true
 	}
+	for _, x := range p.Exports {
+		used[x.Body] = true
+	}
 	for _, g := range p.Globals {
 		for _, fn := range g.Funcs {
 			used[fn] = true
@@ -173,6 +177,7 @@ func EmitUnits(p *Program) (map[string][]byte, error) {
 	}
 	e.line("")
 	e.globals("")
+	e.exports()
 	e.entry()
 	files["ard_main.c"] = []byte(e.sb.String())
 	return files, nil
@@ -288,6 +293,14 @@ func (e *cEmitter) embedded(storage string) {
 	e.line("")
 }
 
+// exports defines the functions C calls (lower_export.go).
+func (e *cEmitter) exports() {
+	for _, x := range e.p.Exports {
+		e.sb.WriteString(exportWrapper(x))
+		e.line("")
+	}
+}
+
 // entry writes the program's main, and what it runs.
 func (e *cEmitter) entry() {
 	p := e.p
@@ -310,6 +323,13 @@ func (e *cEmitter) entry() {
 	e.line("}")
 	e.line("")
 	e.line("int main(int argc, char **argv) {")
+	if p.UsesC {
+		exports := 0
+		if p.CExports {
+			exports = 1
+		}
+		e.line("  ard_rt_use_c(%d);", exports)
+	}
 	e.line("  ard_rt_init(__builtin_frame_address(0));")
 	e.line("  ard_rt_set_args(argc, argv);")
 	if p.RootsGlobal != "" {
@@ -383,6 +403,13 @@ func cDecl(t *Type, name string) string {
 func (e *cEmitter) cExterns() {
 	for _, x := range e.p.CExterns {
 		e.line("%s;", externPrototype(x))
+	}
+	if len(e.p.Exports) > 0 {
+		// The functions exported to C, as ard_export.h declares them.
+		e.line("#include <stdbool.h>")
+		for _, x := range e.p.Exports {
+			e.line("%s;", exportPrototype(x))
+		}
 	}
 }
 
