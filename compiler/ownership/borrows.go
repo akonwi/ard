@@ -259,19 +259,23 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 	if e == nil {
 		return nil
 	}
-	if root, path, ok := place(e); ok {
-		if b.holder(b.localType(root)) {
-			return nil
-		}
+	if root, path, ok := place(e); ok && !b.holder(b.localType(root)) {
 		// What a name reads in place reads in turn.
 		result := loans{}.add(b.held[root])
 		result[loan{root: root, path: path}] = b.pos
 		return result
 	}
 	if root, path, ok := via(e); ok && b.pointer(root) {
+		// What a pointer reaches, read from the pointer and from whatever
+		// the pointer borrowed: a change made through the pointer is a
+		// change to it.
 		result := loans{}.add(b.held[root])
 		result[loan{root: root, path: path}] = b.pos
 		return result
+	}
+	if _, _, ok := place(e); ok {
+		// A function value owns nothing to read in place.
+		return nil
 	}
 	switch e.Kind {
 	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:

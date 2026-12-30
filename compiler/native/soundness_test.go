@@ -1311,3 +1311,300 @@ func TestNamesAssignedAnElement(t *testing.T) {
 		},
 	})
 }
+
+// A name for a part of what a pointer reaches, an element or a field read
+// through a `&mut` binding, a `&mut` parameter or `self` in a `fn mut`
+// method, reads it in place as one for a part of a binding does. What the
+// pointer reaches may change while the name is in use: through the pointer
+// itself, a copy of it, a call it is given to for writing, a mutating
+// method on it, or a closure that captured it. A part that copies
+// implicitly is then copied where the name is bound; one that owns storage
+// is a borrow, and the change is refused.
+func TestNamesReadThroughPointers(t *testing.T) {
+	const decl = `struct Bag {
+  items: [Str],
+}
+
+impl Bag {
+  fn mut reset() {
+    self.items = ["r {2}"]
+  }
+
+  fn mut show() {
+    let x = self.items[0]
+    self.reset()
+    io::print(x)
+  }
+
+  fn first() Str {
+    self.items[0]
+  }
+}
+
+fn change(xs: &mut [Str]) {
+  xs[0] = "z {3}"
+  xs.push("q {1}")
+}
+
+fn count(xs: &[Str]) Int {
+  xs.size()
+}
+
+`
+	cases := []soundCase{
+		{
+			name: "a pointer binding changed in a later pass",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let x = xs[0]
+  for i in [0, 1] {
+    io::print(x)
+    xs[0] = "c {i}"
+  }
+  io::print(xs[0])
+}
+`,
+			stdout: "a 1\na 1\nc 1\n",
+		},
+		{
+			name: "a parameter",
+			program: decl + `fn read(xs: &mut [Str]) {
+  let x = xs[0]
+  xs[0] = "z"
+  xs.push("q {1}")
+  io::print(x)
+}
+
+fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  read(xs)
+  io::print(xs[0])
+}
+`,
+			stdout: "a 1\nz\n",
+		},
+		{
+			name: "self in a mutating method",
+			program: decl + `fn main() {
+  let b: &mut Bag = &mut Bag{items: ["a {1}", "b"]}
+  b.show()
+  io::print(b.items[0])
+}
+`,
+			stdout: "a 1\nr 2\n",
+		},
+		{
+			name: "a pattern over an element",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  match xs.at(0) {
+    s => {
+      xs[0] = "z {2}"
+      io::print(s)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a pattern over a map's value",
+			program: decl + `fn main() {
+  let m: &mut [Str: Str] = &mut ["k": "v {1}"]
+  match m.get("k") {
+    v => {
+      m.set("k", "w {2}")
+      io::print(v)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout: "v 1\n",
+		},
+		{
+			name: "a field of a pointer",
+			program: decl + `fn retitle(t: &mut Tok) {
+  let x = t.text
+  t.text = "z {2}"
+  io::print(x)
+  io::print(t.text)
+}
+
+fn main() {
+  let t: &mut Tok = &mut make(1)
+  retitle(t)
+}
+`,
+			stdout: "t1\nz 2\n",
+		},
+		{
+			name: "what a pointer points at, replaced",
+			program: decl + `fn replace(t: &mut Tok) {
+  let x = t.text
+  t.* = make(2)
+  io::print(x)
+}
+
+fn main() {
+  let t: &mut Tok = &mut make(1)
+  replace(t)
+  io::print(t.text)
+}
+`,
+			stdout: "t1\nt2\n",
+		},
+		{
+			name: "an element of a field of a pointer",
+			program: decl + `fn refill(b: &mut Bag) {
+  let x = b.items[0]
+  b.items = ["r {3}"]
+  io::print(x)
+}
+
+fn main() {
+  let b: &mut Bag = &mut Bag{items: ["a {1}", "b"]}
+  refill(b)
+  io::print(b.items[0])
+}
+`,
+			stdout: "a 1\nr 3\n",
+		},
+		{
+			name: "a call given the pointer",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let x = xs[0]
+  change(xs)
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a copy of the pointer",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let x = xs[0]
+  let ys = xs
+  ys[0] = "z {2}"
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a closure that captured the pointer",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let x = xs[0]
+  let f = fn() { xs[0] = "z {2}" }
+  f()
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a binding given loop items, changed after the loop",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b {2}"]
+  mut keep = xs[0]
+  for s in xs {
+    keep = s
+  }
+  xs[1] = "z {3}"
+  io::print(keep)
+}
+`,
+			stdout: "b 2\n",
+		},
+		{
+			name: "an element read in each pass, changed in that pass",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  for i in [0, 1] {
+    let x = xs[0]
+    xs[0] = "c {i}"
+    io::print(x)
+  }
+}
+`,
+			stdout: "a 1\nc 0\n",
+		},
+		{
+			name: "read only through the pointer",
+			program: decl + `fn main() {
+  let xs: &mut [Str] = &mut ["a {1}", "b"]
+  let x = xs[1]
+  let n = count(xs)
+  let b: &mut Bag = &mut Bag{items: ["c {2}"]}
+  let y = b.items[0]
+  io::print("{x} {n} {y} {b.first()}")
+}
+`,
+			stdout: "b 2 c 2 c 2\n",
+		},
+	}
+	runSoundCases(t, cases)
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "an element that owns storage, changed through the pointer",
+			program: `fn main() {
+  let xs: &mut [[Int]] = &mut [[1], [2, 3]]
+  let x = xs[1]
+  xs[1] = [7]
+  io::print("{x.size()} {x.at(1).or(-1)}")
+}
+`,
+			line:    4,
+			message: "`xs` is changed while `x` still borrows it",
+			stdout:  "2 3\n",
+		},
+		{
+			name: "an element that owns storage, changed through a parameter",
+			program: `fn grow(xs: &mut [[Int]]) {
+  let x = xs[1]
+  xs.push([4])
+  io::print("{x.size()}")
+}
+
+fn main() {
+  let xs: &mut [[Int]] = &mut [[1], [2, 3]]
+  grow(xs)
+}
+`,
+			line:    3,
+			message: "what `xs` points at is changed while `x` still borrows it",
+			stdout:  "2\n",
+		},
+	})
+}
+
+// A name for a part of what a pointer reaches that owns storage keeps
+// compiling when the pointer is only read through while the name is in
+// use.
+func TestNamesReadThroughPointersOnlyRead(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "a read-only call",
+			program: `fn total(xs: &[[Int]]) Int {
+  mut n = 0
+  for x in xs {
+    n =+ x.size()
+  }
+  n
+}
+
+fn main() {
+  let xs: &mut [[Int]] = &mut [[1], [2, 3]]
+  let x = xs[1]
+  let n = total(xs)
+  io::print("{x.size()} {n}")
+}
+`,
+			stdout: "2 3\n",
+		},
+	})
+}
