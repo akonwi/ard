@@ -278,16 +278,6 @@ func (l *lowerer) cUnit(imp *CImport) *CUnit {
 	return unit
 }
 
-// sortedNames are the keys of m, in order.
-func sortedNames[V any](m map[string]V) []string {
-	names := make([]string, 0, len(m))
-	for name := range m {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
 func (f *CFunc) key() string {
 	var b strings.Builder
 	b.WriteString(f.CName)

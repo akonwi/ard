@@ -71,13 +71,19 @@ func (l *lowerer) cStructNamed(imp *CImport, named *types.Named) (*cStruct, erro
 	if !ok {
 		return nil, fmt.Errorf("native: C type %s is not a struct", named.Obj().Name())
 	}
-	decl := cStructDecl(imp.Decls, named.Obj().Name())
+	// The binding names the Go struct for a C struct GoPrefix and the
+	// struct's name (ADR 0135).
 	ardName, _ := cimport.ArdName(named.Obj().Name())
-	if decl == nil || decl.Name == "" {
+	var decl *cimport.Type
+	if imp.Decls != nil && imp.Decls.Decls != nil {
+		decl = imp.Decls.Struct(ardName)
+	}
+	if decl == nil || decl.Kind != cimport.Struct {
 		return nil, fmt.Errorf("native: no C declaration of the struct %s", ardName)
 	}
+	cName := imp.Decls.StructCSpelling(imp.Decls.StructKey(decl))
 	if goStruct.NumFields() == 0 {
-		return nil, fmt.Errorf("native: C struct %s has no fields", decl.Name)
+		return nil, fmt.Errorf("native: C struct %s has no fields", cName)
 	}
 	cNames := map[string]string{}
 	for _, field := range decl.Fields {
@@ -86,27 +92,27 @@ func (l *lowerer) cStructNamed(imp *CImport, named *types.Named) (*cStruct, erro
 		}
 	}
 	l.cStructs[named] = nil
-	s := &cStruct{cName: decl.Name, fields: map[string]int{}}
+	s := &cStruct{cName: cName, fields: map[string]int{}}
 	fields := make([]Field, goStruct.NumFields())
 	for i := range goStruct.NumFields() {
 		field := goStruct.Field(i)
 		t, err := l.cFieldType(imp, field.Type())
 		if err != nil {
 			delete(l.cStructs, named)
-			return nil, fmt.Errorf("native: field %s of C's %s: %w", strings.TrimPrefix(field.Name(), cimport.GoPrefix), decl.Name, err)
+			return nil, fmt.Errorf("native: field %s of C's %s: %w", strings.TrimPrefix(field.Name(), cimport.GoPrefix), cName, err)
 		}
 		cName := ""
 		if field.Name() != "_" {
 			if cName = cNames[field.Name()]; cName == "" {
 				delete(l.cStructs, named)
-				return nil, fmt.Errorf("native: no field %s in C's %s", strings.TrimPrefix(field.Name(), cimport.GoPrefix), decl.Name)
+				return nil, fmt.Errorf("native: no field %s in C's %s", strings.TrimPrefix(field.Name(), cimport.GoPrefix), cName)
 			}
 			s.fields[field.Name()] = i
 		}
 		fields[i] = Field{Name: fmt.Sprintf("f%d_%s", i, cIdent(cName)), Type: t}
 		s.cFields = append(s.cFields, cName)
 	}
-	s.t = l.declare(&Type{Kind: KindStruct, Name: l.symbol("ard_cs", decl.Name), Fields: fields})
+	s.t = l.declare(&Type{Kind: KindStruct, Name: l.symbol("ard_cs", cName), Fields: fields})
 	s.size, s.align = cLayout(s.t)
 	s.offsets = cOffsets(s.t)
 	l.cStructs[named] = s
@@ -179,51 +185,6 @@ func (l *lowerer) arrayType(elem *Type, n int) *Type {
 	t := l.declare(&Type{Kind: KindArray, Name: l.symbol("ard_array", elem.String(), fmt.Sprint(n)), Elem: elem, Len: n})
 	l.arrayTs[key] = t
 	return t
-}
-
-// cStructDecl is the struct in decls whose Go struct is named goName: the
-// binding names the Go struct for a C struct t GoPrefix + t.Cgo.
-func cStructDecl(decls *cimport.ClangDecls, goName string) *cimport.Type {
-	if decls == nil || decls.Decls == nil {
-		return nil
-	}
-	seen := map[*cimport.Type]bool{}
-	var find func(t *cimport.Type) *cimport.Type
-	find = func(t *cimport.Type) *cimport.Type {
-		if t == nil || seen[t] {
-			return nil
-		}
-		seen[t] = true
-		if t.Kind == cimport.Struct && t.Cgo != "" && cimport.GoPrefix+t.Cgo == goName {
-			return t
-		}
-		if found := find(t.Elem); found != nil {
-			return found
-		}
-		for _, field := range t.Fields {
-			if found := find(field.Type); found != nil {
-				return found
-			}
-		}
-		return nil
-	}
-	for _, name := range sortedNames(decls.Types) {
-		if found := find(decls.Types[name]); found != nil {
-			return found
-		}
-	}
-	for _, name := range sortedNames(decls.Functions) {
-		f := decls.Functions[name]
-		for _, param := range f.Params {
-			if found := find(param); found != nil {
-				return found
-			}
-		}
-		if found := find(f.Result); found != nil {
-			return found
-		}
-	}
-	return nil
 }
 
 // cFieldIndex is the index of the field a Go name such as C_x names in the

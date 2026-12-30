@@ -183,6 +183,53 @@ fn main() {
 	})
 }
 
+// A struct is one type under each of its spellings, by the name ADR 0135
+// gives it: a tag with no typedef, a typedef of another name than its tag,
+// a typedef of that typedef, the typedefs of an unnamed struct, and a
+// struct the program reaches only through its functions.
+func TestNativeNamesCStructsAsTheBindingDoes(t *testing.T) {
+	requireNativeC(t)
+	eachCollector(t, func(t *testing.T, withoutCollector bool) {
+		mainPath := writeNativeCProject(t, "", withoutCollector, map[string]string{
+			"ffi/names/names.h": `struct pair { int a; int b; };
+typedef struct _Point { int x, y; } Point;
+typedef Point Point2;
+typedef struct { int r; } color_t, Color;
+typedef struct _Rect { int w; } Rect;
+struct pair swap(struct pair p);
+Point2 shift(Point p, int by);
+int sum(const struct _Point *p);
+Color redder(Color c);
+Rect make_rect(int w);
+int rect_w(struct _Rect r);
+`,
+			"ffi/names/names.c": `#include "names.h"
+struct pair swap(struct pair p) { struct pair q = {p.b, p.a}; return q; }
+Point2 shift(Point p, int by) { p.x += by; p.y += by; return p; }
+int sum(const struct _Point *p) { return p->x + p->y; }
+Color redder(Color c) { c.r++; return c; }
+Rect make_rect(int w) { Rect r = {w}; return r; }
+int rect_w(struct _Rect r) { return r.w; }
+`,
+			"main.ard": `use ard/io
+use c:ffi/names
+
+fn main() {
+  let p = names::swap(names::struct_pair{a: 1, b: 2})
+  mut q: names::Point = names::shift(names::Point{x: 1, y: 2}, 3)
+  let c: names::Color = names::redder(names::Color{r: 4})
+  io::print("{p.a} {p.b} {q.x} {q.y} {names::sum(&mut q)} {c.r}")
+  let r = names::make_rect(6)
+  io::print("{r.w} {names::rect_w(r)}")
+}
+`,
+		})
+		if got, want := runNativeCChecked(t, mainPath, withoutCollector), "2 1 4 5 9 5\n6 6\n"; got != want {
+			t.Fatalf("output =\n%s\nwant\n%s", got, want)
+		}
+	})
+}
+
 // A struct C lays out with room Go would not leave, before a union held
 // as its bytes, or with fields Go cannot place,
 // as in a packed struct, is held as cgo holds it: padding named _ keeps C's
