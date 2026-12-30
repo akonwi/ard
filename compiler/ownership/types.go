@@ -245,10 +245,16 @@ func (t *typeFacts) holdsIn(id air.TypeID, kind air.TypeKind, visiting map[air.T
 
 // name renders a type for a finding's detail.
 func (t *typeFacts) name(id air.TypeID) string {
-	return t.nameAt(id, 0)
+	return t.nameAt(id, 0, false)
 }
 
-func (t *typeFacts) nameAt(id air.TypeID, depth int) string {
+// ownedName is the name of id with every `&` and `&mut` left out: the type
+// that owns what id points at.
+func (t *typeFacts) ownedName(id air.TypeID) string {
+	return t.nameAt(id, 0, true)
+}
+
+func (t *typeFacts) nameAt(id air.TypeID, depth int, owned bool) string {
 	info := t.info(id)
 	if info == nil {
 		return "?"
@@ -258,27 +264,30 @@ func (t *typeFacts) nameAt(id air.TypeID, depth int) string {
 	}
 	switch info.Kind {
 	case air.TypeReference:
+		if owned {
+			return t.nameAt(info.Elem, depth+1, owned)
+		}
 		prefix := "&"
 		if strings.HasPrefix(info.Name, "&mut ") || strings.HasPrefix(info.Name, "mut ") {
 			prefix = "&mut "
 		}
-		return prefix + t.nameAt(info.Elem, depth+1)
+		return prefix + t.nameAt(info.Elem, depth+1, owned)
 	case air.TypeMaybe:
-		inner := t.nameAt(info.Elem, depth+1)
+		inner := t.nameAt(info.Elem, depth+1, owned)
 		if strings.HasPrefix(inner, "&") || strings.HasPrefix(inner, "fn") {
 			return "(" + inner + ")?"
 		}
 		return inner + "?"
 	case air.TypeList:
-		return "[" + t.nameAt(info.Elem, depth+1) + "]"
+		return "[" + t.nameAt(info.Elem, depth+1, owned) + "]"
 	case air.TypeFixedArray:
-		return fmt.Sprintf("[%s; %d]", t.nameAt(info.Elem, depth+1), info.Length)
+		return fmt.Sprintf("[%s; %d]", t.nameAt(info.Elem, depth+1, owned), info.Length)
 	case air.TypeMap:
-		return "[" + t.nameAt(info.Key, depth+1) + ": " + t.nameAt(info.Value, depth+1) + "]"
+		return "[" + t.nameAt(info.Key, depth+1, owned) + ": " + t.nameAt(info.Value, depth+1, owned) + "]"
 	case air.TypeSlice:
-		return "Slice<" + t.nameAt(info.Elem, depth+1) + ">"
+		return "Slice<" + t.nameAt(info.Elem, depth+1, owned) + ">"
 	case air.TypeResult:
-		return t.nameAt(info.Value, depth+1) + "!" + t.nameAt(info.Error, depth+1)
+		return t.nameAt(info.Value, depth+1, owned) + "!" + t.nameAt(info.Error, depth+1, owned)
 	case air.TypeFunction:
 		return "fn"
 	}

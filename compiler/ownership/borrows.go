@@ -977,7 +977,11 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				b.stored(&payload.Entries[i].Value, into)
 			}
 			for i := range payload.Fields {
-				b.stored(&payload.Fields[i].Value, into)
+				field := &payload.Fields[i]
+				if e.Kind == air.ExprMakeStruct && b.storedInField(&field.Value, e.Type, field.Index) {
+					continue
+				}
+				b.stored(&field.Value, into)
 			}
 		}
 	}
@@ -1041,6 +1045,37 @@ func (b *borrowCheck) stored(value *air.Expr, into string) {
 	}
 	b.report(fmt.Sprintf("%s cannot be stored in %s", what, into),
 		"store a copy of the value, or an id that finds it in a table", air.SourcePos{}, "")
+}
+
+// storedInField reports a borrow put in a field of a struct that is
+// declared to hold one. No value can be kept there, a copy included, so the
+// diagnostic names the field and the declaration that would own the value.
+// It reports whether it made a report.
+func (b *borrowCheck) storedInField(value *air.Expr, structType air.TypeID, index int) bool {
+	types := b.m.a.types
+	info := types.info(structType)
+	if value == nil || info == nil || !types.holdsPointer(value.Type) {
+		return false
+	}
+	var field *air.FieldInfo
+	for i := range info.Fields {
+		if info.Fields[i].Index == index {
+			field = &info.Fields[i]
+		}
+	}
+	if field == nil || !types.holdsPointer(field.Type) {
+		return false
+	}
+	what := "a borrow"
+	if !types.isPointer(value.Type) {
+		what = "a value that holds borrows"
+	}
+	owner := types.name(structType)
+	b.report(fmt.Sprintf("%s cannot be stored in field `%s` of `%s`", what, field.Name, owner),
+		fmt.Sprintf("`%s.%s` holds a borrow: declare it `%s` so the struct owns the value",
+			owner, field.Name, types.ownedName(field.Type)),
+		air.SourcePos{}, "")
+	return true
 }
 
 // closure checks the creation of a closure. One that stays within the call

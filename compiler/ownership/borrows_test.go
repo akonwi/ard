@@ -415,7 +415,7 @@ fn main() {
   let holder = Holder{bag: &bag}
   holder.bag.total()
 }`,
-			want: []string{"3: a borrow cannot be stored in a struct"},
+			want: []string{"3: a borrow cannot be stored in field `bag` of `Holder`"},
 		},
 		{
 			name: "a borrow cannot be stored in a collection",
@@ -702,6 +702,83 @@ fn work(xs: &[Int]) &[Int] {
 			}
 			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
 				t.Errorf("diagnostics:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tt.want, "\n  "))
+			}
+		})
+	}
+}
+
+// A struct whose field is declared as a borrow cannot be built at all
+// without the collector, so the diagnostic names the field and says to
+// change its declaration: a copy of the value would still be a borrow.
+func TestStoredBorrowNamesTheField(t *testing.T) {
+	tests := []struct {
+		name        string
+		source      string
+		wantMessage string
+		wantHelp    string
+	}{
+		{
+			name: "a field declared as a borrow",
+			source: `struct Lexer {
+  tokens: &mut [Int],
+  count: Int,
+}
+
+fn main() {
+  mut tokens: [Int] = []
+  let lexer = Lexer{tokens: &mut tokens, count: 0}
+  lexer.count
+}
+`,
+			wantMessage: "a borrow cannot be stored in field `tokens` of `Lexer`",
+			wantHelp:    "`Lexer.tokens` holds a borrow: declare it `[Int]` so the struct owns the value",
+		},
+		{
+			name: "a field whose type holds a borrow",
+			source: `struct State {
+  margin: Str,
+}
+
+struct Interpolation {
+  depth: Int,
+  raw: (&mut State)?,
+}
+
+fn main() {
+  let open = [Interpolation{depth: 0, raw: Maybe::new()}]
+  open.size()
+}
+`,
+			wantMessage: "a value that holds borrows cannot be stored in field `raw` of `Interpolation`",
+			wantHelp:    "`Interpolation.raw` holds a borrow: declare it `State?` so the struct owns the value",
+		},
+		{
+			name: "a borrow stored anywhere else",
+			source: `struct Bag {
+  items: [Int],
+}
+
+fn main() {
+  let bag = Bag{items: [1]}
+  let all = [&bag]
+  all.size()
+}
+`,
+			wantMessage: "a borrow cannot be stored in a collection",
+			wantHelp:    "store a copy of the value, or an id that finds it in a table",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, tt.source)
+			diagnostics := Check(program, Options{})
+			var got []string
+			for _, d := range diagnostics {
+				got = append(got, d.Message+" | "+d.Help)
+			}
+			want := tt.wantMessage + " | " + tt.wantHelp
+			if len(got) == 0 || got[0] != want {
+				t.Errorf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(got, "\n  "), want)
 			}
 		})
 	}
