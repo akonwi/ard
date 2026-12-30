@@ -891,8 +891,9 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		// that; it is refused only if the name is then moved. A binding
 		// that is also bound to a value of its own owns what it holds, so
 		// it takes the element whenever it is bound to one: a copy of one
-		// that copies implicitly, and an error for one that moves.
-		inPlace := st.Value != nil && st.Value.Kind == air.ExprListAt && (m.namesElements(st.Local) || m.movable(st.Value.Type))
+		// that copies implicitly, and an error, where the element is read,
+		// for one that moves.
+		inPlace := st.Value != nil && st.Value.Kind == air.ExprListAt && m.namesElements(st.Local)
 		if isSourceBinding(m.fn, st.Local) && !inPlace {
 			how = fmt.Sprintf("bound to `%s`", m.localName(st.Local))
 			if st.Kind == air.StmtAssign {

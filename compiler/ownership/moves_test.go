@@ -531,6 +531,36 @@ fn fill(sink: Sink) Int {
 			want: []string{"3: an element cannot be moved out of the collection it is read from"},
 		},
 		{
+			name: "an element that moves cannot be assigned to a binding",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  mut row: [Int] = [9]
+  row = rows[1]
+  row.size()
+}`,
+			want: []string{"4: an element cannot be moved out of the collection it is read from"},
+		},
+		{
+			name: "an element that moves cannot be the first value of a binding assigned another",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  mut row = rows[0]
+  row.size()
+  row = [3]
+  row.size()
+}`,
+			want: []string{"3: an element cannot be moved out of the collection it is read from"},
+		},
+		{
+			name: "a binding bound only to elements names them where they are",
+			body: `fn main() {
+  let rows = [[1], [2]]
+  mut row = rows[0]
+  row = rows[1]
+  row.size()
+}`,
+		},
+		{
 			name: "an element read can be kept as a copy",
 			body: `fn main() {
   let rows = [[1], [2]]

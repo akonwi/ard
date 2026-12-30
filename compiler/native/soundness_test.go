@@ -784,3 +784,39 @@ func TestBindingsAssignedAnElement(t *testing.T) {
 		},
 	})
 }
+
+// A binding that owns what it holds takes an element it is bound to, and
+// an element that owns storage cannot be taken out of its collection
+// without a copy. The error is where the element is read, which is where
+// `.copy()` goes. With the collector the program is valid.
+func TestElementsThatMoveAreNotAssigned(t *testing.T) {
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "assigned",
+			program: `fn main() {
+  let xs = [[1], [2, 3]]
+  mut x: [Int] = [9]
+  x = xs[1]
+  io::print("{x.size()}")
+}
+`,
+			line:    4,
+			message: "an element cannot be moved out of the collection it is read from",
+			stdout:  "2\n",
+		},
+		{
+			name: "declared from one and assigned another value",
+			program: `fn main() {
+  let xs = [[1], [2, 3]]
+  mut x = xs[0]
+  io::print("{x.size()}")
+  x = [4, 5, 6]
+  io::print("{x.size()}")
+}
+`,
+			line:    3,
+			message: "an element cannot be moved out of the collection it is read from",
+			stdout:  "1\n3\n",
+		},
+	})
+}

@@ -80,6 +80,15 @@ let scores = [[90, 85], [70]]
 let first = scores.at(0).or([]).copy()
 ```
 
+`let row = scores[0]` names the element where it is. A `mut` binding that
+is also given other values owns what it holds, so an element it is given
+is a copy, and has to be written as one when it owns storage:
+
+```ard
+mut row = scores[0].copy()
+row = [100]
+```
+
 ## Changing a value through its binding
 
 Without the collector a `mut` binding is enough to change the value it

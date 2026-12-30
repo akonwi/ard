@@ -187,7 +187,10 @@ generic function is checked once for every type it may be used with.
 
 A value read out of a list or a map with `at` or `get` still belongs to the
 collection. It can be read in place, but keeping it, by binding, storing, or
-returning it, needs `.copy()`.
+returning it, needs `.copy()`. `let x = xs[i]` names the element in place,
+unless the binding is also given other values: it then owns what it holds,
+and the element is taken, copied when it copies implicitly and refused
+when it owns storage.
 
 Binding, storing, or returning a value that owns storage moves it when that is
 the binding's last use. Any other use is an error until the program writes
