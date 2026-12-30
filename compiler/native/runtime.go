@@ -241,6 +241,7 @@ var runtimeFuncs = map[string]rtSig{
 	"ard_rsa_verify":             {"iillll", 'i', false},
 	"ard_x509_verify":            {"llsi", 's', false},
 	"ard_c_free":                 {"u", 'v', false},
+	"ard_c_list":                 {"uizb", 'l', false},
 	"ard_c_string":               {"uibp", 'b', false},
 }
 

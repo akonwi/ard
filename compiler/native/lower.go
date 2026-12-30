@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"go/types"
 	"sort"
 	"strings"
 
@@ -125,6 +126,9 @@ type lowerer struct {
 	cimports *CImports
 	cUnits   map[string]*CUnit
 	cFuncs   map[string]string
+	// cStructs are the C structs the program holds, by their Go structs
+	// (lower_cstruct.go); nil while one is being laid out.
+	cStructs map[*types.Named]*cStruct
 
 	i8, i16, i32, i64 *Type
 	u8, u16, u32, u64 *Type
@@ -240,6 +244,7 @@ func newLowerer(program *air.Program) *lowerer {
 		embedSets:     map[air.EmbeddedSetID]string{},
 		cUnits:        map[string]*CUnit{},
 		cFuncs:        map[string]string{},
+		cStructs:      map[*types.Named]*cStruct{},
 	}
 	l.strT = &Type{Kind: KindStruct, Name: "ard_str", Runtime: true, Fields: []Field{{"ptr", l.ptr}, {"len", l.i64}}}
 	l.listT = &Type{Kind: KindStruct, Name: "ard_list", Runtime: true, Fields: []Field{{"ptr", l.ptr}, {"len", l.i64}, {"cap", l.i64}}}
@@ -357,13 +362,7 @@ func (l *lowerer) nt(id air.TypeID) (*Type, error) {
 		if err != nil {
 			return nil, err
 		}
-		key := arrayKey{elem: elem, len: info.Length}
-		if t, ok := l.arrayTs[key]; ok {
-			return t, nil
-		}
-		t := l.declare(&Type{Kind: KindArray, Name: l.symbol("ard_array", elem.String(), fmt.Sprint(info.Length)), Elem: elem, Len: info.Length})
-		l.arrayTs[key] = t
-		return t, nil
+		return l.arrayType(elem, info.Length), nil
 	case air.TypeStruct:
 		return l.structType(id, info)
 	case air.TypeUnion:
@@ -371,6 +370,13 @@ func (l *lowerer) nt(id air.TypeID) (*Type, error) {
 	case air.TypeParam:
 		return nil, fmt.Errorf("native: unbound type parameter %s", info.Name)
 	case air.TypeForeignType:
+		if isCStruct(info) {
+			s, err := l.cStructOf(info)
+			if err != nil {
+				return nil, err
+			}
+			return s.t, nil
+		}
 		return nil, fmt.Errorf("native: Go type %s.%s is not available on the native target", info.ForeignNamespace, info.ForeignSymbol)
 	case air.TypeEmbeddedFS:
 		return l.embedFST, nil

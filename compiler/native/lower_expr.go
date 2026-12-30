@@ -233,6 +233,10 @@ func (c *fnCtx) exprValue(e *air.Expr) (Temp, error) {
 		return c.embedded(e)
 	case air.ExprForeignCall:
 		return c.hostCall(e)
+	case air.ExprForeignStructInstance:
+		return c.makeCStruct(e)
+	case air.ExprForeignFieldAccess:
+		return c.cField(e)
 	case air.ExprForeignValue:
 		if p, ok := e.Payload.(*air.ForeignExprPayload); ok && cimport.IsGoPath(p.Namespace) && p.Namespace != cimport.RuntimeModulePath && !p.Variable {
 			return c.cConstant(e, p)

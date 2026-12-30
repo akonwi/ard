@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
+	"github.com/akonwi/ard/compiler/cimport"
 )
 
 // typeEnv binds the type parameters of one generic definition to concrete
@@ -56,6 +57,7 @@ func newTypeTable(program *air.Program) *typeTable {
 			t.infos[i].Kind, t.infos[i].Name = air.TypeScalar, "Uintptr"
 		}
 	}
+	t.cStructPointersAsReferences()
 	for i := range t.infos {
 		if key, ok := t.structuralKey(&t.infos[i]); ok {
 			if _, exists := t.byKey[key]; !exists {
@@ -64,6 +66,39 @@ func newTypeTable(program *air.Program) *typeTable {
 		}
 	}
 	return t
+}
+
+// cStructPointersAsReferences makes each `&mut` of a C struct, which AIR
+// holds as the Go pointer to its Go struct, the reference to the struct
+// that it is on this target (ADR 0136).
+func (t *typeTable) cStructPointersAsReferences() {
+	values := map[[2]string]air.TypeID{}
+	for i := range t.infos {
+		if info := &t.infos[i]; isCStruct(info) {
+			key := [2]string{info.ForeignNamespace, info.ForeignSymbol}
+			if _, ok := values[key]; !ok {
+				values[key] = air.TypeID(i + 1)
+			}
+		}
+	}
+	for i := range t.infos {
+		info := t.infos[i]
+		if info.Kind != air.TypeForeignType || !info.ForeignPointer || !info.ForeignStruct || !cimport.IsGoPath(info.ForeignNamespace) || info.ForeignNamespace == cimport.RuntimeModulePath {
+			continue
+		}
+		key := [2]string{info.ForeignNamespace, info.ForeignSymbol}
+		value, ok := values[key]
+		if !ok {
+			struct_ := info
+			struct_.ForeignPointer = false
+			struct_.Name = strings.TrimPrefix(info.Name, "*")
+			struct_.ID = air.TypeID(len(t.infos) + 1)
+			t.infos = append(t.infos, struct_)
+			value = air.TypeID(len(t.infos))
+			values[key] = value
+		}
+		t.infos[i] = air.TypeInfo{ID: info.ID, Kind: air.TypeReference, Name: "mut " + t.infos[value-1].Name, Elem: value}
+	}
 }
 
 func (t *typeTable) info(id air.TypeID) (*air.TypeInfo, error) {

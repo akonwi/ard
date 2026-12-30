@@ -37,12 +37,6 @@ func cTypeRefusal(info *air.TypeInfo) string {
 	switch {
 	case info.ForeignNamespace == cimport.RuntimeModulePath && info.ForeignSymbol == cimport.GoPrefix+"Handle":
 		return "c::Handle is not available on the native target yet"
-	case cimport.IsGoPath(info.ForeignNamespace) && info.ForeignNamespace != cimport.RuntimeModulePath:
-		name, _ := cimport.ArdName(info.ForeignSymbol)
-		if info.ForeignQualifier != "" {
-			name = info.ForeignQualifier + "::" + name
-		}
-		return fmt.Sprintf("C structs are not passed on the native target yet: %s", name)
 	}
 	return ""
 }
@@ -52,6 +46,9 @@ func cTypeRefusal(info *air.TypeInfo) string {
 type CUnit struct {
 	Import *CImport
 	Funcs  []*CFunc
+	// Structs are the import's structs the program holds, each after the
+	// structs it holds, whose layouts the file checks.
+	Structs []*cStruct
 }
 
 // CFunc is a function of a C import's own file that calls one C function,
@@ -62,9 +59,11 @@ type CFunc struct {
 	Sym, CName string
 	Params     []CArg
 	// Result is nil for none, and Pointer marks a C pointer, which is
-	// returned as an integer.
+	// returned as an integer. A struct C returns is written to the
+	// address the function takes last, as ResultStruct.
 	Result        *Type
 	ResultPointer bool
+	ResultStruct  *cStruct
 }
 
 // CArgKind is how a value is passed to a C parameter.
@@ -79,6 +78,15 @@ const (
 	CArgPointer
 	// CArgRef passes the address a `&mut` reference holds.
 	CArgRef
+	// CArgStruct passes a C struct, which the function takes the address
+	// of and C takes by value.
+	CArgStruct
+	// CArgList passes a list as a C array of its elements, copied for the
+	// call (ADR 0094).
+	CArgList
+	// CArgListRef passes the elements of the list a `&mut` reference
+	// holds, which C reads and writes in place.
+	CArgListRef
 )
 
 // CArg is one parameter of a CFunc.
@@ -88,6 +96,13 @@ type CArg struct {
 	// Cast is the C spelling of a function-pointer parameter's type, which
 	// an integer is cast to; other pointers convert from void * unasked.
 	Cast string
+	// Struct is the struct a CArgStruct passes. Elem is what a pointer
+	// parameter points at as the program holds it, for a list or a
+	// reference, and Spelling the parameter's type as the header spells
+	// it.
+	Struct   *cStruct
+	Elem     *Type
+	Spelling string
 }
 
 // cCall lowers a call to a function of a C import.
@@ -130,17 +145,37 @@ func (c *fnCtx) cCall(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
 			return NoTemp, err
 		}
 		switch {
-		case param.Kind == cimport.Struct || param.Kind == cimport.Opaque:
-			return NoTemp, fmt.Errorf("native: C structs are not passed on the native target yet: %s", ardName)
+		case param.Kind == cimport.Struct:
+			if !isCStruct(info) {
+				return NoTemp, fmt.Errorf("native: C function %s takes a struct, not %s", ardName, info.Name)
+			}
+			if arg.Struct, err = c.l.cStructOf(info); err != nil {
+				return NoTemp, err
+			}
+			arg.Kind = CArgStruct
+		case param.Kind == cimport.Opaque:
+			return NoTemp, fmt.Errorf("native: C does not complete the struct %s takes", ardName)
 		case info.Kind == air.TypeStr:
 			arg.Kind = CArgText
-		case info.Kind == air.TypeList || info.Kind == air.TypeSlice || info.Kind == air.TypeFixedArray:
-			return NoTemp, fmt.Errorf("native: lists are not passed to C on the native target yet (ADR 0094): %s", ardName)
-		case info.Kind == air.TypeReference:
-			if elem, err := c.l.tt.info(info.Elem); err == nil && (elem.Kind == air.TypeList || elem.Kind == air.TypeSlice) {
-				return NoTemp, fmt.Errorf("native: lists are not passed to C on the native target yet (ADR 0094): %s", ardName)
+		case info.Kind == air.TypeList:
+			arg.Kind = CArgList
+			if arg.Elem, err = c.l.nt(info.Elem); err != nil {
+				return NoTemp, err
 			}
+		case info.Kind == air.TypeReference:
 			arg.Kind = CArgRef
+			elem, err := c.l.tt.info(info.Elem)
+			if err != nil {
+				return NoTemp, err
+			}
+			pointee := info.Elem
+			if elem.Kind == air.TypeList {
+				arg.Kind = CArgListRef
+				pointee = elem.Elem
+			}
+			if arg.Elem, err = c.l.nt(pointee); err != nil {
+				return NoTemp, err
+			}
 		case param.Kind == cimport.Pointer || param.Kind == cimport.FuncPointer:
 			arg.Kind = CArgPointer
 			spelling := imp.Decls.Params[name][i]
@@ -148,12 +183,30 @@ func (c *fnCtx) cCall(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
 				arg.Cast = spelling
 			}
 		}
+		if arg.Elem != nil {
+			arg.Spelling = imp.Decls.Params[name][i]
+		}
 		value, err := c.expr(&e.Args[i])
 		if err != nil {
 			return NoTemp, err
 		}
+		switch arg.Kind {
+		case CArgStruct:
+			if c.typeOf(value) != arg.Struct.t {
+				return NoTemp, fmt.Errorf("native: C function %s: a struct held as %s", ardName, c.typeOf(value))
+			}
+			value = c.addrOf(c.copyOf(value))
+		case CArgList:
+			if i < len(p.ArgABI) && p.ArgABI[i] == air.ABIParamDescriptorValue && c.typeOf(value) == c.l.ptr {
+				// The list is passed by reference to its descriptor.
+				value = c.load(value, c.l.listT)
+			}
+			if c.typeOf(value) != c.l.listT {
+				return NoTemp, fmt.Errorf("native: C function %s: a list held as %s", ardName, c.typeOf(value))
+			}
+		}
 		arg.Type = c.typeOf(value)
-		if arg.Kind == CArgRef && arg.Type != c.l.ptr {
+		if (arg.Kind == CArgRef || arg.Kind == CArgListRef) && arg.Type != c.l.ptr {
 			return NoTemp, fmt.Errorf("native: C function %s: a reference held as %s", ardName, arg.Type)
 		}
 		args[i] = value
@@ -161,8 +214,22 @@ func (c *fnCtx) cCall(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
 	}
 	switch decl.Result.Kind {
 	case cimport.Void:
-	case cimport.Struct, cimport.Opaque, cimport.Array:
-		return NoTemp, fmt.Errorf("native: C structs are not returned on the native target yet: %s", ardName)
+	case cimport.Struct:
+		info, err := c.info(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		if !isCStruct(info) {
+			return NoTemp, fmt.Errorf("native: C function %s returns a struct, not %s", ardName, info.Name)
+		}
+		if cf.ResultStruct, err = c.l.cStructOf(info); err != nil {
+			return NoTemp, err
+		}
+		result := c.zero(cf.ResultStruct.t)
+		c.call(c.l.cFunc(imp, cf), nil, append(args, c.addrOf(result))...)
+		return result, nil
+	case cimport.Opaque, cimport.Array:
+		return NoTemp, fmt.Errorf("native: C does not return %s by value", ardName)
 	default:
 		t, err := c.ty(e.Type)
 		if err != nil {
@@ -186,11 +253,7 @@ func (l *lowerer) cFunc(imp *CImport, f *CFunc) string {
 	if sym, ok := l.cFuncs[key]; ok {
 		return sym
 	}
-	unit := l.cUnits[imp.Path]
-	if unit == nil {
-		unit = &CUnit{Import: imp}
-		l.cUnits[imp.Path] = unit
-	}
+	unit := l.cUnit(imp)
 	f.Sym = l.symbol("ard_c", fmt.Sprint(len(l.cUnits)), f.CName)
 	unit.Funcs = append(unit.Funcs, f)
 	l.cFuncs[key] = f.Sym
@@ -198,18 +261,47 @@ func (l *lowerer) cFunc(imp *CImport, f *CFunc) string {
 	for _, p := range f.Params {
 		ext.Sig.Params = append(ext.Sig.Params, p.Type)
 	}
+	if f.ResultStruct != nil {
+		ext.Sig.Params = append(ext.Sig.Params, l.ptr)
+	}
 	ext.Sig.Ret = f.Result
 	l.out.CExterns = append(l.out.CExterns, ext)
 	return f.Sym
+}
+
+// cUnit is the C file made for imp.
+func (l *lowerer) cUnit(imp *CImport) *CUnit {
+	unit := l.cUnits[imp.Path]
+	if unit == nil {
+		unit = &CUnit{Import: imp}
+		l.cUnits[imp.Path] = unit
+	}
+	return unit
+}
+
+// sortedNames are the keys of m, in order.
+func sortedNames[V any](m map[string]V) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func (f *CFunc) key() string {
 	var b strings.Builder
 	b.WriteString(f.CName)
 	for _, p := range f.Params {
-		fmt.Fprintf(&b, "|%d:%s:%s", p.Kind, p.Type, p.Cast)
+		fmt.Fprintf(&b, "|%d:%s:%s:%v", p.Kind, p.Type, p.Cast, p.Elem)
+		if p.Struct != nil {
+			b.WriteString(":" + p.Struct.t.Name)
+		}
 	}
 	fmt.Fprintf(&b, "|%v:%v", f.Result, f.ResultPointer)
+	if f.ResultStruct != nil {
+		b.WriteString(":" + f.ResultStruct.t.Name)
+	}
 	return b.String()
 }
 
@@ -307,7 +399,15 @@ func (c *fnCtx) ardC(e *air.Expr, p *air.ForeignExprPayload) (Temp, error) {
 		})
 		return result, err
 	case "list":
-		return NoTemp, fmt.Errorf("native: c::list is not available on the native target yet (ADR 0094)")
+		info, err := c.info(e.Type)
+		if err != nil {
+			return NoTemp, err
+		}
+		elemT, err := c.ty(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_c_list", args[0], args[1], c.sizeOf(elemT), c.leafOf(elemT)), nil
 	case "handle":
 		return NoTemp, fmt.Errorf("native: c::Handle is not available on the native target yet")
 	}

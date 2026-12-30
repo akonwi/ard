@@ -322,29 +322,9 @@ func TestNativeRefusesWhatItDoesNotCallCWithYet(t *testing.T) {
 		want       string
 	}{
 		{
-			name: "a C struct",
-			main: "use c:ffi/point\nuse ard/io\n\nfn main() {\n  let m = point::mid(point::pt{x: 1.0, y: 2.0}, point::pt{x: 3.0, y: 6.0})\n  io::print(\"{m.x}\")\n}\n",
-			want: "C structs are not passed on the native target yet: point::pt",
-		},
-		{
-			name: "a list for a pointer",
-			main: "use c:ffi/point\n\nfn main() {\n  let total = point::sum([1.0, 2.0], 2)\n}\n",
-			want: "lists are not passed to C on the native target yet (ADR 0094): point::sum",
-		},
-		{
-			name: "a list C fills",
-			main: "use c:ffi/point\n\nfn main() {\n  mut xs: [Float64] = [0.0, 0.0]\n  point::fill(&mut xs, 2)\n}\n",
-			want: "lists are not passed to C on the native target yet (ADR 0094): point::fill",
-		},
-		{
 			name: "a C function as a value",
 			main: "use c:ffi/point\n\nfn main() {\n  let f = point::twice\n  let n = f(2)\n}\n",
 			want: "a C function is not held as a value on the native target yet: twice",
-		},
-		{
-			name: "a list from C",
-			main: "use ard/c\n\nfn main() {\n  let xs = c::list<Float64>(c::null(), 0)\n}\n",
-			want: "c::list is not available on the native target yet (ADR 0094)",
 		},
 		{
 			name: "a handle",

@@ -7703,6 +7703,15 @@ void ard_c_call(void (*call)(void *), void *frame) {
 
 void ard_c_free(uint64_t p) { free((void *)(uintptr_t)p); }
 
+ard_list ard_c_list(uint64_t p, int64_t count, size_t elem_size, uint8_t leaf) {
+  if (count < 0) ard_panic_cstr("ard/c: c::list with a negative count");
+  if (count == 0) return ard_list_make(0, 0, elem_size, leaf);
+  if (elem_size > 0 && (uint64_t)count > (SIZE_MAX >> 1) / elem_size)
+    ard_panic_cstr("ard/c: c::list of more elements than memory holds");
+  if (!p) ard_panic_cstr("ard/c: c::list of NULL with a count other than zero");
+  return ard_list_from((const void *)(uintptr_t)p, count, elem_size, leaf);
+}
+
 uint8_t ard_c_string(uint64_t p, int64_t len, uint8_t has_len, ard_str *out) {
   if (!p) return 0;
   if (!has_len) {

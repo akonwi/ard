@@ -27,12 +27,17 @@ func cUnitSource(unit *CUnit) []byte {
 #include <stdlib.h>
 #include <string.h>
 
-// What this file shares with the program: its strings, and the runtime's
-// way of calling C.
+// What this file shares with the program: its strings and lists, and the
+// runtime's way of calling C.
 typedef struct ard_str {
   const uint8_t *ptr;
   int64_t len;
 } ard_str;
+typedef struct ard_list {
+  void *ptr;
+  int64_t len;
+  int64_t cap;
+} ard_list;
 void ard_c_call(void (*call)(void *), void *frame);
 _Noreturn void ard_panic_cstr(const char *message);
 
@@ -45,10 +50,23 @@ static char *ard_c_text(ard_str s) {
   return text;
 }
 
+// ard_c_array is a copy of n elements of size bytes at p, for C. It has
+// room for one element, zeroed, when n is 0, so that C is never handed
+// NULL for a list.
+static void *ard_c_array(const void *p, int64_t n, size_t size) {
+  void *array = calloc(n > 0 ? (size_t)n : 1, size);
+  if (!array) ard_panic_cstr("out of memory");
+  if (n > 0) memcpy(array, p, (size_t)n * size);
+  return array;
+}
+
 `)
 	for _, line := range unit.Import.Includes {
 		b.WriteString(line + "\n")
 	}
+	// The program holds a C pointer in 64 bits.
+	b.WriteString("\n_Static_assert(sizeof(void *) == 8, \"Ard cannot lay out C's pointers\");\n")
+	writeCLayouts(&b, unit.Structs)
 	for _, f := range unit.Funcs {
 		b.WriteString("\n")
 		writeCFunc(&b, f)
@@ -57,6 +75,16 @@ static char *ard_c_text(ard_str s) {
 }
 
 func writeCFunc(b *strings.Builder, f *CFunc) {
+	for _, p := range f.Params {
+		if p.Elem == nil {
+			continue
+		}
+		// C reads and writes elements of its own size, which must be the
+		// size the program holds them at, and aligned no more strictly
+		// than the program aligns them.
+		size, align := cLayout(p.Elem)
+		fmt.Fprintf(b, "_Static_assert(sizeof(*(%[1]s)0) == %[2]d && __alignof__(*(%[1]s)0) <= %[3]d, %[4]q);\n", p.Spelling, size, align, layoutMessage(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(p.Spelling), "*"))))
+	}
 	frame := f.Sym + "_frame"
 	fmt.Fprintf(b, "struct %s {\n", frame)
 	for i, p := range f.Params {
@@ -65,14 +93,19 @@ func writeCFunc(b *strings.Builder, f *CFunc) {
 			fmt.Fprintf(b, "  %s;\n", cDecl(p.Type, fmt.Sprintf("a%d", i)))
 		case CArgText:
 			fmt.Fprintf(b, "  char *a%d;\n", i)
+		case CArgStruct:
+			fmt.Fprintf(b, "  %s a%d;\n", p.Struct.cName, i)
 		default:
 			fmt.Fprintf(b, "  void *a%d;\n", i)
 		}
 	}
-	if f.Result != nil {
+	switch {
+	case f.Result != nil:
 		fmt.Fprintf(b, "  %s;\n", cDecl(f.Result, "r"))
+	case f.ResultStruct != nil:
+		fmt.Fprintf(b, "  %s r;\n", f.ResultStruct.cName)
 	}
-	if len(f.Params) == 0 && f.Result == nil {
+	if len(f.Params) == 0 && f.Result == nil && f.ResultStruct == nil {
 		b.WriteString("  char unused;\n")
 	}
 	b.WriteString("};\n\n")
@@ -87,6 +120,9 @@ func writeCFunc(b *strings.Builder, f *CFunc) {
 	call := fmt.Sprintf("%s(%s)", f.CName, strings.Join(args, ", "))
 	fmt.Fprintf(b, "static void %s_run(void *ard_c_p) {\n  struct %s *ard_c_frame = ard_c_p;\n", f.Sym, frame)
 	switch {
+	case f.ResultStruct != nil:
+		// Copied, not assigned: a struct with a const field cannot be.
+		fmt.Fprintf(b, "  %s ard_c_r = %s;\n  memcpy(&ard_c_frame->r, &ard_c_r, sizeof ard_c_r);\n", f.ResultStruct.cName, call)
 	case f.Result == nil:
 		fmt.Fprintf(b, "  %s;\n", call)
 	case f.ResultPointer:
@@ -107,28 +143,78 @@ func writeCFunc(b *strings.Builder, f *CFunc) {
 	for i, p := range f.Params {
 		params[i] = cDecl(p.Type, fmt.Sprintf("a%d", i))
 	}
+	if f.ResultStruct != nil {
+		params = append(params, "void *ard_c_out")
+	}
 	if len(params) == 0 {
 		params = []string{"void"}
 	}
 	fmt.Fprintf(b, "%s %s(%s) {\n  struct %s ard_c_frame;\n", ret, f.Sym, strings.Join(params, ", "), frame)
 	for i, p := range f.Params {
 		switch p.Kind {
-		case CArgValue, CArgRef:
+		case CArgValue:
+			fmt.Fprintf(b, "  ard_c_frame.a%d = a%d;\n", i, i)
+		case CArgRef:
 			fmt.Fprintf(b, "  ard_c_frame.a%d = a%d;\n", i, i)
 		case CArgText:
 			fmt.Fprintf(b, "  ard_c_frame.a%d = ard_c_text(a%d);\n", i, i)
 		case CArgPointer:
 			fmt.Fprintf(b, "  ard_c_frame.a%d = (void *)(uintptr_t)a%d;\n", i, i)
+		case CArgStruct:
+			fmt.Fprintf(b, "  memcpy(&ard_c_frame.a%d, a%d, sizeof ard_c_frame.a%d);\n", i, i, i)
+		case CArgList:
+			size, _ := cLayout(p.Elem)
+			fmt.Fprintf(b, "  ard_c_frame.a%d = ard_c_array(a%d.ptr, a%d.len, %d);\n", i, i, i, size)
+		case CArgListRef:
+			// C writes to the list's own elements; an empty list has none,
+			// and C is handed a zeroed one of its own.
+			size, _ := cLayout(p.Elem)
+			fmt.Fprintf(b, "  ard_list *l%d = a%d;\n  void *e%d = l%d->len > 0 ? NULL : ard_c_array(NULL, 0, %d);\n", i, i, i, i, size)
+			fmt.Fprintf(b, "  ard_c_frame.a%d = e%d ? e%d : l%d->ptr;\n", i, i, i, i)
 		}
 	}
 	fmt.Fprintf(b, "  ard_c_call(%s_run, &ard_c_frame);\n", f.Sym)
 	for i, p := range f.Params {
-		if p.Kind == CArgText {
+		switch p.Kind {
+		case CArgText, CArgList:
 			fmt.Fprintf(b, "  free(ard_c_frame.a%d);\n", i)
+		case CArgListRef:
+			fmt.Fprintf(b, "  free(e%d);\n", i)
 		}
 	}
-	if f.Result != nil {
+	switch {
+	case f.ResultStruct != nil:
+		b.WriteString("  memcpy(ard_c_out, &ard_c_frame.r, sizeof ard_c_frame.r);\n")
+	case f.Result != nil:
 		b.WriteString("  return ard_c_frame.r;\n")
 	}
 	b.WriteString("}\n")
 }
+
+// writeCLayouts asserts that C lays out each struct as the program lays
+// out its mirror: the same size and alignment, and each field at the same
+// offset and of the same size. The program's layout is cLayout's, written
+// out as numbers, since a header may leave a `#pragma pack` in force over
+// this file, or the import's flags pack its structs, and neither reaches
+// the program's C. A struct that fails, such as a packed or an over-aligned
+// one, fails the build by name (layoutError).
+func writeCLayouts(b *strings.Builder, structs []*cStruct) {
+	if len(structs) == 0 {
+		return
+	}
+	b.WriteString("\n")
+	for _, s := range structs {
+		message := layoutMessage(s.cName)
+		fmt.Fprintf(b, "_Static_assert(sizeof(%s) == %d && _Alignof(%s) == %d, %q);\n", s.cName, s.size, s.cName, s.align, message)
+		for i, field := range s.t.Fields {
+			if s.cFields[i] == "" {
+				continue
+			}
+			size, _ := cLayout(field.Type)
+			fmt.Fprintf(b, "_Static_assert(offsetof(%[1]s, %[2]s) == %[3]d && sizeof(((%[1]s *)0)->%[2]s) == %[4]d, %[5]q);\n", s.cName, s.cFields[i], s.offsets[i], size, message)
+		}
+	}
+}
+
+// layoutMessage is what an assertion of writeCLayouts says of a C type.
+func layoutMessage(cName string) string { return "Ard cannot lay out C's " + cName }

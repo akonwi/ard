@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/akonwi/ard/compiler/checker"
 )
@@ -68,7 +70,7 @@ func cImportObjects(cc string, forTarget []string, options BuildOptions, work st
 			}
 			object, err := cache.object(name, source)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, layoutError(imp, err)
 			}
 			objects = append(objects, object)
 		}
@@ -107,4 +109,22 @@ func (c *CImports) exportHeader() []byte {
 		return checker.ExportHeader(nil)
 	}
 	return c.ExportHeader
+}
+
+var layoutAssertion = regexp.MustCompile(`Ard cannot lay out C's ([^\n"']+)`)
+
+// layoutError is err, from compiling the file made for imp, said in Ard's
+// terms when it is the file's assertion that a struct is laid out as its
+// fields in order (writeCLayouts).
+func layoutError(imp *CImport, err error) error {
+	var names []string
+	for _, match := range layoutAssertion.FindAllStringSubmatch(err.Error(), -1) {
+		if !slices.Contains(names, match[1]) {
+			names = append(names, match[1])
+		}
+	}
+	if len(names) == 0 {
+		return err
+	}
+	return fmt.Errorf("native: use c:%s: Ard cannot lay out C's %s: C does not lay it out as its fields in order, at their sizes, as it does a packed or an over-aligned struct", imp.Name, strings.Join(names, ", "))
 }

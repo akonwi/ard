@@ -470,6 +470,10 @@ ard_str ard_x509_verify(ard_list shown, ard_list roots, ard_str host, int64_t no
 // collector runs without waiting for C to return. C is handed nothing the
 // collector manages but what the fiber's own stack keeps alive.
 void ard_c_call(void (*call)(void *), void *frame);
+// c::list copies count elements of elem_size bytes from the C array at p
+// into a new list. It panics on a negative count, on more elements than
+// memory holds, and on NULL with a count other than zero.
+ard_list ard_c_list(uint64_t p, int64_t count, size_t elem_size, uint8_t leaf);
 // c::free, and c::string, which is 0 for NULL and otherwise copies the
 // NUL-terminated string at p, or len bytes of it when has_len is set, into
 // *out.

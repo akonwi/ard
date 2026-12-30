@@ -851,7 +851,9 @@ func (c *fnCtx) stmtBody(st *air.Stmt) error {
 		return nil
 	case air.StmtDefer:
 		return c.registerDefer(st)
-	case air.StmtSetForeignField, air.StmtSetForeignValue:
+	case air.StmtSetForeignField:
+		return c.setCField(st)
+	case air.StmtSetForeignValue:
 		return fmt.Errorf("native: Go values are not available on the native target")
 	}
 	return fmt.Errorf("native: unsupported statement kind %d", st.Kind)
@@ -901,6 +903,8 @@ func (c *fnCtx) place(e *air.Expr) (addr Temp, ok bool, err error) {
 			return NoTemp, false, err
 		}
 		return c.fieldAddr(base, t, e.Payload.(*air.FieldExprPayload).Field), true, nil
+	case air.ExprForeignFieldAccess:
+		return c.cFieldPlace(e)
 	case air.ExprListAt:
 		// An element, `xs[i]`, lies in the list's storage, or in place in
 		// an array, which elements finds the place of.
@@ -1123,7 +1127,7 @@ func (c *fnCtx) placeRoot(e *air.Expr) (air.LocalID, bool) {
 		switch e.Kind {
 		case air.ExprLoadLocal:
 			return e.Payload.(*air.LocalExprPayload).Local, true
-		case air.ExprGetField, air.ExprTupleElem:
+		case air.ExprGetField, air.ExprTupleElem, air.ExprForeignFieldAccess:
 			if e.Target == nil {
 				return 0, false
 			}
