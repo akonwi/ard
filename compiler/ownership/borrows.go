@@ -437,8 +437,9 @@ func (b *borrowCheck) liveStmt(st *air.Stmt, out localSet) localSet {
 		return out
 	}
 	cur := out
-	if st.Kind == air.StmtLet {
-		// A binding is not in use before the statement that declares it.
+	if st.Kind == air.StmtLet || st.Kind == air.StmtAssign && !mentions(st.Value, st.Local) {
+		// A binding is not in use before the statement that declares it,
+		// nor its old value before an assignment that does not read it.
 		cur.remove(st.Local)
 	}
 	for _, e := range []*air.Expr{st.Condition, st.Target, st.Expr, st.Value} {

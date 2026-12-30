@@ -908,6 +908,15 @@ fn show(s: Str) {}
 			body: "let xs = [\"a\"]\n  let x = xs[0]\n  show(xs[0])\n  show(x)",
 		},
 		{
+			name: "assigned again before it is read",
+			body: "mut ys = [\"a\"]\n  mut y = ys[0]\n  for i in [0, 1] {\n    show(y)\n    ys = [\"b\"]\n    y = ys[0]\n  }",
+		},
+		{
+			name:   "assigned again from what it read",
+			body:   "mut ys = [\"a\"]\n  mut y = ys[0]\n  for i in [0, 1] {\n    ys = [\"b\"]\n    show(y)\n    y = ys[0]\n  }",
+			copied: []string{"y"},
+		},
+		{
 			name:   "a pattern read after the change",
 			body:   "mut xs = [\"a\"]\n  match xs.at(0) {\n    s => {\n      xs = [\"b\"]\n      show(s)\n    },\n    _ => (),\n  }",
 			copied: []string{"s"},
