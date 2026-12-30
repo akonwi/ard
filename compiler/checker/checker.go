@@ -14100,6 +14100,14 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 				}
 			case *parse.AnonymousFunction:
 				checkedArg = c.checkExprAsArgument(resolvedExprs[i], expectedType, fnDefCopy.Parameters[i])
+			case *parse.NumLiteral, *parse.UnaryExpression:
+				if _, isForeign := expectedType.(*ForeignType); !isForeign {
+					if literal := c.checkNumericLiteralAs(resolvedExprs[i], expectedType); literal != nil {
+						checkedArg = literal
+						break
+					}
+				}
+				checkedArg = c.checkExpr(resolvedExprs[i])
 			case *parse.Identifier, *parse.StaticProperty:
 				// A generic function reference is instantiated from the
 				// parameter's function type (issue #593). An untyped Go
