@@ -486,6 +486,9 @@ func (m *mover) plan() *FunctionPlan {
 		}
 	}
 	m.lastUses(plan)
+	if VerifyPlans {
+		m.verifyOwners(plan)
+	}
 	return plan
 }
 
@@ -545,7 +548,7 @@ func (m *mover) madeHere(e *air.Expr) bool {
 func (m *mover) fresh(e *air.Expr) bool {
 	switch e.Kind {
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait, air.ExprCopy,
-		air.ExprMakeStruct, air.ExprMakeList, air.ExprMakeFixedArray, air.ExprMakeMap, air.ExprMakeTuple,
+		air.ExprMakeStruct, air.ExprMakeList, air.ExprMakeListSized, air.ExprMakeFixedArray, air.ExprMakeMap, air.ExprMakeTuple,
 		air.ExprStrConcat, air.ExprToStr, air.ExprStrTrim, air.ExprStrReplace, air.ExprStrReplaceAll,
 		air.ExprStrSlice, air.ExprStrBytes, air.ExprStrRunes,
 		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv, air.ExprMakeChannel, air.ExprMakeClosure,

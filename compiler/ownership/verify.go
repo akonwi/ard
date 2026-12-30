@@ -1,0 +1,109 @@
+package ownership
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+// VerifyPlans has Check panic where a plan disagrees with itself: a binding
+// it makes an owner, which the lowering frees, is given a value that is not
+// its own to free. The tests turn it on, and ARD_VERIFY_OWNERSHIP does for
+// a compiler run.
+var VerifyPlans = os.Getenv("ARD_VERIFY_OWNERSHIP") != ""
+
+// verifyOwners checks that every value a binding that owns what it holds is
+// given is one it may free: new, taken from where it was, or copied, at the
+// place it is given, or the binding copies every value it is given
+// (Copied).
+func (m *mover) verifyOwners(plan *FunctionPlan) {
+	if len(m.c.diagnostics) > 0 {
+		// A program with errors is not built.
+		return
+	}
+	eachStmt(&m.fn.Body, func(st *air.Stmt) {
+		if st.Kind != air.StmtLet && st.Kind != air.StmtAssign || st.Take || st.Value == nil {
+			return
+		}
+		if !plan.Owners[st.Local] || plan.Copied[st.Local] || m.ownable(st.Value) {
+			return
+		}
+		m.disowned(st.Local, st.Value, st.Pos)
+	})
+	// A temporary is freed when its statement is done.
+	for e := range m.temporaries {
+		if !m.ownable(e) {
+			panic(fmt.Sprintf("ownership: in %s, a temporary is a value something else owns (expression kind %d)", m.fn.Name, e.Kind))
+		}
+	}
+	// A name a pattern binds owns the part it names when the match owns
+	// what it looks at.
+	eachExpr(&m.fn.Body, func(e *air.Expr) {
+		switch payload := e.Payload.(type) {
+		case *air.MatchExprPayload:
+			if payload == nil {
+				return
+			}
+			for i := range payload.Arms {
+				for _, binding := range payload.Arms[i].Bindings {
+					subject := matchSubject(e, payload, binding.Var)
+					if plan.Owners[binding.Local] && !plan.Copied[binding.Local] && subject != nil && !m.matched[subject] && !m.ownable(subject) {
+						m.disowned(binding.Local, subject, m.fn.Pos)
+					}
+				}
+			}
+		case *air.MaybeMatchExprPayload:
+			if payload != nil && payload.SomeLocal >= 0 && plan.Owners[payload.SomeLocal] && !plan.Copied[payload.SomeLocal] && !m.matched[e.Target] && !m.ownable(e.Target) {
+				m.disowned(payload.SomeLocal, e.Target, m.fn.Pos)
+			}
+		}
+	})
+}
+
+func (m *mover) disowned(local air.LocalID, value *air.Expr, pos air.SourcePos) {
+	panic(fmt.Sprintf("ownership: in %s, `%s` owns what it holds and is given a value it does not own (expression kind %d), at %d:%d",
+		m.fn.Name, m.localName(local), value.Kind, pos.Line, pos.Col))
+}
+
+// ownable reports whether the value of e is one a binding may own: it owns
+// nothing, it is new, or it is taken or copied from where it was.
+func (m *mover) ownable(e *air.Expr) bool {
+	if e == nil || !m.movable(e.Type) && !m.implicit(e.Type) {
+		return true
+	}
+	if m.copies[e] || len(m.moves[e]) > 0 || m.emptied[e] {
+		return true
+	}
+	if adapts(e.Kind) {
+		// What `map` hands out is new, or carries part of what it takes.
+		return m.fresh(e) || m.ownable(e.Target)
+	}
+	if empty(e) || e.Kind == air.ExprDiscardingFunctionCoercion {
+		// A Maybe with nothing in it, and a new function value around
+		// another.
+		return true
+	}
+	if flowOf(e.Kind) == flowOwn {
+		return m.fresh(e) || m.madeHere(e) || constant(e)
+	}
+	// A value handed on is ownable when every value it may be is: asked of
+	// each source, not of fresh, which is what is being checked.
+	switch flowOf(e.Kind) {
+	case flowWraps, flowUnwraps:
+		switch {
+		case e.Target != nil:
+			return m.ownable(e.Target)
+		case len(e.Args) == 1:
+			return m.ownable(&e.Args[0])
+		}
+		return true
+	case flowFallsBack:
+		return m.ownable(e.Target) && (len(e.Args) == 0 || m.ownable(&e.Args[0]))
+	case flowResults:
+		all := true
+		eachResultBlock(e, func(blk *air.Block) { all = all && m.ownable(blk.Result) })
+		return all
+	}
+	return false
+}
