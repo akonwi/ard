@@ -1006,3 +1006,30 @@ fn main() {
 		})
 	}
 }
+
+// A pattern's name is the function's own copy of the part it names, kept in
+// its frame even where what it matched is the caller's, so a borrow of it
+// cannot be returned; the help says to return a copy, not the name itself,
+// which would not have the borrow's type.
+func TestReturnedBorrowOfAPatternName(t *testing.T) {
+	program := lowerForTest(t, `struct Tok {
+  text: Str,
+}
+
+fn tok_text(m: &Tok?, d: &Str) &Str {
+  match m {
+    t => &t.text,
+    _ => d,
+  }
+}
+`)
+	diagnostics := Check(program, Options{})
+	var got []string
+	for _, d := range diagnostics {
+		got = append(got, d.Message+" | "+d.Help)
+	}
+	want := "the function returns a borrow of `t`, which does not outlive it | `t` is the function's own copy of the part it names: return a copy of the value instead of a borrow"
+	if len(got) == 0 || got[0] != want {
+		t.Errorf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(got, "\n  "), want)
+	}
+}

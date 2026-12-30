@@ -1513,6 +1513,11 @@ func (b *borrowCheck) returned(result *air.Expr) {
 		b.report(fmt.Sprintf("the function returns a borrow of its parameter `%s`, which does not outlive it", name),
 			fmt.Sprintf("declare the parameter `%s: &%s` to return a borrow of the caller's value, or return a copy instead of a borrow",
 				name, types.name(params[local].Type)), made, "borrowed here")
+	case b.m.shared[local]:
+		// A name for part of another value is a copy of that part kept in
+		// the function's frame, even where the value is the caller's.
+		b.report(fmt.Sprintf("the function returns a borrow of `%s`, which does not outlive it", name),
+			fmt.Sprintf("`%s` is the function's own copy of the part it names: return a copy of the value instead of a borrow", name), made, "borrowed here")
 	default:
 		b.report(fmt.Sprintf("the function returns a borrow of `%s`, which does not outlive it", name),
 			fmt.Sprintf("return `%s` itself", name), made, "borrowed here")
