@@ -322,7 +322,16 @@ fn main() {
   let bag = Bag{items: a}
   a.size() + bag.total()
 }`,
-			want: []string{"4: `a` is used after it was moved [3: moved here: stored in a new value]"},
+			want: []string{"4: `a` is used after it was moved [3: moved here: stored in field `items` of a new `Bag`]"},
+		},
+		{
+			name: "a field that takes a binding is named when a later part of the statement uses it",
+			body: `fn main() {
+  let a = [1, 2]
+  let both = (Bag{items: a}, a.size())
+  both
+}`,
+			want: []string{"3: `a` is used after it was moved [3: moved here: stored in field `items` of a new `Bag`]"},
 		},
 		{
 			name: "moving a pattern binding moves the subject",

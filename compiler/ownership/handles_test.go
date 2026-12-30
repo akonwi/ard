@@ -77,7 +77,7 @@ fn read(names: [Str]) Int {
   let h = c::handle<[Str]>(["a"])
   let b = Box{names: h.value()}
 }`,
-			want: []string{"3: the value a `c::Handle` lends is lent only until the statement ends, so it cannot be stored in a new value"},
+			want: []string{"3: the value a `c::Handle` lends is lent only until the statement ends, so it cannot be stored in field `names` of a new `Box`"},
 		},
 		{
 			name: "passed to a parameter that takes it",

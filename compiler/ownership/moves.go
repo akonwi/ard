@@ -1269,7 +1269,14 @@ func (m *mover) expr(e *air.Expr, how string) {
 					store(&payload.Entries[i].Value)
 				}
 				for i := range payload.Fields {
-					store(&payload.Fields[i].Value)
+					field := &payload.Fields[i]
+					if e.Kind == air.ExprMakeStruct && e.Target == nil && field.Name != "" {
+						// Ownership reports point at the statement, so the
+						// field says where in a literal the value went.
+						m.expr(&field.Value, fmt.Sprintf("stored in field `%s` of a new `%s`", field.Name, m.a.types.name(e.Type)))
+						continue
+					}
+					store(&field.Value)
 				}
 			}
 		case *air.ForeignExprPayload:
