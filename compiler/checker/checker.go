@@ -2936,6 +2936,9 @@ func mergeMatchResultType(c *Checker, current Type, next Type, loc parse.Locatio
 	if c.expectedExpr != nil && c.areCompatible(c.expectedExpr, current) && c.areCompatible(c.expectedExpr, next) {
 		return c.expectedExpr, true
 	}
+	if allowMixedVoid {
+		return Void, true
+	}
 	c.addDiagnostic(branchTypeMismatchDiagnostic{
 		Expected:      current,
 		Actual:        next,
@@ -9038,7 +9041,119 @@ func ifChainHasElse(s *parse.IfStatement) bool {
 	return false
 }
 
-func (c *Checker) checkIfChain(s *parse.IfStatement) Expression {
+func isPureDiscardedValueExpr(expr Expression) bool {
+	switch e := expr.(type) {
+	case *StrLiteral, *IntLiteral, *FloatLiteral, *BoolLiteral, *RuneLiteral,
+		*ListLiteral, *MapLiteral, *TupleLiteral, *StructInstance, *ForeignStructInstance,
+		*Variable, *InstanceProperty, *ForeignFieldAccess:
+		return true
+	case *ModuleFunctionCall:
+		if e.Call == nil {
+			return false
+		}
+		switch e.Module {
+		case "builtin/Maybe":
+			return e.Call.Name == "new" || e.Call.Name == "some" || e.Call.Name == "none"
+		case "builtin/Result":
+			return e.Call.Name == "ok" || e.Call.Name == "err"
+		case "builtin/Error":
+			return e.Call.Name == "new"
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func finalBlockExprStmt(block *Block) (Statement, bool) {
+	if block == nil {
+		return Statement{}, false
+	}
+	for i := len(block.Stmts) - 1; i >= 0; i-- {
+		stmt := block.Stmts[i]
+		if stmt.Expr == nil && stmt.Stmt == nil {
+			continue
+		}
+		if stmt.Expr == nil {
+			return Statement{}, false
+		}
+		return stmt, true
+	}
+	return Statement{}, false
+}
+
+// resolveStatementBranches reconciles branch result types in statement/discard
+// position. When all branches already agree on a type, nothing changes. When
+// branches disagree or mix Void with non-Void:
+//   - If at least one branch is Void or an ignorable call (like push / WriteByte),
+//     the construct discards all branch values as Void and warns only on pure
+//     value expressions (literals, constructors, vars, fields) that were likely
+//     dropped by mistake.
+//   - If every branch is a pure value and they disagree, report a mismatch error.
+func (c *Checker) resolveStatementBranches(bodies []*Block, fallbackLoc parse.Location, title string) bool {
+	hasVoid := false
+	hasCall := false
+	var pure []Statement
+	for _, body := range bodies {
+		stmt, ok := finalBlockExprStmt(body)
+		if !ok {
+			hasVoid = true
+			continue
+		}
+		t := stmt.Expr.Type()
+		if t == nil || t == Void || IsNever(t) || IsInvalid(t) {
+			hasVoid = true
+			continue
+		}
+		if isPureDiscardedValueExpr(stmt.Expr) {
+			pure = append(pure, stmt)
+		} else {
+			hasCall = true
+		}
+	}
+	if !hasVoid && !hasCall {
+		var expected Type
+		var expectedSpan parse.Location
+		for _, stmt := range pure {
+			if expected == nil {
+				expected = stmt.Expr.Type()
+				expectedSpan = stmt.Location
+				continue
+			}
+			if _, ok := commonResultType(expected, stmt.Expr.Type()); !ok {
+				c.addDiagnostic(branchTypeMismatchDiagnostic{
+					Expected:      expected,
+					Actual:        stmt.Expr.Type(),
+					ExpectedSpan:  c.sourceSpanPtr(expectedSpan),
+					ActualSpan:    c.sourceSpan(stmt.Location),
+					LegacyMessage: typeMismatch(expected, stmt.Expr.Type()),
+					Title:         title,
+				}.build())
+				return false
+			}
+		}
+		if len(pure) == 0 {
+			c.addDiagnostic(branchTypeMismatchDiagnostic{
+				ActualSpan:    c.sourceSpan(fallbackLoc),
+				LegacyMessage: "All branches must have the same result type",
+				Title:         title,
+			}.build())
+			return false
+		}
+		return true
+	}
+	for _, body := range bodies {
+		if body != nil && body.Type() != Void {
+			body.DiscardFinalValue = true
+		}
+	}
+	for _, stmt := range pure {
+		c.addDiscardedBranchValue(stmt.Expr.Type(), stmt.Location)
+	}
+	return true
+}
+
+func (c *Checker) checkIfChain(s *parse.IfStatement, allowDiscard bool) Expression {
 	if s == nil || s.Condition == nil {
 		return nil
 	}
@@ -9051,9 +9166,37 @@ func (c *Checker) checkIfChain(s *parse.IfStatement) Expression {
 		if current.Condition == nil {
 			expectedType := c.expectedExpr
 			c.expectedExpr = nil
-			block := c.checkBlockWithExpected(current.Body, nil, expectedType, false)
+			var block *Block
+			if allowDiscard {
+				block = c.checkBlockWithInferredFinalValue(current.Body, nil, true)
+			} else {
+				block = c.checkBlockWithExpected(current.Body, nil, expectedType, false)
+			}
 			c.expectedExpr = expectedType
-			if referenceType != nil {
+			if allowDiscard {
+				if referenceType != nil {
+					if _, _, mixed := mixedVoidMatchTypes(referenceType, block.Type()); mixed {
+						referenceType = Void
+					} else if merged, compatible := c.ifResultType(expectedType, referenceType, block.Type()); compatible {
+						referenceType = merged
+					} else {
+						referenceType = Void
+					}
+				} else {
+					referenceType = block.Type()
+				}
+			} else if referenceType != nil {
+				if expected, got, mixed := mixedVoidMatchTypes(referenceType, block.Type()); mixed {
+					c.addDiagnostic(branchTypeMismatchDiagnostic{
+						Expected:      expected,
+						Actual:        got,
+						ExpectedSpan:  c.sourceSpanPtr(referenceSpan),
+						ActualSpan:    c.sourceSpan(bodyResultLocation(current.Body, current.GetLocation())),
+						LegacyMessage: "All branches must have the same result type",
+						Title:         "Incompatible if branch types",
+					}.build())
+					return nil
+				}
 				merged, compatible := c.ifResultType(expectedType, referenceType, block.Type())
 				if !compatible {
 					c.addDiagnostic(branchTypeMismatchDiagnostic{
@@ -9095,12 +9238,36 @@ func (c *Checker) checkIfChain(s *parse.IfStatement) Expression {
 		}
 		expectedType := c.expectedExpr
 		c.expectedExpr = nil
-		body := c.checkBlockWithExpected(current.Body, nil, expectedType, false)
+		var body *Block
+		if allowDiscard {
+			body = c.checkBlockWithInferredFinalValue(current.Body, nil, true)
+		} else {
+			body = c.checkBlockWithExpected(current.Body, nil, expectedType, false)
+		}
 		c.expectedExpr = expectedType
 		if referenceType == nil {
 			referenceType = body.Type()
 			referenceSpan = bodyResultLocation(current.Body, current.GetLocation())
+		} else if allowDiscard {
+			if _, _, mixed := mixedVoidMatchTypes(referenceType, body.Type()); mixed {
+				referenceType = Void
+			} else if merged, compatible := c.ifResultType(expectedType, referenceType, body.Type()); compatible {
+				referenceType = merged
+			} else {
+				referenceType = Void
+			}
 		} else {
+			if expected, got, mixed := mixedVoidMatchTypes(referenceType, body.Type()); mixed {
+				c.addDiagnostic(branchTypeMismatchDiagnostic{
+					Expected:      expected,
+					Actual:        got,
+					ExpectedSpan:  c.sourceSpanPtr(referenceSpan),
+					ActualSpan:    c.sourceSpan(bodyResultLocation(current.Body, current.GetLocation())),
+					LegacyMessage: "All branches must have the same result type",
+					Title:         "Incompatible if branch types",
+				}.build())
+				return nil
+			}
 			merged, compatible := c.ifResultType(expectedType, referenceType, body.Type())
 			if !compatible {
 				c.addDiagnostic(branchTypeMismatchDiagnostic{
@@ -9131,6 +9298,42 @@ func (c *Checker) checkIfChain(s *parse.IfStatement) Expression {
 			break
 		}
 		current = next
+	}
+	if allowDiscard {
+		bodies := make([]*Block, 0, len(branches)+1)
+		for i := range branches {
+			bodies = append(bodies, branches[i].Body)
+		}
+		if elseBlock != nil {
+			bodies = append(bodies, elseBlock)
+		}
+		allSame := true
+		var first Type
+		for _, body := range bodies {
+			t := body.Type()
+			if IsNever(t) || IsInvalid(t) {
+				continue
+			}
+			if first == nil {
+				first = t
+			} else if t == Void || first == Void || !validationEqualTypes(first, t) {
+				allSame = false
+				break
+			}
+		}
+		if !allSame {
+			if !c.resolveStatementBranches(bodies, s.GetLocation(), "Incompatible if branch types") {
+				return nil
+			}
+			referenceType = Void
+		} else {
+			for _, body := range bodies {
+				if body != nil {
+					body.DiscardFinalValue = true
+				}
+			}
+			referenceType = Void
+		}
 	}
 	return &If{Branches: branches, Else: elseBlock, ResultType: referenceType}
 }
@@ -10759,7 +10962,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 			}
 		}
 	case *parse.IfStatement:
-		return c.checkIfChain(s)
+		return c.checkIfChain(s, discardThisExpr || c.expectedExpr == Void)
 	case *parse.FunctionDeclaration:
 		if c.topLevelFunctions[s] {
 			return c.checkFunction(s, nil)
@@ -10974,6 +11177,13 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 		}
 
 		sel.ResultType = resultType
+		if allowMixedVoid && resultType == Void {
+			bodies := make([]*Block, 0, len(sel.Arms))
+			for i := range sel.Arms {
+				bodies = append(bodies, sel.Arms[i].Body)
+			}
+			c.resolveStatementBranches(bodies, s.GetLocation(), "Incompatible select branch types")
+		}
 		return sel
 
 	case *parse.MatchExpression:
@@ -11063,6 +11273,16 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 			return nil
 		}
 
+		if allowMixedVoid && conditionalResultType == Void {
+			bodies := make([]*Block, 0, len(cases)+1)
+			for i := range cases {
+				bodies = append(bodies, cases[i].Body)
+			}
+			bodies = append(bodies, catchAll)
+			if !c.resolveStatementBranches(bodies, s.GetLocation(), "Incompatible match branch types") {
+				return nil
+			}
+		}
 		return &ConditionalMatch{
 			Cases:      cases,
 			CatchAll:   catchAll,
