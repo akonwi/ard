@@ -111,7 +111,9 @@ func (c *CImports) exportHeader() []byte {
 	return c.ExportHeader
 }
 
-var layoutAssertion = regexp.MustCompile(`Ard cannot lay out C's ([^\n"']+)`)
+// layoutAssertion finds what a failed assertion of writeCLayouts says, as
+// clang prints it, or as gcc does, with its apostrophe escaped.
+var layoutAssertion = regexp.MustCompile(`Ard cannot lay out C\\?'s ([^\n"'\\]+)`)
 
 // layoutError is err, from compiling the file made for imp, said in Ard's
 // terms when it is the file's assertion that a struct is laid out as its
