@@ -1110,3 +1110,78 @@ func TestLoopsBorrowWhatTheyWalk(t *testing.T) {
 		},
 	})
 }
+
+// A pointer to a name that reads its value in place, or a closure that
+// reads one, uses that value as long as it is in use itself. The name had
+// to copy its value, or the change be refused, only while the name was
+// mentioned, and a pointer or a closure read the freed value after.
+func TestNamesReachedThroughPointersAndClosures(t *testing.T) {
+	const decl = `fn show(s: &Str) {
+  io::print(s.*)
+}
+
+fn each(f: fn()) {
+  f()
+}
+
+`
+	cases := []soundCase{
+		{
+			name: "a pointer to an element's name",
+			program: decl + `fn main() {
+  mut xs = ["a {1}", "b"]
+  let x = xs[0]
+  let p = &x
+  xs = ["c {2}"]
+  show(p)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a closure that reads an element's name",
+			program: decl + `fn main() {
+  mut xs = ["a {1}", "b"]
+  let x = xs[0]
+  let f = fn() { io::print(x) }
+  xs = ["c {2}"]
+  each(f)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "a pointer to a pattern's name",
+			program: decl + `fn main() {
+  mut xs = ["a {1}", "b"]
+  match xs.at(0) {
+    s => {
+      let p = &s
+      xs = ["c {2}"]
+      show(p)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout: "a 1\n",
+		},
+	}
+	runSoundCases(t, cases)
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "a pointer to the name of an element that owns storage",
+			program: `fn main() {
+  let xs = [[1], [2, 3]]
+  let x = xs[1]
+  let p = &x
+  sinkn(move xs)
+  io::print("{p.size()}")
+}
+`,
+			line:    5,
+			message: "`xs` is moved while `p` still borrows it",
+			stdout:  "2\n",
+		},
+	})
+}

@@ -47,11 +47,14 @@ type loan struct {
 	path    string
 	mutable bool
 	// copies marks the loan of a name that reads a value copied implicitly
-	// where its binding keeps it. Such a name holds a value of its own in
-	// the program's terms, and only reads it in place as an optimisation:
-	// what would break the loan has the name copy its value where it is
-	// bound instead (see copied).
+	// where its binding keeps it, and name is that name. Such a name holds
+	// a value of its own in the program's terms, and only reads it in place
+	// as an optimisation: what would break the loan has the name copy its
+	// value where it is bound instead (see copied). The loan may be held
+	// by another binding too, a pointer to the name or a closure that
+	// reads it, and it is still the name that copies.
 	copies bool
+	name   air.LocalID
 }
 
 // overlap reports whether two paths into one binding name storage in common:
@@ -308,7 +311,7 @@ func (b *borrowCheck) compilerLoans(local air.LocalID, e *air.Expr) loans {
 	result := loans{}
 	for key, pos := range b.readsFrom(e) {
 		key.mutable = false
-		key.copies = false
+		key.copies, key.name = false, 0
 		result[key] = pos
 	}
 	return result
@@ -329,8 +332,16 @@ func (b *borrowCheck) nameLoans(local air.LocalID, e *air.Expr) loans {
 	}
 	result := loans{}
 	for key, pos := range b.readsFrom(e) {
+		if key.copies {
+			// A loan the name it reads in place holds: that name copies.
+			result[key] = pos
+			continue
+		}
 		key.mutable = false
 		key.copies = copies
+		if copies {
+			key.name = local
+		}
 		result[key] = pos
 	}
 	return result
@@ -533,7 +544,10 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		}
 		borrowed := holderOf(e.Target)
 		if root, path, ok := place(borrowed); ok && !b.holder(b.localType(root)) {
-			return loans{loan{root: root, path: path, mutable: !payload.ReadOnly}: b.pos}, false
+			// A name that reads its value in place lends what it reads too.
+			result = loans{}.add(b.held[root])
+			result[loan{root: root, path: path, mutable: !payload.ReadOnly}] = b.pos
+			return result, false
 		}
 		if root, path, ok := via(borrowed); ok && b.pointer(root) {
 			// A borrow of what a pointer points at is a borrow of whatever
@@ -558,7 +572,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 				continue
 			}
 			writes := child != nil && i < len(child.Captures) && child.Captures[i].Mode == air.CaptureSlot
-			result = result.add(loans{loan{root: local, mutable: writes}: b.pos})
+			result = result.add(b.held[local]).add(loans{loan{root: local, mutable: writes}: b.pos})
 		}
 		return result, false
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
@@ -744,7 +758,7 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool) (holde
 			}
 			if key.copies {
 				// The name copies its value where it is bound instead.
-				b.m.copied[local] = true
+				b.m.copied[key.name] = true
 				continue
 			}
 			// Report the same loan whatever order the map is walked in.
