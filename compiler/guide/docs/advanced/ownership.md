@@ -271,6 +271,34 @@ fn twice(value: $T) [$T] {
 `twice([1])` is fine. `twice` given a function is an error at that call,
 because a function has no copy.
 
+## Handles for C
+
+A [`c::Handle`](/advanced/c-interop/#handles) owns its value. `c::handle`
+takes the value it is given, and `delete()` frees it:
+
+```ard
+let handler = fn(code: Int32) { io::print("{code}") }
+let handle = c::handle<fn(Int32)>(handler)
+// handler has been moved into the handle
+```
+
+`value()` lends the value until the end of the statement that calls it.
+Call it, call a method on it, or pass it to a parameter that borrows it,
+there and then. Binding it to a name, returning it or storing it is an
+error; write `.copy()` to keep a copy. A `Str` is copied as it is bound.
+
+```ard
+handle.value()(7)                     // fine
+let names = c::handle<[Str]>(["ada"])
+let size = names.value().size()       // fine
+let lent = names.value()              // error: bind a copy instead
+let copied = names.value().copy()     // fine
+```
+
+C may give the handle to an export that deletes it while its value is lent,
+as may another fiber. The value is then freed when the statement it is lent
+to ends.
+
 ## The standard library
 
 `ard/list` copies the items it returns in a project without the collector,

@@ -387,7 +387,7 @@ fn main() {
 }
 ```
 
-`value()` returns the value, and `delete()` releases it. A handle that is never deleted keeps its value alive for the life of the program. Using a deleted handle, from Ard or from C, panics. C cannot check a handle's type: an export that says it takes a `c::Handle<fn(Int32)>` trusts that C passes one.
+`value()` returns the value, and `delete()` releases it. In a [native](/advanced/native-target/) project without the collector, the handle owns its value, and `value()` lends it until the statement ends: see [Handles for C](/advanced/ownership/#handles-for-c). A handle that is never deleted keeps its value alive for the life of the program. Using a deleted handle, from Ard or from C, panics. C cannot check a handle's type: an export that says it takes a `c::Handle<fn(Int32)>` trusts that C passes one.
 
 ## Setup Before main
 
@@ -409,8 +409,7 @@ The native target always runs `main` on the main thread in a program that import
 A [native](/advanced/native-target/) project calls C with the same `use c:`,
 and a program means the same thing on both targets. The native target
 reads headers with clang or zig instead of cgo, and runs C on its threads'
-own stacks. Without the collector, a handle holds a copy of its value, so it
-cannot hold a function. See [Calling C](/advanced/native-target/#calling-c).
+own stacks. See [Calling C](/advanced/native-target/#calling-c).
 
 ## Current Limits
 

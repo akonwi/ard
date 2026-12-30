@@ -149,12 +149,89 @@ panics there too, on its type assertion. The native target's
 `unsafe { ... }` does not catch a panic, so there it ends the program even
 inside one, where the Go target gives an error.
 
-Without the collector, a handle owns a copy of its value, which it frees on
-`delete()`, and `value()` returns a copy, made with the table locked so that
-another fiber cannot delete the handle meanwhile. Values that cannot be copied,
-functions among them, cannot be held by a handle there, and the build says
-so by name. Closures are the usual thing a handle holds, so a program that
-passes closures to C needs the collector.
+With the collector, `value()` gives the value the handle holds, as on the
+Go target: what a list's elements, a map and a closure's captures refer to
+is shared with the handle, and a struct is copied.
+
+### A handle owns its value without the collector
+
+Without the collector, the handle owns its value (ADR 0095):
+
+- `c::handle(own v)` takes the value. The ownership check treats `ard/c`'s
+  `handle` as taking its argument, so a binding passed to it is moved, and
+  a new value or a copy is given up.
+- `value()` lends the value until the statement that calls it ends. It may
+  be called (`h.value()(code)`), have a method called on it, or be passed to
+  a parameter that borrows. Binding it, returning it, storing it, sending it
+  or passing it to a parameter that takes it is an error that says to write
+  `.copy()`. A value that copies implicitly, such as a `Str`, is copied as
+  it is bound.
+- `delete()` frees the value. The table counts the statements a handle's
+  value is lent to: each `value()` takes a lend, and the end of its
+  statement gives it back. A handle deleted while its value is lent is
+  marked deleted, and its value is freed when the last lend is given back.
+  Using or deleting a handle that is deleted, freed or not, panics.
+
+A function is held as it is: called where it is lent, it is the one
+closure, with the captures it owns.
+
+A program that builds without the collector prints the same on every
+target: what `value()` lends cannot be changed without a copy, there as
+everywhere, and the copy is the program's own.
+
+#### Why the lend is counted at run time
+
+ADR 0095 can tie a borrow to the binding it came from, and a lend from a
+handle could be tied to the handle so. But a handle is an address: it
+copies freely, C holds it, and it comes back as a new value in an export's
+parameter, or in another fiber. A `delete()` the checker cannot see then
+frees a value that is still lent:
+
+```ard
+#export
+fn on_close(context: c::Handle<[Str]>) {
+  context.delete()
+}
+
+fn main() {
+  let h = c::handle<[Str]>(["a"])
+  let names = h.value()             // a borrow of h, as far as the checker sees
+  lib::close(h)                     // C calls on_close(h)
+  io::print(names.at(0).or(""))     // would read freed memory
+}
+```
+
+The checker sees `lib::close(h)` read `h`. Only the table sees the
+`delete()`, so it is the table that holds the value until it is no longer
+lent. Holding a lend to its statement gives the table a place to give it
+back that every path through a function reaches, as it frees a temporary
+there. Binding the lend is refused, so that the end of a statement is the
+end of every lend.
+
+A panic while a value is lent ends the program, on the native target even
+inside `unsafe { ... }`, so no later `delete()` sees a lend that was not
+given back.
+
+#### What was offered
+
+- **A.** This decision: `c::handle(own v)`, `value()` lends for its
+  statement, counted at run time, and a `delete()` meanwhile is put off.
+  Chosen.
+- **B.** The same, but a `delete()` while the value is lent panics.
+- **C.** A scoped lend, `h.with(fn(v) { ... })`, as ADR 0112's `use`. The
+  checker already keeps a closure parameter's borrow in its call, but it is
+  not main's surface, and needs an addition to main's `ard/c` for both
+  targets to mean the same.
+- **D.** `take()` and `put(own v)`, moving the value out and back. No lends,
+  but a callback that comes during a take, from another thread C made,
+  panics.
+- **E.** Only values fibers may share, so that `value()` hands out a shared
+  one. Under ADR 0095 those are a channel and ADR 0112's mutex, neither of
+  which can be `c::Handle`'s type argument in a signature, and a function
+  cannot be one at all.
+- **As first built:** a handle holds a copy and `value()` returns a copy.
+  Sound, but it refuses functions, ADR 0092's own example, and loses changes
+  to what a list, a map or a closure shares.
 
 ## The remaining overlap with the collector
 
@@ -191,8 +268,9 @@ new one, and marks the same objects. The overlap is left as it is.
 ## Consequences
 
 - `#export`, function pointers to exports, and `c::Handle` work on the
-  native target, and the native target refuses only a handle of a value it
-  cannot copy without the collector.
+  native target, with the collector and without it.
+- Without the collector, a program uses what a handle lends in the
+  statement that asks for it, or copies it.
 - A program that imports C always has at least two workers, and `main` never
   moves. It may start more, up to 64, while its workers are in C.
 - A call into C costs more than ADR 0136's did. On an Apple M3 Pro, a call

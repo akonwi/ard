@@ -187,8 +187,6 @@ What a build refuses, and names:
 
 - a struct C does not lay out as its fields in order, such as a packed or
   over-aligned one, or one whose union field holds more than bytes;
-- without the collector, a `c::Handle` of a value that cannot be copied,
-  such as a function;
 - an export with the name of a function of the native runtime, such as
   `ard_sleep`;
 - C++, Objective-C and assembly sources;
@@ -278,8 +276,6 @@ asks.
 
 - Building on Windows. A program is built for Windows from another system.
 - `unsafe::is_nil`, which asks about a state only Go's values have.
-- A `c::Handle` of a function without the collector: see
-  [Calling C](#calling-c).
 - An `unsafe { ... }` block that turns a panic into an error. On the native
   target a panic in one, such as using a deleted `c::Handle`, ends the
   program.
