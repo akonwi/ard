@@ -1,0 +1,508 @@
+package native
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// lastUsePrelude declares a struct that holds a string and nothing else
+// that owns storage, so it is copied wherever it is taken, and a few
+// functions the programs below use it with. make gives each value a text
+// with bytes of its own.
+const lastUsePrelude = `use ard/async
+use ard/io
+
+struct Tok {
+  text: Str,
+  n: Int,
+}
+
+struct Holder {
+  tok: Tok,
+}
+
+struct Pair {
+  a: Tok,
+  b: Tok,
+}
+
+fn make(i: Int) Tok {
+  Tok{text: "t{i}", n: i}
+}
+
+fn keep(own t: Tok) Holder {
+  Holder{tok: t}
+}
+
+fn fails(i: Int) Int!Str {
+  if i < 0 {
+    Result::ok(i)
+  } else {
+    Result::err("no")
+  }
+}
+
+`
+
+// lastUseCase is a program that takes a value that copies implicitly, a
+// hundred times over, and the number of strings with bytes it copies doing
+// so. Each program writes what it kept, so that a value given up too early
+// shows up in what it writes, or as a fault under the debug build, which
+// writes over what it frees.
+type lastUseCase struct {
+	name    string
+	program string
+	stdout  string
+	copies  int
+}
+
+// lastUseMoves are the programs that take a value where its binding is
+// used for the last time.
+var lastUseMoves = []lastUseCase{
+	{
+		// A binding returned from its function.
+		name: "returned",
+		program: `fn shape(i: Int) Tok {
+  let t = make(i)
+  t
+}
+
+fn main() {
+  mut list: [Tok] = []
+  for mut i = 0; i < 100; i =+ 1 {
+    list.push(shape(i))
+  }
+  io::print("{list.size()} {list.at(99).or(make(0)).text}")
+}
+`,
+		stdout: "100 t99\n",
+		copies: 100,
+	},
+	{
+		// A binding bound to another, which is returned.
+		name: "rebound",
+		program: `fn shape(i: Int) Tok {
+  let a = make(i)
+  let b = a
+  b
+}
+
+fn main() {
+  mut list: [Tok] = []
+  for mut i = 0; i < 100; i =+ 1 {
+    list.push(shape(i))
+  }
+  io::print("{list.size()} {list.at(99).or(make(0)).text}")
+}
+`,
+		stdout: "100 t99\n",
+		copies: 200,
+	},
+	{
+		// A binding made in an arm of a conditional or a match, and the
+		// arm's value.
+		name: "arms",
+		program: `fn in_if(i: Int) Tok {
+  if i % 2 == 0 {
+    let t = make(i)
+    t
+  } else {
+    let u = make(i)
+    u
+  }
+}
+
+fn in_match(i: Int) Tok {
+  match i % 2 {
+    0 => {
+      let t = make(i)
+      t
+    },
+    _ => {
+      let u = make(i)
+      u
+    },
+  }
+}
+
+fn main() {
+  mut list: [Tok] = []
+  for mut i = 0; i < 50; i =+ 1 {
+    list.push(in_if(i))
+    list.push(in_match(i))
+  }
+  io::print("{list.size()} {list.at(99).or(make(0)).text}")
+}
+`,
+		stdout: "100 t49\n",
+		copies: 100,
+	},
+	{
+		// A binding pushed on a list, set in a map, and put in a field of
+		// a new struct, and a string put in one.
+		name: "stored",
+		program: `fn main() {
+  mut list: [Tok] = []
+  mut map: [Int: Tok] = [:]
+  mut holders: [Holder] = []
+  for mut i = 0; i < 25; i =+ 1 {
+    let a = make(i)
+    list.push(a)
+    let b = make(i)
+    map.set(i, b)
+    let c = make(i)
+    holders.push(Holder{tok: c})
+    let text = "s{i}"
+    list.push(Tok{text: text, n: i})
+  }
+  io::print("{list.size()} {map.size()} {holders.size()} {list.at(49).or(make(0)).text}")
+}
+`,
+		stdout: "50 25 25 s24\n",
+		copies: 100,
+	},
+	{
+		// A binding stored in a field of another binding, which is then
+		// pushed on a list.
+		name: "fields",
+		program: `fn main() {
+  mut holders: [Holder] = []
+  for mut i = 0; i < 50; i =+ 1 {
+    let t = make(i)
+    mut h = Holder{tok: make(0)}
+    h.tok = t
+    holders.push(h)
+  }
+  io::print("{holders.size()} {holders.at(49).or(Holder{tok: make(0)}).tok.text}")
+}
+`,
+		stdout: "50 t49\n",
+		copies: 100,
+	},
+	{
+		// A binding given to an own parameter, which the function stores.
+		name: "owned",
+		program: `fn main() {
+  mut holders: [Holder] = []
+  for mut i = 0; i < 50; i =+ 1 {
+    let t = make(i)
+    holders.push(keep(move t))
+  }
+  io::print("{holders.size()} {holders.at(49).or(Holder{tok: make(0)}).tok.text}")
+}
+`,
+		stdout: "50 t49\n",
+		copies: 100,
+	},
+	{
+		// A binding taken in a loop and bound again before the loop reads
+		// it next.
+		name: "carried",
+		program: `fn main() {
+  mut list: [Tok] = []
+  mut current = make(0)
+  for mut i = 1; i <= 100; i =+ 1 {
+    list.push(current)
+    current = make(i)
+  }
+  io::print("{list.size()} {list.at(99).or(make(0)).text} {current.text}")
+}
+`,
+		stdout: "100 t99 t100\n",
+		copies: 100,
+	},
+}
+
+// lastUseCopies are the programs that take a value where its binding is
+// not done with: each still copies, and what it writes shows the binding
+// still holds its value afterwards.
+var lastUseCopies = []lastUseCase{
+	{
+		// Read again after it was taken.
+		name: "read after",
+		program: `fn main() {
+  mut list: [Tok] = []
+  mut size = 0
+  for mut i = 0; i < 100; i =+ 1 {
+    let t = make(i)
+    list.push(t)
+    size =+ t.text.size()
+  }
+  io::print("{list.size()} {size}")
+}
+`,
+		stdout: "100 290\n",
+		copies: 100,
+	},
+	{
+		// Read again on one path after it was taken.
+		name: "read on a branch after",
+		program: `fn main() {
+  mut list: [Tok] = []
+  for mut i = 0; i < 100; i =+ 1 {
+    let t = make(i)
+    list.push(t)
+    if i == 99 {
+      io::print(t.text)
+    }
+  }
+  io::print("{list.size()}")
+}
+`,
+		stdout: "t99\n100\n",
+		copies: 100,
+	},
+	{
+		// Taken in a loop that takes it again on the next pass.
+		name: "taken by every pass of a loop",
+		program: `fn main() {
+  mut list: [Tok] = []
+  let t = make(7)
+  for mut i = 0; i < 100; i =+ 1 {
+    list.push(t)
+  }
+  io::print("{list.size()} {list.at(99).or(make(0)).text} {t.text}")
+}
+`,
+		stdout: "100 t7 t7\n",
+		copies: 100,
+	},
+	{
+		// Read through a pointer taken before it was taken.
+		name: "read through a pointer",
+		program: `fn main() {
+  mut list: [Tok] = []
+  for mut i = 0; i < 100; i =+ 1 {
+    let t = make(i)
+    let p = &t
+    list.push(t)
+    if i == 99 {
+      io::print(p.text)
+    }
+  }
+  io::print("{list.size()}")
+}
+`,
+		stdout: "t99\n100\n",
+		copies: 100,
+	},
+	{
+		// Read by a closure called after it was taken.
+		name: "read by a closure",
+		program: `fn main() {
+  mut list: [Tok] = []
+  for mut i = 0; i < 100; i =+ 1 {
+    let t = make(i)
+    let read = fn() Str { t.text }
+    list.push(t)
+    if i == 99 {
+      io::print(read())
+    }
+  }
+  io::print("{list.size()}")
+}
+`,
+		stdout: "t99\n100\n",
+		copies: 101,
+	},
+	{
+		// Read by deferred work, which runs as the function returns.
+		name: "read by deferred work",
+		program: `fn shape(i: Int) Tok {
+  let t = make(i)
+  defer {
+    if i == 99 {
+      io::print(t.text)
+    }
+  }
+  let u = t
+  u
+}
+
+fn main() {
+  mut list: [Tok] = []
+  for mut i = 0; i < 100; i =+ 1 {
+    list.push(shape(i))
+  }
+  io::print("{list.size()}")
+}
+`,
+		stdout: "t99\n100\n",
+		copies: 200,
+	},
+	{
+		// Read by a fiber started before it was taken.
+		name: "read by a fiber",
+		program: `fn main() {
+  mut list: [Tok] = []
+  let done = Chan::new<Str>()
+  for mut i = 0; i < 100; i =+ 1 {
+    let t = make(i)
+    async::start(fn() {
+      done.send(t.text)
+    })
+    list.push(t)
+  }
+  mut size = 0
+  for mut i = 0; i < 100; i =+ 1 {
+    size =+ done.recv().or("").size()
+  }
+  io::print("{list.size()} {size}")
+}
+`,
+		stdout: "100 290\n",
+		copies: 300,
+	},
+	{
+		// Read where a try returns early, after it was taken.
+		name: "read where try returns",
+		program: `fn shape(i: Int) Tok!Str {
+  let t = make(i)
+  mut list: [Tok] = []
+  list.push(t)
+  let n = try fails(i) -> problem {
+    Result::err("{problem} {t.text}")
+  }
+  Result::ok(make(n))
+}
+
+fn main() {
+  mut size = 0
+  for mut i = 0; i < 100; i =+ 1 {
+    size =+ match shape(i) {
+      ok(t) => t.n,
+      err(message) => message.size(),
+    }
+  }
+  io::print("{size}")
+}
+`,
+		stdout: "590\n",
+		copies: 100,
+	},
+	{
+		// Taken twice by one statement.
+		name: "taken twice at once",
+		program: `fn main() {
+  mut pairs: [Pair] = []
+  for mut i = 0; i < 50; i =+ 1 {
+    let t = make(i)
+    pairs.push(Pair{a: t, b: t})
+  }
+  let last = pairs.at(49).or(Pair{a: make(0), b: make(0)})
+  io::print("{pairs.size()} {last.a.text} {last.b.text}")
+}
+`,
+		stdout: "50 t49 t49\n",
+		copies: 102,
+	},
+	{
+		// Read through a name a pattern bound to its value.
+		name: "read through a pattern",
+		program: `fn main() {
+  mut kept: [Str?] = []
+  mut size = 0
+  for mut i = 0; i < 100; i =+ 1 {
+    let m: Str? = Maybe::new("m{i}")
+    match m {
+      s => {
+        kept.push(m)
+        size =+ s.size()
+      },
+      _ => (),
+    }
+  }
+  io::print("{kept.size()} {size}")
+}
+`,
+		stdout: "100 290\n",
+		copies: 100,
+	},
+	{
+		// Read after `move` gave it to an own parameter: a value that
+		// copies is copied there.
+		name: "read after move",
+		program: `fn main() {
+  mut holders: [Holder] = []
+  mut size = 0
+  for mut i = 0; i < 100; i =+ 1 {
+    let t = make(i)
+    holders.push(keep(move t))
+    size =+ t.text.size()
+  }
+  io::print("{holders.size()} {size}")
+}
+`,
+		stdout: "100 290\n",
+		copies: 200,
+	},
+}
+
+// TestValuesThatCopyAtTheirLastUse counts the strings each program copies
+// when it is built without the collector, for debugging and for release,
+// and expects nothing left allocated when it exits.
+func TestValuesThatCopyAtTheirLastUse(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	for _, group := range []struct {
+		name  string
+		cases []lastUseCase
+	}{{"moves", lastUseMoves}, {"copies", lastUseCopies}} {
+		for _, tt := range group.cases {
+			for _, debug := range []bool{true, false} {
+				mode := "release"
+				if debug {
+					mode = "debug"
+				}
+				t.Run(group.name+"/"+tt.name+"/"+mode, func(t *testing.T) {
+					t.Parallel()
+					copied, live, stdout := runCountingStrings(t, lastUsePrelude+tt.program, debug)
+					if stdout != tt.stdout {
+						t.Fatalf("stdout = %q, want %q", stdout, tt.stdout)
+					}
+					if copied != tt.copies {
+						t.Errorf("copied %d strings with bytes, want %d", copied, tt.copies)
+					}
+					if live != 0 {
+						t.Errorf("%d objects live at exit, want none", live)
+					}
+				})
+			}
+		}
+	}
+}
+
+// runCountingStrings builds source with the collector off and a runtime
+// that counts strings, runs it, and returns how many strings with bytes it
+// copied, how many objects were live as it exited, and what it wrote.
+func runCountingStrings(t *testing.T, source string, debug bool) (copied, live int, stdout string) {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "program")
+	buildWithoutCollector(t, source, BuildOptions{Output: binary, Debug: debug, countStrings: true})
+	cmd := exec.Command(binary)
+	cmd.Dir = filepath.Dir(binary)
+	cmd.Env = virtualTime("ARD_GC_TRACE=1")
+	var out, errs bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errs
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
+	}
+	var collections, all, freed, freedBytes int
+	report := strings.SplitN(errs.String(), "\n", 2)
+	if len(report) != 2 {
+		t.Fatalf("stderr = %q, want the collector's report and the counts", errs.String())
+	}
+	if _, err := fmt.Sscanf(report[0], "ard: %d collections, %d objects live", &collections, &live); err != nil {
+		t.Fatalf("stderr = %q: %v", errs.String(), err)
+	}
+	if _, err := fmt.Sscanf(report[1], "ard: %d strings copied (%d with bytes), %d freed (%d with bytes)", &all, &copied, &freed, &freedBytes); err != nil {
+		t.Fatalf("stderr = %q: %v", errs.String(), err)
+	}
+	return copied, live, out.String()
+}

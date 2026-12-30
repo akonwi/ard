@@ -46,6 +46,10 @@ type BuildOptions struct {
 	mbedtls MbedTLSPart
 	// cUnits are the C files made for the program's calls into C.
 	cUnits []*CUnit
+	// countStrings builds a runtime that counts the strings the program
+	// copies and frees, and reports them with ARD_GC_TRACE. Tests use it
+	// to pin down what the compiler copies.
+	countStrings bool
 }
 
 // GenerateSources lowers a program and returns the files of its native
@@ -246,6 +250,9 @@ func compile(files map[string][]byte, options BuildOptions) error {
 		if options.Debug {
 			args = append(args, "-DARD_POISON_FREED")
 		}
+	}
+	if options.countStrings {
+		args = append(args, "-DARD_COUNT_STRINGS")
 	}
 	output, err := filepath.Abs(options.Output)
 	if err != nil {

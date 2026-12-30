@@ -1047,6 +1047,16 @@ static void workers_init(void *base);
 static void wait_for_quiet(void);
 static void sched_report(void);
 
+#ifdef ARD_COUNT_STRINGS
+// A build for measuring counts the strings a program copies and frees, and
+// with ARD_GC_TRACE set reports them as it exits: a test of what the
+// compiler copies counts the copies, and not the time they take.
+static _Atomic int64_t strings_copied, strings_copied_bytes, strings_freed, strings_freed_bytes;
+#define COUNT_STRING(counter) atomic_fetch_add_explicit(&(counter), 1, memory_order_relaxed)
+#else
+#define COUNT_STRING(counter) ((void)0)
+#endif
+
 // With ARD_GC_TRACE set in the environment, a program reports how many
 // collections it ran when it exits.
 static void gc_report(void) {
@@ -1056,6 +1066,11 @@ static void gc_report(void) {
   int64_t objects = 0;
   for (int i = 0; i < nworkers; i++) objects += atomic_load(&workers[i].objects);
   fprintf(stderr, "ard: %lld collections, %lld objects live\n", (long long)gc_cycles, (long long)objects);
+#ifdef ARD_COUNT_STRINGS
+  fprintf(stderr, "ard: %lld strings copied (%lld with bytes), %lld freed (%lld with bytes)\n",
+          (long long)strings_copied, (long long)strings_copied_bytes, (long long)strings_freed,
+          (long long)strings_freed_bytes);
+#endif
 }
 
 static _Atomic int virtual_time;
@@ -1178,13 +1193,20 @@ static ard_str own_bytes(ard_str s) {
 #endif
 }
 
-ard_str ard_str_dup(ard_str s) { return s.len > 0 ? str_new(s.ptr, s.len) : s; }
+ard_str ard_str_dup(ard_str s) {
+  COUNT_STRING(strings_copied);
+  if (s.len == 0) return s;
+  COUNT_STRING(strings_copied_bytes);
+  return str_new(s.ptr, s.len);
+}
 
 void ard_str_free(ard_str s) {
+  COUNT_STRING(strings_freed);
   // An empty string never has bytes from the allocator: str_new and every
   // other maker of a string give back the literal "" for one. Most of the
   // strings a program drops are empty, and this spares each the lookup.
   if (s.len == 0) return;
+  COUNT_STRING(strings_freed_bytes);
   // Only bytes from the allocator are freed: a literal's are in the program.
   block *b = s.ptr ? unit_lookup((uintptr_t)s.ptr) : NULL;
   if (b) free_in(b, (void *)s.ptr);
