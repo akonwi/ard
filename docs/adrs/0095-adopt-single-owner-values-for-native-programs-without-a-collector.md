@@ -62,7 +62,9 @@ Implemented so far:
   an element, a pattern's part or a loop's item, reads it where it is, as
   the same kind of optimisation. Where that binding is changed, moved or
   done with while the name is still in use, the name takes a copy where
-  it is bound instead, so it keeps the value it was given.
+  it is bound instead, so it keeps the value it was given. A name given a
+  part that owns storage borrows the value it is part of, and that value
+  may not be moved, changed or freed while the name is in use.
 
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter

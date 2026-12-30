@@ -102,6 +102,17 @@ names = ["alan"]
 io::print(first)   // ada
 ```
 
+When the part owns storage, as a list does, it is never copied without
+`.copy()`. The name borrows the value it is part of, which cannot be
+changed, moved or freed while the name is in use:
+
+```ard
+mut scores = [[90, 85], [70]]
+let row = scores[0]
+scores = [[100]]   // error: `scores` is assigned while `row` still borrows it
+row.size()
+```
+
 ## Changing a value through its binding
 
 Without the collector a `mut` binding is enough to change the value it

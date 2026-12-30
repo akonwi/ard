@@ -297,15 +297,22 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 }
 
 // nameLoans returns the loans the name local takes when it is bound to the
-// value of e where e keeps it, as a part of another binding's value.
+// value of e where e keeps it, as a part of another binding's value. A
+// part that owns storage never copies implicitly, so a name for one
+// borrows what it reads, as the guide has it: the element still belongs
+// to the collection.
 func (b *borrowCheck) nameLoans(local air.LocalID, e *air.Expr) loans {
-	if !b.m.shared[local] || !b.m.implicit(b.localType(local)) {
+	if !b.m.shared[local] {
+		return nil
+	}
+	copies := b.m.implicit(b.localType(local))
+	if !copies && !b.m.movable(b.localType(local)) {
 		return nil
 	}
 	result := loans{}
 	for key, pos := range b.readsFrom(e) {
 		key.mutable = false
-		key.copies = true
+		key.copies = copies
 		result[key] = pos
 	}
 	return result

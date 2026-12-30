@@ -540,6 +540,41 @@ impl Box {
 			want: []string{"5: `m` is assigned while `xs` still borrows it [3: borrowed here]"},
 		},
 		{
+			name: "a name for an element that owns storage borrows the list",
+			body: `fn main() {
+  let rows = [[1], [2, 3]]
+  let row = rows[1]
+  let n = rows.size()
+  let gone = rows
+  gone.size() + row.size() + n
+}`,
+			want: []string{"5: `rows` is moved while `row` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a pattern over an element that owns storage borrows the list",
+			body: `fn main() {
+  mut rows = [[1], [2, 3]]
+  match rows.at(1) {
+    row => {
+      rows = [[4]]
+      row.size()
+    },
+    _ => 0,
+  }
+}`,
+			want: []string{"5: `rows` is assigned while `row` still borrows it [3: borrowed here]"},
+		},
+		{
+			name: "a list can be moved once the name for its element is done",
+			body: `fn main() {
+  let rows = [[1], [2, 3]]
+  let row = rows[1]
+  let n = row.size()
+  let gone = rows
+  gone.size() + n
+}`,
+		},
+		{
 			name: "a borrow cannot be stored in a struct",
 			body: `fn main() {
   let bag = Bag{items: [1]}

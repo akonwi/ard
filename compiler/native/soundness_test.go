@@ -1032,3 +1032,42 @@ fn main() {
 	}
 	runSoundCases(t, cases)
 }
+
+// A name for a part that owns storage, a list or a map, borrows what it is
+// part of: the element still belongs to its collection, and a list never
+// copies implicitly. Moving or changing the collection while the name is
+// in use is refused. With the collector the program is valid.
+func TestNamesForElementsThatMoveBorrowTheCollection(t *testing.T) {
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "an element bound to a name",
+			program: `fn main() {
+  let xs = [[1], [2, 3]]
+  let x = xs[1]
+  sinkn(move xs)
+  io::print("{x.size()}")
+}
+`,
+			line:    4,
+			message: "`xs` is moved while `x` still borrows it",
+			stdout:  "2\n",
+		},
+		{
+			name: "a pattern over an element read with at",
+			program: `fn main() {
+  let xs = [[1], [2, 3]]
+  match xs.at(1) {
+    s => {
+      sinkn(move xs)
+      io::print("{s.size()}")
+    },
+    _ => (),
+  }
+}
+`,
+			line:    5,
+			message: "`xs` is moved while `s` still borrows it",
+			stdout:  "2\n",
+		},
+	})
+}
