@@ -291,6 +291,12 @@ away, and the arm that runs frees whatever its pattern did not name.
 
 A borrow may be a parameter or a local. A function may return a borrow derived
 from one of its parameters, and the result is then tied to that argument.
+That parameter has to be a borrow itself, `&T` or `&mut T`: a parameter
+taken by value, `own` or not, and the receiver of a method that is not
+`fn mut`, is the function's own copy and is gone when it returns, like a
+local. A borrow of one cannot be returned, whether alone or inside a
+`Maybe` or a `Result`, from the function's body or from a `try`'s catch
+block.
 
 A borrow may not be stored in a struct field, a union, a collection, a module
 binding, or `Any`, and a closure that outlives the call that created it may not

@@ -227,12 +227,21 @@ type borrowCheck struct {
 	// carried are done with once the new value is worked out, so they do not
 	// stand in the way of working it out. It is -1 otherwise.
 	replaced air.LocalID
+	// catches holds the catch blocks of the function's tries, whose value
+	// the function returns in place of its own.
+	catches map[*air.Block]bool
 }
 
 // checkBorrows reports the borrow errors in the function m has walked.
 func checkBorrows(m *mover) {
 	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1}
 	b.ending = map[air.LocalID]bool{}
+	b.catches = map[*air.Block]bool{}
+	eachExpr(&m.fn.Body, func(e *air.Expr) {
+		if payload, _ := e.Payload.(*air.TryExprPayload); payload != nil {
+			b.catches[&payload.Catch] = true
+		}
+	})
 	for blk := range m.scopes {
 		for _, local := range m.scoped(blk) {
 			b.ending[local] = true
@@ -673,6 +682,11 @@ func (b *borrowCheck) block(blk *air.Block) {
 		b.pos = blk.ResultPos
 	}
 	b.expr(blk.Result)
+	if b.catches[blk] {
+		// What a catch block makes is returned, with the loans it carries
+		// as they are while its bindings are still there.
+		b.returned(blk.Result)
+	}
 	b.leave(blk)
 	b.pos = outer
 }
@@ -1144,9 +1158,15 @@ func (b *borrowCheck) call(e *air.Expr) {
 }
 
 // returned reports a result that borrows something the function owns, which
-// is gone once the function returns.
+// is gone once the function returns. What it owns includes the parameters
+// it was given by value, `own` or not, and a method's receiver unless the
+// method changes it: each is the function's own copy, kept in its frame,
+// and a borrow of one would outlive it. A collected program keeps such a
+// copy alive while the borrow is, but these rules are for a program that
+// does not.
 func (b *borrowCheck) returned(result *air.Expr) {
-	if result == nil || !b.m.a.types.isPointer(b.m.fn.Signature.Return) {
+	types := b.m.a.types
+	if result == nil || !types.holdsPointer(b.m.fn.Signature.Return) {
 		return
 	}
 	carried, fresh := b.loansOf(result)
@@ -1157,22 +1177,35 @@ func (b *borrowCheck) returned(result *air.Expr) {
 	var made air.SourcePos
 	found := false
 	for key, pos := range carried {
-		// A parameter or a capture belongs to the caller, and outlives the
+		// A capture belongs to the enclosing function, and outlives the
 		// call.
-		if _, callers := b.m.borrowed[key.root]; callers || int(key.root) < len(b.m.fn.Signature.Params) {
+		if b.m.borrowed[key.root] == borrowedCapture {
 			continue
 		}
 		if b.pointer(key.root) && !b.m.boxes(key.root) {
 			// A loan of a pointer is a loan of what it borrowed, which is
-			// judged by its own entry.
+			// judged by its own entry. A pointer parameter is the caller's.
 			continue
 		}
 		if !found || key.root < local {
 			local, made, found = key.root, pos, true
 		}
 	}
-	if found {
-		b.report(fmt.Sprintf("the function returns a borrow of `%s`, which does not outlive it", b.name(local)),
-			fmt.Sprintf("return `%s` itself", b.name(local)), made, "borrowed here")
+	if !found {
+		return
+	}
+	name := b.name(local)
+	params := b.m.fn.Signature.Params
+	switch {
+	case local == 0 && b.m.fn.Kind == air.FunctionMethod && len(params) > 0:
+		b.report(fmt.Sprintf("the method returns a borrow of `%s`, which does not outlive it", name),
+			"return a copy of the value instead of a borrow", made, "borrowed here")
+	case int(local) < len(params):
+		b.report(fmt.Sprintf("the function returns a borrow of its parameter `%s`, which does not outlive it", name),
+			fmt.Sprintf("declare the parameter `%s: &%s` to return a borrow of the caller's value, or return a copy instead of a borrow",
+				name, types.name(params[local].Type)), made, "borrowed here")
+	default:
+		b.report(fmt.Sprintf("the function returns a borrow of `%s`, which does not outlive it", name),
+			fmt.Sprintf("return `%s` itself", name), made, "borrowed here")
 	}
 }

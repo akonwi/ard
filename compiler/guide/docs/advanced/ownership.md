@@ -150,6 +150,18 @@ different types.
 A method borrows the value it is called on. It cannot move `self`, or a
 field out of it.
 
+A function cannot return a borrow of a parameter it was given by value,
+`own` or not, or of `self` in a method that is not `fn mut`. Such a
+parameter is the function's own copy and is gone when it returns. Take the
+parameter as a borrow to hand back part of the caller's value, or return a
+copy:
+
+```ard
+fn text_of(t: &Tok) &Str {   // not `t: Tok`
+  &t.text
+}
+```
+
 A pointer to a new value, as in `total(&[1, 2])`, is good for the statement
 it is written in, and the value is freed when that statement is done. A call
 cannot hand such a pointer back; bind the value to a name first. A binding

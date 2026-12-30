@@ -1,0 +1,306 @@
+package native
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/akonwi/ard/compiler/ownership"
+)
+
+// soundnessPrelude declares what the programs below share: a struct that
+// holds a string and nothing else that owns storage, so it copies
+// implicitly, and functions that take or lend values of it and of lists.
+const soundnessPrelude = `use ard/io
+
+struct Tok {
+  text: Str,
+  n: Int,
+}
+
+fn make(i: Int) Tok {
+  Tok{text: "t{i}", n: i}
+}
+
+fn sink(own t: Tok) Int {
+  t.n
+}
+
+fn sinkl(own xs: [Str]) Int {
+  xs.size()
+}
+
+fn sinkn(own xs: [[Int]]) Int {
+  xs.size()
+}
+
+fn sinkt(own xs: [Tok]) Int {
+  xs.size()
+}
+
+fn two(own t: Tok, n: Int) Int {
+  t.n + n
+}
+
+fn fails(i: Int) Int!Str {
+  if i > 0 {
+    Result::err("bad {i}")
+  } else {
+    Result::ok(i)
+  }
+}
+
+`
+
+// soundCase is a program that prints the same with the collector off as
+// with it on, and leaves nothing allocated when it exits.
+type soundCase struct {
+	name    string
+	program string
+	stdout  string
+}
+
+// runSoundCases builds each program with the collector on, and with it off
+// for debugging and for release. The collector is the oracle: each build
+// must print stdout, and the builds without it must free everything. A
+// debug build writes over what it frees, so a value read after it was
+// freed shows up in what the program prints.
+func runSoundCases(t *testing.T, cases []soundCase) {
+	t.Helper()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	for _, tt := range cases {
+		source := soundnessPrelude + tt.program
+		t.Run(tt.name+"/collector", func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command(buildForTest(t, source))
+			cmd.Env = virtualTime()
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("run: %v\nstdout:\n%s", err, out)
+			}
+			if string(out) != tt.stdout {
+				t.Fatalf("stdout = %q, want %q", out, tt.stdout)
+			}
+		})
+		for _, debug := range []bool{true, false} {
+			mode := "release"
+			if debug {
+				mode = "debug"
+			}
+			t.Run(tt.name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				stdout, live := runFreeing(t, source, debug)
+				if stdout != tt.stdout {
+					t.Fatalf("stdout = %q, want %q", stdout, tt.stdout)
+				}
+				if live != 0 {
+					t.Errorf("%d objects live at exit, want none", live)
+				}
+			})
+		}
+	}
+}
+
+// runFreeing builds source with the collector off, runs it, and returns
+// what it wrote and how many objects were still allocated when it exited.
+func runFreeing(t *testing.T, source string, debug bool) (string, int) {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "program")
+	buildWithoutCollector(t, source, BuildOptions{Output: binary, Debug: debug})
+	cmd := exec.Command(binary)
+	cmd.Dir = filepath.Dir(binary)
+	cmd.Env = virtualTime("ARD_GC_TRACE=1")
+	var out, errs bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errs
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
+	}
+	var collections, live int
+	if _, err := fmt.Sscanf(errs.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
+		t.Fatalf("stderr = %q: %v", errs.String(), err)
+	}
+	return out.String(), live
+}
+
+// refusedCase is a program that is refused without the collector, and
+// builds and prints stdout with it.
+type refusedCase struct {
+	name    string
+	program string
+	// message is the first error the ownership check gives, and line the
+	// line of the program, after the prelude, it is on.
+	message string
+	line    int
+	stdout  string
+}
+
+func runRefusedCases(t *testing.T, cases []refusedCase) {
+	t.Helper()
+	offset := strings.Count(soundnessPrelude, "\n")
+	for _, tt := range cases {
+		source := soundnessPrelude + tt.program
+		t.Run(tt.name+"/refused", func(t *testing.T) {
+			program, err := singleOwnerFrontendForTest("main.ard", source)
+			if err != nil {
+				t.Fatalf("frontend: %v", err)
+			}
+			found := ownership.Check(program, ownership.Options{Include: FollowsOwnership})
+			var got []string
+			for _, d := range found {
+				got = append(got, fmt.Sprintf("%d: %s", int(d.Pos.Line)-offset, d.Message))
+			}
+			want := fmt.Sprintf("%d: %s", tt.line, tt.message)
+			if len(got) == 0 || got[0] != want {
+				t.Fatalf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(got, "\n  "), want)
+			}
+		})
+		t.Run(tt.name+"/collector", func(t *testing.T) {
+			t.Parallel()
+			if _, err := exec.LookPath("cc"); err != nil {
+				t.Skip("no C compiler available")
+			}
+			cmd := exec.Command(buildForTest(t, source))
+			cmd.Env = virtualTime()
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("run: %v\nstdout:\n%s", err, out)
+			}
+			if string(out) != tt.stdout {
+				t.Fatalf("stdout = %q, want %q", out, tt.stdout)
+			}
+		})
+	}
+}
+
+// A parameter given by value is the function's own copy, freed as it
+// returns, so a borrow of it cannot be returned without the collector. With
+// the collector the copy lives as long as the borrow does, and the program
+// is valid.
+func TestBorrowsOfParametersAreNotReturned(t *testing.T) {
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "a field of a parameter",
+			program: `fn text_of(t: Tok) &Str {
+  &t.text
+}
+
+fn main() {
+  let t = Tok{text: "hello {1}", n: 1}
+  let r = text_of(t)
+  io::print(r.*)
+  io::print(t.text)
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `t`, which does not outlive it",
+			stdout:  "hello 1\nhello 1\n",
+		},
+		{
+			name: "a field of the receiver",
+			program: `impl Tok {
+  fn text_ref() &Str {
+    &self.text
+  }
+}
+
+fn main() {
+  let t = Tok{text: "hello {1}", n: 1}
+  io::print(t.text_ref().*)
+}
+`,
+			line:    3,
+			message: "the method returns a borrow of `self`, which does not outlive it",
+			stdout:  "hello 1\n",
+		},
+		{
+			name: "a whole parameter",
+			program: `fn whole(t: Tok) &Tok {
+  &t
+}
+
+fn main() {
+  let t = Tok{text: "hello {1}", n: 1}
+  io::print(whole(t).text)
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `t`, which does not outlive it",
+			stdout:  "hello 1\n",
+		},
+		{
+			name: "an optional parameter",
+			program: `fn some(m: Str?) &Str? {
+  &m
+}
+
+fn main() {
+  let m: Str? = Maybe::new("hello {1}")
+  io::print(some(m).or("none"))
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `m`, which does not outlive it",
+			stdout:  "hello 1\n",
+		},
+		{
+			name: "an own parameter",
+			program: `fn text_of(own t: Tok) &Str {
+  &t.text
+}
+
+fn main() {
+  let r = text_of(Tok{text: "hello {1}", n: 1})
+  io::print(r.*)
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `t`, which does not outlive it",
+			stdout:  "hello 1\n",
+		},
+		{
+			name: "a parameter in a Maybe",
+			program: `fn text_of(t: Tok) (&Str)? {
+  Maybe::new(&t.text)
+}
+
+fn main() {
+  let t = Tok{text: "hello {1}", n: 1}
+  match text_of(t) {
+    r => io::print(r.*),
+    _ => (),
+  }
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `t`, which does not outlive it",
+			stdout:  "hello 1\n",
+		},
+		{
+			name: "a local in a catch block",
+			program: `fn text_of(n: Int) (&Str)!Str {
+  let s = "local {n}"
+  let v = try fails(n) -> e {
+    Result::ok(&s)
+  }
+  Result::err("none {v}")
+}
+
+fn main() {
+  match text_of(1) {
+    ok(r) => io::print(r.*),
+    err(e) => io::print(e),
+  }
+}
+`,
+			line:    4,
+			message: "the function returns a borrow of `s`, which does not outlive it",
+			stdout:  "local 1\n",
+		},
+	})
+}

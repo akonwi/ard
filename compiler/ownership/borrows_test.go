@@ -409,6 +409,110 @@ fn main() {
 }`,
 		},
 		{
+			name: "a function cannot return a borrow of a parameter it was given by value",
+			body: `fn items(bag: Bag) &[Int] {
+  &bag.items
+}`,
+			want: []string{"2: the function returns a borrow of its parameter `bag`, which does not outlive it [2: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow of a whole parameter it was given by value",
+			body: `fn whole(bag: Bag) &Bag {
+  &bag
+}`,
+			want: []string{"2: the function returns a borrow of its parameter `bag`, which does not outlive it [2: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow of an optional parameter",
+			body: `fn some(m: Int?) &Int? {
+  &m
+}`,
+			want: []string{"2: the function returns a borrow of its parameter `m`, which does not outlive it [2: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow of an own parameter",
+			body: `fn items(own bag: Bag) &[Int] {
+  &bag.items
+}`,
+			want: []string{"2: the function returns a borrow of its parameter `bag`, which does not outlive it [2: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow of a parameter held in a binding",
+			body: `fn items(bag: Bag) &[Int] {
+  let r = &bag.items
+  r
+}`,
+			want: []string{"3: the function returns a borrow of its parameter `bag`, which does not outlive it [2: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow of a parameter through a call",
+			body: `fn items(bag: Bag) &[Int] {
+  first(&bag.items, &bag.items)
+}`,
+			want: []string{"2: the function returns a borrow of its parameter `bag`, which does not outlive it [2: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow of a parameter in a Maybe",
+			body: `fn items(bag: Bag) (&[Int])? {
+  Maybe::new(&bag.items)
+}`,
+			want: []string{"2: the function returns a borrow of its parameter `bag`, which does not outlive it [2: borrowed here]"},
+		},
+		{
+			name: "a function cannot return a borrow of a local in a Maybe",
+			body: `fn items() (&[Int])? {
+  let a = [1]
+  Maybe::new(&a)
+}`,
+			want: []string{"3: the function returns a borrow of `a`, which does not outlive it [3: borrowed here]"},
+		},
+		{
+			name: "a catch block cannot return a borrow of a local",
+			body: `fn items(n: Int?) (&[Int])? {
+  let a = [1]
+  let v = try n -> e {
+    Maybe::new(&a)
+  }
+  Maybe::new()
+}`,
+			want: []string{"4: the function returns a borrow of `a`, which does not outlive it [4: borrowed here]"},
+		},
+		{
+			name: "a catch block cannot return a borrow of a parameter it was given by value",
+			body: `fn items(bag: Bag, n: Int?) (&[Int])? {
+  let v = try n -> e {
+    Maybe::new(&bag.items)
+  }
+  Maybe::new()
+}`,
+			want: []string{"3: the function returns a borrow of its parameter `bag`, which does not outlive it [3: borrowed here]"},
+		},
+		{
+			name: "a method cannot return a borrow of its receiver",
+			body: `struct Box {
+  items: [Int],
+}
+
+impl Box {
+  fn items_ref() &[Int] {
+    &self.items
+  }
+}`,
+			want: []string{"7: the method returns a borrow of `self`, which does not outlive it [7: borrowed here]"},
+		},
+		{
+			name: "a method that changes its receiver may return a borrow of it",
+			body: `struct Box {
+  items: [Int],
+}
+
+impl Box {
+  fn mut items_ref() &[Int] {
+    &self.items
+  }
+}`,
+		},
+		{
 			name: "a borrow cannot be stored in a struct",
 			body: `fn main() {
   let bag = Bag{items: [1]}
