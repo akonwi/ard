@@ -159,8 +159,7 @@ safe. See [Memory without the collector](/advanced/ownership/).
 ## Calling C
 
 [`use c:`](/advanced/c-interop/) works on the native target as it does on
-the Go target, except for handles and `#export` so far. The same program
-is checked the same way on either: the native target reads the headers with
+the Go target. The same program is checked the same way on either: the native target reads the headers with
 clang, where the Go target asks cgo, and the checker sees what cgo would
 show it.
 
@@ -180,19 +179,38 @@ What works:
 - for a `T *`, a `&mut` of one value, a list copied for the call, or a
   `&mut` list C writes in place;
 - enumerators, and macros for numbers and strings;
-- `c::null`, `c::is_null`, `c::string`, `c::list` and `c::free`.
+- `c::null`, `c::is_null`, `c::string`, `c::list` and `c::free`;
+- `#export`, exported functions passed as function pointers, and
+  `c::Handle`.
 
 What a build refuses, and names:
 
 - a struct C does not lay out as its fields in order, such as a packed or
   over-aligned one, or one whose union field holds more than bytes;
-- `c::Handle`, `#export`, and Ard functions passed as function pointers;
+- without the collector, a `c::Handle` of a value that cannot be copied,
+  such as a function;
+- an export with the name of a function of the native runtime, such as
+  `ard_sleep`;
 - C++, Objective-C and assembly sources;
 - `pkg_config` in a build for another system.
 
 A C call keeps the fiber's thread until C returns, as a call through cgo
-does. Other fibers run on the other threads meanwhile, and the collector
-does not wait for C. Each C import's sources are compiled with its own
+does, and runs on that thread's own stack rather than the fiber's. Other
+fibers run on the other threads meanwhile, and the collector does not wait
+for C. When every thread is in C and fibers are waiting, the program starts
+another thread for them.
+
+A program that imports C runs `main` on the process's first thread, and
+nothing else there, so libraries that answer only on the main thread, such
+as macOS user interfaces, work without setup. Such a program always has a
+second thread for its other fibers, even with `ARD_THREADS=1`.
+
+When C calls an exported function, the function runs on the fiber that
+called C, or, when C calls from a thread it made, on a new fiber while that
+thread waits. A callback that waits for another fiber keeps its thread
+until it returns, since the C that called it is on that thread's stack. If
+every thread is held so, the program stops with a deadlock that names the
+callback. Each C import's sources are compiled with its own
 flags, into objects that are kept like the program's, and compiled again
 when any C file in the import's directory changes.
 
@@ -260,7 +278,10 @@ asks.
 
 - Building on Windows. A program is built for Windows from another system.
 - `unsafe::is_nil`, which asks about a state only Go's values have.
-- Calling C with structs, arrays and handles, and `#export`: see
+- A `c::Handle` of a function without the collector: see
   [Calling C](#calling-c).
+- An `unsafe { ... }` block that turns a panic into an error. On the native
+  target a panic in one, such as using a deleted `c::Handle`, ends the
+  program.
 - TLS older than 1.2, and TLS as a server: [`ard/tls`](/stdlib/tls/) is a
   client of TLS 1.3 and 1.2.

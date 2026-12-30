@@ -196,14 +196,15 @@ The second slice adds:
 - lists and `&mut` lists for `T *`;
 - `c::list`.
 
+ADR 0137 adds `#export`, Ard functions as function pointers, and
+`c::Handle`.
+
 Everything else is refused by name. Refusing is better than building a
 program that is wrong:
 
 | Refused | Why |
 | --- | --- |
 | a struct C lays out other than as its fields in order | the program's C cannot lay out its mirror as C does |
-| `c::Handle` | its ownership with the collector off is not decided |
-| `#export`, and Ard functions as function pointers | they need C calling Ard, and that has open questions about threads |
 | C++, Objective-C and assembly sources | the native build does not yet compile them |
 | `pkg_config` in a build for another system | its flags are for the system doing the build |
 
@@ -251,10 +252,10 @@ All of these are additions. None changes what a Go-target build does:
   the checker tells it what the Go target would.
 - Checking a native program that uses `use c:` needs clang or zig. Building
   one that does not still needs only a C compiler.
-- Handles and C calling Ard come in later slices. C
-  calling Ard needs answers first: whether the main fiber stays on the
-  process's main thread (AppKit needs it), which stack C runs on, and how a
-  callback from a thread C made reaches a fiber.
+- Handles and C calling Ard came in a later slice (ADR 0137), which
+  answers whether the main fiber stays on the process's main thread (AppKit
+  needs it), which stack C runs on, and how a callback from a thread C made
+  reaches a fiber.
 - Main's code gains a second reader of headers, which its own tests keep in
   step with cgo's.
 
@@ -266,3 +267,4 @@ All of these are additions. None changes what a Go-target build does:
 - ADR 0129: Build native programs for another system with zig
 - ADR 0132: Run native programs on Windows
 - ADR 0135: Give a pointer to a C struct the struct's name
+- ADR 0137: Let C call Ard on the native target

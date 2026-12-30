@@ -391,7 +391,7 @@ fn main() {
 
 ## Setup Before main
 
-Some C libraries must be called from the main thread, such as macOS and iOS user interfaces. Lock `main` to it with an [`#init` function](/guide/functions/#running-setup-before-main), which runs before `main` starts:
+Some C libraries must be called from the main thread, such as macOS and iOS user interfaces. On the Go target, lock `main` to it with an [`#init` function](/guide/functions/#running-setup-before-main), which runs before `main` starts:
 
 ```ard
 use go:runtime
@@ -402,13 +402,15 @@ fn lock_main_thread() {
 }
 ```
 
+The native target always runs `main` on the main thread in a program that imports C.
+
 ## On the Native Target
 
 A [native](/advanced/native-target/) project calls C with the same `use c:`,
 and a program means the same thing on both targets. The native target
-reads headers with clang or zig instead of cgo. It calls C with numbers,
-strings, pointers, structs and lists, and refuses handles and `#export` by
-name. See [Calling C](/advanced/native-target/#calling-c).
+reads headers with clang or zig instead of cgo, and runs C on its threads'
+own stacks. Without the collector, a handle holds a copy of its value, so it
+cannot hold a function. See [Calling C](/advanced/native-target/#calling-c).
 
 ## Current Limits
 
