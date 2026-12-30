@@ -384,6 +384,9 @@ type mover struct {
 	stmt      any
 	unsettled bool
 	reads     int
+	// within maps a name bound to part of a binding's value, such as a
+	// name a pattern binds to `b.inner`, to that binding.
+	within map[air.LocalID]air.LocalID
 }
 
 // copiedRead is a read that takes a copy of the value of local, in the
@@ -412,7 +415,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
 		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{},
-		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{},
+		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID]air.LocalID{},
 	}
 	for i, param := range fn.Signature.Params {
 		switch {
@@ -957,6 +960,7 @@ func (m *mover) bind(local air.LocalID, value *air.Expr) {
 	}
 	if a, ok := m.aliasOf(value); ok {
 		m.share(local, a)
+		m.inside(local, value)
 	}
 }
 
@@ -1498,6 +1502,7 @@ func (m *mover) bindPattern(local air.LocalID, subject *air.Expr) {
 	delete(m.aliases, local)
 	if a, ok := m.aliasOf(subject); ok {
 		m.share(local, a)
+		m.inside(local, subject)
 	} else if made := newBehindPointer(subject); made != nil && m.lent[made] {
 		// The match only looks at the value, which is freed after it.
 		m.share(local, alias{from: "the value the match looks at"})
@@ -1540,14 +1545,9 @@ func (m *mover) closure(e *air.Expr) {
 
 // read checks that local still holds its value and reports whether it does.
 func (m *mover) read(local air.LocalID) bool {
+	m.endCopies(local)
 	owner := local
 	for depth := 0; depth <= len(m.fn.Locals); depth++ {
-		// The reads that took a copy of the binding's value before this
-		// one were not its last.
-		for read := range m.state.copied[owner] {
-			m.notLast[read] = true
-		}
-		delete(m.state.copied, owner)
 		if site, ok := m.state.moved[owner]; ok {
 			m.usedAfterMove(owner, site)
 			return false

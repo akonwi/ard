@@ -259,3 +259,11 @@ func eachExprIn(e *air.Expr, visit func(*air.Expr)) {
 	visit(e)
 	eachChild(e, func(child *air.Expr) { eachExprIn(child, visit) }, func(b *air.Block) { eachExpr(b, visit) })
 }
+
+// eachStmtIn calls visit for every statement nested in e.
+func eachStmtIn(e *air.Expr, visit func(*air.Stmt)) {
+	if e == nil {
+		return
+	}
+	eachChild(e, func(child *air.Expr) { eachStmtIn(child, visit) }, func(b *air.Block) { eachStmt(b, visit) })
+}

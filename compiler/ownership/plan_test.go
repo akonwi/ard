@@ -783,6 +783,17 @@ fn twice() [Holder] {
   list
 }
 
+fn lend_own(a: Tok, own b: Tok) Int {
+  a.n + b.n
+}
+
+fn nested() Int {
+  let a = make(1)
+  lend_own(a, {
+    a
+  })
+}
+
 fn deferred() [Tok] {
   mut list: [Tok] = []
   let a = make(1)
@@ -820,6 +831,8 @@ fn deferred() [Tok] {
 		{"deferred", "", "a"},
 		// The first of two takes copies; the second is the last.
 		{"twice", "a b", "a"},
+		// Taken in a block while the call around it has it on loan.
+		{"nested", "", "a"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.function, func(t *testing.T) {

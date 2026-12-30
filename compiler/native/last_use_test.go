@@ -38,6 +38,26 @@ fn keep(own t: Tok) Holder {
   Holder{tok: t}
 }
 
+fn both(a: Tok, own b: Tok) Str {
+  "{a.text}/{b.text}"
+}
+
+fn own_text(own t: Tok) Str {
+  t.text
+}
+
+fn own_ok(own t: Tok) Bool {
+  t.n > 0
+}
+
+fn lend_and(a: Tok, b: Bool) Str {
+  "{a.text} {b}"
+}
+
+fn pass_ok(own t: Tok) Tok!Str {
+  Result::ok(t)
+}
+
 fn fails(i: Int) Int!Str {
   if i < 0 {
     Result::ok(i)
@@ -213,6 +233,33 @@ fn main() {
 }
 `,
 		stdout: "100 t99 t100\n",
+		copies: 0,
+	},
+	{
+		// Taken by one arm of a match on a call and read by the other:
+		// only one arm runs.
+		name: "taken by one arm and read by another",
+		program: `fn pick(i: Int) Int {
+  i % 2
+}
+
+fn main() {
+  mut list: [Tok] = []
+  for mut i = 0; i < 100; i =+ 1 {
+    let t = make(i)
+    match pick(i) {
+      0 => list.push(t),
+      _ => {
+        if i == 99 {
+          io::print(t.text)
+        }
+      },
+    }
+  }
+  io::print("{list.size()} {list.at(49).or(make(0)).text}")
+}
+`,
+		stdout: "t99\n50 t98\n",
 		copies: 0,
 	},
 }
@@ -440,6 +487,203 @@ fn main() {
 `,
 		stdout: "100 290\n",
 		copies: 100,
+	},
+	{
+		// Lent to a call, and taken by a block in a later argument of
+		// the same call: the call reads what it was lent after the block.
+		name: "lent and taken by a block in one call",
+		program: `fn main() {
+  let t = make(1)
+  io::print(both(t, {
+    t
+  }))
+}
+`,
+		stdout: "t1/t1\n",
+		copies: 1,
+	},
+	{
+		// The same, taken by an arm of a conditional in the block.
+		name: "lent and taken by a conditional in one call",
+		program: `fn main() {
+  let t = make(1)
+  let c = t.n > 0
+  io::print(both(t, {
+    if c {
+      t
+    } else {
+      make(2)
+    }
+  }))
+}
+`,
+		stdout: "t1/t1\n",
+		copies: 1,
+	},
+	{
+		// The same, taken by an arm of a match.
+		name: "lent and taken by a match in one call",
+		program: `fn main() {
+  let t = make(1)
+  io::print(both(t, match t.n {
+    1 => t,
+    _ => make(2),
+  }))
+}
+`,
+		stdout: "t1/t1\n",
+		copies: 1,
+	},
+	{
+		// Read by an interpolation, and taken in a later part of it.
+		name: "read and taken in one interpolation",
+		program: `fn main() {
+  let t = make(1)
+  io::print("{t.text}+{own_text({
+    t
+  })}")
+}
+`,
+		stdout: "t1+t1\n",
+		copies: 2,
+	},
+	{
+		// Lent to a call, and taken by the right side of an `and` in a
+		// later argument.
+		name: "lent and taken past an and",
+		program: `fn main() {
+  let t = make(1)
+  io::print(lend_and(t, true and own_ok({
+    t
+  })))
+}
+`,
+		stdout: "t1 true\n",
+		copies: 1,
+	},
+	{
+		// Read on the left of an `or`, taken on its right, and read after.
+		name: "taken on the right of an or",
+		program: `fn main() {
+  let t = make(1)
+  let ok = t.n > 5 or own_ok({
+    t
+  })
+  io::print("{ok} {t.text}")
+}
+`,
+		stdout: "true t1\n",
+		copies: 1,
+	},
+	{
+		// Lent to a call, and taken by what a try in a later argument
+		// unwraps.
+		name: "lent and taken by a try in one call",
+		program: `fn run() Str!Str {
+  let t = make(1)
+  Result::ok(both(t, try pass_ok({
+    t
+  })))
+}
+
+fn main() {
+  io::print(run().or("failed"))
+}
+`,
+		stdout: "t1/t1\n",
+		copies: 1,
+	},
+	{
+		// Taken twice by a struct and a list literal, the second time in
+		// a block.
+		name: "taken twice by a literal",
+		program: `fn main() {
+  let t = make(1)
+  let p = Pair{a: t, b: {
+    t
+  }}
+  let l = [t, {
+    t
+  }]
+  io::print("{p.a.text} {p.b.text} {l.size()} {t.text}")
+}
+`,
+		stdout: "t1 t1 2 t1\n",
+		copies: 4,
+	},
+	{
+		// Sent by an arm of a select that is not chosen, and read by the
+		// default arm: every arm's value is made before one is chosen.
+		name: "sent by a select arm and read by its default",
+		program: `fn main() {
+  let ch = Chan::new<Tok>()
+  let x = make(12)
+  select {
+    ch.send({
+      x
+    }) => (),
+    _ => io::print("value={x.text}"),
+  }
+}
+`,
+		stdout: "value=t12\n",
+		copies: 1,
+	},
+	{
+		// Sent by two arms of one select, of which the second is chosen:
+		// only its channel has a fiber waiting to receive.
+		name: "sent by two select arms",
+		program: `fn main() {
+  let a = Chan::new<Tok>()
+  let b = Chan::new<Tok>()
+  let x = make(12)
+  async::start(fn() {
+    io::print("got {b.recv().or(make(0)).text}")
+  })
+  select {
+    a.send({
+      x
+    }) => (),
+    b.send({
+      x
+    }) => (),
+  }
+  let done = Chan::new<Bool>()
+  async::start(fn() {
+    done.send(true)
+  })
+  done.recv()
+}
+`,
+		stdout: "got t12\n",
+		copies: 2,
+	},
+	{
+		// Read through a name a pattern bound to a field of it, after it
+		// was given to a function that frees it.
+		name: "read through a pattern over a field",
+		program: `struct Box {
+  inner: Str?,
+  n: Int,
+}
+
+fn sink(own b: Box) Int {
+  b.n
+}
+
+fn main() {
+  let b = Box{inner: Maybe::new("in{1}"), n: 1}
+  match b.inner {
+    s => {
+      let n = sink(move b)
+      io::print("{s} {n}")
+    },
+    _ => (),
+  }
+}
+`,
+		stdout: "in1 1\n",
+		copies: 1,
 	},
 }
 
