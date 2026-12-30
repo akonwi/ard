@@ -61,8 +61,9 @@ Implemented so far:
 - A name given a part of another binding's value that copies implicitly,
   an element, a pattern's part or a loop's item, reads it where it is, as
   the same kind of optimisation. Where that binding is changed, moved or
-  done with while the name is still in use, the name takes a copy where
-  it is bound instead, so it keeps the value it was given. A name given a
+  done with while the name, or a pointer to it or a closure that reads
+  it, is still in use, the name takes a copy where it is bound instead,
+  so it keeps the value it was given. A name given a
   part that owns storage borrows the value it is part of, and that value
   may not be moved, changed or freed while the name is in use.
 
