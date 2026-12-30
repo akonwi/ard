@@ -1185,3 +1185,129 @@ fn each(f: fn()) {
 		},
 	})
 }
+
+// A `mut` binding only ever given elements names each one where it is. One
+// given an element by assignment is tied to the collection as one bound to
+// it is, and if it has to copy its value, every value it is given is
+// copied, not only the first.
+func TestNamesAssignedAnElement(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "assigned, then the collection is replaced",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {1}"]
+  let ys = ["y {1}"]
+  mut x = ys[0]
+  x = xs[0]
+  xs = ["c {2}"]
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "copied, then assigned in a loop",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {1}"]
+  mut x = xs[1]
+  for i in [0, 1] {
+    io::print(x)
+    xs = ["c {i}", "d {i}"]
+    x = xs[0]
+  }
+  io::print(x)
+}
+`,
+			stdout: "b 1\nc 0\nc 1\n",
+		},
+		{
+			name: "copied, then assigned",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  mut x = xs[0]
+  xs = ["c {2}"]
+  io::print(x)
+  x = xs[0]
+  io::print(x)
+}
+`,
+			stdout: "a 1\nc 2\n",
+		},
+		{
+			name: "assigned in one branch",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  let ys = ["y {1}"]
+  mut x = ys[0]
+  let n = xs.size()
+  if n > 1 {
+    x = xs[0]
+  }
+  xs = ["c {2}"]
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "assigned after the collection changed",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  let ys = ["y {1}"]
+  mut x = ys[0]
+  xs = ["c {2}"]
+  x = xs[0]
+  xs = ["d {3}"]
+  io::print(x)
+}
+`,
+			stdout: "c 2\n",
+		},
+		{
+			name: "assigned a pattern's name",
+			program: `fn main() {
+  mut xs = ["a {1}", "b"]
+  let ys = ["y {1}"]
+  mut x = ys[0]
+  match xs.at(0) {
+    s => { x = s },
+    _ => (),
+  }
+  xs = ["c {2}"]
+  io::print(x)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "assigned a field",
+			program: `fn main() {
+  mut t = make(1)
+  let ys = ["y {1}"]
+  mut x = ys[0]
+  x = t.text
+  t = make(2)
+  io::print(x)
+}
+`,
+			stdout: "t1\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "assigned an element that owns storage",
+			program: `fn main() {
+  let ys = [["y"]]
+  mut xs = [["a {1}"], ["b"]]
+  mut x = ys[0]
+  x = xs[0]
+  xs = [["c {2}"]]
+  io::print(x.at(0).or("none"))
+}
+`,
+			line:    6,
+			message: "`xs` is assigned while `x` still borrows it",
+			stdout:  "a 1\n",
+		},
+	})
+}

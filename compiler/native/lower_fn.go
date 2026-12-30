@@ -542,12 +542,8 @@ func (c *fnCtx) bindLocal(id air.LocalID, value Temp) error {
 	if c.typeOf(value) != v.typ {
 		return fmt.Errorf("native: internal type mismatch binding %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
 	}
-	if c.drops != nil && c.drops.Copied[id] {
-		// The name would read its value where another binding keeps it,
-		// and that binding changes while the name is in use.
-		if value, err = c.deepCopy(v.air, value); err != nil {
-			return err
-		}
+	if value, err = c.received(id, value); err != nil {
+		return err
 	}
 	// In a loop, the binding still holds the value of the previous pass. It
 	// is freed here, unless deferred work may read that pass's cell when
@@ -570,6 +566,22 @@ func (c *fnCtx) bindLocal(id air.LocalID, value Temp) error {
 	return nil
 }
 
+// received returns the value a binding is given, by bindLocal or by
+// storeLocal: every way a binding receives a value goes through one of the
+// two. A name the plan has copy its value (Copied) owns it, and every value
+// it is given is one it reads where another binding keeps it, so each is
+// copied.
+func (c *fnCtx) received(id air.LocalID, value Temp) (Temp, error) {
+	if c.drops == nil || !c.drops.Copied[id] {
+		return value, nil
+	}
+	v, err := c.local(id)
+	if err != nil {
+		return NoTemp, err
+	}
+	return c.deepCopy(v.air, value)
+}
+
 func (c *fnCtx) storeLocal(id air.LocalID, value Temp) error {
 	v, err := c.local(id)
 	if err != nil {
@@ -577,6 +589,9 @@ func (c *fnCtx) storeLocal(id air.LocalID, value Temp) error {
 	}
 	if c.typeOf(value) != v.typ {
 		return fmt.Errorf("native: internal type mismatch assigning %s: %s to %s", c.fn.Locals[id].Name, c.typeOf(value), v.typ)
+	}
+	if value, err = c.received(id, value); err != nil {
+		return err
 	}
 	if c.owns(id) {
 		// The value being replaced is freed; the binding and its cell stay.

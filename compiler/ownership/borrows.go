@@ -1012,7 +1012,9 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 		}
 		carried, _ := b.loansOf(st.Value)
 		b.rebound(st.Local)
-		b.held[st.Local] = b.held[st.Local].add(carried)
+		// A name assigned a part of another binding's value reads it in
+		// place, as one bound to it does.
+		b.held[st.Local] = b.held[st.Local].add(carried).add(b.nameLoans(st.Local, st.Value))
 	case air.StmtSetField, air.StmtSetPointee:
 		if root, path, ok := via(st.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
 			if st.Kind == air.StmtSetField {
