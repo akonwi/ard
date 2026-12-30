@@ -757,6 +757,15 @@ func (l List) get(name string) Type {
 			},
 			ReturnType: Void,
 		}
+	case "truncate":
+		return &FunctionDef{
+			Mutates: true,
+			Name:    name,
+			Parameters: []Parameter{
+				{Name: "to", Type: Int},
+			},
+			ReturnType: Void,
+		}
 	default:
 		return nil
 	}

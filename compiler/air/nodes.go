@@ -141,6 +141,7 @@ const (
 	ExprListSize
 	ExprListSort
 	ExprListSwap
+	ExprListTruncate
 	ExprMakeMap
 	ExprAsyncStart
 	ExprMakeChannel

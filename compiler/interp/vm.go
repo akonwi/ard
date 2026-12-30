@@ -1001,6 +1001,18 @@ func (vm *VM) execute(entry *BytecodeFunc, args, captures []Value, start int, sa
 			i, j := int(stack[sp].Num), int(stack[sp+1].Num)
 			l.Elems[i], l.Elems[j] = l.Elems[j], l.Elems[i]
 			stack[sp-1] = VoidVal()
+		case OpListTruncate:
+			sp--
+			l := stack[sp-1].Deref().Obj.(*ListVal)
+			n := stack[sp].Num
+			if n < 0 {
+				n = 0
+			}
+			if n < int64(len(l.Elems)) {
+				clear(l.Elems[int(n):])
+				l.Elems = l.Elems[:int(n)]
+			}
+			stack[sp-1] = VoidVal()
 		case OpListSort:
 			sp--
 			l := stack[sp-1].Deref().Obj.(*ListVal)

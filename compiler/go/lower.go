@@ -3511,6 +3511,8 @@ func (l *lowerer) lowerExpr(fn air.Function, expr air.Expr) (loweredExpr, error)
 		return l.lowerListSet(fn, expr)
 	case air.ExprListSwap:
 		return l.lowerListSwap(fn, expr)
+	case air.ExprListTruncate:
+		return l.lowerListTruncate(fn, expr)
 	case air.ExprListSort:
 		return l.lowerListSort(fn, expr)
 	case air.ExprMakeMap:
@@ -8282,6 +8284,48 @@ func (l *lowerer) lowerListPush(fn air.Function, expr air.Expr) (loweredExpr, er
 	}
 	stmts = append(stmts, assign)
 	return loweredExpr{stmts: stmts, expr: &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{targetExpr}}}, nil
+}
+
+func (l *lowerer) lowerListTruncate(fn air.Function, expr air.Expr) (loweredExpr, error) {
+	if expr.Target == nil || len(expr.Args) != 1 {
+		return loweredExpr{}, fmt.Errorf("list truncate expects target and length")
+	}
+	target, err := l.lowerMutationTarget(fn, expr.Target, "list truncate")
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	size, err := l.lowerExpr(fn, expr.Args[0])
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	ops := [2]operand{target, sourcedOperand(size, expr.Args[0].Type, &expr.Args[0])}
+	stmts, err := l.sequenceOperands(ops[:])
+	if err != nil {
+		return loweredExpr{}, err
+	}
+	// The target is used up to four times (len check, clear, slice, assign).
+	if stmts, err = l.evaluateOnce(stmts, &ops[0]); err != nil {
+		return loweredExpr{}, err
+	}
+	targetExpr := ops[0].expr
+	sizeName := l.nextTemp()
+	stmts = append(stmts,
+		&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeName)}, Tok: token.DEFINE, Rhs: []ast.Expr{ops[1].expr}},
+		&ast.IfStmt{
+			Cond: &ast.BinaryExpr{X: l.ident(sizeName), Op: token.LSS, Y: &ast.BasicLit{Kind: token.INT, Value: "0"}},
+			Body: &ast.BlockStmt{List: []ast.Stmt{
+				&ast.AssignStmt{Lhs: []ast.Expr{l.ident(sizeName)}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.BasicLit{Kind: token.INT, Value: "0"}}},
+			}},
+		},
+		&ast.IfStmt{
+			Cond: &ast.BinaryExpr{X: l.ident(sizeName), Op: token.LSS, Y: &ast.CallExpr{Fun: l.ident("len"), Args: []ast.Expr{targetExpr}}},
+			Body: &ast.BlockStmt{List: []ast.Stmt{
+				&ast.ExprStmt{X: &ast.CallExpr{Fun: l.ident("clear"), Args: []ast.Expr{&ast.SliceExpr{X: targetExpr, Low: l.ident(sizeName)}}}},
+				&ast.AssignStmt{Lhs: []ast.Expr{targetExpr}, Tok: token.ASSIGN, Rhs: []ast.Expr{&ast.SliceExpr{X: targetExpr, High: l.ident(sizeName)}}},
+			}},
+		},
+	)
+	return loweredExpr{stmts: stmts, expr: l.ident("nil")}, nil
 }
 
 // lowerMutationTarget lowers the receiver of a built-in method that writes

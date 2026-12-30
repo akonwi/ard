@@ -678,6 +678,7 @@ const (
 	ListSize
 	ListSort
 	ListSwap
+	ListTruncate
 )
 
 type ListMethod struct {

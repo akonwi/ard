@@ -66,3 +66,119 @@ func TestGoTargetListNewCapEmitsThreeArgMake(t *testing.T) {
 		}
 	}
 }
+
+func TestGoTargetListTruncateBehavior(t *testing.T) {
+	got := runGoTargetSourceStdout(t, `use go:fmt
+use go:net/http
+
+struct Holder {
+  items: [Str],
+}
+
+fn target(label: Str, h: &mut Holder) &mut Holder {
+  fmt::Println(label)
+  h
+}
+
+fn main() {
+  let items = &mut List::new<Int>(cap: 8)
+  items.push(1)
+  items.push(2)
+  items.push(3)
+  items.push(4)
+
+  // larger than size is a no-op
+  items.truncate(99)
+  fmt::Println(items.size())
+
+  // shrink to 2, keeping prefix
+  items.truncate(to: 2)
+  fmt::Println(items.size(), items.at(0).or(-1), items.at(1).or(-1))
+
+  // negative clamps to 0
+  items.truncate(-5)
+  fmt::Println(items.size())
+
+  // reuse after truncate
+  items.push(42)
+  fmt::Println(items.size(), items.at(0).or(-1))
+
+  // struct field and call receiver (evaluates receiver before arg, once)
+  let h = &mut Holder{items: ["a", "b", "c"]}
+  target("holder", h).items.truncate(1)
+  fmt::Println(h.items.size(), h.items.at(0).or("?"))
+
+  // Go struct field
+  mut r = &mut http::Request{}
+  r.TransferEncoding.push("gzip")
+  r.TransferEncoding.push("br")
+  r.TransferEncoding.truncate(1)
+  fmt::Println(r.TransferEncoding)
+
+  // Void return composes in statement-position if
+  if items.size() > 0 {
+    items.truncate(0)
+  }
+  fmt::Println(items.size())
+}
+`)
+	want := `4
+2 1 2
+0
+1 42
+holder
+1 a
+[gzip]
+0
+`
+	if got != want {
+		t.Fatalf("output mismatch\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestGoTargetListTruncateClearsTailAndPreservesCapacity(t *testing.T) {
+	source := generatedReadBeforeCallSource(t, `use go:fmt
+
+fn main() {
+  let items = &mut List::new<Str>(cap: 8)
+  items.push("a")
+  items.push("b")
+  items.truncate(0)
+  fmt::Println(items.size())
+}
+`)
+	body := generatedFunctionBody(t, source, "Main")
+	if !strings.Contains(body, "clear(") {
+		t.Fatalf("expected truncate to clear dropped tail:\n%s", body)
+	}
+	if !strings.Contains(body, "make([]string, 0, 8)") {
+		t.Fatalf("expected preallocated slice:\n%s", body)
+	}
+}
+
+func TestGoTargetListTruncateParityWithInterp(t *testing.T) {
+	runGoParityCases(t, []goParityCase{
+		{
+			name: "truncate clamps negative and large sizes",
+			input: `
+				fn main() [Int] {
+					let xs = &mut [10, 20, 30, 40]
+					xs.truncate(99)
+					xs.truncate(to: 2)
+					xs.push(50)
+					xs.*
+				}
+			`,
+		},
+		{
+			name: "truncate negative empties list",
+			input: `
+				fn main() Int {
+					let xs = &mut [1, 2, 3]
+					xs.truncate(-3)
+					xs.size()
+				}
+			`,
+		},
+	})
+}

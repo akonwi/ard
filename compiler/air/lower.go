@@ -5214,6 +5214,9 @@ func (fl *functionLowerer) lowerListMethod(typeID TypeID, method *checker.ListMe
 	case checker.ListSwap:
 		kind = ExprListSwap
 		expected = []TypeID{intType, intType}
+	case checker.ListTruncate:
+		kind = ExprListTruncate
+		expected = []TypeID{intType}
 	default:
 		return nil, fmt.Errorf("unsupported AIR List method %d", method.Kind)
 	}
