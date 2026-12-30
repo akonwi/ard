@@ -183,6 +183,64 @@ fn main() {
 	})
 }
 
+// A struct C lays out with room Go would not leave, before a union held
+// as its bytes, or with fields Go cannot place,
+// as in a packed struct, is held as cgo holds it: padding named _ keeps C's
+// offsets, and carries the bytes of what it hides (ADR 0136).
+func TestNativeHoldsPaddedCStructs(t *testing.T) {
+	requireNativeC(t)
+	eachCollector(t, func(t *testing.T, withoutCollector bool) {
+		mainPath := writeNativeCProject(t, "", withoutCollector, map[string]string{
+			"ffi/pad/pad.h": `#include <stdint.h>
+typedef union { double d; int32_t i; } value;
+typedef struct { double x; int32_t kind; value v; } tagged;
+typedef struct __attribute__((packed)) { char c; double x; int32_t n; } tight;
+typedef struct { char c; value v; double after; } spaced;
+typedef struct { int32_t n; int32_t data[]; } flexible;
+tagged make_tagged(int32_t kind, double d);
+double tagged_d(tagged t);
+int32_t tagged_kind(tagged t);
+tight make_tight(char c);
+double tight_x(tight t);
+spaced make_spaced(void);
+int32_t spaced_sum(spaced s);
+int32_t flexible_n(const flexible *f);
+`,
+			"ffi/pad/pad.c": `#include "pad.h"
+tagged make_tagged(int32_t kind, double d) { tagged t = {0}; t.kind = kind; t.v.d = d; return t; }
+double tagged_d(tagged t) { return t.v.d; }
+int32_t tagged_kind(tagged t) { return t.kind; }
+tight make_tight(char c) { tight t = {c, 2.5, 9}; return t; }
+double tight_x(tight t) { return t.x + t.n; }
+spaced make_spaced(void) { spaced s = {0}; s.c = 1; s.v.i = 20; s.after = 3; return s; }
+int32_t spaced_sum(spaced s) { return s.c + s.v.i + (int32_t)s.after; }
+int32_t flexible_n(const flexible *f) { return f->n; }
+`,
+			"main.ard": `use ard/io
+use c:ffi/pad
+
+fn main() {
+  let t: pad::tagged = pad::make_tagged(7, 2.5)
+  mut u = t
+  u.x = 1.0
+  io::print("{t.kind} {pad::tagged_kind(u)} {pad::tagged_d(u)} {u.x}")
+  let p: pad::tight = pad::make_tight(65)
+  io::print("{p.c} {pad::tight_x(p)}")
+  let s: pad::spaced = pad::make_spaced()
+  mut s2 = s
+  s2.after = s2.after + 1.0
+  io::print("{s.c} {s.after} {pad::spaced_sum(s2)}")
+  mut f = pad::flexible{n: 3}
+  io::print("{pad::flexible_n(&mut f)}")
+}
+`,
+		})
+		if got, want := runNativeCChecked(t, mainPath, withoutCollector), "7 7 2.5 1\n65 11.5\n1 3 25\n3\n"; got != want {
+			t.Fatalf("output =\n%s\nwant\n%s", got, want)
+		}
+	})
+}
+
 const arrayHeader = `typedef struct { double x, y; } pt;
 double sum(const double *xs, int n);
 void squares(double *out, int n);
@@ -338,8 +396,8 @@ func TestNativeRefusesStructsItCannotLayOut(t *testing.T) {
 		},
 		{
 			name:   "packed",
-			header: "typedef struct __attribute__((packed)) { char c; double x; } tight;\nvoid use(tight t);\n",
-			main:   "use c:ffi/layout\n\nfn main() {\n  layout::use(layout::tight{c: 1, x: 1.0})\n}\n",
+			header: "typedef struct __attribute__((packed)) { double x; char c; } tight;\nvoid use(tight t);\n",
+			main:   "use c:ffi/layout\n\nfn main() {\n  layout::use(layout::tight{x: 1.0, c: 1})\n}\n",
 			want:   "Ard cannot lay out C's tight",
 		},
 		{
@@ -350,8 +408,8 @@ func TestNativeRefusesStructsItCannotLayOut(t *testing.T) {
 		},
 		{
 			name:   "a pack the header leaves in force",
-			header: "#pragma pack(1)\ntypedef struct { char c; double x; } tight;\nvoid use(tight t);\n",
-			main:   "use c:ffi/layout\n\nfn main() {\n  layout::use(layout::tight{c: 1, x: 1.0})\n}\n",
+			header: "#pragma pack(1)\ntypedef struct { double x; char c; } tight;\nvoid use(tight t);\n",
+			main:   "use c:ffi/layout\n\nfn main() {\n  layout::use(layout::tight{x: 1.0, c: 1})\n}\n",
 			want:   "Ard cannot lay out C's tight",
 		},
 		{

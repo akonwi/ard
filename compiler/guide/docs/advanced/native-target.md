@@ -185,8 +185,11 @@ What works:
 
 What a build refuses, and names:
 
-- a struct C does not lay out as its fields in order, such as a packed or
-  over-aligned one, or one whose union field holds more than bytes;
+- a struct C does not lay out as its fields in order, such as an
+  over-aligned one, or one with a union field aligned more strictly than
+  all its other fields. As on the Go target, a struct holds padding where C
+  leaves room, and drops bitfields and the fields of a packed struct it
+  cannot place;
 - an export with the name of a function of the native runtime, such as
   `ard_sleep`;
 - C++, Objective-C and assembly sources;

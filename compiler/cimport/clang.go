@@ -180,6 +180,9 @@ func ResolveClang(ctx context.Context, req ClangRequest) (*ClangDecls, error) {
 		return nil, err
 	}
 	decls.Typedefs, decls.Spellings = r.structTypedefs()
+	if err := c.layouts(r, decls); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -383,8 +386,8 @@ func (c *clangRun) ast(name, source string) (*clangNode, error) {
 
 // clangSizes are the bits of C's integers on the target.
 type clangSizes struct {
-	short, int_, long, longLong int
-	charUnsigned                bool
+	short, int_, long, longLong, pointer int
+	charUnsigned                         bool
 }
 
 func (c *clangRun) sizes() (clangSizes, error) {
@@ -395,7 +398,7 @@ func (c *clangRun) sizes() (clangSizes, error) {
 	if err != nil {
 		return clangSizes{}, err
 	}
-	s := clangSizes{short: 16, int_: 32, long: 64, longLong: 64}
+	s := clangSizes{short: 16, int_: 32, long: 64, longLong: 64, pointer: 64}
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 3 || fields[0] != "#define" {
@@ -411,6 +414,8 @@ func (c *clangRun) sizes() (clangSizes, error) {
 			s.long = bytes * 8
 		case "__SIZEOF_LONG_LONG__":
 			s.longLong = bytes * 8
+		case "__SIZEOF_POINTER__":
+			s.pointer = bytes * 8
 		case "__CHAR_UNSIGNED__":
 			s.charUnsigned = true
 		}
@@ -573,6 +578,7 @@ type clangNode struct {
 	Variadic           bool            `json:"variadic"`
 	StorageClass       string          `json:"storageClass"`
 	IsImplicit         bool            `json:"isImplicit"`
+	IsBitfield         bool            `json:"isBitfield"`
 	Value              json.RawMessage `json:"value"`
 	Type               struct {
 		QualType string `json:"qualType"`
@@ -602,6 +608,9 @@ type clangReader struct {
 	// unions are the complete unions reached, by a spelling of each, whose
 	// sizes are asked for once every name is read.
 	unions map[string]*Type
+	// structs are the complete structs reached, each with a spelling of
+	// it, which the layout pass lays out once every name is read.
+	structs map[*Type]string
 	// requested are the names the program uses. cgo names a typedef of an
 	// unnamed struct, union or enum by the typedef only when the program
 	// names it, and leaves the type unnamed otherwise.
@@ -616,7 +625,7 @@ func newClangReader(sizes clangSizes) *clangReader {
 	return &clangReader{
 		sizes: sizes, typedefs: map[string]*clangNode{}, tags: map[string]*clangNode{},
 		byID: map[string]*clangNode{}, functions: map[string]*clangNode{}, variables: map[string]*clangNode{},
-		enumConstants: map[string]int64{}, records: map[string]*Type{}, unions: map[string]*Type{}, requested: map[string]bool{},
+		enumConstants: map[string]int64{}, records: map[string]*Type{}, unions: map[string]*Type{}, structs: map[*Type]string{}, requested: map[string]bool{},
 	}
 }
 
@@ -866,8 +875,10 @@ func (r *clangReader) decl(decl *clangNode, name, cgo string) *Type {
 		return t
 	}
 	t.Kind = Struct
+	r.structs[t] = name
 	for _, field := range decl.Inner {
-		if field.Kind != "FieldDecl" {
+		if field.Kind != "FieldDecl" || field.IsBitfield {
+			// cgo drops a bitfield, whose layout C leaves to the compiler.
 			continue
 		}
 		cgoName := field.Name

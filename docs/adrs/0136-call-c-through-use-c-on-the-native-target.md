@@ -87,10 +87,22 @@ pointer-sized integer, an array field is a `[T; N]`, and a struct field is
 that struct's mirror. The program's C lays out the mirror as C lays out a
 struct of those fields, which is how C lays out most structs.
 
-It is not how C lays out a packed or an over-aligned struct, a struct
-under a `#pragma pack` its header leaves in force, a struct with a packed
-enum (which Ard reads as an `int`, as cgo does), or one with a union field
-(which Ard holds as the union's bytes, as cgo does). So the import's C file
+The clang reader gives the binding each struct as cgo does, laid out
+from C's offsets, which clang works out for it. A bitfield is dropped, as
+is a field the struct cannot hold where C does, misaligned as in a packed
+struct, and a zero-sized last field, such as a flexible array. Where C
+leaves more room before a field, or at the end, than Go would, the struct
+has a padding field named `_`, an array of bytes, which the mirror holds
+too. So a union field, which Ard holds as the union's bytes, as cgo does,
+sits at C's offset, and a struct C returns keeps, in its padding, the
+bytes of what it drops.
+
+The mirror is still not laid out as C lays out an over-aligned struct, a
+packed struct whose size is not a multiple of its fields' alignment, a
+struct under a `#pragma pack` its header leaves in force, a struct with a
+packed enum (which Ard reads as an `int`, as cgo does), or one with a
+union field aligned more strictly than all its other fields. So the
+import's C file
 asserts, with `_Static_assert`, that C lays out each of the import's structs
 the program holds as the program lays out its mirror: its size, its
 alignment, and each field's offset and size. The program's layout is
@@ -107,7 +119,8 @@ native: use c:ffi/layout: Ard cannot lay out C's wide: C does not lay it out as 
 
 The Go target refuses an over-aligned struct when it checks the binding,
 with the same "Ard cannot lay out C's" wording. The native target refuses
-it later, when it builds, since the clang reader does not read C's layout.
+it later, when it builds, since it checks the binding with go/types, which
+cannot ask C.
 The import's file checks every struct the program holds, whether or not the
 program calls the import's functions, since `c::list` reads C's memory as
 the mirror.

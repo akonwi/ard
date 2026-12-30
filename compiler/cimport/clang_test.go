@@ -85,6 +85,51 @@ func view(d *Decls) map[string]string {
 	if lines := NamesView(d); lines != "\n" {
 		out[" names"] = lines
 	}
+	for path, layout := range layouts(d) {
+		out[" layout "+path] = layout
+	}
+	return out
+}
+
+// layouts spells the layout in Go of every struct the declarations reach,
+// by the path that reaches it, such as `point_at(p0)` or `record.at`: its
+// size, its alignment, and each field's offset, padding included.
+func layouts(d *Decls) map[string]string {
+	out := map[string]string{}
+	var walk func(path string, t *Type, depth int)
+	walk = func(path string, t *Type, depth int) {
+		if t == nil || depth > 4 {
+			return
+		}
+		switch t.Kind {
+		case Pointer, Array:
+			walk(path+"*", t.Elem, depth+1)
+		case Struct:
+			parts := []string{fmt.Sprintf("size %d align %d", t.Size, t.Align)}
+			for _, f := range t.Fields {
+				parts = append(parts, fmt.Sprintf("%s@%d", f.Name, f.Offset))
+				if f.Name == "_" {
+					parts[len(parts)-1] += fmt.Sprintf("[%d]", f.Type.Len)
+				}
+			}
+			out[path] = strings.Join(parts, " ")
+			for _, f := range t.Fields {
+				walk(path+"."+f.Name, f.Type, depth+1)
+			}
+		}
+	}
+	for name, f := range d.Functions {
+		for i, p := range f.Params {
+			walk(fmt.Sprintf("%s(p%d)", name, i), p, 0)
+		}
+		walk(name+"()", f.Result, 0)
+	}
+	for name, t := range d.Types {
+		walk(name, t, 0)
+	}
+	for name, t := range d.Variables {
+		walk("var "+name, t, 0)
+	}
 	return out
 }
 
@@ -207,7 +252,18 @@ func TestClangReadsWhatCgoReads(t *testing.T) {
 				fromCgo := cgoDecls(t, header, names...)
 				fromClang := clangDecls(t, []string{"clang"}, header, names...)
 				want, got := view(fromCgo), view(fromClang.Decls)
-				for _, n := range append(names, " names") {
+				keys := append(names, " names")
+				for k := range want {
+					if strings.HasPrefix(k, " layout ") {
+						keys = append(keys, k)
+					}
+				}
+				for k := range got {
+					if _, ok := want[k]; !ok && strings.HasPrefix(k, " layout ") {
+						keys = append(keys, k)
+					}
+				}
+				for _, n := range keys {
 					if want[n] != got[n] {
 						t.Errorf("%s\n  cgo:   %s\n  clang: %s", n, want[n], got[n])
 					}
