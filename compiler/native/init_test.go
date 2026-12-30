@@ -53,7 +53,7 @@ func buildProjectForTest(t *testing.T, manifest string, files map[string]string)
 		}
 		drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
 		for fn, facts := range plan.Functions {
-			drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Emptied: facts.Emptied, Boxes: facts.Boxes, Scoped: facts.Scoped}
+			drops.Functions[fn] = &FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Emptied: facts.Emptied, Held: facts.Held, Boxes: facts.Boxes, Scoped: facts.Scoped}
 		}
 		options.NoCollector = true
 		options.Drops = drops

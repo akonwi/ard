@@ -913,6 +913,11 @@ func (l *lowerer) lowerInstance(inst *instance) error {
 	if err != nil {
 		return err
 	}
+	for e := range c.inFlight {
+		// Every expression that operands are held for is made through
+		// expr, which lets them go; one that is not would free them twice.
+		return fmt.Errorf("native: %s: the operands of an expression of kind %d were held and never taken", inst.fn.Name, e.Kind)
+	}
 	if has && c.typeOf(result) == sig.Ret {
 		return c.leave(result)
 	}

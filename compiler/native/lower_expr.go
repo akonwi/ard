@@ -14,6 +14,23 @@ import (
 // that copies implicitly is copied here when the ownership check found that
 // something takes it from the place that keeps it.
 func (c *fnCtx) expr(e *air.Expr) (Temp, error) {
+	v, err := c.ownedExpr(e)
+	if err != nil || c.drops == nil {
+		return v, err
+	}
+	// The expression has taken the operands held for it.
+	c.letGo(e)
+	if parent := c.drops.Held[e]; parent != nil {
+		if err := c.holdInFlight(e, parent, v); err != nil {
+			return NoTemp, err
+		}
+	}
+	return v, nil
+}
+
+// ownedExpr lowers an expression, and copies or takes its value as the
+// plan says.
+func (c *fnCtx) ownedExpr(e *air.Expr) (Temp, error) {
 	v, err := c.exprValue(e)
 	if err != nil || c.drops == nil {
 		return v, err

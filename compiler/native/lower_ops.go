@@ -739,31 +739,50 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
+		p, _ := e.Payload.(*air.AggregateExprPayload)
+		if p == nil {
+			return c.newMap(info)
+		}
+		ranges, err := c.constantRanges(info, p)
+		if err != nil {
+			return NoTemp, err
+		}
+		tabled := map[int]bool{}
+		for _, r := range ranges {
+			for i := r[0]; i < r[1]; i++ {
+				tabled[i] = true
+			}
+		}
+		// The entries are made before the map, so that one that leaves
+		// the function part way through, as a `try` does, leaves no map
+		// behind with the entries made before it.
+		keys := make([]Temp, len(p.Entries))
+		values := make([]Temp, len(p.Entries))
+		for i := range p.Entries {
+			if tabled[i] {
+				continue
+			}
+			if keys[i], err = c.expr(&p.Entries[i].Key); err != nil {
+				return NoTemp, err
+			}
+			if values[i], err = c.expr(&p.Entries[i].Value); err != nil {
+				return NoTemp, err
+			}
+		}
 		m, err := c.newMap(info)
 		if err != nil {
 			return NoTemp, err
 		}
-		if p, _ := e.Payload.(*air.AggregateExprPayload); p != nil {
-			// Entries are set in the order they are written, so that a key
-			// written twice ends with the later value.
-			tabled, err := c.constantEntries(m, info, p)
-			if err != nil {
-				return NoTemp, err
+		if err := c.setConstantRanges(m, info, p, ranges); err != nil {
+			return NoTemp, err
+		}
+		// Entries are set in the order they are written, so that a key
+		// written twice ends with the later value.
+		for i := range p.Entries {
+			if tabled[i] {
+				continue
 			}
-			for i := range p.Entries {
-				if tabled[i] {
-					continue
-				}
-				key, err := c.expr(&p.Entries[i].Key)
-				if err != nil {
-					return NoTemp, err
-				}
-				value, err := c.expr(&p.Entries[i].Value)
-				if err != nil {
-					return NoTemp, err
-				}
-				c.rt("ard_map_set", m, c.addrOf(c.copyOf(key)), c.addrOf(c.copyOf(value)))
-			}
+			c.rt("ard_map_set", m, c.addrOf(c.copyOf(keys[i])), c.addrOf(c.copyOf(values[i])))
 		}
 		return m, nil
 	case air.ExprMapSize:
@@ -979,11 +998,10 @@ func (c *fnCtx) tableOf(elemT *Type, count int, item func(int) *air.Expr) *Table
 	return t
 }
 
-// constantEntries sets the entries of a new map that are written with a
-// constant key and a constant value, from a pair of tables, wherever enough
-// of them stand together. It returns which entries it set; the rest are for
-// the caller, in the order they are written.
-func (c *fnCtx) constantEntries(m Temp, info *air.TypeInfo, p *air.AggregateExprPayload) (map[int]bool, error) {
+// constantRanges returns the runs of a map literal's entries, each at least
+// tableThreshold long, whose keys and values are all constants. Each is
+// set from a table in the program's data; see setConstantRanges.
+func (c *fnCtx) constantRanges(info *air.TypeInfo, p *air.AggregateExprPayload) ([][2]int, error) {
 	if len(p.Entries) < tableThreshold {
 		return nil, nil
 	}
@@ -999,23 +1017,38 @@ func (c *fnCtx) constantEntries(m Temp, info *air.TypeInfo, p *air.AggregateExpr
 		// A table of one is the test of whether the item can be in one.
 		return c.tableOf(t, 1, func(int) *air.Expr { return e }) != nil
 	}
-	done := map[int]bool{}
+	var ranges [][2]int
 	for start := 0; start < len(p.Entries); {
 		end := start
 		for end < len(p.Entries) && constant(keyT, &p.Entries[end].Key) && constant(valueT, &p.Entries[end].Value) {
 			end++
 		}
-		if count := end - start; count >= tableThreshold {
-			keys := c.tableOf(keyT, count, func(i int) *air.Expr { return &p.Entries[start+i].Key })
-			values := c.tableOf(valueT, count, func(i int) *air.Expr { return &p.Entries[start+i].Value })
-			c.rt("ard_map_set_all", m, c.tableAddr(keys), c.tableAddr(values), c.constInt(c.l.i64, int64(count)))
-			for i := start; i < end; i++ {
-				done[i] = true
-			}
+		if end-start >= tableThreshold {
+			ranges = append(ranges, [2]int{start, end})
 		}
 		start = max(end, start+1)
 	}
-	return done, nil
+	return ranges, nil
+}
+
+// setConstantRanges sets the entries of each range constantRanges found in
+// the map m, from tables in the program's data.
+func (c *fnCtx) setConstantRanges(m Temp, info *air.TypeInfo, p *air.AggregateExprPayload, ranges [][2]int) error {
+	keyT, err := c.l.nt(info.Key)
+	if err != nil {
+		return err
+	}
+	valueT, err := c.l.nt(info.Value)
+	if err != nil {
+		return err
+	}
+	for _, r := range ranges {
+		start, count := r[0], r[1]-r[0]
+		keys := c.tableOf(keyT, count, func(i int) *air.Expr { return &p.Entries[start+i].Key })
+		values := c.tableOf(valueT, count, func(i int) *air.Expr { return &p.Entries[start+i].Value })
+		c.rt("ard_map_set_all", m, c.tableAddr(keys), c.tableAddr(values), c.constInt(c.l.i64, int64(count)))
+	}
+	return nil
 }
 
 // takeItem binds a `for own` loop's variable to the item at its place in

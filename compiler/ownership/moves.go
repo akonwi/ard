@@ -118,6 +118,12 @@ type FunctionPlan struct {
 	// the captures, by position, whose value copies implicitly. The closure
 	// keeps a copy, because the binding it read is freed without it.
 	CaptureCopies map[*air.Expr]map[int]bool
+	// Held maps an operand whose value the expression around it takes to
+	// that expression, when an operand made after it may leave the
+	// function or a loop part way through: a `try`, or a `break` in a
+	// block. The value is kept where the function frees it on the way out
+	// until the expression has it.
+	Held map[*air.Expr]*air.Expr
 	// Moves maps an expression that gives bindings up to those bindings. The
 	// expression is the read of a binding whose value is taken, or the
 	// creation of a closure that outlives the call and takes what it
@@ -368,6 +374,9 @@ type mover struct {
 	// kept holds the bindings the compiler made for the collection a `for
 	// own` loop took. Each owns what is left of it.
 	kept map[air.LocalID]bool
+	// held holds the operands an early exit may leave in flight; see
+	// FunctionPlan.Held.
+	held map[*air.Expr]*air.Expr
 
 	// lastUse holds the reads that take a copy of a binding's value, each
 	// with the binding and the statement it is in; notLast holds those of
@@ -415,7 +424,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
 		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
-		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{},
+		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{}, held: map[*air.Expr]*air.Expr{},
 		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID][]air.LocalID{},
 	}
 	for i, param := range fn.Signature.Params {
@@ -443,7 +452,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Emptied: m.emptied, Scoped: map[*air.Block][]air.LocalID{}}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Emptied: m.emptied, Held: m.held, Scoped: map[*air.Block][]air.LocalID{}}
 	for blk := range m.scopes {
 		if ending := m.scoped(blk); len(ending) > 0 {
 			plan.Scoped[blk] = ending
@@ -1388,7 +1397,12 @@ func (m *mover) expr(e *air.Expr, how string) {
 		if e.Kind == air.ExprChannelSend {
 			into = "sent on a channel"
 		}
-		store := func(child *air.Expr) { m.expr(child, into) }
+		// What is stored is made in this order; see holdInFlight.
+		var stored []inFlight
+		store := func(child *air.Expr) {
+			m.expr(child, into)
+			stored = append(stored, inFlight{operand: child, taken: true})
+		}
 		for i := range e.Args {
 			if e.Kind == air.ExprChannelSend && i == 0 {
 				// The channel is only used; the value after it is sent.
@@ -1410,6 +1424,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 						// Ownership reports point at the statement, so the
 						// field says where in a literal the value went.
 						m.expr(&field.Value, fmt.Sprintf("stored in field `%s` of a new `%s`", field.Name, m.a.types.name(e.Type)))
+						stored = append(stored, inFlight{operand: &field.Value, taken: true})
 						continue
 					}
 					store(&field.Value)
@@ -1422,6 +1437,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 				}
 			}
 		}
+		m.holdInFlight(e, stored)
 	default:
 		eachChild(e, read, readBlock)
 	}
@@ -1479,14 +1495,21 @@ func (m *mover) call(e *air.Expr) {
 		}
 	}
 	borrowsTemporary := false
+	var made []inFlight
 	arg := func(i int) {
 		if how := takes(i); how != "" {
 			m.expr(&e.Args[i], how)
-		} else if m.operand(&e.Args[i]) {
-			borrowsTemporary = true
+			made = append(made, inFlight{operand: &e.Args[i], taken: true})
+		} else {
+			if m.operand(&e.Args[i]) {
+				borrowsTemporary = true
+			}
+			// Read in place: kept by its owner, or as a temporary.
+			made = append(made, inFlight{operand: &e.Args[i]})
 		}
 	}
 	defer func() {
+		m.holdInFlight(e, made)
 		// The temporary is freed when the statement ends, which would leave
 		// a pointer the call returned into it dangling.
 		if borrowsTemporary && m.a.types.isPointer(e.Type) {
@@ -1522,6 +1545,81 @@ func (m *mover) match(e *air.Expr, payload *air.MatchExprPayload, how string) {
 		branches = append(branches, m.branch(func() { m.block(&arm.Body, how) }))
 	}
 	m.merge(branches)
+}
+
+// inFlight is an operand, and whether the expression it is part of takes
+// its value. One that is not taken is read in place.
+type inFlight struct {
+	operand *air.Expr
+	taken   bool
+}
+
+// holdInFlight records, among the operands of e in the order they are made,
+// each one e takes whose value would be left in flight if an operand made
+// after it left the function or a loop part way through.
+func (m *mover) holdInFlight(e *air.Expr, operands []inFlight) {
+	leaves := false
+	for i := len(operands) - 1; i >= 0; i-- {
+		operand := operands[i].operand
+		if leaves && operands[i].taken && (m.movable(operand.Type) || m.implicit(operand.Type)) {
+			m.held[operand] = e
+		}
+		leaves = leaves || mayLeave(operand)
+	}
+}
+
+// mayLeave reports whether evaluating e may leave the expression it is part
+// of without finishing it: a `try` returns from the function, and a `break`
+// in a block leaves the loop around the expression.
+func mayLeave(e *air.Expr) bool {
+	found := false
+	var expr func(e *air.Expr)
+	var block func(b *air.Block)
+	expr = func(e *air.Expr) {
+		if e == nil || found {
+			return
+		}
+		if e.Kind == air.ExprTryResult || e.Kind == air.ExprTryMaybe {
+			found = true
+			return
+		}
+		eachChild(e, expr, block)
+	}
+	block = func(b *air.Block) {
+		for i := range b.Stmts {
+			st := &b.Stmts[i]
+			if st.Kind == air.StmtBreak {
+				found = true
+				return
+			}
+			for _, part := range []*air.Expr{st.Value, st.Expr, st.Target, st.Condition} {
+				expr(part)
+			}
+			if st.Kind == air.StmtWhile || st.Kind == air.StmtForMap {
+				// A `break` in a loop of the expression's own leaves only
+				// that loop, but a `try` in it still returns.
+				if mayReturn(&st.Body) {
+					found = true
+				}
+				continue
+			}
+			block(&st.Body)
+		}
+		expr(b.Result)
+	}
+	expr(e)
+	return found
+}
+
+// mayReturn reports whether a `try` in b may return from the function.
+func mayReturn(b *air.Block) bool {
+	found := false
+	eachExpr(b, func(e *air.Expr) {
+		if e.Kind == air.ExprTryResult || e.Kind == air.ExprTryMaybe {
+			found = true
+		}
+	})
+	return found
 }
 
 // matchSubject returns the subject expression a match variable is read from.

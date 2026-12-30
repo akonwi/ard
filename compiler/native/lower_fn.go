@@ -47,10 +47,14 @@ type fnCtx struct {
 	slots   []tempSlot
 	slotFor map[*air.Expr]tempSlot
 	pending []tempSlot
+	// inFlight holds, for each expression being made, the slots its
+	// operands are kept in until it takes them; see holdInFlight.
+	inFlight     map[*air.Expr][]tempSlot
+	inFlightSlot map[*air.Expr]tempSlot
 }
 
 func newFnCtx(l *lowerer, inst *instance, f *Func) *fnCtx {
-	return &fnCtx{l: l, inst: inst, fn: inst.fn, f: f, cur: &f.Body, slotFor: map[*air.Expr]tempSlot{}}
+	return &fnCtx{l: l, inst: inst, fn: inst.fn, f: f, cur: &f.Body, slotFor: map[*air.Expr]tempSlot{}, inFlight: map[*air.Expr][]tempSlot{}, inFlightSlot: map[*air.Expr]tempSlot{}}
 }
 
 // ---- builder ----

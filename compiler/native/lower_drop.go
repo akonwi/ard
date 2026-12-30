@@ -92,6 +92,11 @@ type FunctionDrops struct {
 	// CaptureCopies maps the creation of a closure that outlives the call to
 	// the captures, by position, that it takes a copy of.
 	CaptureCopies map[*air.Expr]map[int]bool
+	// Held maps an operand that the expression around it takes to that
+	// expression, when an operand made after it may leave part way
+	// through. It is kept where the function frees it on the way out
+	// until the expression has it.
+	Held map[*air.Expr]*air.Expr
 	// Moves maps an expression to the bindings it gives up: the read of a
 	// binding whose value is taken, a value that copies implicitly included
 	// where the read is the binding's last use, or the creation of a
@@ -407,6 +412,49 @@ func (c *fnCtx) holdAs(e *air.Expr, id air.TypeID, v Temp) error {
 	c.emit(Instr{Op: OpCopy, Dst: slot.temp, A: v})
 	c.pending = append(c.pending, slot)
 	return nil
+}
+
+// An operand whose value the expression around it takes is in flight from
+// when it is made until that expression is: an argument for an `own`
+// parameter, a field of a struct literal, an element of a list literal.
+// When an operand made after it may leave the function or a loop, as a
+// `try` or a `break` in a block may, the ownership check says to hold it.
+// It is then kept in a slot, which the function frees on the way out as it
+// frees a temporary, and which is cleared without freeing once the
+// expression has the value.
+
+// holdInFlight keeps v, the value of the operand e, until parent takes it.
+func (c *fnCtx) holdInFlight(e, parent *air.Expr, v Temp) error {
+	id, err := c.cty(e.Type)
+	if err != nil {
+		return err
+	}
+	if owns, err := c.l.ownsStorage(id); err != nil || !owns {
+		return err
+	}
+	slot, ok := c.inFlightSlot[e]
+	if !ok {
+		slot = tempSlot{air: id, temp: c.temp(c.typeOf(v))}
+		c.inFlightSlot[e] = slot
+		c.slots = append(c.slots, slot)
+		// Zeroed at the top of the function, ahead of any path to here.
+		c.f.Body = append([]Instr{{Op: OpZero, Dst: slot.temp, Line: c.fn.Pos.Line}}, c.f.Body...)
+	}
+	// A `break` that left the expression last time left its value here.
+	if err := c.dropAt(slot.air, c.addrOf(slot.temp)); err != nil {
+		return err
+	}
+	c.emit(Instr{Op: OpCopy, Dst: slot.temp, A: v})
+	c.inFlight[parent] = append(c.inFlight[parent], slot)
+	return nil
+}
+
+// letGo clears the slots of the operands e has taken, which are e's now.
+func (c *fnCtx) letGo(e *air.Expr) {
+	for _, slot := range c.inFlight[e] {
+		c.emit(Instr{Op: OpCopy, Dst: slot.temp, A: c.zero(c.typeOf(slot.temp))})
+	}
+	delete(c.inFlight, e)
 }
 
 // heldPlace returns the address of a part of a temporary, a field of a

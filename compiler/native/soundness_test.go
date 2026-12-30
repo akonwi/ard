@@ -587,3 +587,126 @@ fn main() {
 	}
 	runSoundCases(t, cases)
 }
+
+// leaveDecl declares what the programs below take and how they leave part
+// way through: a Result that fails for a positive number, and a Maybe that
+// is empty for one.
+const leaveDecl = `struct Holder {
+  tok: Tok,
+  n: Int,
+}
+
+struct Lists {
+  items: [Str],
+  n: Int,
+}
+
+fn maybe(i: Int) Int? {
+  if i > 0 {
+    Maybe::new()
+  } else {
+    Maybe::new(i)
+  }
+}
+
+fn three(own t: Tok, own u: Tok, n: Int) Int {
+  t.n + u.n + n
+}
+
+fn keepl(own xs: [Str], n: Int) Int {
+  xs.size() + n
+}
+
+`
+
+// A value an expression takes is made before the operands after it. When
+// one of those leaves the function with `try`, or the loop around it with
+// `break`, the value is left in flight: the binding it was moved out of has
+// given it up, and the expression that would have taken it never runs.
+func TestValuesInFlightWhenAnOperandLeaves(t *testing.T) {
+	run := func(body string) string {
+		return `fn run(i: Int) Int!Str {
+` + body + `
+}
+
+fn main() {
+  for i in [0, 1] {
+    match run(i) {
+      ok(n) => io::print("ok {n}"),
+      err(e) => io::print(e),
+    }
+  }
+}
+`
+	}
+	cases := []soundCase{
+		{name: "a moved binding before a try", program: run(`  let t = make(7)
+  Result::ok(two(move t, try fails(i)))`), stdout: "ok 7\nbad 1\n"},
+		{name: "a new value before a try", program: run(`  Result::ok(two(make(7), try fails(i)))`), stdout: "ok 7\nbad 1\n"},
+		{name: "a copy before a try", program: run(`  let t = make(7)
+  let h = Holder{tok: t, n: try fails(i)}
+  Result::ok(h.tok.n + t.n)`), stdout: "ok 14\nbad 1\n"},
+		{name: "two values before a try", program: run(`  let t = make(7)
+  Result::ok(three(move t, make(1), try fails(i)))`), stdout: "ok 8\nbad 1\n"},
+		{name: "a try in a nested call", program: run(`  let t = make(7)
+  Result::ok(two(move t, sink(make(try fails(i)))))`), stdout: "ok 7\nbad 1\n"},
+		{name: "a field of a struct literal", program: run(`  let h = Holder{tok: make(7), n: try fails(i)}
+  Result::ok(h.tok.n + h.n)`), stdout: "ok 7\nbad 1\n"},
+		{name: "an element of a list literal", program: run(`  let xs = [make(7), make(try fails(i))]
+  Result::ok(xs.size())`), stdout: "ok 2\nbad 1\n"},
+		{name: "a list in a struct literal", program: run(`  let l = Lists{items: ["a {i}"], n: try fails(i)}
+  Result::ok(l.items.size())`), stdout: "ok 1\nbad 1\n"},
+		{name: "a list before a try", program: run(`  let xs = ["a {i}", "b"]
+  Result::ok(keepl(move xs, try fails(i)))`), stdout: "ok 2\nbad 1\n"},
+		{name: "an entry of a map literal", program: run(`  let m: [Str: Tok] = ["a": make(7), "b": make(try fails(i))]
+  Result::ok(m.size())`), stdout: "ok 2\nbad 1\n"},
+		{name: "an element of a tuple", program: run(`  let a, b = (make(7), try fails(i))
+  Result::ok(a.n + b)`), stdout: "ok 7\nbad 1\n"},
+		{name: "a try on a Maybe", program: `fn run(i: Int) Int? {
+  let t = make(7)
+  Maybe::new(two(move t, try maybe(i)))
+}
+
+fn main() {
+  for i in [0, 1] {
+    io::print("{run(i).or(-1)}")
+  }
+}
+`, stdout: "7\n-1\n"},
+		{name: "a try with a catch block", program: `fn run(i: Int) Int {
+  let t = make(7)
+  two(move t, try fails(i) -> e {
+    -1
+  })
+}
+
+fn main() {
+  io::print("{run(0)} {run(1)}")
+}
+`, stdout: "7 -1\n"},
+		{name: "a break in a block", program: `fn run() Int {
+  mut s = 0
+  for i in [1, 2, 3] {
+    s =+ two(make(i), {
+      if i == 2 {
+        break
+      }
+      i
+    })
+  }
+  s
+}
+
+fn main() {
+  io::print("{run()}")
+}
+`, stdout: "2\n"},
+		{name: "a function value's own parameter", program: run(`  let f = fn(own t: Tok, n: Int) Int { t.n + n }
+  let t = make(7)
+  Result::ok(f(move t, try fails(i)))`), stdout: "ok 7\nbad 1\n"},
+	}
+	for i := range cases {
+		cases[i].program = leaveDecl + cases[i].program
+	}
+	runSoundCases(t, cases)
+}
