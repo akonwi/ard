@@ -6,7 +6,7 @@
 // things that cannot be copied, such as functions, cannot be used with the
 // functions that return items.
 
-fn new(size: Int?) [$T] {
+fn new(size: Int?, cap: Int?) [$T] {
   let list: [$T] = []
   list
 }

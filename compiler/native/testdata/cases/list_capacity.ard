@@ -1,0 +1,72 @@
+use go:fmt
+
+struct Holder {
+  items: [Str],
+}
+
+fn check(what: Str, got: Int, want: Int) {
+  if got != want {
+    panic("{what}: got {got}, want {want}")
+  }
+}
+
+fn total(items: [Int]) Int {
+  mut sum = 0
+  for item in items {
+    sum = sum + item
+  }
+  sum
+}
+
+fn noted(order: &mut [Str], name: Str, value: Int) Int {
+  order.push(name)
+  value
+}
+
+fn main() {
+  // A capacity makes room without changing the size.
+  let room = &mut List::new<Int>(cap: 8)
+  check("size with room", room.size(), 0)
+  for i in 1..5 {
+    room.push(i)
+  }
+  check("pushed into room", total(room.*), 15)
+
+  // A size and a capacity: the size's items are there, and zero.
+  let sized = &mut List::new<Int>(3, cap: 10)
+  check("sized", sized.size(), 3)
+  check("sized total", total(sized.*), 0)
+  sized.push(4)
+  check("sized after push", sized.size(), 4)
+
+  // The arguments are evaluated in the order they are written.
+  let order = &mut List::new<Str>()
+  let made = List::new<Int>(cap: noted(order, "cap", 4), size: noted(order, "size", 2))
+  check("made", made.size(), 2)
+  fmt::Println(order.at(0).or(""), order.at(1).or(""))
+
+  // truncate keeps the first items and drops the rest.
+  let items = &mut List::new<Int>(cap: 4)
+  for i in 1..5 {
+    items.push(i * 10)
+  }
+  items.truncate(to: 3)
+  check("truncated", items.size(), 3)
+  check("truncated total", total(items.*), 60)
+  items.truncate(to: 9)
+  check("past the end", items.size(), 3)
+  items.truncate(to: -2)
+  check("below zero", items.size(), 0)
+  items.push(7)
+  check("pushed after truncate", items.at(0).or(-1), 7)
+  check("nothing after the end", items.at(1).or(-1), -1)
+
+  // The same on a list that a struct holds, of values that are not numbers.
+  mut holder = Holder{items: ["a", "b", "c", "d"]}
+  let held = &mut holder.items
+  held.truncate(to: 2)
+  held.push("e")
+  fmt::Println(holder.items.size(), holder.items.at(1).or(""), holder.items.at(2).or(""))
+  held.truncate(to: 0)
+  fmt::Println(holder.items.size(), "lists truncate")
+}

@@ -96,11 +96,16 @@ func (c *fnCtx) optionalBound(e *air.Expr, fallback Temp) (Temp, error) {
 	if err != nil {
 		return NoTemp, err
 	}
+	return c.boundOr(bound, fallback)
+}
+
+// boundOr is an evaluated optional bound, or fallback when it is absent.
+func (c *fnCtx) boundOr(bound Temp, fallback Temp) (Temp, error) {
 	if c.typeOf(bound) == c.l.i64 {
 		return bound, nil
 	}
 	result := c.copyOf(fallback)
-	err = c.ifThen(c.getField(bound, maybeSome), func() error {
+	err := c.ifThen(c.getField(bound, maybeSome), func() error {
 		return c.assign(result, c.getField(bound, maybeValue))
 	})
 	return result, err
@@ -287,12 +292,28 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
-		// The size is optional; an absent size makes an empty list.
-		n, err := c.optionalBound(&e.Args[0], c.constInt(c.l.i64, 0))
+		if len(e.Args) < 1 || len(e.Args) > 2 {
+			return NoTemp, fmt.Errorf("native: List::new expects a size and a capacity")
+		}
+		// Both are optional and are evaluated in the order they are written.
+		// An absent size makes an empty list, and an absent capacity is the
+		// size. A capacity below the size is refused, as Go refuses it.
+		args, err := c.exprs(e.Args, e.ArgOrder())
 		if err != nil {
 			return NoTemp, err
 		}
-		return c.rt("ard_list_make", n, n, c.sizeOf(elemT), c.leafOf(elemT)), nil
+		n, err := c.boundOr(args[0], c.constInt(c.l.i64, 0))
+		if err != nil {
+			return NoTemp, err
+		}
+		if len(args) == 1 {
+			return c.rt("ard_list_make", n, n, c.sizeOf(elemT), c.leafOf(elemT)), nil
+		}
+		capacity, err := c.boundOr(args[1], n)
+		if err != nil {
+			return NoTemp, err
+		}
+		return c.rt("ard_list_make_cap", n, capacity, c.sizeOf(elemT), c.leafOf(elemT)), nil
 	case air.ExprMakeFixedArray:
 		t, err := c.ty(e.Type)
 		if err != nil {
@@ -439,6 +460,46 @@ func (c *fnCtx) collection(e *air.Expr) (Temp, error) {
 			return NoTemp, err
 		}
 		c.rt("ard_list_swap", list, args[0], args[1], c.sizeOf(elemT))
+		return c.zeroOf(e.Type)
+	case air.ExprListTruncate:
+		addr, info, err := c.pointerTo(e.Target)
+		if err != nil {
+			return NoTemp, err
+		}
+		if info.Kind != air.TypeList {
+			return NoTemp, fmt.Errorf("native: cannot truncate %s", info.Name)
+		}
+		elemT, err := c.l.nt(info.Elem)
+		if err != nil {
+			return NoTemp, err
+		}
+		to, err := c.expr(&e.Args[0])
+		if err != nil {
+			return NoTemp, err
+		}
+		if c.drops != nil {
+			// A program that frees its values frees each item past the new
+			// size before the list forgets it. The size is brought in to the
+			// list as the runtime brings it in.
+			lenAddr := c.fieldAddr(addr, c.l.listT, listLen)
+			n := c.load(lenAddr, c.l.i64)
+			from := c.copyOf(to)
+			if err := c.ifThen(c.cmp(CmpLt, from, c.constInt(c.l.i64, 0)), func() error {
+				return c.assign(from, c.constInt(c.l.i64, 0))
+			}); err != nil {
+				return NoTemp, err
+			}
+			err := c.ifThen(c.cmp(CmpLt, from, n), func() error {
+				return c.countTo(c.bin(BinSub, n, from), func(i Temp) error {
+					storage := c.load(c.fieldAddr(addr, c.l.listT, listPtr), c.l.ptr)
+					return c.dropAt(info.Elem, c.elemAddr(storage, elemT, c.bin(BinAdd, from, i)))
+				})
+			})
+			if err != nil {
+				return NoTemp, err
+			}
+		}
+		c.rt("ard_list_truncate", addr, to, c.sizeOf(elemT), c.leafOf(elemT))
 		return c.zeroOf(e.Type)
 	case air.ExprListSort:
 		list, info, err := c.through(e.Target)

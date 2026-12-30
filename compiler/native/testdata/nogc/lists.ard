@@ -50,4 +50,38 @@ fn main() {
     total =+ rows.size()
   }
   fmt::Println(total)
+  fmt::Println(truncated())
+}
+
+// List::new with a capacity, and truncate, which frees the items it drops.
+
+struct Row {
+  name: Str,
+  cells: [Int],
+}
+
+fn row(n: Int) Row {
+  Row{name: "row {n}", cells: [n, n + 1, n + 2]}
+}
+
+fn truncated() Int {
+  mut total = 0
+  for round in 200 {
+    let rows = &mut List::new<Row>(cap: 4)
+    for i in 6 {
+      rows.push(row(round + i))
+    }
+    rows.truncate(to: 2)
+    total =+ rows.size()
+    rows.push(row(round))
+    rows.truncate(to: 9)
+    total =+ rows.size()
+    rows.truncate(to: -1)
+    total =+ rows.size()
+    let names = &mut List::new<Str>(2, cap: 8)
+    names.push("n{round}")
+    names.truncate(to: 1)
+    total =+ names.size()
+  }
+  total
 }

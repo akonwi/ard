@@ -1411,6 +1411,25 @@ void ard_list_grow(ard_list *list, size_t elem_size, uint8_t leaf) {
   release(replaced);
 }
 
+// ard_list_make_cap makes a list of len zeroed elements with room for cap,
+// refusing a capacity below the size as Go's make does.
+ard_list ard_list_make_cap(int64_t len, int64_t cap, size_t elem_size, uint8_t leaf) {
+  if (len < 0) ard_panic_cstr("list size must not be negative");
+  if (cap < len) ard_panic_cstr("list capacity must not be less than its size");
+  return ard_list_make(len, cap, elem_size, leaf);
+}
+
+// ard_list_truncate shortens a list to at most `to` items and keeps its
+// storage. A size below zero is zero, and one at or past the end changes
+// nothing. What the items past it referred to is no longer referred to from
+// there.
+void ard_list_truncate(ard_list *list, int64_t to, size_t elem_size, uint8_t leaf) {
+  if (to < 0) to = 0;
+  if (to >= list->len) return;
+  if (!leaf) memset((uint8_t *)list->ptr + (size_t)to * elem_size, 0, (size_t)(list->len - to) * elem_size);
+  list->len = to;
+}
+
 void ard_list_prepend(ard_list *list, const void *elem, size_t elem_size, uint8_t leaf) {
   int64_t cap = list->len + 1;
   uint8_t *grown = alloc_elems((size_t)cap, elem_size, leaf);

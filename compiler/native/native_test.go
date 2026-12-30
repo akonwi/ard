@@ -163,6 +163,26 @@ fn main() {
 	}
 }
 
+// A list made with less room than its size is refused, as Go's make refuses
+// it, rather than given the room it needs.
+func TestListCapacityBelowSizePanics(t *testing.T) {
+	_, stderr, err := runNativeProcess(t, `
+use go:fmt
+
+fn main() {
+  let items = List::new<Int>(4, cap: 2)
+  fmt::Println(items.size())
+}
+`)
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 2 {
+		t.Fatalf("want exit status 2, got %v", err)
+	}
+	if want := "panic: list capacity must not be less than its size\n"; stderr != want {
+		t.Fatalf("stderr = %q, want %q", stderr, want)
+	}
+}
+
 func TestDeadlockIsReported(t *testing.T) {
 	_, stderr, err := runNativeProcess(t, `
 fn main() {
