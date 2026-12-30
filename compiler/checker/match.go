@@ -135,6 +135,15 @@ func (c *Checker) checkPatternMatch(s *parse.MatchExpression, subject Expression
 	}
 
 	c.finalizeMatchSubject(subject)
+	if allowMixedVoid && resultType == Void {
+		bodies := make([]*Block, 0, len(arms))
+		for i := range arms {
+			bodies = append(bodies, arms[i].Body)
+		}
+		if !c.resolveStatementBranches(bodies, s.GetLocation(), "Incompatible match branch types") {
+			return nil
+		}
+	}
 	return &PatternMatch{
 		Subject:    subject,
 		Arms:       arms,

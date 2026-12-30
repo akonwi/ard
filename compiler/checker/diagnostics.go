@@ -165,6 +165,7 @@ const (
 	DiagnosticCodeDivisionByZero                DiagnosticCode = "division_by_zero"
 	DiagnosticCodeInvalidConversion             DiagnosticCode = "invalid_conversion"
 	DiagnosticCodeRedundantNullableVoid         DiagnosticCode = "redundant_nullable_void"
+	DiagnosticCodeDiscardedBranchValue          DiagnosticCode = "discarded_branch_value"
 	DiagnosticCodeInvalidTupleDestructuring     DiagnosticCode = "invalid_tuple_destructuring"
 	DiagnosticCodeRedundantDestructuringSyntax  DiagnosticCode = "redundant_destructuring_syntax"
 )
@@ -256,6 +257,37 @@ func (c *Checker) addRedundantNullableVoid(location parse.Location) {
 		}
 	}
 	c.addDiagnostic(redundantNullableVoidDiagnostic{Span: span}.build())
+}
+
+type discardedBranchValueDiagnostic struct {
+	Actual Type
+	Span   SourceSpan
+}
+
+func (d discardedBranchValueDiagnostic) build() Diagnostic {
+	msg := fmt.Sprintf("This branch constructs a %s value that is discarded", formatTypeForDisplay(d.Actual))
+	diagnostic := newLabeledDiagnostic(
+		Warn,
+		msg,
+		"Discarded branch value",
+		"Assign it to a variable, return it, or use `let _ = ...` if discarding it is intentional.",
+		DiagnosticLabel{
+			Span:    d.Span,
+			Message: fmt.Sprintf("this %s value is never used", formatTypeForDisplay(d.Actual)),
+		},
+	)
+	diagnostic.Code = DiagnosticCodeDiscardedBranchValue
+	return diagnostic
+}
+
+func (c *Checker) addDiscardedBranchValue(actual Type, location parse.Location) {
+	span := c.sourceSpan(location)
+	for _, diagnostic := range c.diagnostics {
+		if diagnostic.Code == DiagnosticCodeDiscardedBranchValue && diagnostic.Primary.Span == span {
+			return
+		}
+	}
+	c.addDiagnostic(discardedBranchValueDiagnostic{Actual: actual, Span: span}.build())
 }
 
 type symbolKindDiagnostic struct {
