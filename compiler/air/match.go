@@ -278,7 +278,11 @@ func validateMatchTest(program *Program, info TypeInfo, test MatchTest) error {
 	case MatchTestBool:
 		kindOK = info.Kind == TypeBool
 	case MatchTestIntRange:
-		kindOK = (info.Kind == TypeInt || info.Kind == TypeRune || info.Kind == TypeByte) && test.Start <= test.End
+		// Every integer type is matched as Int is. A sized type that is
+		// not an integer is a float, which has no such patterns.
+		integer := info.Kind == TypeInt || info.Kind == TypeRune || info.Kind == TypeByte ||
+			(info.Kind == TypeScalar && info.Name != "Float32")
+		kindOK = integer && test.Start <= test.End
 	case MatchTestStr:
 		kindOK = info.Kind == TypeStr
 	case MatchTestEnum:

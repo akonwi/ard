@@ -79,6 +79,26 @@ let grade = match score {
 }
 ```
 
+### Other Integer Types
+
+Every sized integer type is matched the way `Int` is, and each pattern has to
+be a value of the type being matched. A `Byte` is matched with integers from 0
+to 255 and ranges of them, and a pattern may be an ASCII character:
+
+```ard
+fn kind(b: Byte) Str {
+  match b {
+    '\n' => "line ending",
+    '0'..'9' => "digit",
+    65..90 => "capital letter",
+    _ => "something else",
+  }
+}
+```
+
+A `Rune` is matched with rune literals and ranges of them, such as
+`'a'..'z'`.
+
 ### Mixed Patterns
 
 Combine specific values and ranges:

@@ -62,6 +62,48 @@ let from_runes: Str = Str::from(runes)
 
 `Str::from([Byte])` mirrors Go's `string([]byte)` conversion; validate bytes first if your program needs to reject invalid UTF-8.
 
+### Literals take the type that is expected
+
+A number written in the source has no type of its own until it is used. Where
+a type is expected, the number is of that type: in an annotated binding, a
+struct field, an argument, a function's result, or beside a value of that type.
+
+```ard
+fn checksum(seed: Byte, bytes: [Byte]) Byte {
+  mut sum = seed
+  for b in bytes {
+    sum = sum + b
+  }
+  sum
+}
+
+fn zero() Int32 {
+  0
+}
+
+let sum = checksum(7, [1, 2, 3])
+let first = "text".bytes().at(0).or(0)
+```
+
+The compiler checks that the number fits: `checksum(256, [])` is an error,
+since a `Byte` holds `0..255`. Where no type is expected, a number is an `Int`.
+
+Only literals do this. A variable keeps its type, and is converted with `from`,
+`try` or `fit` as below. A literal does not become a type that Go names, such as
+`time::Month`, without a conversion either.
+
+A character literal is a `Rune`, and a `Byte` where a `Byte` is expected, if it
+is an ASCII character:
+
+```ard
+fn is_bracket(b: Byte) Bool {
+  b == '[' or b == ']'
+}
+
+let line: &mut [Byte] = &mut []
+line.push('\n')
+```
+
 ### Numeric conversions
 
 Numbers convert through a static function on the **target** type. Which one you

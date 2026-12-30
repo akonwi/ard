@@ -2,7 +2,9 @@ package checker
 
 import (
 	"fmt"
+	"math/big"
 	"strconv"
+	"unicode"
 
 	"github.com/akonwi/ard/compiler/parse"
 )
@@ -235,6 +237,10 @@ func classifyMatchType(t Type) matchTypeKind {
 	case Str:
 		return matchKindStr
 	}
+	// Every other integer type is matched as Int is.
+	if isIntegerScalar(t) {
+		return matchKindInt
+	}
 	return matchKindOpaque
 }
 
@@ -353,7 +359,7 @@ func (c *Checker) checkPatternShape(expr parse.Expression, varID int, typ Type, 
 		}
 		return ctx.invalid(c, location, "Pattern in boolean match must be a boolean literal (true or false)", "expected `true`, `false`, `_`, or a name")
 	case matchKindInt:
-		return c.checkIntPattern(expr, ctx)
+		return c.checkIntPattern(expr, deref(typ), ctx)
 	case matchKindByte:
 		return c.checkBytePattern(expr, ctx)
 	case matchKindRune:
@@ -468,23 +474,26 @@ func unqualifiedUnionMember(union *Union, name string) (Type, int, bool, bool) {
 	return union.Types[found], found, true, false
 }
 
-func (c *Checker) checkIntPattern(expr parse.Expression, ctx *patternContext) Pattern {
+// checkIntPattern checks a pattern for a subject of an integer type other
+// than Byte: a literal, a range of them, or an enum variant. Each literal
+// has to be a value of the subject's type.
+func (c *Checker) checkIntPattern(expr parse.Expression, subject Type, ctx *patternContext) Pattern {
 	location := expr.GetLocation()
 	switch p := expr.(type) {
-	case *parse.NumLiteral, *parse.UnaryExpression:
-		value, err := c.extractIntFromPattern(expr)
-		if err != nil {
-			return ctx.invalid(c, location, fmt.Sprintf("Invalid integer literal: %s", err.Error()), "this is not a valid integer pattern")
+	case *parse.NumLiteral, *parse.UnaryExpression, *parse.RuneLiteral:
+		value, ok := c.intPatternValue(expr, subject, ctx, "Invalid integer literal", "this is not a valid integer pattern")
+		if !ok {
+			return nil
 		}
 		return &IntPattern{Location: location, Start: value, End: value}
 	case *parse.RangeExpression:
-		start, startErr := c.extractIntFromPattern(p.Start)
-		if startErr != nil {
-			return ctx.invalid(c, p.Start.GetLocation(), fmt.Sprintf("Invalid start value in range: %s", startErr.Error()), "range start must be an integer pattern")
+		start, ok := c.intPatternValue(p.Start, subject, ctx, "Invalid start value in range", "range start must be an integer pattern")
+		if !ok {
+			return nil
 		}
-		end, endErr := c.extractIntFromPattern(p.End)
-		if endErr != nil {
-			return ctx.invalid(c, p.End.GetLocation(), fmt.Sprintf("Invalid end value in range: %s", endErr.Error()), "range end must be an integer pattern")
+		end, ok := c.intPatternValue(p.End, subject, ctx, "Invalid end value in range", "range end must be an integer pattern")
+		if !ok {
+			return nil
 		}
 		if start > end {
 			return ctx.invalid(c, location, "Range start must be less than or equal to end", "range start must not exceed its end")
@@ -507,9 +516,24 @@ func (c *Checker) checkIntPattern(expr parse.Expression, ctx *patternContext) Pa
 	return ctx.invalid(c, location, fmt.Sprintf("Invalid pattern for Int match: %T", expr), "expected an integer literal, range, enum variant, `_`, or a name")
 }
 
+// checkBytePattern checks a pattern for a Byte subject: an integer from 0
+// to 255 or a range of them. As where a Byte is expected elsewhere, an
+// ASCII character literal is the Byte that encodes it.
 func (c *Checker) checkBytePattern(expr parse.Expression, ctx *patternContext) Pattern {
 	location := expr.GetLocation()
 	extractByte := func(node parse.Expression, loc parse.Location) (int, bool) {
+		if literal, ok := node.(*parse.RuneLiteral); ok {
+			value, valid := c.parseRuneLiteralValue(literal)
+			if !valid {
+				ctx.failed = true
+				return 0, false
+			}
+			if value > unicode.MaxASCII {
+				ctx.invalid(c, loc, fmt.Sprintf("'%c' is not an ASCII character, so it is not one Byte", value), "only an ASCII character is a `Byte`")
+				return 0, false
+			}
+			return int(value), true
+		}
 		value, err := c.extractIntFromPattern(node)
 		if err != nil {
 			ctx.invalid(c, loc, fmt.Sprintf("Invalid integer literal: %s", err.Error()), "this is not a valid byte pattern")
@@ -522,7 +546,7 @@ func (c *Checker) checkBytePattern(expr parse.Expression, ctx *patternContext) P
 		return value, true
 	}
 	switch p := expr.(type) {
-	case *parse.NumLiteral, *parse.UnaryExpression:
+	case *parse.NumLiteral, *parse.UnaryExpression, *parse.RuneLiteral:
 		value, ok := extractByte(expr, location)
 		if !ok {
 			return nil
@@ -582,6 +606,34 @@ func (c *Checker) checkRunePattern(expr parse.Expression, ctx *patternContext) P
 		return &IntPattern{Location: location, Start: int(start), End: int(end), Rune: true}
 	}
 	return ctx.invalid(c, location, "Pattern in Rune match must be a rune literal, range, or '_'", "expected a rune literal, range, `_`, or a name")
+}
+
+// intPatternValue returns the value of a literal in a pattern for a subject
+// of an integer type other than Byte, reporting one that the type cannot
+// hold. It reports false when the pattern is invalid, which it has then
+// said.
+func (c *Checker) intPatternValue(expr parse.Expression, subject Type, ctx *patternContext, what string, label string) (int, bool) {
+	location := expr.GetLocation()
+	if _, ok := expr.(*parse.RuneLiteral); ok {
+		ctx.invalid(c, location, fmt.Sprintf("A character is not a pattern for %s", subject), "expected an integer literal")
+		return 0, false
+	}
+	value, err := c.extractIntFromPattern(expr)
+	if err != nil {
+		ctx.invalid(c, location, fmt.Sprintf("%s: %s", what, err.Error()), label)
+		return 0, false
+	}
+	fits := c.intLiteralFitsType(int64(value), subject)
+	if isUnsignedScalar(subject) {
+		fits = value >= 0 && c.uintLiteralFitsType(big.NewInt(int64(value)), subject)
+	}
+	if !fits {
+		legacy := fmt.Sprintf("Integer literal %d overflows %s", value, subject)
+		c.addDiagnostic(numericLiteralOverflowDiagnostic{LegacyMessage: legacy, Span: c.sourceSpan(location), Target: subject}.build())
+		ctx.failed = true
+		return 0, false
+	}
+	return value, true
 }
 
 func (c *Checker) checkEnumPattern(expr parse.Expression, enum *Enum, ctx *patternContext) Pattern {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/akonwi/ard/compiler/goname"
@@ -5598,6 +5599,10 @@ func (c *Checker) checkBlockWithExpected(stmts []parse.Statement, setup func(), 
 }
 
 func (c *Checker) canCheckStatementAsExpectedExpression(stmt parse.Statement, expectedFinal Type, onlyMatchFinal bool) bool {
+	// A literal that ends a block takes the type the block is to have.
+	if expr, ok := stmt.(parse.Expression); ok && expectedFinal != Void && literalTargetType(expr, expectedFinal) != nil {
+		return true
+	}
 	// A generic function reference is instantiated from an expected function
 	// type (issue #593).
 	if id, ok := stmt.(*parse.Identifier); ok && expectedFinal != Void && c.isGenericFunctionReference(id) {
@@ -12257,6 +12262,77 @@ func contextualScalarOperandType(t Type) Type {
 	return nil
 }
 
+// checkCharacterLiteralAs checks a character literal where a Byte is
+// expected: an ASCII character is the Byte that encodes it. It returns nil
+// for anything else, a character literal being a Rune by default.
+func (c *Checker) checkCharacterLiteralAs(expr parse.Expression, expected Type) Expression {
+	literal, ok := expr.(*parse.RuneLiteral)
+	if !ok || expected != Byte {
+		return nil
+	}
+	value, valid := c.parseRuneLiteralValue(literal)
+	if !valid {
+		return &TypedIntLiteral{Value: 0, Text: "0", Typed: Byte}
+	}
+	if value > unicode.MaxASCII {
+		legacy := fmt.Sprintf("'%c' is not an ASCII character, so it is not one Byte", value)
+		c.addDiagnostic(invalidLiteralDiagnostic{LegacyMessage: legacy, Span: c.sourceSpan(literal.GetLocation()), Label: "only an ASCII character is a `Byte`"}.build())
+	}
+	return &TypedIntLiteral{Value: int(value), Text: strconv.Itoa(int(value)), Typed: Byte}
+}
+
+// literalTargetType returns the type a literal takes where `expected` is
+// expected, or nil if the expression is not a literal that takes its type
+// from where it is written, or `expected` is not a type it can take. A
+// number is any of Ard's integer types, or a float type if it is written
+// with a point; a character is a Byte. A nullable type stands for its inner
+// type, and a type that is not yet known gives the literal nothing to go
+// by.
+func literalTargetType(expr parse.Expression, expected Type) Type {
+	if expected == nil {
+		return nil
+	}
+	target := expected
+	if maybe, ok := target.(*Maybe); ok {
+		target = maybe.Of()
+	}
+	if target == nil || hasGenericsInType(target) {
+		return nil
+	}
+	// A type that Go names is not taken by a literal on its own: a number
+	// becomes one by a conversion that says so.
+	if _, ok := target.(*ForeignType); ok {
+		return nil
+	}
+	underlying := target
+	if _, ok := expr.(*parse.RuneLiteral); ok {
+		if target == Byte {
+			return target
+		}
+		return nil
+	}
+	if !isUntypedNumLiteral(expr) {
+		return nil
+	}
+	num, _ := expr.(*parse.NumLiteral)
+	if unary, ok := expr.(*parse.UnaryExpression); ok {
+		num, _ = unary.Operand.(*parse.NumLiteral)
+	}
+	if num == nil {
+		return nil
+	}
+	if strings.Contains(num.Value, ".") {
+		if underlying == Float32 || underlying == Float64 {
+			return target
+		}
+		return nil
+	}
+	if isIntegerScalar(underlying) {
+		return target
+	}
+	return nil
+}
+
 // isUntypedNumLiteral reports whether an expression is a numeric literal
 // (optionally negated) that can adopt a scalar type from context, matching
 // Go's untyped-constant behavior for expressions like `5 * time::Second`.
@@ -12295,6 +12371,29 @@ func (c *Checker) checkScalarOperands(leftExpr, rightExpr parse.Expression) (Exp
 }
 
 func (c *Checker) checkScalarOperandExprs(leftExpr, rightExpr parse.Expression) (Expression, Expression) {
+	// A character literal beside a Byte is a Byte.
+	_, leftChar := leftExpr.(*parse.RuneLiteral)
+	_, rightChar := rightExpr.(*parse.RuneLiteral)
+	if (leftChar && !rightChar && !isUntypedNumLiteral(rightExpr)) || (rightChar && !leftChar && !isUntypedNumLiteral(leftExpr)) {
+		literal, other := leftExpr, rightExpr
+		if rightChar {
+			literal, other = rightExpr, leftExpr
+		}
+		checked := c.checkExpr(other)
+		if checked == nil {
+			return nil, nil
+		}
+		var character Expression
+		if deref(checked.Type()) == Byte {
+			character = c.checkExprAs(literal, Byte)
+		} else {
+			character = c.checkExpr(literal)
+		}
+		if leftChar {
+			return character, checked
+		}
+		return checked, character
+	}
 	leftLit := isUntypedNumLiteral(leftExpr) || c.isUntypedGoConstant(leftExpr)
 	rightLit := isUntypedNumLiteral(rightExpr) || c.isUntypedGoConstant(rightExpr)
 	if leftLit == rightLit {
@@ -12502,6 +12601,9 @@ func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, exp
 	}
 	if constant := c.checkUntypedGoConstantAs(expr, expectedType); constant != nil {
 		return constant
+	}
+	if literal := c.checkCharacterLiteralAs(expr, expectedType); literal != nil {
+		return literal
 	}
 	if checked, ok := c.checkGenericFunctionValueAs(expr, expectedType, expectation, argumentParameter); ok {
 		return checked
@@ -14167,6 +14269,11 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 						break
 					}
 				}
+				// A literal for a nullable parameter takes the type inside it.
+				if target := literalTargetType(resolvedExprs[i], expectedType); target != nil {
+					checkedArg = c.checkExprAsArgument(resolvedExprs[i], target, fnDefCopy.Parameters[i])
+					break
+				}
 				checkedArg = c.checkExpr(resolvedExprs[i])
 			case *parse.Identifier, *parse.StaticProperty:
 				// A generic function reference is instantiated from the
@@ -14205,7 +14312,13 @@ func (c *Checker) checkAndProcessArguments(fnDef *FunctionDef, resolvedExprs []p
 					}
 				}
 			default:
-				checkedArg = c.checkExpr(resolvedExprs[i])
+				// A character literal takes the parameter's type where that
+				// is a Byte, as it takes the type of an annotated binding.
+				if target := literalTargetType(resolvedExprs[i], expectedType); target != nil {
+					checkedArg = c.checkExprAsArgument(resolvedExprs[i], target, fnDefCopy.Parameters[i])
+				} else {
+					checkedArg = c.checkExpr(resolvedExprs[i])
+				}
 			}
 		})
 
