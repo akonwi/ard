@@ -1,0 +1,45 @@
+use go:fmt
+
+fn classify(b: Byte) Str {
+  match b {
+    0 => "nul",
+    10 => "nl",
+    48..57 => "digit",
+    65..90 => "upper",
+    97..122 => "lower",
+    _ => "other",
+  }
+}
+
+fn rune_kind(r: Rune) Str {
+  match r {
+    '\n' => "nl",
+    '0'..'9' => "digit",
+    'a'..'z' => "lower",
+    'A'..'Z' => "upper",
+    'é'..'ÿ' => "latin",
+    _ => "other",
+  }
+}
+
+fn pair(a: Byte, b: Byte) Int {
+  match (a, b) {
+    (0..9, 0..9) => 1,
+    _ => 2,
+  }
+}
+
+fn echo_byte(b: Byte) Int {
+  Int::from(b)
+}
+
+fn main() {
+  for n in [0, 10, 53, 65, 122, 255] {
+    fmt::Println(classify(Byte::fit(n)))
+  }
+  for r in ['\n', '7', 'm', 'Z', 'ö', '!'] {
+    fmt::Println(rune_kind(r))
+  }
+  fmt::Println(pair(Byte::from(3), Byte::from(9)), pair(Byte::from(10), Byte::from(0)))
+  fmt::Println(echo_byte(67))
+}
