@@ -1033,3 +1033,29 @@ fn tok_text(m: &Tok?, d: &Str) &Str {
 		t.Errorf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(got, "\n  "), want)
 	}
 }
+
+// A name for an element that owns storage borrows its collection; the help
+// for a change to the collection while the name is in use says to give the
+// name a copy of the element.
+func TestChangeUnderANameForAPartThatOwnsStorage(t *testing.T) {
+	program := lowerForTest(t, `fn sink(own xs: [[Int]]) Int {
+  xs.size()
+}
+
+fn main() {
+  let xs = [[1], [2, 3]]
+  let x = xs[1]
+  sink(move xs)
+  x.size()
+}
+`)
+	diagnostics := Check(program, Options{})
+	var got []string
+	for _, d := range diagnostics {
+		got = append(got, d.Message+" | "+d.Help)
+	}
+	want := "`xs` is moved while `x` still borrows it | finish using `x` first, or bind it to a copy of the part it names, with `.copy()`"
+	if len(got) == 0 || got[0] != want {
+		t.Errorf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(got, "\n  "), want)
+	}
+}

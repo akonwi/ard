@@ -856,8 +856,14 @@ func (b *borrowCheck) used(root air.LocalID, path string, reads bool, what strin
 	if mutable {
 		borrows = "borrows it for writing"
 	}
+	help := fmt.Sprintf("finish using the borrow first, or work on `%s.copy()`", b.name(root))
+	if b.m.shared[holder] && isSourceBinding(b.m.fn, holder) {
+		// A name for a part that owns storage: the direct fix is a name
+		// for a copy of the part.
+		help = fmt.Sprintf("finish using `%s` first, or bind it to a copy of the part it names, with `.copy()`", b.name(holder))
+	}
 	b.report(fmt.Sprintf("%s is %s while %s still %s", b.subject(root), what, b.borrower(holder), borrows),
-		fmt.Sprintf("finish using the borrow first, or work on `%s.copy()`", b.name(root)), made, b.note(mutable))
+		help, made, b.note(mutable))
 }
 
 func (b *borrowCheck) block(blk *air.Block) {
