@@ -1149,6 +1149,38 @@ func TestAnalyzeAppliesTheOwnershipRulesWithoutTheCollector(t *testing.T) {
 	}
 }
 
+// A borrow of a parameter given by value cannot be returned without the
+// collector, and the editor says so. With the collector the function is
+// valid.
+func TestAnalyzeReportsAReturnedBorrowOfAParameter(t *testing.T) {
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
+	const source = "struct Tok {\n  text: Str,\n}\n\nfn text_of(t: Tok) &Str {\n  &t.text\n}\n\nfn main() {\n  let t = Tok{text: \"a\"}\n  text_of(t).size()\n}\n"
+	for _, collector := range []bool{true, false} {
+		m := manifest
+		if !collector {
+			m += "\n[native]\ncollector = false\n"
+		}
+		root := writeProject(t, map[string]string{"ard.toml": m, "main.ard": source})
+		fa, err := NewWorkspace(NewEngine(root)).Snapshot().Analyze(filepath.Join(root, "main.ard"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if collector {
+			if len(fa.Diagnostics) != 0 {
+				t.Fatalf("with the collector: unexpected diagnostics: %v", fa.Diagnostics)
+			}
+			continue
+		}
+		if len(fa.Diagnostics) != 1 {
+			t.Fatalf("diagnostics = %v, want one", fa.Diagnostics)
+		}
+		got := fa.Diagnostics[0]
+		if !strings.Contains(got.Message, "returns a borrow of its parameter `t`") || got.Location().Start.Row != 6 {
+			t.Fatalf("diagnostic = %q at line %d, want the returned borrow of `t` at line 6", got.Message, got.Location().Start.Row)
+		}
+	}
+}
+
 // A file the checker rejects has no ownership findings yet: they are made
 // of a program that passed it.
 func TestAnalyzeLeavesOwnershipToAFileThatChecks(t *testing.T) {
