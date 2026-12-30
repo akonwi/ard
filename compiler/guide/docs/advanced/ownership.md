@@ -287,7 +287,8 @@ A part of an element is the collection's as the element is, so
 `let items = bags[0].items` needs a copy too. A field of a value that a call
 just returned can be taken, since nothing else holds that value: in
 `let items = make_bag().items` the list is `items`'s, and the rest of the bag
-is freed when the statement is done.
+is freed when the statement is done. So can a field of what `expect`, `or`
+or `try` takes out of such a value: `find_bag().expect("there").items`.
 
 ## `map`, `and_then` and `map_err`
 
