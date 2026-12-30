@@ -558,7 +558,17 @@ func (l *lowerer) dropFn(id air.TypeID) (string, error) {
 
 	switch info.Kind {
 	case air.TypeStr:
-		c.rt("ard_str_free", c.load(value, t))
+		// Most strings a program drops are empty: the zeroes a binding is
+		// left with when its value is moved, or a field never given text.
+		// An empty string owns no bytes, so it is not handed to the
+		// runtime at all.
+		text := c.load(value, t)
+		if err := c.ifThen(c.cmp(CmpNe, c.getField(text, strLen), c.constInt(l.i64, 0)), func() error {
+			c.rt("ard_str_free", text)
+			return nil
+		}); err != nil {
+			return "", err
+		}
 	case air.TypeFunction:
 		c.rt("ard_env_free", c.getField(c.load(value, t), closureEnv))
 	case air.TypeChannel, air.TypeReceiver, air.TypeSender:

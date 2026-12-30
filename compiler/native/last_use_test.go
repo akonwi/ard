@@ -462,15 +462,15 @@ func TestValuesThatCopyAtTheirLastUse(t *testing.T) {
 				}
 				t.Run(group.name+"/"+tt.name+"/"+mode, func(t *testing.T) {
 					t.Parallel()
-					copied, live, stdout := runCountingStrings(t, lastUsePrelude+tt.program, debug)
-					if stdout != tt.stdout {
-						t.Fatalf("stdout = %q, want %q", stdout, tt.stdout)
+					counts := runCountingStrings(t, lastUsePrelude+tt.program, debug)
+					if counts.stdout != tt.stdout {
+						t.Fatalf("stdout = %q, want %q", counts.stdout, tt.stdout)
 					}
-					if copied != tt.copies {
-						t.Errorf("copied %d strings with bytes, want %d", copied, tt.copies)
+					if counts.copiedBytes != tt.copies {
+						t.Errorf("copied %d strings with bytes, want %d", counts.copiedBytes, tt.copies)
 					}
-					if live != 0 {
-						t.Errorf("%d objects live at exit, want none", live)
+					if counts.live != 0 {
+						t.Errorf("%d objects live at exit, want none", counts.live)
 					}
 				})
 			}
@@ -478,10 +478,18 @@ func TestValuesThatCopyAtTheirLastUse(t *testing.T) {
 	}
 }
 
+// stringCounts is what a program built to count strings reports as it
+// exits, and what it wrote.
+type stringCounts struct {
+	live                int
+	copied, copiedBytes int
+	freed, freedBytes   int
+	stdout              string
+}
+
 // runCountingStrings builds source with the collector off and a runtime
-// that counts strings, runs it, and returns how many strings with bytes it
-// copied, how many objects were live as it exited, and what it wrote.
-func runCountingStrings(t *testing.T, source string, debug bool) (copied, live int, stdout string) {
+// that counts strings, runs it, and returns what it reported and wrote.
+func runCountingStrings(t *testing.T, source string, debug bool) stringCounts {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "program")
 	buildWithoutCollector(t, source, BuildOptions{Output: binary, Debug: debug, countStrings: true})
@@ -494,16 +502,51 @@ func runCountingStrings(t *testing.T, source string, debug bool) (copied, live i
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("run: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
 	}
-	var collections, all, freed, freedBytes int
+	counts := stringCounts{stdout: out.String()}
+	var collections int
 	report := strings.SplitN(errs.String(), "\n", 2)
 	if len(report) != 2 {
 		t.Fatalf("stderr = %q, want the collector's report and the counts", errs.String())
 	}
-	if _, err := fmt.Sscanf(report[0], "ard: %d collections, %d objects live", &collections, &live); err != nil {
+	if _, err := fmt.Sscanf(report[0], "ard: %d collections, %d objects live", &collections, &counts.live); err != nil {
 		t.Fatalf("stderr = %q: %v", errs.String(), err)
 	}
-	if _, err := fmt.Sscanf(report[1], "ard: %d strings copied (%d with bytes), %d freed (%d with bytes)", &all, &copied, &freed, &freedBytes); err != nil {
+	if _, err := fmt.Sscanf(report[1], "ard: %d strings copied (%d with bytes), %d freed (%d with bytes)",
+		&counts.copied, &counts.copiedBytes, &counts.freed, &counts.freedBytes); err != nil {
 		t.Fatalf("stderr = %q: %v", errs.String(), err)
 	}
-	return copied, live, out.String()
+	return counts
+}
+
+// TestEmptyStringsAreFreedWhereTheyAre drops a hundred values whose strings
+// are empty, as the zeroes a binding is left with when its value moves are.
+// None of them is handed to the runtime to free: an empty string owns no
+// bytes. The strings with bytes still are.
+func TestEmptyStringsAreFreedWhereTheyAre(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	const program = `fn blank(i: Int) Tok {
+  Tok{text: "", n: i}
+}
+
+fn main() {
+  mut total = 0
+  for mut i = 0; i < 100; i =+ 1 {
+    let a = blank(i)
+    let b = make(i)
+    total =+ a.n + b.text.size()
+  }
+  io::print("{total}")
+}
+`
+	for _, debug := range []bool{true, false} {
+		counts := runCountingStrings(t, lastUsePrelude+program, debug)
+		if counts.stdout != "5240\n" {
+			t.Fatalf("stdout = %q", counts.stdout)
+		}
+		if counts.freed != counts.freedBytes || counts.freedBytes < 100 {
+			t.Errorf("freed %d strings, %d of them with bytes; want only those with bytes, at least 100", counts.freed, counts.freedBytes)
+		}
+	}
 }
