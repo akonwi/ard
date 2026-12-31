@@ -586,7 +586,10 @@ type mover struct {
 	// handled is the closure being given to `c::handle`, which owns what
 	// it captures for as long as the handle lasts.
 	handled *air.Expr
-	loops   []*loopFrame
+	// bound is the statement that binds or assigns a name, while its
+	// value is walked.
+	bound *air.Stmt
+	loops []*loopFrame
 	// reported holds the moves already named in a diagnostic, so one move is
 	// reported at its first later use only.
 	reported map[reportedMove]bool
@@ -1648,7 +1651,10 @@ func (m *mover) walkStmt(st *air.Stmt) {
 				}
 			})
 		}
+		outer := m.bound
+		m.bound = st
 		m.expr(st.Value, how)
+		m.bound = outer
 		m.bind(st.Local, st.Value, how != "")
 		// fresh, all: a name for a value some binding may hold reads it in place.
 		if how == "" && st.Value != nil && !m.fresh(st.Value) {
@@ -2013,6 +2019,8 @@ func (m *mover) expr(e *air.Expr, how string) {
 			if e.Kind == air.ExprUnsafeCast {
 				m.report("a value cannot be moved out of the `Any` that holds it",
 					"write `.copy()` on the value", air.SourcePos{}, "")
+			} else if st := m.bound; st != nil && st.Value == e && (e.Kind == air.ExprListAtChecked || e.Kind == air.ExprMapGet) {
+				m.namedLookup(st.Local, e)
 			} else {
 				m.report("an element cannot be moved out of the collection it is read from",
 					"write `.copy()` on the element", air.SourcePos{}, "")
@@ -2607,6 +2615,27 @@ func (m *mover) read(local air.LocalID) bool {
 		owner = a.root
 	}
 	return true
+}
+
+// namedLookup reports `let first = rows.at(i)` or `m.get(k)`: the name
+// would keep a Maybe of an element that still belongs to the collection.
+// Nothing is moved; a name for an element reads it in place, but a name
+// for a Maybe of one cannot.
+func (m *mover) namedLookup(local air.LocalID, e *air.Expr) {
+	from := "the collection"
+	of := "the collection"
+	if root, ok := localOf(e.Target); ok {
+		from = "`" + m.localName(root) + "`"
+		of = m.localName(root)
+	}
+	method := "at"
+	help := fmt.Sprintf("match on `%s.at(..)` where it is read, write `%s[..]` when the index is known to be in range, or bind `%s.at(..).copy()`", of, of, of)
+	if e.Kind == air.ExprMapGet {
+		method = "get"
+		help = fmt.Sprintf("match on `%s.get(..)` where it is read, or bind `%s.get(..).copy()`", of, of)
+	}
+	m.report(fmt.Sprintf("`%s` would keep an element of %s: a name for what `%s` returns cannot read the element in place", m.localName(local), from, method),
+		help, air.SourcePos{}, "")
 }
 
 // How a closure that outlives the call it is made in takes what it
