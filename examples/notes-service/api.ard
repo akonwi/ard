@@ -20,6 +20,12 @@ struct Problem {
   error: Str,
 }
 
+// What `/stats` answers.
+struct Report {
+  stats: Stats,
+  cached: Int,
+}
+
 struct Stats {
   requests: Int,
   created: Int,
@@ -291,7 +297,11 @@ fn handle(s: store::Store, request: http::Request, response: &mut http::Response
       _ => problem(response, 404, "no such note"),
     }
   } else if path == "/stats" {
-    send(response, 200, json::encode(stats.get()))
+    mut cached = 0
+    cache.use(fn(c: &mut Cache) {
+      cached = c.notes.size()
+    })
+    send(response, 200, json::encode(Report{stats: stats.get(), cached: cached}))
   } else {
     problem(response, 404, "nothing at {path}")
   }
