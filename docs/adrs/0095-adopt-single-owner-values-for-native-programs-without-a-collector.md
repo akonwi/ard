@@ -414,7 +414,23 @@ an owned wrapper (by a pattern, `expect` or destructuring) is that value,
 with what it borrows, not a borrow of the wrapper; a value given to a call
 whole, not as a list it may view, passes on what it borrows and lends no
 place of its own; and a function value read out of a parameter given by
-value, by any place, is the caller's, with what it keeps. A borrow of a
+value, by any place, is the caller's, with what it keeps. A binding moved
+into a call is not lent to what the call returns: the result carries what
+the moved value carried (what a closure borrows), and the binding, no
+longer holding it, may be given another value. Whether a value holds
+a function value is one walk of its type (holdsFunction: through lists,
+maps, Maybes, Results, tuples, unions, fixed arrays and structs, and a
+type parameter in a generic body), used by the callee's `returned` and by
+the caller's tie alike: a function may return what a function value read
+out of a by-value parameter keeps only because every call given a value
+that holds one ties its result to where that value is kept (keptAt),
+through any place, a call in the place (`expect`, `at`, `get`, `slice`),
+a pattern or a loop name. `map`, `and_then` and `map_err` of a Maybe or a
+Result tie their result to the callback as a call given it does, and to
+what they are called on; the verifier checks them as calls. A function
+value read out of a part of a value that may be new, as `m.or(make()).f`,
+is gone after the statement, and a call of it that returns a borrow is
+refused. A borrow of a
 part of a value an expression yields, as `&pass(p)[0]` or
 `&mp.or(p)[0]`, borrows whatever that value may be read from: each
 binding it lies in, and the loans of a call's result. The verifier checks

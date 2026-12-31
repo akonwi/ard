@@ -542,6 +542,20 @@ with the function that declares it. It can be called there, passed to a
 call and captured by a closure that stays, but not returned or kept:
 declare it at module scope instead.
 
+A closure moved into a call, as in `let g = keep(move f)`, belongs to
+what the call returns: `f` can be given another closure, and what `g`
+returns borrows what the closure borrowed.
+
+`map`, `and_then` and `map_err` hand back what their callback returns,
+so a result that borrows what the callback captured is in use as long
+as that borrow is:
+
+```ard
+mut xs = ["a"]
+let m = Maybe::new(0).map(fn(i: Int) Slice<Str> { xs.slice(start: i).expect("s") })
+xs = []                 // error: `xs` is assigned while `m` still borrows it
+```
+
 A borrow of a part of what an expression gives, as `&pass(p)[0]` or
 `&m.or(p)[0]`, borrows whatever that value is read from, as `&p[0]` does.
 
