@@ -1,5 +1,5 @@
 name = "differential"
-ard = ">= 0.52.0"
+ard = ">= 0.53.0"
 target = "go"
 
 [go.imports]
