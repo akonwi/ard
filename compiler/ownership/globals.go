@@ -377,7 +377,9 @@ func (a *analysis) summarizeViews() {
 		changed = false
 		for i := range a.program.Functions {
 			fn := &a.program.Functions[i]
-			if !a.types.holdsPointer(fn.Signature.Return) {
+			// A type parameter of a generic one may be a view (see
+			// typeFacts.mayHoldPointer).
+			if !a.types.holdsPointer(fn.Signature.Return) && !a.types.holdsParam(fn.Signature.Return, map[air.TypeID]bool{}) {
 				continue
 			}
 			id := air.FunctionID(i)
@@ -408,6 +410,21 @@ func (a *analysis) summarizeViews() {
 							if p, ok := paramOf(fn, &e.Args[j]); ok {
 								add(p)
 							}
+						}
+					}
+				case air.ExprCallClosure, air.ExprCallTrait:
+					// A function value or a trait method, whose body is not
+					// known, may return a view of any list it is given.
+					if !a.types.holdsPointer(e.Type) && !a.types.holdsParam(e.Type, map[air.TypeID]bool{}) {
+						return
+					}
+					for j := range e.Args {
+						t := e.Args[j].Type
+						if !a.types.holds(t, air.TypeList) && !a.types.holds(t, air.TypeSlice) && !a.types.holdsParam(t, map[air.TypeID]bool{}) {
+							continue
+						}
+						if p, ok := paramOf(fn, &e.Args[j]); ok {
+							add(p)
 						}
 					}
 				}

@@ -130,7 +130,7 @@ func runFreeing(t *testing.T, source string, debug bool) (string, int) {
 	}
 	var collections, live int
 	if _, err := fmt.Sscanf(errs.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
-		t.Fatalf("stderr = %q: %v", errs.String(), err)
+		t.Fatalf("stderr = %q: %v\nstdout:\n%s", errs.String(), err, out.String())
 	}
 	return out.String(), live
 }

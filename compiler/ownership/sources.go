@@ -257,14 +257,14 @@ func (m *mover) refersToTemporary(e *air.Expr) (found, slice bool) {
 // it is given by value.
 func (m *mover) tiedToResult(e *air.Expr, i int) bool {
 	types := m.a.types
-	if !types.holdsPointer(e.Type) {
+	if !types.mayHoldPointer(e.Type) {
 		return false
 	}
 	arg := e.Args[i].Type
-	if types.isPointer(arg) || types.holdsPointer(arg) {
+	if types.isPointer(arg) || types.mayHoldPointer(arg) {
 		return true
 	}
-	if info := types.info(arg); info != nil && info.Kind == air.TypeFunction && types.holdsPointer(info.Return) {
+	if info := types.info(arg); info != nil && info.Kind == air.TypeFunction && types.mayHoldPointer(info.Return) {
 		return true
 	}
 	if e.Kind == air.ExprCall {
@@ -275,5 +275,5 @@ func (m *mover) tiedToResult(e *air.Expr, i int) bool {
 		}
 		return false
 	}
-	return types.holds(arg, air.TypeList) || types.holds(arg, air.TypeSlice)
+	return types.mayHoldList(arg)
 }

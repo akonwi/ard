@@ -168,7 +168,7 @@ func (m *mover) heldElsewhere() map[air.LocalID]bool {
 				rooted(e.Target)
 			}
 		}
-		if types.isPointer(e.Type) || types.holdsPointer(e.Type) {
+		if types.isPointer(e.Type) || types.mayHoldPointer(e.Type) {
 			// A borrow may come from any binding it was made from.
 			if e.Target != nil {
 				rooted(e.Target)

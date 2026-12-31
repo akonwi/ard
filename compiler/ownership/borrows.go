@@ -331,6 +331,12 @@ type borrowCheck struct {
 	unaccounted []unaccounted
 }
 
+// inconsistent records what a verifier found, to be reported as the
+// compiler's error once the function is known to have no errors.
+func (b *borrowCheck) inconsistent(what string) {
+	b.unaccounted = append(b.unaccounted, unaccounted{what: what, pos: b.pos})
+}
+
 type unaccounted struct {
 	what string
 	pos  air.SourcePos
@@ -722,7 +728,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			return nil, false
 		}
 		child := b.m.a.functionByID(payload.Function)
-		returns := child != nil && b.m.a.types.holdsPointer(child.Signature.Return)
+		returns := child != nil && b.m.a.types.mayHoldPointer(child.Signature.Return)
 		for i, local := range payload.CaptureLocals {
 			slot := child != nil && i < len(child.Captures) && child.Captures[i].Mode == air.CaptureSlot
 			if b.holder(b.localType(local)) {
@@ -760,7 +766,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			if !b.carrier(arg.Type) {
 				continue
 			}
-			if info := b.m.a.types.info(arg.Type); info != nil && info.Kind == air.TypeFunction && !b.m.a.types.holdsPointer(info.Return) {
+			if info := b.m.a.types.info(arg.Type); info != nil && info.Kind == air.TypeFunction && !b.m.a.types.mayHoldPointer(info.Return) {
 				// A function that returns no borrow has none to pass back.
 				continue
 			}
@@ -809,12 +815,12 @@ func (b *borrowCheck) viewArgs(e *air.Expr) []int {
 		}
 		return result
 	}
-	if !b.m.a.types.holdsPointer(e.Type) {
+	if !b.m.a.types.mayHoldPointer(e.Type) {
 		return nil
 	}
 	var result []int
 	for i := range e.Args {
-		if t := e.Args[i].Type; !b.m.a.types.isPointer(t) && (b.m.a.types.holds(t, air.TypeList) || b.m.a.types.holds(t, air.TypeSlice)) {
+		if t := e.Args[i].Type; !b.m.a.types.isPointer(t) && b.m.a.types.mayHoldList(t) {
 			result = append(result, i)
 		}
 	}
@@ -952,11 +958,12 @@ func (b *borrowCheck) calledOutOf(e *air.Expr) {
 }
 
 // carrier reports whether a value of the type carries loans: it is a
-// pointer or a function value, or it holds one, as a Maybe of a closure
-// or of a borrow does.
+// pointer, a view or a function value, or holds one anywhere but behind a
+// pointer, as a Maybe of a borrow, a list of closures or a value of a type
+// parameter (which may be instantiated to a borrow) does.
 func (b *borrowCheck) carrier(t air.TypeID) bool {
 	types := b.m.a.types
-	return b.holder(t) || types.holdsPointer(t) || types.holds(t, air.TypeFunction)
+	return b.holder(t) || types.mayHoldPointer(t) || types.holdsFunction(t)
 }
 
 // callable reports whether the binding local holds a function value that
@@ -1165,7 +1172,10 @@ func verdictOf(kind holderKind, how access) verdict {
 // kindOf says what the binding local, holding key, is to what key is of.
 func (b *borrowCheck) kindOf(local air.LocalID, key loan) holderKind {
 	switch {
-	case key.alias && b.holdsCopy(local):
+	case key.alias:
+		// The holder holds the pointer itself, which a change through
+		// another copy leaves pointing at the same cell: hold keeps the
+		// mark for no other holder.
 		if key.mutable {
 			return kindWritingCopy
 		}
@@ -1216,6 +1226,10 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, throug
 		for key, pos := range carried {
 			if key.root != root || key.called || !overlap(key.path, path) {
 				continue
+			}
+			if key.alias && VerifyPlans && !b.holdsCopyOf(local, key.root) {
+				b.inconsistent(fmt.Sprintf("`%s`, a `%s`, holds a loan of kind copy of `%s`, a `%s`, which it cannot hold",
+					b.name(local), b.m.a.types.name(b.localType(local)), b.name(key.root), b.m.a.types.name(b.localType(key.root))))
 			}
 			switch verdictOf(b.kindOf(local, key), how) {
 			case unaffected:
@@ -1526,18 +1540,14 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 		} else {
 			carried = carried.add(b.nameLoans(st.Local, st.Value))
 		}
-		if len(carried) > 0 {
-			b.held[st.Local] = carried
-		} else {
-			delete(b.held, st.Local)
-		}
+		b.hold(st.Local, carried)
 	case air.StmtForMap:
 		for _, local := range []air.LocalID{st.Local, st.ValueLocal} {
 			b.rebound(local)
 			if st.Take {
 				continue
 			}
-			b.held[local] = b.held[local].add(b.inPlace(st.Target)).add(b.nameLoans(local, st.Target))
+			b.hold(local, b.held[local].add(b.inPlace(st.Target)).add(b.nameLoans(local, st.Target)))
 		}
 	case air.StmtAssign:
 		if !b.holder(b.localType(st.Local)) || b.function(st.Local) {
@@ -1555,7 +1565,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 		b.rebound(st.Local)
 		// A name assigned a part of another binding's value reads it in
 		// place, as one bound to it does.
-		b.held[st.Local] = b.held[st.Local].add(carried).add(b.nameLoans(st.Local, st.Value))
+		b.hold(st.Local, b.held[st.Local].add(carried).add(b.nameLoans(st.Local, st.Value)))
 	case air.StmtSetField, air.StmtSetPointee:
 		if root, path, exact, ok := b.reach(st.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
 			if st.Kind == air.StmtSetField && exact {
@@ -1633,7 +1643,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 					b.rebound(binding.Local)
 					delete(b.held, binding.Local)
 					if subject := matchSubject(e, payload, binding.Var); subject != nil {
-						b.held[binding.Local] = b.received(binding.Local, subject).add(b.inPlace(subject)).add(b.nameLoans(binding.Local, subject))
+						b.hold(binding.Local, b.received(binding.Local, subject).add(b.inPlace(subject)).add(b.nameLoans(binding.Local, subject)))
 					}
 				}
 			}
@@ -1643,15 +1653,13 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
 			b.rebound(payload.SomeLocal)
 			delete(b.held, payload.SomeLocal)
-			b.held[payload.SomeLocal] = b.received(payload.SomeLocal, e.Target).add(b.inPlace(e.Target)).add(b.nameLoans(payload.SomeLocal, e.Target))
+			b.hold(payload.SomeLocal, b.received(payload.SomeLocal, e.Target).add(b.inPlace(e.Target)).add(b.nameLoans(payload.SomeLocal, e.Target)))
 		}
 	case air.ExprTryResult, air.ExprTryMaybe:
 		if payload, _ := e.Payload.(*air.TryExprPayload); payload != nil && payload.CatchLocal >= 0 {
 			b.rebound(payload.CatchLocal)
 			delete(b.held, payload.CatchLocal)
-			if carried := b.received(payload.CatchLocal, e.Target); len(carried) > 0 {
-				b.held[payload.CatchLocal] = carried
-			}
+			b.hold(payload.CatchLocal, b.received(payload.CatchLocal, e.Target))
 		}
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
 		if VerifyPlans {
@@ -1896,10 +1904,47 @@ func (b *borrowCheck) handed(local air.LocalID, reads bool) {
 	b.throughCopy = false
 }
 
+// hold records the loans the binding local's value carries. A loan is
+// derived from the loan it came from by what the binding can do with it:
+// a loan a copy of a pointer holds (alias) stays a copy's only in a binding
+// that can hold the pointer itself (holdsCopyOf). Anything else that came
+// by it (a borrow of an element, a field or a slice through the copy, the
+// result of a call given the copy or of a closure that holds one) reads
+// what the pointer points at, and is a reader, a writer or a view of it.
+func (b *borrowCheck) hold(local air.LocalID, carried loans) {
+	if len(carried) == 0 {
+		delete(b.held, local)
+		return
+	}
+	derived := make(loans, len(carried))
+	for key, pos := range carried {
+		if key.alias && !b.holdsCopyOf(local, key.root) {
+			key.alias = false
+		}
+		if prev, ok := derived[key]; !ok || pos.Line < prev.Line || pos.Line == prev.Line && pos.Col < prev.Col {
+			derived[key] = pos
+		}
+	}
+	b.held[local] = derived
+}
+
 // holdsCopy reports whether the binding local can hold a copy of a
 // pointer: it is one, or a value that holds one.
 func (b *borrowCheck) holdsCopy(local air.LocalID) bool {
 	return b.carrier(b.localType(local))
+}
+
+// holdsCopyOf reports whether the binding local can hold a copy of the
+// pointer in root: its type is the pointer's, or holds it in a Maybe, a
+// Result, a tuple, a union or behind another pointer, or it holds a function
+// value, which may have captured a copy. A `&Str` borrowed out of a
+// `&mut [Str]` cannot, whatever it was derived from.
+func (b *borrowCheck) holdsCopyOf(local, root air.LocalID) bool {
+	t := b.localType(local)
+	if b.m.a.types.holds(t, air.TypeFunction) {
+		return true
+	}
+	return b.m.a.types.holdsType(t, b.localType(root))
 }
 
 // received returns the loans the binding local takes from the value of e
@@ -1932,6 +1977,9 @@ func (b *borrowCheck) received(local air.LocalID, e *air.Expr) loans {
 		}
 	}
 	carried, _ := b.loansOf(e)
+	if VerifyPlans {
+		b.verifyReceived(local, e, carried)
+	}
 	b.handedIn(carried, false)
 	return loans{}.add(carried)
 }
@@ -1987,7 +2035,9 @@ func (b *borrowCheck) readsThrough(e *air.Expr, i int) bool {
 // stored reports a borrow put where it would outlive the call it was made in.
 func (b *borrowCheck) stored(value *air.Expr, into string) {
 	types := b.m.a.types
-	if value == nil || !types.holdsPointer(value.Type) {
+	// A value of a type parameter may be a borrow, in a generic body
+	// checked as if each were (typeFacts.mayHoldPointer).
+	if value == nil || !types.mayHoldPointer(value.Type) {
 		return
 	}
 	what := "a borrow"
@@ -2236,6 +2286,20 @@ func (b *borrowCheck) writesThrough(e *air.Expr, operand *air.Expr, arg int) boo
 	return false
 }
 
+// viewParam reports whether the summary of the function's views
+// (summarizeViews) has its parameter p, which a call to it then holds a
+// loan of.
+func (b *borrowCheck) viewParam(p int) bool {
+	id := b.m.a.functionID(b.m.fn)
+	b.m.a.summarizeViews()
+	for _, q := range b.m.a.viewParams[id] {
+		if q == p {
+			return true
+		}
+	}
+	return false
+}
+
 // returned reports a result that borrows something the function owns, which
 // is gone once the function returns. What it owns includes the parameters
 // it was given by value, `own` or not, and a method's receiver unless the
@@ -2245,7 +2309,7 @@ func (b *borrowCheck) writesThrough(e *air.Expr, operand *air.Expr, arg int) boo
 // does not.
 func (b *borrowCheck) returned(result *air.Expr) {
 	types := b.m.a.types
-	if result == nil || !types.holdsPointer(b.m.fn.Signature.Return) {
+	if result == nil || !types.mayHoldPointer(b.m.fn.Signature.Return) {
 		return
 	}
 	carried, fresh := b.loansOf(result)
@@ -2261,10 +2325,11 @@ func (b *borrowCheck) returned(result *air.Expr) {
 		if b.m.borrowed[key.root] == borrowedCapture {
 			continue
 		}
-		if params := b.m.fn.Signature.Params; key.view && int(key.root) < len(params) && !params[key.root].Own {
+		if params := b.m.fn.Signature.Params; key.view && int(key.root) < len(params) && !params[key.root].Own && b.viewParam(int(key.root)) {
 			// A view of the storage of a list the function was given by
 			// value, which is the caller's: the caller's call holds the
-			// loan of it (callViews).
+			// loan of it (callViews). One the summary of the function's
+			// views does not show is refused, as no caller would hold it.
 			continue
 		}
 		if _, global := b.rootGlobal(key.root); global {
@@ -2354,7 +2419,7 @@ func bindingUnder(e *air.Expr) (air.LocalID, bool) {
 // so that the next shape of call loansOf does not follow fails a test
 // instead of building.
 func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
-	if !b.m.a.types.holdsPointer(e.Type) {
+	if !b.m.a.types.mayHoldPointer(e.Type) {
 		return
 	}
 	carried, fresh := b.loansOf(e)
@@ -2394,12 +2459,69 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 			})
 		})
 	}
-	if e.Kind == air.ExprCallClosure && b.m.a.types.holdsPointer(e.Type) {
-		check(e.Target, "the function value called")
+	// What to check is decided by the operands' types at the call, not by
+	// tiedToResult: every operand that is or holds a pointer, a view or a
+	// function value returning one, or that holds a list a view could be
+	// of. Only what a type, or the summary of a known function's views,
+	// shows cannot reach the result is left out.
+	types := b.m.a.types
+	views := map[int]bool{}
+	for _, i := range b.m.a.callViews(e) {
+		views[i] = true
+	}
+	operand := func(x *air.Expr, i int, what string) {
+		t := x.Type
+		switch {
+		case types.mayHoldPointer(t):
+		case types.holds(t, air.TypeFunction):
+			if info := types.info(t); info != nil && info.Kind == air.TypeFunction && !types.mayHoldPointer(info.Return) {
+				// A function value that returns no borrow.
+				return
+			}
+		case types.mayHoldList(t):
+			if e.Kind == air.ExprCall && i >= 0 && !views[i] {
+				// A list given by value to a function that returns no view
+				// of it.
+				return
+			}
+		default:
+			return
+		}
+		check(x, what)
+	}
+	if e.Kind == air.ExprCallClosure || e.Kind == air.ExprCallTrait {
+		operand(e.Target, -1, "the value called")
 	}
 	for i := range e.Args {
-		if b.m.tiedToResult(e, i) {
-			check(&e.Args[i], fmt.Sprintf("argument %d", i+1))
-		}
+		operand(&e.Args[i], i, fmt.Sprintf("argument %d", i+1))
 	}
+}
+
+// verifyReceived checks what the binding local takes from the value of e
+// against the bindings that value is read from: a value carries every loan
+// of whatever it is taken out of (through wrappers, unwrappings, `or`s,
+// blocks, elements, entries and fields), so each binding under one of its
+// sources that carries loans must have their roots among carried.
+func (b *borrowCheck) verifyReceived(local air.LocalID, e *air.Expr, carried loans) {
+	roots := map[air.LocalID]bool{}
+	for key := range carried {
+		roots[key.root] = true
+	}
+	eachSource(e, func(source *air.Expr) {
+		under, ok := bindingUnder(source)
+		if !ok || under == local {
+			return
+		}
+		if b.m.a.types.isPointer(b.localType(under)) && source.Kind != air.ExprLoadLocal {
+			// What a pointer points at carries none of the pointer's
+			// loans; the borrow of it is checked where it is made.
+			return
+		}
+		for key := range b.held[under] {
+			if !roots[key.root] && !key.called {
+				b.inconsistent(fmt.Sprintf("`%s` is taken from `%s`, which carries a loan of `%s`, and carries none", b.name(local), b.name(under), b.name(key.root)))
+				return
+			}
+		}
+	})
 }

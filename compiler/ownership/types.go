@@ -12,6 +12,9 @@ type typeFacts struct {
 	program *air.Program
 	owning  map[air.TypeID]bool
 	visited map[air.TypeID]bool
+	// plainParams has mayHoldPointer take every type parameter for a type
+	// that is no pointer and holds none: see moveCheck.plainOnly.
+	plainParams bool
 }
 
 func newTypeFacts(program *air.Program) *typeFacts {
@@ -238,6 +241,145 @@ func (t *typeFacts) holdsIn(id air.TypeID, kind air.TypeKind, visiting map[air.T
 			if any(field.Type) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// mayHoldPointer reports whether a value of the type may be or hold a
+// pointer or a view: it does (holdsPointer), or it is or holds a type
+// parameter, which a call may instantiate to one. A generic body is
+// checked once for every instantiation, so it is asked first as if every
+// type parameter were a borrow; a body that is sound only when none is
+// is checked again with plainParams set, and may not be instantiated
+// with one (moveCheck.plainOnly).
+func (t *typeFacts) mayHoldPointer(id air.TypeID) bool {
+	return t.holdsPointer(id) || (!t.plainParams && t.holdsParam(id, map[air.TypeID]bool{}))
+}
+
+// mayHoldList reports whether a value of the type may hold a list or a
+// view a borrow may be a view of: it does, or it is or holds a type
+// parameter, outside plainParams.
+func (t *typeFacts) mayHoldList(id air.TypeID) bool {
+	return t.holds(id, air.TypeList) || t.holds(id, air.TypeSlice) || (!t.plainParams && t.holdsParam(id, map[air.TypeID]bool{}))
+}
+
+// holdsParam reports whether a value of the type is or carries a value of a
+// type parameter where holdsPointer would find a pointer: directly, or in a
+// Maybe, a Result, a tuple, a union, a fixed array, a list or a map.
+func (t *typeFacts) holdsParam(id air.TypeID, visiting map[air.TypeID]bool) bool {
+	info := t.info(id)
+	if info == nil || visiting[id] {
+		return false
+	}
+	visiting[id] = true
+	defer delete(visiting, id)
+	parts := []air.TypeID{}
+	switch info.Kind {
+	case air.TypeParam:
+		return true
+	case air.TypeMaybe, air.TypeList, air.TypeFixedArray:
+		parts = append(parts, info.Elem)
+	case air.TypeMap:
+		parts = append(parts, info.Key, info.Value)
+	case air.TypeResult:
+		parts = append(parts, info.Value, info.Error)
+	case air.TypeTuple:
+		parts = append(parts, info.Elems...)
+	case air.TypeUnion:
+		for _, member := range info.Members {
+			parts = append(parts, member.Type)
+		}
+	}
+	for _, part := range parts {
+		if t.holdsParam(part, visiting) {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsFunction reports whether a value of the type is or holds a function
+// value anywhere but behind a pointer: directly, or in a Maybe, a Result, a
+// tuple, a union, a struct, a list or a map.
+func (t *typeFacts) holdsFunction(id air.TypeID) bool {
+	return t.holdsFunctionIn(id, map[air.TypeID]bool{})
+}
+
+func (t *typeFacts) holdsFunctionIn(id air.TypeID, visiting map[air.TypeID]bool) bool {
+	if t.holds(id, air.TypeFunction) {
+		return true
+	}
+	info := t.info(id)
+	if info == nil || visiting[id] {
+		return false
+	}
+	visiting[id] = true
+	defer delete(visiting, id)
+	switch info.Kind {
+	case air.TypeList, air.TypeFixedArray, air.TypeMaybe:
+		return t.holdsFunctionIn(info.Elem, visiting)
+	case air.TypeMap:
+		return t.holdsFunctionIn(info.Key, visiting) || t.holdsFunctionIn(info.Value, visiting)
+	case air.TypeResult:
+		return t.holdsFunctionIn(info.Value, visiting) || t.holdsFunctionIn(info.Error, visiting)
+	case air.TypeTuple:
+		for _, elem := range info.Elems {
+			if t.holdsFunctionIn(elem, visiting) {
+				return true
+			}
+		}
+	case air.TypeUnion:
+		for _, member := range info.Members {
+			if t.holdsFunctionIn(member.Type, visiting) {
+				return true
+			}
+		}
+	case air.TypeStruct:
+		for _, field := range info.Fields {
+			if t.holdsFunctionIn(field.Type, visiting) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// holdsType reports whether a value of type id is, or holds, a value of type
+// target: directly, or inside a Maybe, a Result, a tuple, a union, a fixed
+// array, a list, a map, or behind a pointer.
+func (t *typeFacts) holdsType(id, target air.TypeID) bool {
+	return t.holdsTypeIn(id, target, map[air.TypeID]bool{})
+}
+
+func (t *typeFacts) holdsTypeIn(id, target air.TypeID, visiting map[air.TypeID]bool) bool {
+	if id == target {
+		return true
+	}
+	info := t.info(id)
+	if info == nil || visiting[id] {
+		return false
+	}
+	visiting[id] = true
+	defer delete(visiting, id)
+	parts := []air.TypeID{}
+	switch info.Kind {
+	case air.TypeMaybe, air.TypeFixedArray, air.TypeList, air.TypeReference:
+		parts = append(parts, info.Elem)
+	case air.TypeResult:
+		parts = append(parts, info.Value, info.Error)
+	case air.TypeMap:
+		parts = append(parts, info.Key, info.Value)
+	case air.TypeTuple:
+		parts = append(parts, info.Elems...)
+	case air.TypeUnion:
+		for _, member := range info.Members {
+			parts = append(parts, member.Type)
+		}
+	}
+	for _, part := range parts {
+		if t.holdsTypeIn(part, target, visiting) {
+			return true
 		}
 	}
 	return false

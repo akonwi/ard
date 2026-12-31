@@ -9,9 +9,11 @@ import (
 
 // VerifyPlans has Check report an internal error where a plan disagrees
 // with itself: a binding it makes an owner, which the lowering frees, is
-// given a value that is not its own to free. The tests turn it on, and
-// ARD_VERIFY_OWNERSHIP does for a compiler run.
-var VerifyPlans = os.Getenv("ARD_VERIFY_OWNERSHIP") != ""
+// given a value that is not its own to free; a borrow carries no loan of a
+// binding it may be of, or a loan of a kind its holder's type cannot have.
+// An inconsistent plan is never lowered: the checks run in every build, and
+// ARD_VERIFY_OWNERSHIP=off turns them off only to measure what they cost.
+var VerifyPlans = os.Getenv("ARD_VERIFY_OWNERSHIP") != "off"
 
 // verifyOwners checks that every value a binding that owns what it holds is
 // given is one it may free: new, taken from where it was, or copied, at the

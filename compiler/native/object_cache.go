@@ -219,11 +219,24 @@ func (c *objectCache) kept(sum []byte, unit string, compileTo func(output string
 	return kept, nil
 }
 
+// trimGrace is how long after its last use an object or a directory of
+// headers is safe from trimming. Every build marks what it uses as used when
+// it starts using it (kept, keepHeaders), and finishes well within this, so
+// another build trimming the cache at the same time never removes what a
+// build is still compiling or linking with: it decides from times it read
+// before the other build marked them, and checks each again as it removes
+// it.
+const trimGrace = time.Hour
+
 // trimObjectCache removes the objects used longest ago once there are more
-// than the cache is meant to hold.
+// than the cache is meant to hold, leaving any used within trimGrace.
 func trimObjectCache(dir string) {
+	trimCache(dir, objectCacheLimit, time.Now().Add(-trimGrace))
+}
+
+func trimCache(dir string, limit int, usedBefore time.Time) {
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) <= objectCacheLimit {
+	if err != nil || len(entries) <= limit {
 		return
 	}
 	type object struct {
@@ -239,7 +252,15 @@ func trimObjectCache(dir string) {
 		objects = append(objects, object{path: filepath.Join(dir, entry.Name()), used: info.ModTime()})
 	}
 	sort.Slice(objects, func(i, j int) bool { return objects[i].used.Before(objects[j].used) })
-	for i := 0; i < len(objects)-objectCacheLimit*3/4; i++ {
+	for i := 0; i < len(objects)-limit*3/4; i++ {
+		if !objects[i].used.Before(usedBefore) {
+			// Every one after it was used more recently still.
+			return
+		}
+		// Used since it was listed: another build has it.
+		if info, err := os.Stat(objects[i].path); err != nil || !info.ModTime().Before(usedBefore) {
+			continue
+		}
 		os.RemoveAll(objects[i].path)
 	}
 }

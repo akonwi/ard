@@ -1,11 +1,13 @@
 package native
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const cachedProgram = `use go:fmt
@@ -135,5 +137,44 @@ func TestBuildMakesTheDirectoryOfItsOutput(t *testing.T) {
 	out, err := exec.Command(binary).Output()
 	if err != nil || strings.TrimSpace(string(out)) != "built" {
 		t.Fatalf("run: %q, %v", out, err)
+	}
+}
+
+// Trimming the cache leaves what was used within trimGrace, even past the
+// limit: another build may be compiling or linking with it, as the native
+// tests and a build run at the same time over one cache do.
+func TestTrimLeavesWhatWasUsedLately(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * trimGrace)
+	for i := 0; i < 8; i++ {
+		path := filepath.Join(dir, fmt.Sprintf("old-%d", i))
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 8; i++ {
+		if err := os.Mkdir(filepath.Join(dir, fmt.Sprintf("new-%d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trimCache(dir, 4, time.Now().Add(-trimGrace))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := map[string]bool{}
+	for _, entry := range entries {
+		left[entry.Name()] = true
+	}
+	for i := 0; i < 8; i++ {
+		if !left[fmt.Sprintf("new-%d", i)] {
+			t.Errorf("new-%d, used lately, was removed", i)
+		}
+		if left[fmt.Sprintf("old-%d", i)] {
+			t.Errorf("old-%d, used long ago, was left", i)
+		}
 	}
 }

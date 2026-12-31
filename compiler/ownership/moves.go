@@ -164,6 +164,7 @@ type FunctionPlan struct {
 func CheckWithPlan(program *air.Program, options Options) ([]Diagnostic, *Plan) {
 	a := newAnalysis(program, options, nil)
 	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}}}
+	c.plainOnly = c.genericVerdicts(program)
 	for i := range program.Functions {
 		fn := &program.Functions[i]
 		module := a.moduleByID(fn.Module)
@@ -171,7 +172,10 @@ func CheckWithPlan(program *air.Program, options Options) ([]Diagnostic, *Plan) 
 		if module == nil || !a.include(*module) || fn.Pos.Line == 0 {
 			continue
 		}
+		_, plain := c.plainOnly[air.FunctionID(i)]
+		a.types.plainParams = plain
 		c.function(fn, module)
+		a.types.plainParams = false
 	}
 	sort.SliceStable(c.diagnostics, func(i, j int) bool {
 		x, y := c.diagnostics[i], c.diagnostics[j]
@@ -191,6 +195,105 @@ type moveCheck struct {
 	diagnostics []Diagnostic
 	seen        map[Diagnostic]bool
 	plan        *Plan
+	// plainOnly holds the generic functions whose body is sound only when
+	// no type parameter is a pointer or a view, or holds one, with the
+	// first error their body has when one may be. Each is checked as if
+	// none were, and a use of one that gives a type parameter such a type
+	// is an error (plainArgs).
+	plainOnly map[air.FunctionID]Diagnostic
+}
+
+// genericVerdicts finds the generic functions that are sound only when their
+// type parameters stand for types that are no pointers and hold none. A
+// generic body is checked once for every type it is used with, as if each
+// type parameter were a borrow; one that fails so is plain only. Which one
+// does depends on which functions it uses are, so it is found again until
+// nothing changes.
+func (c *moveCheck) genericVerdicts(program *air.Program) map[air.FunctionID]Diagnostic {
+	a := c.a
+	plainOnly := map[air.FunctionID]Diagnostic{}
+	for changed := true; changed; {
+		changed = false
+		for i := range program.Functions {
+			fn := &program.Functions[i]
+			module := a.moduleByID(fn.Module)
+			if len(fn.TypeParams) == 0 || module == nil || !a.include(*module) || fn.Pos.Line == 0 {
+				continue
+			}
+			if _, found := plainOnly[air.FunctionID(i)]; found {
+				continue
+			}
+			trial := &moveCheck{a: a, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}}, plainOnly: plainOnly}
+			trial.function(fn, module)
+			if errors := Errors(trial.diagnostics); len(errors) > 0 {
+				plainOnly[air.FunctionID(i)] = errors[0]
+				changed = true
+			}
+		}
+	}
+	return plainOnly
+}
+
+// plainUses applies plainArgs to every expression in b, at the position of
+// the statement it is in.
+func (m *mover) plainUses(b *air.Block) {
+	var inExpr func(e *air.Expr)
+	inExpr = func(e *air.Expr) {
+		switch e.Kind {
+		case air.ExprCall, air.ExprMakeClosure, air.ExprFunctionRef:
+			m.plainArgs(e)
+		}
+		eachChild(e, inExpr, m.plainUses)
+	}
+	for i := range b.Stmts {
+		st := &b.Stmts[i]
+		m.setPos(st.Pos)
+		for _, e := range []*air.Expr{st.Value, st.Expr, st.Target, st.Condition} {
+			if e != nil {
+				inExpr(e)
+			}
+		}
+		m.plainUses(&st.Body)
+	}
+	if b.Result != nil {
+		m.setPos(b.ResultPos)
+		inExpr(b.Result)
+	}
+}
+
+// plainArgs reports a use of a generic function that is sound only when its
+// type parameters stand for plain types (plainOnly) which gives one a type
+// that is or holds a pointer or a view. Inside a generic body checked as if
+// every type parameter were a borrow, that includes passing one along.
+func (m *mover) plainArgs(e *air.Expr) {
+	payload, _ := e.Payload.(*air.CallExprPayload)
+	if payload == nil || m.c.plainOnly == nil {
+		return
+	}
+	why, plain := m.c.plainOnly[payload.Function]
+	if !plain {
+		return
+	}
+	callee := m.a.functionByID(payload.Function)
+	for i, arg := range payload.TypeArgs {
+		if !m.a.types.mayHoldPointer(arg) {
+			continue
+		}
+		name := "a type parameter"
+		if callee != nil && i < len(callee.TypeParams) {
+			name = "`$" + callee.TypeParams[i] + "`"
+		}
+		message := fmt.Sprintf("`%s` cannot be used with %s as `%s`: with a borrow or a view there, %s", why.Function, name, m.a.types.name(arg), why.Message)
+		if why.File == m.a.sourceFile(m.module) {
+			m.report(message, "use it with a type that owns its value", why.Pos, "here")
+			return
+		}
+		if why.Pos.Line > 0 {
+			message += fmt.Sprintf(" (%s:%d)", why.File, why.Pos.Line)
+		}
+		m.report(message, "use it with a type that owns its value", air.SourcePos{}, "")
+		return
+	}
 }
 
 func (c *moveCheck) add(d Diagnostic) {
@@ -514,6 +617,8 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 	// The function's own bindings are freed as it returns.
 	delete(m.scopes, &fn.Body)
 	checkBorrows(m)
+	m.pos = fn.Pos
+	m.plainUses(&fn.Body)
 	m.warnFiberGlobals()
 	c.plan.Functions[fn] = m.plan()
 }
@@ -801,7 +906,7 @@ func (m *mover) unwrapsNew(e *air.Expr) bool {
 // value, which may have borrowed one, or it is a value read where it is held.
 func (m *mover) refers(e *air.Expr, how string) bool {
 	types := m.a.types
-	if types.holdsPointer(e.Type) || types.isPointer(e.Type) || types.holds(e.Type, air.TypeFunction) {
+	if types.mayHoldPointer(e.Type) || types.isPointer(e.Type) || types.holds(e.Type, air.TypeFunction) {
 		return true
 	}
 	// fresh, all: a value that may be read in place refers to its holder.
@@ -1620,7 +1725,7 @@ func (m *mover) call(e *air.Expr) {
 	// called, as in `maker()(x)`, is a temporary like any argument. A
 	// borrow it returns may be of what it keeps, which goes with it.
 	calleeIsTemporary := m.operand(e.Target)
-	if (calleeIsTemporary || m.mayBeNew(e.Target)) && m.a.types.holdsPointer(e.Type) {
+	if (calleeIsTemporary || m.mayBeNew(e.Target)) && m.a.types.mayHoldPointer(e.Type) {
 		m.report("the call returns a borrow, and the function value it calls is gone after this statement",
 			"bind the function value to a name first", air.SourcePos{}, "")
 	}
@@ -1678,6 +1783,12 @@ func (m *mover) call(e *air.Expr) {
 		if how := takes(i); how != "" {
 			m.expr(&e.Args[i], how)
 			made = append(made, inFlight{operand: &e.Args[i], taken: true})
+			if gone, _ := m.refersToTemporary(&e.Args[i]); gone && m.tiedToResult(e, i) {
+				// Taking a borrow or a view takes the pointer, not what it
+				// points at: a temporary it refers to is still freed when
+				// the statement is done, and the result may be of it.
+				tiedTemporary = true
+			}
 		} else {
 			if m.operand(&e.Args[i]) {
 				tiedTemporary = tiedTemporary || m.tiedToResult(e, i)
