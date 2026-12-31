@@ -321,6 +321,14 @@ type borrowCheck struct {
 	liveEnd map[*air.Block]localSet
 	// held is the loans each binding's value may carry.
 	held map[air.LocalID]loans
+	// slotNeeds is what the verifier expects of assignedBy (noteSlotNeeds).
+	slotNeeds []slotNeed
+	// assignedBy holds, for a binding a closure made here assigns (a
+	// capture by slot), the loans of every such closure: the closure may
+	// run at any point after it is made and give the binding a value that
+	// borrows anything it does. The binding holds them for the rest of
+	// the function, whatever it is given here (hold).
+	assignedBy map[air.LocalID]loans
 	// live is liveAfter for the statement being checked.
 	live localSet
 	pos  air.SourcePos
@@ -584,7 +592,7 @@ func (b *borrowCheck) nameLoans(local air.LocalID, e *air.Expr) loans {
 
 // checkBorrows reports the borrow errors in the function m has walked.
 func checkBorrows(m *mover) {
-	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1, subjectDone: map[*air.Expr]bool{}}
+	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, assignedBy: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1, subjectDone: map[*air.Expr]bool{}}
 	b.ending = map[air.LocalID]bool{}
 	b.catches = map[*air.Block]bool{}
 	eachExpr(&m.fn.Body, func(e *air.Expr) {
@@ -610,6 +618,14 @@ func checkBorrows(m *mover) {
 			atExit.union(deferred)
 		}
 	})
+	// A binding of the enclosing function a closure assigns (a capture
+	// by slot) outlives the closure's call, so what it holds as the call
+	// ends is still in use.
+	for _, captured := range m.fn.Captures {
+		if captured.Mode == air.CaptureSlot {
+			atExit.add(captured.Local)
+		}
+	}
 	b.liveBlock(&m.fn.Body, atExit)
 	b.live = atExit
 	b.block(&m.fn.Body)
@@ -617,6 +633,10 @@ func checkBorrows(m *mover) {
 		b.pos = pos
 	}
 	b.returned(m.fn.Body.Result)
+	b.slotsKept()
+	if VerifyPlans {
+		b.verifySlotsKept()
+	}
 	if len(Errors(m.c.diagnostics)) == 0 {
 		// A program with errors is not built: a borrow it refuses carries
 		// what it likes.
@@ -1678,6 +1698,7 @@ func (b *borrowCheck) block(blk *air.Block) {
 		// What a catch block makes is returned, with the loans it carries
 		// as they are while its bindings are still there.
 		b.returned(blk.Result)
+		b.slotsKept()
 	}
 	b.leave(blk)
 	b.pos = outer
@@ -1901,6 +1922,11 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.used(local, "", false, "moved")
 		}
 	}
+	if VerifyPlans && len(b.slotNeeds) > 0 {
+		if live, ok := b.liveAfter[st]; ok {
+			b.verifySlotNeeds(live)
+		}
+	}
 	if len(b.pendingGone) > mark {
 		// The temporaries the statement made are freed now.
 		if live, ok := b.liveAfter[st]; ok {
@@ -1980,6 +2006,8 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			b.hold(payload.SomeLocal, b.received(payload.SomeLocal, e.Target).add(b.notePlaces(payload.SomeLocal, b.inPlace(e.Target).add(b.nameLoans(payload.SomeLocal, e.Target)))))
 		}
 	case air.ExprTryResult, air.ExprTryMaybe:
+		// A `try` may return from the function here.
+		b.slotsKept()
 		if payload, _ := e.Payload.(*air.TryExprPayload); payload != nil && payload.CatchLocal >= 0 {
 			b.rebound(payload.CatchLocal)
 			delete(b.held, payload.CatchLocal)
@@ -2240,6 +2268,9 @@ func (b *borrowCheck) handed(local air.LocalID, reads bool) {
 // result of a call given the copy or of a closure that holds one) reads
 // what the pointer points at, and is a reader, a writer or a view of it.
 func (b *borrowCheck) hold(local air.LocalID, carried loans) {
+	if extra := b.assignedBy[local]; len(extra) > 0 {
+		carried = loans{}.add(carried).add(extra)
+	}
 	if len(carried) == 0 {
 		delete(b.held, local)
 		return
@@ -2448,6 +2479,50 @@ func (b *borrowCheck) closure(e *air.Expr) {
 			b.used(local, "", true, "captured")
 		}
 	}
+	if outlives || child == nil {
+		return
+	}
+	if VerifyPlans {
+		b.noteSlotNeeds(e)
+	}
+	if skipSlotRules {
+		return
+	}
+	// A binding the closure may assign may be given, whenever the closure
+	// runs, a value that borrows anything the closure borrows, or a copy
+	// of a function value it captures; only what it captures can it borrow
+	// (slotsKept, in the closure).
+	var closureLoans loans
+	for i, local := range payload.CaptureLocals {
+		if i >= len(child.Captures) || child.Captures[i].Mode != air.CaptureSlot || !b.carrier(b.localType(local)) {
+			continue
+		}
+		if closureLoans == nil {
+			closureLoans, _ = b.loansOf(e)
+			if closureLoans == nil {
+				closureLoans = loans{}
+			}
+		}
+		extra := loans{}
+		for _, other := range payload.CaptureLocals {
+			if other != local {
+				extra[loan{root: other}] = b.pos
+			}
+		}
+		for key, pos := range closureLoans {
+			if key.root == local {
+				continue
+			}
+			if !key.alias {
+				// What the binding is given reads what it borrows; the
+				// closure's writing is the closure's.
+				key.mutable = false
+			}
+			extra[key] = pos
+		}
+		b.assignedBy[local] = loans{}.add(b.assignedBy[local]).add(extra)
+		b.hold(local, b.held[local])
+	}
 }
 
 // call reports two operands of one call that borrow the same binding when
@@ -2635,6 +2710,55 @@ func (b *borrowCheck) viewParam(p int) bool {
 // and a borrow of one would outlive it. A collected program keeps such a
 // copy alive while the borrow is, but these rules are for a program that
 // does not.
+// slotsKept checks, where a closure may return, what each binding of the
+// enclosing function it assigns (a capture by slot) holds: the binding
+// outlives the call, so it may keep a borrow only of what the enclosing
+// function keeps, a capture, or of a module binding nothing changes; not
+// of a parameter, of a binding of the closure's own, or of a value made in
+// it. Nor of a `mut` module binding: the enclosing function sees the
+// loans of what the closure captures (borrowCheck.assignedBy), not of the
+// module bindings it reads. A pointer of the closure's own is judged by
+// the loans it carries, which are the binding's too.
+func (b *borrowCheck) slotsKept() {
+	if skipSlotRules {
+		return
+	}
+	for _, captured := range b.m.fn.Captures {
+		if captured.Mode != air.CaptureSlot {
+			continue
+		}
+		var root air.LocalID
+		var made air.SourcePos
+		found := false
+		for key, pos := range b.held[captured.Local] {
+			if key.root == captured.Local || b.m.borrowed[key.root] == borrowedCapture {
+				continue
+			}
+			if b.isGone(key.root) {
+				// A borrow of a temporary, freed with its statement.
+				if !b.goneReported[key.root] {
+					b.reportGone(key.root, fmt.Sprintf("`%s` keeps it after the closure returns", b.name(captured.Local)), pos)
+				}
+				continue
+			}
+			if g, global := b.rootGlobal(key.root); global && !b.m.a.program.Globals[g].Mutable {
+				continue
+			}
+			if int(key.root) >= len(b.m.fn.Signature.Params) && b.pointer(key.root) && !b.m.boxes(key.root) {
+				continue
+			}
+			if !found || key.root < root {
+				root, made, found = key.root, pos, true
+			}
+		}
+		if !found {
+			continue
+		}
+		b.report(fmt.Sprintf("`%s` keeps a borrow of `%s` after the closure returns", b.name(captured.Local), b.name(root)),
+			fmt.Sprintf("give `%s` a value it owns, or a borrow of something the enclosing function keeps", b.name(captured.Local)), made, "borrowed here")
+	}
+}
+
 func (b *borrowCheck) returned(result *air.Expr) {
 	types := b.m.a.types
 	if result == nil || !types.mayHoldPointer(b.m.fn.Signature.Return) {
@@ -2733,6 +2857,38 @@ func bindingUnder(e *air.Expr) (air.LocalID, bool) {
 	for e != nil {
 		if local, ok := localOf(e); ok {
 			return local, true
+		}
+		switch e.Kind {
+		case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt,
+			air.ExprGetField, air.ExprTupleElem, air.ExprDeref, air.ExprListSlice:
+			e = e.Target
+		case air.ExprMutRef:
+			if isFreshRef(e) {
+				return 0, false
+			}
+			e = e.Target
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+// globalUnder reports whether the value of e is read in place from a
+// module binding, through the places and borrows bindingUnder follows.
+func globalUnder(e *air.Expr) bool {
+	_, ok := globalIDUnder(e)
+	return ok
+}
+
+// globalIDUnder is globalUnder, with the module binding.
+func globalIDUnder(e *air.Expr) (air.GlobalID, bool) {
+	for e != nil {
+		if e.Kind == air.ExprLoadGlobal {
+			if payload, _ := e.Payload.(*air.GlobalExprPayload); payload != nil {
+				return payload.Global, true
+			}
+			return 0, false
 		}
 		switch e.Kind {
 		case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt,
@@ -2858,7 +3014,9 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 				}
 				return
 			}
-			if g := placeRoot(source); g != nil && g.Kind == air.ExprLoadGlobal {
+			if globalUnder(source) {
+				// A module binding, or a part of one, as `&G` is: no
+				// binding of the function's.
 				return
 			}
 			b.unaccounted = append(b.unaccounted, unaccounted{

@@ -1201,6 +1201,20 @@ func checkBuildsUnlessRefusedFor(t *testing.T, program, refusal string) {
 	checkRefusedOrSound(t, program, 0)
 }
 
+// checkBuildsAndSound checks that program is not refused, and runs as it
+// does with the collector, with at most live objects left at exit.
+func checkBuildsAndSound(t *testing.T, program string, live int) {
+	t.Helper()
+	air, err := singleOwnerFrontendForTest("main.ard", program)
+	if err != nil {
+		t.Fatalf("frontend: %v\n%s", err, program)
+	}
+	if found := ownership.Check(air, ownership.Options{Include: FollowsOwnership}); len(found) > 0 {
+		t.Fatalf("refused: %d: %s", found[0].Pos.Line, found[0].Message)
+	}
+	checkRefusedOrSound(t, program, live)
+}
+
 // Maybe's and Result's `map`, `and_then` and `map_err` return what their
 // callback returns, which may borrow what the callback captured: the
 // result is tied to it, as a call given the callback is. At 647b17ec every

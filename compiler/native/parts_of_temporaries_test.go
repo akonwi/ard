@@ -152,6 +152,10 @@ fn first(p: &[Str]) &Str {
   &p[0]
 }
 
+fn noop() {
+  let x = 1
+}
+
 struct Acct {
   age: Int,
   tags: [Str],
@@ -189,8 +193,8 @@ fn tag(t: &mut [Str]) {
   let n = churn()
   io::print(v.expect("v")[0])`, receiver},
 		// Hazard-free: the closure gives `f` another callback that borrows
-		// only a capture. `f` is no longer known, so this is an ordinary
-		// refusal on a temporary receiver.
+		// only a capture. Every value `f` may hold is in the function's
+		// text, the closure's assignment included (everyDef).
 		{"a callback reassigned in a closure to one that borrows a capture", `let xs = ["c {1}", "d {2}"]
   mut f = fn(l: [Str]) Slice<Str> { xs.slice().expect("s") }
   let g = fn() {
@@ -199,7 +203,43 @@ fn tag(t: &mut [Str]) {
   g()
   let v = mkl().map(f)
   let n = churn()
-  io::print(v.expect("v")[0])`, receiver},
+  io::print(v.expect("v")[0])`, ""},
+		// Hazard-free: a closure assigns `f`, but only a function that
+		// changes no module binding. At 9a00319c `f` was taken to change
+		// every one.
+		{"a function value reassigned in a closure to one that changes nothing", `mut f = noop
+  let g = fn() {
+    f = noop
+  }
+  g()
+  let r = first(&GL)
+  f()
+  let n = churn()
+  io::print(r.*)`, ""},
+		// The verifier took a borrow a call returns of a module binding,
+		// `&GL`, for one of a value nothing keeps, from round ten until
+		// this round: an internal error on ordinary code.
+		{"a borrow a call returns of a module binding", `let r = first(&GL)
+  let n = churn()
+  io::print(r.*)`, ""},
+		{"a borrow a call returns of a module binding, which is then assigned", `let r = first(&GL)
+  GL = ["z {2}"]
+  io::print(r.*)`, "`GL` is assigned while `r` still borrows it"},
+		{"a borrow a call returns of a module binding, which is then changed", `let r = first(&GL)
+  GL.push("q")
+  io::print(r.*)`, "`GL` is changed while `r` still borrows it"},
+		{"a function value reassigned in a nested closure to one that changes a module binding", `mut f = noop
+  let g = fn() {
+    let h = fn() {
+      f = fn() { GL = ["z {2}"] }
+    }
+    h()
+  }
+  g()
+  let r = first(&GL)
+  f()
+  let n = churn()
+  io::print(r.*)`, "`GL` is changed by the call while `r` still borrows it"},
 		{"a function value reassigned in a closure to one that changes a module binding", `mut f = fn() { io::print("noop") }
   let g = fn() {
     f = fn() { GL = ["z {2}"] }
@@ -227,12 +267,20 @@ fn tag(t: &mut [Str]) {
 	}
 	for _, c := range cases {
 		program := soundnessPrelude + decls + "fn main() {\n  " + c.body + "\n}\n"
+		// The module binding's list and string, and the list's storage,
+		// are live at exit.
+		live := 0
 		if strings.Contains(c.body, "GL") {
 			program = soundnessPrelude + global + decls + "fn main() {\n  " + c.body + "\n}\n"
+			live = 3
 		}
 		want := c.want
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			if want == "" {
+				checkBuildsAndSound(t, program, live)
+				return
+			}
 			checkBuildsUnlessRefusedFor(t, program, want)
 		})
 	}

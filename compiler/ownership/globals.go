@@ -66,30 +66,19 @@ func (b *borrowCheck) changedByCall(e *air.Expr) {
 }
 
 // callChanges is analysis.callChanges for a call in this function, where
-// a function value a name holds may be known: a call of a name bound only
-// to closures and functions written here changes what they change.
+// a function value a name holds may be known: a call of a name given only
+// closures and functions written here, by the function or by a closure it
+// makes (functionsOf), changes what they change.
 func (b *borrowCheck) callChanges(e *air.Expr) []air.GlobalID {
 	if e.Kind != air.ExprCallClosure {
 		return b.m.a.callChanges(e)
 	}
-	local, ok := localOf(e.Target)
-	if !ok {
+	if _, ok := localOf(e.Target); !ok {
 		return b.m.a.callChanges(e)
 	}
-	defs, known := b.m.knownDefs(local)
-	if !known || len(defs) == 0 {
+	functions, known := b.m.functionsOf(e.Target)
+	if !known {
 		return b.m.a.callChanges(e)
-	}
-	var functions []air.FunctionID
-	for _, def := range defs {
-		if def == nil || def.Kind != air.ExprMakeClosure && def.Kind != air.ExprFunctionRef {
-			return b.m.a.callChanges(e)
-		}
-		payload, _ := def.Payload.(*air.CallExprPayload)
-		if payload == nil {
-			return b.m.a.callChanges(e)
-		}
-		functions = append(functions, payload.Function)
 	}
 	b.m.a.summarizeGlobals()
 	set := map[air.GlobalID]bool{}

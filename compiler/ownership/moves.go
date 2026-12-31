@@ -694,28 +694,8 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 	})
 	m.addressed = map[air.LocalID]bool{}
 	eachExpr(&fn.Body, func(e *air.Expr) {
-		if e.Kind != air.ExprMutRef || e.Target == nil {
-			return
-		}
-		if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && (payload.Mode == air.FreshValue || payload.ReadOnly) {
-			// A pointer to a value made for it, or one that cannot be
-			// written through.
-			return
-		}
-		// A pointer to the binding or a part of it; not one to what a
-		// pointer it holds points at, which leaves the binding as it is.
-		for x := e.Target; x != nil; x = x.Target {
-			if local, ok := localOf(x); ok {
-				m.addressed[local] = true
-				break
-			}
-			switch x.Kind {
-			case air.ExprGetField, air.ExprTupleElem, air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet:
-				if x.Target != nil && !m.a.types.isPointer(x.Target.Type) {
-					continue
-				}
-			}
-			break
+		if local, ok := m.writablePointerTo(e); ok {
+			m.addressed[local] = true
 		}
 	})
 	m.block(&fn.Body, "returned")
@@ -1119,7 +1099,7 @@ func (m *mover) functionsOf(e *air.Expr) (functions []air.FunctionID, known bool
 	if !ok {
 		return nil, false
 	}
-	defs, known := m.knownDefs(local)
+	defs, known := m.everyDef(local)
 	if !known || len(defs) == 0 {
 		return nil, false
 	}
@@ -1131,15 +1111,17 @@ func (m *mover) functionsOf(e *air.Expr) (functions []air.FunctionID, known bool
 	return functions, true
 }
 
-// knownDefs returns every value local may hold, the values the function's
-// own `let`s and assignments give it, and whether those are all: they are
-// not for a parameter or a capture, whose values come from elsewhere, for a
-// binding a closure assigns (slotCaptured), which may be given a value
-// where the closure is called, as through a Maybe or in a fiber, or for one
-// a pointer is taken to (addressed), which may be given a value through
-// it. A rule that reasons from what a binding is bound to asks this, and
-// treats a binding whose values are not all known as holding anything its
-// type allows.
+// knownDefs returns every value local is given by the function's own
+// `let`s and assignments, and whether those are all it may hold at the
+// point it is read in this function's frame: they are not for a parameter
+// or a capture, whose values come from elsewhere, for a binding a closure
+// assigns (slotCaptured), which is given the closure's value whenever the
+// closure runs, or for one a writable pointer is taken to (addressed). The
+// rules that ask what the binding holds where it is read, and so when a
+// closure may have run (whether it owns a cell, holds only new values,
+// names an element in place, or is a pointer only read through), ask this.
+// A rule that asks only which functions a function value held in it may be,
+// at any point, asks everyDef.
 func (m *mover) knownDefs(local air.LocalID) ([]*air.Expr, bool) {
 	if _, borrowed := m.borrowed[local]; borrowed || int(local) < len(m.fn.Signature.Params) {
 		return nil, false
@@ -1148,6 +1130,92 @@ func (m *mover) knownDefs(local air.LocalID) ([]*air.Expr, bool) {
 		return nil, false
 	}
 	return m.defs[local], true
+}
+
+// everyDef returns every value local may ever hold, flow-insensitively: the
+// values the function's `let`s and assignments give it, and those the
+// closures it makes, to any depth, assign to it through a capture. It
+// reports false when a value may arrive from outside the function's text:
+// for a parameter or a capture, or when a writable pointer is taken to it
+// here or in such a closure.
+func (m *mover) everyDef(local air.LocalID) ([]*air.Expr, bool) {
+	if _, borrowed := m.borrowed[local]; borrowed || int(local) < len(m.fn.Signature.Params) {
+		return nil, false
+	}
+	if m.addressed[local] {
+		return nil, false
+	}
+	defs := append([]*air.Expr{}, m.defs[local]...)
+	known := true
+	var inClosures func(fn *air.Function, local air.LocalID, depth int)
+	inClosures = func(fn *air.Function, local air.LocalID, depth int) {
+		eachExpr(&fn.Body, func(e *air.Expr) {
+			payload, _ := e.Payload.(*air.CallExprPayload)
+			if !known || e.Kind != air.ExprMakeClosure || payload == nil {
+				return
+			}
+			child := m.a.functionByID(payload.Function)
+			for i, captured := range payload.CaptureLocals {
+				if captured != local {
+					continue
+				}
+				if child == nil || i >= len(child.Captures) {
+					known = false
+					return
+				}
+				if child.Captures[i].Mode != air.CaptureSlot {
+					continue
+				}
+				if depth > 16 {
+					known = false
+					return
+				}
+				inner := child.Captures[i].Local
+				eachStmt(&child.Body, func(st *air.Stmt) {
+					if (st.Kind == air.StmtAssign || st.Kind == air.StmtLet) && st.Local == inner {
+						defs = append(defs, st.Value)
+					}
+				})
+				eachExpr(&child.Body, func(x *air.Expr) {
+					if l, ok := m.writablePointerTo(x); ok && l == inner {
+						known = false
+					}
+				})
+				inClosures(child, inner, depth+1)
+			}
+		})
+	}
+	inClosures(m.fn, local, 0)
+	if !known {
+		return nil, false
+	}
+	return defs, true
+}
+
+// writablePointerTo reports the binding e takes a writable pointer to, as
+// a whole or a part of it: not a pointer to a value made for it, one that
+// cannot be written through, or one to what a pointer the binding holds
+// points at, which leaves the binding as it is.
+func (m *mover) writablePointerTo(e *air.Expr) (air.LocalID, bool) {
+	if e.Kind != air.ExprMutRef || e.Target == nil {
+		return 0, false
+	}
+	if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && (payload.Mode == air.FreshValue || payload.ReadOnly) {
+		return 0, false
+	}
+	for x := e.Target; x != nil; x = x.Target {
+		if local, ok := localOf(x); ok {
+			return local, true
+		}
+		switch x.Kind {
+		case air.ExprGetField, air.ExprTupleElem, air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet:
+			if x.Target != nil && !m.a.types.isPointer(x.Target.Type) {
+				continue
+			}
+		}
+		break
+	}
+	return 0, false
 }
 
 // goneAfterStatement reports whether e, an operand read where it is,
