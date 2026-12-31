@@ -78,6 +78,18 @@ func (m *mover) verifyOwners(plan *FunctionPlan) {
 			})
 		}
 	}
+	// A pointer lent for writing to a value nothing keeps points at where
+	// the statement keeps the value, so that what is written through it
+	// is what the statement frees.
+	for e := range m.lent {
+		payload, _ := e.Payload.(*air.ReferenceExprPayload)
+		if payload == nil || payload.ReadOnly || m.toC[e] || e.Target == nil || !m.movable(e.Target.Type) && !m.implicit(e.Target.Type) {
+			continue
+		}
+		if !m.temporaries[e.Target] {
+			m.internal(fmt.Sprintf("a pointer lent for writing is to a value the statement does not free (expression kind %d)", e.Target.Kind), m.fn.Pos)
+		}
+	}
 	// A name a pattern binds owns the part it names when the match owns
 	// what it looks at.
 	eachExpr(&m.fn.Body, func(e *air.Expr) {

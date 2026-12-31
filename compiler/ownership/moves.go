@@ -1349,6 +1349,13 @@ func (m *mover) operand(e *air.Expr) bool {
 		// pointer is to where it is kept until the statement is done.
 		m.lent[e] = true
 		m.writableCellOf(e, payload)
+		if !skipLentStatic && !payload.ReadOnly && e.Target != nil && !m.fresh(e.Target) && m.ownsOutright(e.Target) && (m.movable(e.Target.Type) || m.implicit(e.Target.Type)) {
+			// `&mut Maybe::new<T>()` given to a call: what the call writes
+			// through the pointer is kept where the statement frees it.
+			m.temporaries[e.Target] = true
+			m.expr(e.Target, "")
+			return true
+		}
 		m.operand(e.Target)
 		return true
 	}
@@ -1369,17 +1376,24 @@ func (m *mover) operand(e *air.Expr) bool {
 	return temporary
 }
 
+// skipLentStatic has operand keep `&mut` of a value with no storage of its
+// own on the stack, where nothing frees what is written through it, for a
+// test to show the verifier finds it.
+var skipLentStatic bool
+
 // writableCellOf reports `&mut` of a value the statement does not own:
 // one a binding, an `Any` or a c::Handle holds, reached through `or`, a
 // match, `unsafe::cast` or `value()`. The pointer is to a cell made for the
 // statement, which gets a copy of the value's descriptor and shares its
 // storage; a change through it that grows or replaces that storage frees
 // what the owner still holds, which frees it again. `&` of such a value
-// only reads it, and `&mut` of a new value is the cell's own. C, given
+// only reads it. `&mut` of a value the statement owns outright, new or
+// with no storage freeing touches (an empty Maybe, a literal), is the
+// cell's own: nothing else frees what the cell shares. C, given
 // the pointer for a call, writes the elements or fields it points at,
 // which are the owner's own, and cannot grow or free the storage.
 func (m *mover) writableCellOf(e *air.Expr, payload *air.ReferenceExprPayload) {
-	if payload.ReadOnly || m.toC[e] || e.Target == nil || m.fresh(e.Target) || !(m.movable(e.Target.Type) || m.implicit(e.Target.Type)) {
+	if payload.ReadOnly || m.toC[e] || e.Target == nil || m.ownsOutright(e.Target) || !(m.movable(e.Target.Type) || m.implicit(e.Target.Type)) {
 		return
 	}
 	what := "a value this statement does not own"
