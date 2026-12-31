@@ -956,6 +956,16 @@ func (m *mover) walkStmt(st *air.Stmt) {
 			// that value: a part of it is taken out of it, and a block's
 			// value is not left to be freed when the block is done.
 			how = "taken by the loop"
+			// It may also be a binding's value, as the default of an
+			// `or` is: the binding keeps that, and the loop is given a
+			// copy of it, made only when it is the value walked.
+			eachSource(st.Value, func(source *air.Expr) {
+				if source != st.Value && !m.madeHere(source) && !empty(source) && m.movable(source.Type) {
+					if _, ok := localOf(placeRoot(source)); ok {
+						m.copies[source] = true
+					}
+				}
+			})
 		}
 		m.expr(st.Value, how)
 		m.bind(st.Local, st.Value, how != "")
@@ -1270,7 +1280,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 			return
 		}
 		m.walked[e] = true
-		if how != "" && m.movable(e.Type) {
+		if how != "" && m.movable(e.Type) && !m.copies[e] {
 			m.at = e
 			m.take(local, how)
 			m.at = nil
@@ -1284,7 +1294,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 		return
 	case air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
 		m.taken(e, how)
-		if how != "" && m.movable(e.Type) {
+		if how != "" && m.movable(e.Type) && !m.copies[e] {
 			m.at = e
 			taken := m.takePlace(e, how)
 			m.at = nil

@@ -3207,3 +3207,64 @@ fn main() {
 		},
 	})
 }
+
+// A loop over an `or` whose default is a binding's value walks a copy of
+// that value, made only when the default is what is walked, and leaves
+// the binding to be read afterwards. The new value an `or` unwraps is the
+// loop's to free.
+func TestLoopsOverAnOrWithABindingsDefault(t *testing.T) {
+	const decl = `fn none() [Str]? {
+  Maybe::new()
+}
+
+fn some() [Str]? {
+  Maybe::new(["s {1}"])
+}
+
+struct Bag {
+  items: [Str],
+}
+
+`
+	runSoundCases(t, []soundCase{
+		{
+			name: "the default walked",
+			program: decl + `fn main() {
+  let d = ["d {1}", "e"]
+  for x in none().or(d) {
+    io::print(x)
+  }
+  io::print(d[0])
+}
+`,
+			stdout: "d 1\ne\nd 1\n",
+		},
+		{
+			name: "the new value walked",
+			program: decl + `fn main() {
+  let d = ["d {1}", "e"]
+  for x in some().or(d) {
+    io::print(x)
+  }
+  io::print(d[0])
+}
+`,
+			stdout: "s 1\nd 1\n",
+		},
+		{
+			name: "a field for the default",
+			program: decl + `fn main() {
+  let b = Bag{items: ["b {2}"]}
+  for x in none().or(b.items) {
+    io::print(x)
+  }
+  for x in some().or(b.items) {
+    io::print(x)
+  }
+  io::print(b.items[0])
+}
+`,
+			stdout: "b 2\ns 1\nb 2\n",
+		},
+	})
+}
