@@ -2460,3 +2460,62 @@ func TestBindingsAssignedByClosures(t *testing.T) {
 		},
 	})
 }
+
+// A binding that receives a pointer, or a value that holds one, holds what
+// the pointer borrows however it receives it, and a write through it is a
+// write through the pointer: a name for an element read through the
+// pointer keeps the value it read. Each way of receiving is crossed with
+// each wrapper the pointer can be in, a pointer that owns its cell and one
+// that borrows a binding, and a change to an element and to the whole.
+func TestPointersReceivedAnyWay(t *testing.T) {
+	origins := []struct{ name, source string }{
+		{"a pointer that owns its cell", "  let p: &mut [Str] = &mut [\"a {1}\", \"b\"]\n"},
+		{"a pointer to a binding", "  mut xs = [\"a {1}\", \"b\"]\n  let p = &mut xs\n"},
+	}
+	writes := []struct{ name, source string }{
+		{"an element", `q[0] = "z {2}"`},
+		{"the whole", `q.* = ["w {4}"]`},
+	}
+	receives := []struct {
+		name string
+		// fn declares a function the program calls, and body is what main
+		// does with p; both write through q with w.
+		fn, body string
+	}{
+		{name: "a declaration", body: "  let q = p\n  w\n"},
+		{name: "an assignment", body: "  let o: &mut [Str] = &mut [\"o\"]\n  mut q = o\n  q = p\n  w\n"},
+		{name: "an assignment of an unwrapped Maybe", body: "  let o: &mut [Str] = &mut [\"o\"]\n  mut q = o\n  let mp: (&mut [Str])? = Maybe::new(p)\n  q = mp.expect(\"x\")\n  w\n"},
+		{name: "a Maybe's expect", body: "  let mp: (&mut [Str])? = Maybe::new(p)\n  let q = mp.expect(\"there\")\n  w\n"},
+		{name: "a Maybe's or", body: "  let o: &mut [Str] = &mut [\"o\"]\n  let mp: (&mut [Str])? = Maybe::new(p)\n  let q = mp.or(o)\n  w\n"},
+		{name: "a Maybe's value unbound", body: "  let mp: (&mut [Str])? = Maybe::new(p)\n  W\n"},
+		{name: "a block's value", body: "  let q = {\n    let mp: (&mut [Str])? = Maybe::new(p)\n    mp.expect(\"t\")\n  }\n  w\n"},
+		{name: "a match on a Maybe", body: "  let mp: (&mut [Str])? = Maybe::new(p)\n  match mp {\n    q => {\n      w\n    },\n    _ => (),\n  }\n"},
+		{name: "a match on a new Maybe", body: "  match Maybe::new(p) {\n    q => {\n      w\n    },\n    _ => (),\n  }\n"},
+		{name: "a match on a Result's ok", body: "  let r: (&mut [Str])!Str = Result::ok(p)\n  match r {\n    ok(q) => {\n      w\n    },\n    err(e) => io::print(e),\n  }\n"},
+		{name: "a match on a Result's err", body: "  let r: Int!(&mut [Str]) = Result::err(p)\n  match r {\n    ok(n) => io::print(\"{n}\"),\n    err(q) => {\n      w\n    },\n  }\n"},
+		{
+			name: "a parameter matched",
+			fn:   "fn wm(m: (&mut [Str])?) {\n  match m {\n    q => {\n      w\n    },\n    _ => (),\n  }\n}\n\n",
+			body: "  let mp: (&mut [Str])? = Maybe::new(p)\n  wm(mp)\n",
+		},
+		{
+			name: "a try's catch",
+			fn:   "fn wr(r: Int!(&mut [Str])) Int {\n  let n = try r -> q {\n    w\n    0\n  }\n  n\n}\n\n",
+			body: "  let r: Int!(&mut [Str]) = Result::err(p)\n  wr(r)\n",
+		},
+	}
+	var cases []soundCase
+	for _, origin := range origins {
+		for _, write := range writes {
+			for _, receive := range receives {
+				fill := strings.NewReplacer("  w\n", "  "+write.source+"\n", "  W\n", "  "+strings.Replace(write.source, "q", `mp.expect("t")`, 1)+"\n")
+				cases = append(cases, soundCase{
+					name:    fmt.Sprintf("%s, %s, %s", origin.name, receive.name, write.name),
+					program: fill.Replace(receive.fn) + "fn main() {\n" + origin.source + "  let x = p[0]\n" + fill.Replace(receive.body) + "  io::print(x)\n}\n",
+					stdout:  "a 1\n",
+				})
+			}
+		}
+	}
+	runSoundCases(t, cases)
+}

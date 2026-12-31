@@ -1057,8 +1057,8 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			switch {
 			case e == st.Value && (st.Kind == air.StmtLet || st.Kind == air.StmtAssign):
 				if local, ok := localOf(e); ok && b.pointer(local) {
-					// The binding gets a copy of the pointer.
-					b.handed(local, b.readOnly(local))
+					// The binding gets a copy of the pointer, which
+					// received hands on.
 					continue
 				}
 			case e == st.Target && (st.Kind == air.StmtSetField || st.Kind == air.StmtSetPointee):
@@ -1087,7 +1087,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			// frees the cell the previous pass made.
 			b.used(st.Local, "", false, "bound again")
 		}
-		carried, _ := b.loansOf(st.Value)
+		carried := b.received(st.Local, st.Value)
 		if !isSourceBinding(b.m.fn, st.Local) {
 			if !st.Take && !b.m.kept[st.Local] {
 				// A binding the compiler makes for a value it reads in
@@ -1120,7 +1120,13 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			// borrow it returned may be of.
 			b.used(st.Local, "", false, "assigned")
 		}
-		carried, _ := b.loansOf(st.Value)
+		if !mentions(st.Value, st.Local) {
+			// What the binding held is replaced, and borrows nothing the
+			// copies it is given are checked against.
+			b.replaced = st.Local
+		}
+		carried := b.received(st.Local, st.Value)
+		b.replaced = -1
 		b.rebound(st.Local)
 		// A name assigned a part of another binding's value reads it in
 		// place, as one bound to it does.
@@ -1209,7 +1215,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 					b.rebound(binding.Local)
 					delete(b.held, binding.Local)
 					if subject := matchSubject(e, payload, binding.Var); subject != nil {
-						b.held[binding.Local] = b.held[binding.Local].add(b.inPlace(subject)).add(b.nameLoans(binding.Local, subject))
+						b.held[binding.Local] = b.received(binding.Local, subject).add(b.inPlace(subject)).add(b.nameLoans(binding.Local, subject))
 					}
 				}
 			}
@@ -1218,7 +1224,15 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
 			b.rebound(payload.SomeLocal)
 			delete(b.held, payload.SomeLocal)
-			b.held[payload.SomeLocal] = b.held[payload.SomeLocal].add(b.inPlace(e.Target)).add(b.nameLoans(payload.SomeLocal, e.Target))
+			b.held[payload.SomeLocal] = b.received(payload.SomeLocal, e.Target).add(b.inPlace(e.Target)).add(b.nameLoans(payload.SomeLocal, e.Target))
+		}
+	case air.ExprTryResult, air.ExprTryMaybe:
+		if payload, _ := e.Payload.(*air.TryExprPayload); payload != nil && payload.CatchLocal >= 0 {
+			b.rebound(payload.CatchLocal)
+			delete(b.held, payload.CatchLocal)
+			if carried := b.received(payload.CatchLocal, e.Target); len(carried) > 0 {
+				b.held[payload.CatchLocal] = carried
+			}
 		}
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
 		b.call(e)
@@ -1234,6 +1248,12 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				// What it is given may call it.
 				b.used(local, "", false, "called")
 				continue
+			}
+			if types.holdsPointer(e.Args[i].Type) && !types.isPointer(e.Args[i].Type) {
+				// A value that holds a pointer, as a Maybe of one does,
+				// passes on a copy of it.
+				carried, _ := b.loansOf(&e.Args[i])
+				b.handedIn(carried, b.readsThrough(e, i))
 			}
 			b.expr(&e.Args[i])
 		}
@@ -1327,6 +1347,56 @@ func (b *borrowCheck) handed(local air.LocalID, reads bool) {
 		return
 	}
 	b.used(local, "", false, "used for writing")
+}
+
+// received returns the loans the binding local takes from the value of e
+// it is given, whatever gives it: a declaration, an assignment, a pattern
+// at any depth, or a `try`'s catch. A binding that is or holds a pointer or
+// a function value holds every loan the value carries, and each pointer the
+// value holds a copy of is handed on to it. What the binding reads in place
+// is added by the caller.
+func (b *borrowCheck) received(local air.LocalID, e *air.Expr) loans {
+	t := b.localType(local)
+	if !b.holder(t) && !b.m.a.types.holdsPointer(t) {
+		return nil
+	}
+	carried, _ := b.loansOf(e)
+	b.handedIn(carried, false)
+	return loans{}.add(carried)
+}
+
+// handedIn hands on each pointer carried holds a copy of: see handed. reads
+// is set when what receives the copies can only read through them.
+// A copy of a pointer that is itself a copy carries the loans of both; only
+// the pointer copied is handed on, and handed checks what it is a copy of.
+func (b *borrowCheck) handedIn(carried loans, reads bool) {
+	copies := func(key loan) bool { return key.alias && b.pointer(key.root) }
+	for key := range carried {
+		if !copies(key) {
+			continue
+		}
+		through := false
+		for other := range carried {
+			if copies(other) && other.root != key.root && b.reaches(other.root, key.root) {
+				through = true
+				break
+			}
+		}
+		if !through {
+			b.handed(key.root, reads || b.readOnly(key.root))
+		}
+	}
+}
+
+// reaches reports whether the pointer in local is a copy of the pointer in
+// root.
+func (b *borrowCheck) reaches(local, root air.LocalID) bool {
+	for key := range b.held[local] {
+		if key.alias && key.root == root {
+			return true
+		}
+	}
+	return false
 }
 
 // readsThrough reports whether argument i of a call goes to a parameter
