@@ -607,6 +607,7 @@ func TestNativeFiberWarningWithTheCollector(t *testing.T) {
 		{name: "build", args: []string{"build", input, "--out", filepath.Join(root, "demo")}},
 		{name: "run", args: []string{"run", input}},
 		{name: "test", args: []string{"test", root}},
+		{name: "check", args: []string{"check", input}},
 	}
 	for _, command := range commands {
 		t.Run(command.name, func(t *testing.T) {
@@ -669,5 +670,53 @@ fn main() {
 		if !collector && (err == nil || !strings.Contains(reported.String(), "the function returns a borrow of its parameter `bag`")) {
 			t.Fatalf("without the collector: err = %v, reported:\n%s", err, reported.String())
 		}
+	}
+}
+
+// `ard check` holds a native program to the ownership rules `ard build`
+// does, and reports what it finds the same way: every rule without the
+// collector, which fails on an error, and with it only the warning about a
+// `mut` module binding code a fiber runs uses. A check never passes what a
+// build refuses. A project for the go target is not held to them.
+func TestCheckGivesTheOwnershipDiagnosticsBuildDoes(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	const native = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
+	const withoutCollector = native + "\n[native]\ncollector = false\n"
+	tests := []struct {
+		name     string
+		manifest string
+		source   string
+		wantErr  bool
+		want     string
+	}{
+		{name: "an ownership error without the collector", manifest: withoutCollector, source: useAfterMoveProgram, wantErr: true, want: "`xs` is used after it was moved"},
+		{name: "only the warning without the collector", manifest: withoutCollector, source: fiberGlobalProgram, want: "warning: `G` is a `mut` module binding, and code a fiber runs assigns it"},
+		{name: "the warning with the collector", manifest: native, source: fiberGlobalProgram, want: "warning: `G` is a `mut` module binding, and code a fiber runs assigns it"},
+		{name: "no other rule with the collector", manifest: native, source: useAfterMoveProgram},
+		{name: "no rule on the go target", manifest: "name = \"demo\"\nard = \">= 0.1.0\"\n", source: useAfterMoveProgram},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "ard.toml"), []byte(tt.manifest))
+			input := filepath.Join(root, "main.ard")
+			writeTestFile(t, input, []byte(tt.source))
+			stdout, checked, err := runCLIForTest(t, "check", input)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ard check: %v, want an error: %v\nstdout:\n%s\nstderr:\n%s", err, tt.wantErr, stdout, checked)
+			}
+			if !strings.Contains(checked, tt.want) || (tt.want == "" && checked != "") {
+				t.Fatalf("ard check stderr:\n%s\nwant %q", checked, tt.want)
+			}
+			_, built, buildErr := runCLIForTest(t, "build", input, "--out", filepath.Join(root, "demo"))
+			if (buildErr != nil) != tt.wantErr {
+				t.Fatalf("ard build: %v, want an error: %v\n%s", buildErr, tt.wantErr, built)
+			}
+			if checked != built {
+				t.Fatalf("ard check reported:\n%s\nard build reported:\n%s", checked, built)
+			}
+		})
 	}
 }

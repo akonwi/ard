@@ -104,13 +104,25 @@ func projectTargetsNative(dir string) bool {
 	return project != nil && project.Target == targetNative
 }
 
-// loadOptionsFor returns how a program at inputPath is checked when no
-// command has said which target it is for.
-func loadOptionsFor(inputPath string, buildOptions checker.BuildOptions) frontend.LoadOptions {
-	if targetFor("", inputPath) == targetNative {
-		return nativeLoadOptions(buildOptions)
+// checkNativeProgram checks a program for the native target as `ard build`
+// would, without building it: what the checker finds, and then what the
+// ownership rules of the program's memory model find (see nativeOwnership),
+// all written to diagnosticsOut. A file need not be a program's entry.
+func checkNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions checker.BuildOptions) error {
+	loaded, err := frontend.LoadModuleWithOptions(inputPath, nativeLoadOptions(buildOptions))
+	if err != nil {
+		return err
 	}
-	return frontend.LoadOptions{Build: buildOptions}
+	program, err := air.Lower(loaded.Module)
+	if err != nil {
+		return err
+	}
+	noCollector, root := false, ""
+	if project := loaded.ProjectInfo; project != nil {
+		noCollector, root = project.NoCollector, project.RootPath
+	}
+	_, err = nativeOwnership(diagnosticsOut, program, noCollector, root)
+	return err
 }
 
 // loadNativeProgram checks a program for the native target, where `use go:`

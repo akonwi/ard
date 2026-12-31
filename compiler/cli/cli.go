@@ -1103,8 +1103,14 @@ func dependencyManifestEntry(dep checker.DependencyInfo) string {
 	return fmt.Sprintf("%s = { git = %q, commit = %q }", dep.Alias, dep.Git, dep.Commit)
 }
 
+// check checks the program at inputPath for the target its project names.
+// A native program is also held to the ownership rules a native build
+// holds it to, and fails on what would fail the build.
 func check(inputPath string, options checker.BuildOptions) error {
-	_, err := frontend.LoadModuleWithOptions(inputPath, loadOptionsFor(inputPath, options))
+	if targetFor("", inputPath) == targetNative {
+		return checkNativeProgram(os.Stderr, inputPath, options)
+	}
+	_, err := frontend.LoadModuleWithOptions(inputPath, frontend.LoadOptions{Build: options})
 	return err
 }
 

@@ -12,7 +12,8 @@ Implemented so far:
 
 - `[native] collector = false` in `ard.toml` turns the collector off for a
   project. A native build of that project fails on any violation of the move
-  and borrow rules, and the program it produces never runs a collection.
+  and borrow rules, and so does `ard check`; the program it produces never
+  runs a collection.
 - Such a program frees a value when the binding that owns it is bound or
   assigned again, when a field or pointee holding it is replaced, and when
   the owning function returns. A binding that gave its value up frees
