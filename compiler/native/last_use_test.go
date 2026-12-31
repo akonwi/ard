@@ -545,7 +545,9 @@ fn main() {
 }
 `,
 		stdout: "t1+t1\n",
-		copies: 2,
+		// `t` is copied; own_text takes its text out of the value it was
+		// given, where the read is its last use.
+		copies: 1,
 	},
 	{
 		// Lent to a call, and taken by the right side of an `and` in a

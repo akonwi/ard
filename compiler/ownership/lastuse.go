@@ -8,7 +8,10 @@ import "github.com/akonwi/ard/compiler/air"
 // value when it is done with it. When the read that takes it is the last use
 // of the binding, the copy and the free cancel out, and the value is moved
 // instead: the read is planned as a move, as a read that takes a value that
-// owns storage is, and not as a copy.
+// owns storage is, and not as a copy. A read that copies a part of the
+// binding's value, a field at any depth, is the same: at the binding's
+// last use the part is taken out of the value (Emptied), which frees the
+// rest, and nothing is copied.
 //
 // This is an optimisation, and invisible. Nothing a program can do sees the
 // difference, so a read is moved only when the walk proves that nothing
@@ -121,6 +124,11 @@ func (m *mover) lastUses(plan *FunctionPlan) {
 			continue
 		}
 		delete(m.copies, e)
+		if m.partCopies[e] {
+			// The part is taken out of the value, which frees the rest.
+			m.emptied[e] = true
+			continue
+		}
 		m.moves[e] = append(m.moves[e], read.local)
 	}
 }

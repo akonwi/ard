@@ -975,3 +975,89 @@ fn main() {
 		t.Fatalf("diagnostics:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
+
+// TestPartsThatCopyAreTakenAtTheLastUse counts the strings a program copies
+// taking a part that copies implicitly, a string or a struct of strings,
+// out of a value. Read at the last use of the binding that holds the
+// value, the part is taken out and nothing is copied; read where the
+// binding is still used afterwards, it is copied, a hundred times over.
+func TestPartsThatCopyAreTakenAtTheLastUse(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	run := func(body string) string {
+		return "fn main() {\n  mut list: [Str] = []\n  for mut i = 0; i < 100; i =+ 1 {\n    list.push(" + body + ")\n  }\n  io::print(\"{list.size()} {list.at(99).or(\\\"\\\")}\")\n}\n"
+	}
+	tests := []struct {
+		name, decls, body, stdout string
+		copies                    int
+	}{
+		{
+			name:   "returned from a binding",
+			decls:  "fn text_of(i: Int) Str {\n  let t = make(i)\n  t.text\n}\n\n",
+			body:   "text_of(i)",
+			stdout: "100 t99\n",
+		},
+		{
+			name:   "returned from an own parameter",
+			body:   "own_text(make(i))",
+			stdout: "100 t99\n",
+		},
+		{
+			name:   "at depth",
+			decls:  "fn deep(i: Int) Str {\n  let h = keep(make(i))\n  h.tok.text\n}\n\n",
+			body:   "deep(i)",
+			stdout: "100 t99\n",
+		},
+		{
+			name:   "a struct of strings",
+			decls:  "fn tok_of(i: Int) Str {\n  let p = Pair{a: make(i), b: make(i + 1)}\n  let t = p.b\n  t.text\n}\n\n",
+			body:   "tok_of(i)",
+			stdout: "100 t100\n",
+		},
+		{
+			name:   "through a match name",
+			decls:  "fn first(i: Int) Str {\n  let ts = &mut [make(i)]\n  match ts.pop() {\n    t => t.text,\n    _ => \"\",\n  }\n}\n\n",
+			body:   "first(i)",
+			stdout: "100 t99\n",
+		},
+		{
+			name:   "the binding read after",
+			decls:  "fn and_n(i: Int) Str {\n  let t = make(i)\n  let s = t.text\n  \"{s}{t.n}\"\n}\n\n",
+			body:   "and_n(i)",
+			stdout: "100 t9999\n",
+			copies: 100,
+		},
+		{
+			name:   "two parts in one statement",
+			decls:  "fn cat(own a: Str, own b: Str) Str {\n  \"{a}{b}\"\n}\n\nfn both_texts(i: Int) Str {\n  let p = Pair{a: make(i), b: make(i + 1)}\n  cat(p.a.text, p.b.text)\n}\n\n",
+			body:   "both_texts(i)",
+			stdout: "100 t99t100\n",
+			copies: 200,
+		},
+		{
+			name:   "in a loop around it",
+			decls:  "fn twice(i: Int) Str {\n  let t = make(i)\n  mut out = \"\"\n  for mut k = 0; k < 2; k =+ 1 {\n    let s = t.text\n    out = \"{out}{s}\"\n  }\n  out\n}\n\n",
+			body:   "twice(i)",
+			stdout: "100 t99t99\n",
+			copies: 200,
+		},
+	}
+	for _, tt := range tests {
+		for _, debug := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/debug=%t", tt.name, debug), func(t *testing.T) {
+				t.Parallel()
+				counts := runCountingStrings(t, lastUsePrelude+tt.decls+run(tt.body), debug)
+				if counts.stdout != tt.stdout {
+					t.Fatalf("stdout = %q, want %q", counts.stdout, tt.stdout)
+				}
+				if counts.copiedBytes != tt.copies {
+					t.Errorf("copied %d strings with bytes, want %d", counts.copiedBytes, tt.copies)
+				}
+				if counts.live != 0 {
+					t.Errorf("%d objects live at exit, want none", counts.live)
+				}
+			})
+		}
+	}
+}

@@ -656,6 +656,9 @@ type mover struct {
 	// selectValues counts the arms of a select whose channel or value is
 	// being walked: every arm's are made before one arm is chosen.
 	selectValues int
+	// partCopies holds the copies of a part of a binding's value that
+	// copies implicitly, which lastUses turns into moves of the part.
+	partCopies map[*air.Expr]bool
 	// scopes lists the blocks whose bindings end with them; see scoped.
 	scopes map[*air.Block]bool
 	// pinned holds the bindings that deferred work mentions.
@@ -773,7 +776,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, partTakes: map[air.SourcePos][]partTake{}, partsTaken: map[*air.Expr]partTake{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, gone: map[*air.Expr]map[int]goneOperand{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, toC: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, partTakes: map[air.SourcePos][]partTake{}, partsTaken: map[*air.Expr]partTake{}, partCopies: map[*air.Expr]bool{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, gone: map[*air.Expr]map[int]goneOperand{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, toC: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{}, held: map[*air.Expr]*air.Expr{}, copied: map[air.LocalID]bool{},
 		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID][]air.LocalID{},
 	}
@@ -2176,6 +2179,15 @@ func (m *mover) expr(e *air.Expr, how string) {
 				return
 			}
 		}
+		if local, path, root, ok := m.partPlace(e); ok && m.copies[e] && m.takesAtLastUse(e.Type) && !m.boxes(local) && isSourceBinding(m.fn, local) {
+			// A copy of a part that copies implicitly: at the binding's
+			// last use it is the part itself, taken out (see lastUses).
+			m.walked[root] = true
+			m.readPart(local, path, m.describe(e))
+			m.copiedFrom(e, local)
+			m.partCopies[e] = true
+			return
+		}
 		if local, path, root, ok := m.partPlace(e); ok && len(m.state.parts[local]) > 0 {
 			// A part of a partly moved value: only the parts moved out
 			// of it are gone.
@@ -3179,6 +3191,24 @@ func (m *mover) takePart(e *air.Expr, local air.LocalID, path, how string) {
 // value is taken, not read in place.
 func (m *mover) takesPart(e *air.Expr) bool {
 	_, ok := m.partsTaken[e]
+	return ok
+}
+
+// takesAtLastUse reports whether a part of the type, copied where it is
+// taken, is taken out instead at its binding's last use: it holds strings,
+// and nothing else that owns storage. A channel is shared by its copies,
+// which count it.
+func (m *mover) takesAtLastUse(id air.TypeID) bool {
+	types := m.a.types
+	if !m.implicit(id) {
+		return false
+	}
+	for _, kind := range []air.TypeKind{air.TypeChannel, air.TypeReceiver, air.TypeSender} {
+		if types.holds(id, kind) {
+			return false
+		}
+	}
+	_, ok := m.emptiable(id)
 	return ok
 }
 
