@@ -132,7 +132,7 @@ fn pong(s: &mut Store, i: Int) {
 `
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					checkRefusedOrSound(t, program)
+					checkRefusedOrSound(t, program, 0)
 				})
 			}
 		}
@@ -253,8 +253,9 @@ fn main() {
 
 // checkRefusedOrSound passes when the ownership check refuses program, and
 // otherwise when it prints with the collector off what it prints with the
-// collector on, and frees everything.
-func checkRefusedOrSound(t *testing.T, program string) {
+// collector on, and leaves at most live objects, those `mut` module
+// bindings hold, at exit.
+func checkRefusedOrSound(t *testing.T, program string, live int) {
 	t.Helper()
 	air, err := singleOwnerFrontendForTest("main.ard", program)
 	if err != nil {
@@ -270,11 +271,11 @@ func checkRefusedOrSound(t *testing.T, program string) {
 	if err != nil {
 		t.Fatalf("collector: %v\n%s", err, want)
 	}
-	got, live := runFreeing(t, program, true)
+	got, left := runFreeing(t, program, true)
 	if got != string(want) {
 		t.Fatalf("stdout = %q, with the collector %q", got, want)
 	}
-	if live != 0 {
-		t.Errorf("%d objects live at exit, want none", live)
+	if left > live {
+		t.Errorf("%d objects live at exit, want at most %d", left, live)
 	}
 }

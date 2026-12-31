@@ -1,6 +1,8 @@
 package ownership
 
 import (
+	"sort"
+
 	"github.com/akonwi/ard/compiler/air"
 )
 
@@ -58,9 +60,50 @@ func (b *borrowCheck) rootGlobal(root air.LocalID) (air.GlobalID, bool) {
 // changedByCall checks a call as a change to each module binding it may
 // change.
 func (b *borrowCheck) changedByCall(e *air.Expr) {
-	for _, g := range b.m.a.callChanges(e) {
+	for _, g := range b.callChanges(e) {
 		b.used(b.globalRoot(g), "", false, "changed by the call")
 	}
+}
+
+// callChanges is analysis.callChanges for a call in this function, where
+// a function value a name holds may be known: a call of a name bound only
+// to closures and functions written here changes what they change.
+func (b *borrowCheck) callChanges(e *air.Expr) []air.GlobalID {
+	if e.Kind != air.ExprCallClosure {
+		return b.m.a.callChanges(e)
+	}
+	local, ok := localOf(e.Target)
+	if !ok || b.m.borrowed[local] != "" {
+		return b.m.a.callChanges(e)
+	}
+	defs := b.m.defs[local]
+	if len(defs) == 0 {
+		return b.m.a.callChanges(e)
+	}
+	var functions []air.FunctionID
+	for _, def := range defs {
+		if def == nil || def.Kind != air.ExprMakeClosure && def.Kind != air.ExprFunctionRef {
+			return b.m.a.callChanges(e)
+		}
+		payload, _ := def.Payload.(*air.CallExprPayload)
+		if payload == nil {
+			return b.m.a.callChanges(e)
+		}
+		functions = append(functions, payload.Function)
+	}
+	b.m.a.summarizeGlobals()
+	set := map[air.GlobalID]bool{}
+	for _, f := range functions {
+		for g := range b.m.a.globalChanges[f] {
+			set[g] = true
+		}
+	}
+	out := make([]air.GlobalID, 0, len(set))
+	for g := range set {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // callChanges lists the `mut` module bindings a call may change: those the

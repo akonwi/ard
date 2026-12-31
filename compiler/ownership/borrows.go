@@ -72,6 +72,10 @@ type loan struct {
 	// element marks a view of a list that is an element of the binding,
 	// or of a part of one, rather than the list the binding holds there.
 	element bool
+	// cell marks a borrow, `&x` or `&mut x`, of the binding or a part of
+	// it: what holds it is lent the place itself, as opposed to reading
+	// what lies there, as a name for a part does.
+	cell bool
 }
 
 // overlap reports whether two paths into one binding name storage in common:
@@ -290,6 +294,11 @@ type borrowCheck struct {
 	// elements is set while a change through a view is checked: it
 	// replaces elements of the list, and other views of it see the change.
 	elements bool
+	// throughCopy is set while a copy of a pointer is handed on for
+	// writing: the other copies of the pointer are not in its way.
+	throughCopy bool
+	// subjectDone holds the matches whose subject has been walked.
+	subjectDone map[*air.Expr]bool
 	// liveAfter holds, for each statement, the bindings mentioned at any
 	// point the program can reach after it.
 	liveAfter map[*air.Stmt]localSet
@@ -440,7 +449,7 @@ func (b *borrowCheck) nameLoans(local air.LocalID, e *air.Expr) loans {
 
 // checkBorrows reports the borrow errors in the function m has walked.
 func checkBorrows(m *mover) {
-	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1}
+	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1, subjectDone: map[*air.Expr]bool{}}
 	b.ending = map[air.LocalID]bool{}
 	b.catches = map[*air.Block]bool{}
 	eachExpr(&m.fn.Body, func(e *air.Expr) {
@@ -654,14 +663,14 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		if root, path, ok := b.place(borrowed); ok && !b.holder(b.localType(root)) {
 			// A name that reads its value in place lends what it reads too.
 			result = loans{}.add(b.held[root])
-			result[loan{root: root, path: path, mutable: !payload.ReadOnly}] = b.pos
+			result[loan{root: root, path: path, mutable: !payload.ReadOnly, cell: true}] = b.pos
 			return result, false
 		}
 		if root, path, ok := b.via(borrowed); ok && b.pointer(root) {
 			// A borrow of what a pointer points at is a borrow of whatever
 			// the pointer borrowed, and of the pointer.
 			result = loans{}.add(b.held[root])
-			result[loan{root: root, path: path, mutable: !payload.ReadOnly}] = b.pos
+			result[loan{root: root, path: path, mutable: !payload.ReadOnly, cell: true}] = b.pos
 			return result, false
 		}
 		if root, ok := localOf(placeRoot(borrowed)); ok && b.holder(b.localType(root)) {
@@ -985,9 +994,11 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, throug
 			if b.elements && key.view && !key.element {
 				continue
 			}
-			if through >= 0 && key.alias && b.holder(b.localType(local)) {
-				// Another copy of the pointer the change is made through
-				// still points where it did.
+			if key.alias && (through >= 0 || b.throughCopy && !key.mutable) && b.holdsCopy(local) {
+				// Another copy of the pointer the change is made through,
+				// in a name or inside a Maybe, a tuple, a struct or a
+				// list, still points where it did. Only a reader of what
+				// it points at can be left reading what the change freed.
 				continue
 			}
 			if key.copies {
@@ -1089,6 +1100,11 @@ func (b *borrowCheck) used(root air.LocalID, path string, reads bool, what strin
 		borrows = "borrows it for writing"
 	}
 	help := fmt.Sprintf("finish using the borrow first, or work on `%s.copy()`", b.name(root))
+	if b.pointer(root) {
+		// A copy of what a pointer points at would take the change, and
+		// what the pointer points at would not see it.
+		help = fmt.Sprintf("finish using %s first, or make the change through it", b.borrower(holder))
+	}
 	if b.m.shared[holder] && isSourceBinding(b.m.fn, holder) {
 		// A name for a part that owns storage: the direct fix is a name
 		// for a copy of the part.
@@ -1395,6 +1411,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		b.closure(e)
 		return
 	case air.ExprMatch:
+		b.checkSubject(e)
 		// A name bound by a pattern is part of the matched value.
 		if payload, _ := e.Payload.(*air.MatchExprPayload); payload != nil {
 			for i := range payload.Arms {
@@ -1408,6 +1425,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			}
 		}
 	case air.ExprMatchMaybe:
+		b.checkSubject(e)
 		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
 			b.rebound(payload.SomeLocal)
 			delete(b.held, payload.SomeLocal)
@@ -1527,7 +1545,65 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		}
 		return
 	}
+	if b.subjectDone[e] {
+		// The subject was walked with the arms' bindings live: see
+		// checkSubject.
+		subjects := subjectsOf(e)
+		eachChild(e, func(child *air.Expr) {
+			for _, subject := range subjects {
+				if child == subject {
+					return
+				}
+			}
+			b.expr(child)
+		}, b.block)
+		return
+	}
 	eachChild(e, b.expr, b.block)
+}
+
+// checkSubject checks the read of what a match matches, which is made before its
+// arms run: a binding an arm uses is still live then, though the statement
+// the match is in is the last to use it. The subject is walked here, and
+// not again with the rest of the match.
+func (b *borrowCheck) checkSubject(e *air.Expr) {
+	subjects := subjectsOf(e)
+	if len(subjects) == 0 {
+		return
+	}
+	outer := b.live
+	live := outer.clone()
+	eachChild(e, func(*air.Expr) {}, func(blk *air.Block) {
+		eachExpr(blk, func(x *air.Expr) {
+			if local, ok := localOf(x); ok {
+				live.add(local)
+			}
+			if payload, _ := x.Payload.(*air.CallExprPayload); payload != nil && x.Kind == air.ExprMakeClosure {
+				for _, captured := range payload.CaptureLocals {
+					live.add(captured)
+				}
+			}
+		})
+	})
+	b.live = live
+	for _, subject := range subjects {
+		b.expr(subject)
+	}
+	b.live = outer
+	b.subjectDone[e] = true
+}
+
+// subjectsOf lists what a match matches: its target, and, for a match on
+// several values or a Maybe, its arguments.
+func subjectsOf(e *air.Expr) []*air.Expr {
+	var subjects []*air.Expr
+	if e.Target != nil {
+		subjects = append(subjects, e.Target)
+	}
+	for i := range e.Args {
+		subjects = append(subjects, &e.Args[i])
+	}
+	return subjects
 }
 
 // lentFields checks argument i of a call, when it lends a binding, or a
@@ -1581,7 +1657,18 @@ func (b *borrowCheck) handed(local air.LocalID, reads bool) {
 		b.used(local, "", true, "read")
 		return
 	}
+	// A write through the copy is a change for what reads the pointer's
+	// target, not for the other copies of the pointer.
+	b.throughCopy = true
 	b.used(local, "", false, "used for writing")
+	b.throughCopy = false
+}
+
+// holdsCopy reports whether the binding local can hold a copy of a
+// pointer: it is one, or a value that holds one.
+func (b *borrowCheck) holdsCopy(local air.LocalID) bool {
+	t := b.localType(local)
+	return b.holder(t) || b.m.a.types.holdsPointer(t)
 }
 
 // received returns the loans the binding local takes from the value of e
@@ -1775,7 +1862,7 @@ func (b *borrowCheck) call(e *air.Expr) {
 // function reads through the borrow in place would be freed under it. It
 // returns whether it reported one.
 func (b *borrowCheck) lentToAssigner(e *air.Expr) bool {
-	changes := b.m.a.callChanges(e)
+	changes := b.callChanges(e)
 	if len(changes) == 0 {
 		return false
 	}
@@ -1787,9 +1874,18 @@ func (b *borrowCheck) lentToAssigner(e *air.Expr) bool {
 		for _, g := range changes {
 			root := b.globalRoot(g)
 			for key := range carried {
-				if key.root == root {
-					b.report(fmt.Sprintf("`%s` is lent to a call that may assign it", b.name(root)),
-						fmt.Sprintf("lend the call a copy, with `&%s.copy()`, or have the function read `%s` itself", b.name(root), b.name(root)), air.SourcePos{}, "")
+				// Lent is a borrow of the binding's place, or a view of
+				// its storage. A name that reads it in place, captured or
+				// passed by value, is a reader of it: the call is a change
+				// to the binding for it (changedByCall), which copies it
+				// or refuses it.
+				if key.root == root && (key.cell || key.view) {
+					help := fmt.Sprintf("lend the call a copy, with `&%s.copy()`, or have the function read `%s` itself", b.name(root), b.name(root))
+					if key.mutable {
+						// A copy would take the writes, and `G` not see them.
+						help = fmt.Sprintf("a `mut` module binding cannot be lent for writing to a call that may assign it: have the function use `%s` itself, or pass it a copy and assign the result back to `%s`", b.name(root), b.name(root))
+					}
+					b.report(fmt.Sprintf("`%s` is lent to a call that may assign it", b.name(root)), help, air.SourcePos{}, "")
 					return true
 				}
 			}
@@ -1835,7 +1931,7 @@ func (b *borrowCheck) lentUnder(e *air.Expr) {
 		}
 	}
 	lent := len(writes)
-	for _, g := range b.m.a.callChanges(e) {
+	for _, g := range b.callChanges(e) {
 		// What the function called may assign.
 		writes = append(writes, loan{root: b.globalRoot(g)})
 	}
