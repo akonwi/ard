@@ -192,6 +192,9 @@ type analysis struct {
 	// viewParams holds, for each function that returns a borrow, the
 	// parameters given by value whose storage it may return a view of.
 	viewParams map[air.FunctionID][]int
+	// paramWrites holds, for each function, what it may write through
+	// each of its parameters: see summarizeWrites.
+	paramWrites map[air.FunctionID][]*fieldWrites
 }
 
 func (a *analysis) moduleByID(id air.ModuleID) *air.Module {

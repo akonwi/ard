@@ -3055,3 +3055,155 @@ fn main() {
 		},
 	})
 }
+
+// A call given a pointer changes only the fields the function may write
+// through it, directly or through the functions it gives the pointer to.
+// A name for a part of another field is neither copied nor refused; one
+// for a part of a field the call may write is, as is one when the function
+// may write anything: it writes the whole value, gives the pointer to a
+// function value, or lets it escape.
+func TestCallsChangeOnlyTheFieldsTheyWrite(t *testing.T) {
+	const decl = `struct Store {
+  items: [Str],
+  rows: [[Int]],
+  hits: Int,
+}
+
+fn keep(f: fn()) {
+  f()
+}
+
+impl Store {
+  fn mut bump() {
+    self.hits =+ 1
+  }
+
+  fn mut grow() {
+    self.rows = [[7]]
+    self.items = ["new {9}"]
+  }
+
+  fn mut deep() {
+    self.bump()
+    self.grow()
+  }
+
+  fn mut whole() {
+    self.* = Store{items: ["w {8}"], rows: [[8]], hits: 0}
+  }
+
+  fn mut handoff() {
+    let me = self
+    me.rows.push([5])
+  }
+
+  fn mut work() Int {
+    let row = self.rows[0]
+    self.bump()
+    row.size()
+  }
+}
+
+`
+	runSoundCases(t, []soundCase{
+		{
+			name: "a method that counts, called on self",
+			program: decl + `fn main() {
+  let s = &mut Store{items: ["i {1}"], rows: [[1, 2]], hits: 0}
+  let n = s.work()
+  io::print("{n} {s.hits}")
+}
+`,
+			stdout: "2 1\n",
+		},
+		{
+			name: "a loop over a field, a method that counts",
+			program: decl + `fn walk(s: &mut Store) {
+  for r in s.rows {
+    s.bump()
+    io::print("{r.size()}")
+  }
+}
+
+fn main() {
+  let s = &mut Store{items: ["i {1}"], rows: [[1, 2], [3]], hits: 0}
+  walk(s)
+  io::print("{s.hits}")
+}
+`,
+			stdout: "2\n1\n2\n",
+		},
+		{
+			name: "a binding lent to a function that counts",
+			program: decl + `fn bump2(s: &mut Store) {
+  s.hits =+ 1
+}
+
+fn main() {
+  mut st = Store{items: ["i {1}"], rows: [[1, 2]], hits: 0}
+  let row = st.rows[0]
+  let x = st.items[0]
+  bump2(&mut st)
+  io::print("{row.size()} {st.hits} {x}")
+}
+`,
+			stdout: "2 1 i 1\n",
+		},
+		{
+			name: "a name for an implicit copy of a field the call writes",
+			program: decl + `fn work(s: &mut Store) {
+  let x = s.items[0]
+  s.grow()
+  io::print(x)
+}
+
+fn main() {
+  let s = &mut Store{items: ["i {1}"], rows: [[1, 2]], hits: 0}
+  work(s)
+  io::print(s.items[0])
+}
+`,
+			stdout: "i 1\nnew 9\n",
+		},
+	})
+	refused := func(name, call string) refusedCase {
+		return refusedCase{
+			name: name,
+			program: decl + `fn work(s: &mut Store) {
+  let row = s.rows[0]
+  ` + call + `
+  io::print("{row.size()}")
+}
+
+fn main() {
+  let s = &mut Store{items: ["i {1}"], rows: [[1, 2]], hits: 0}
+  work(s)
+}
+`,
+			line:    44,
+			message: "what `s` points at is used for writing while `row` still borrows it",
+			stdout:  "2\n",
+		}
+	}
+	runRefusedCases(t, []refusedCase{
+		refused("a call that writes the field", "s.grow()"),
+		refused("a call that writes the field two calls down", "s.deep()"),
+		refused("a call that writes the whole value", "s.whole()"),
+		refused("a call that lets the pointer escape", "s.handoff()"),
+		{
+			name: "a function value that writes the field",
+			program: decl + `fn main() {
+  let s = &mut Store{items: ["i {1}"], rows: [[1, 2]], hits: 0}
+  let row = s.rows[0]
+  keep(fn() {
+    s.grow()
+  })
+  io::print("{row.size()}")
+}
+`,
+			line:    45,
+			message: "`s` is used for writing while `row` still borrows it",
+			stdout:  "2\n",
+		},
+	})
+}

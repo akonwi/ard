@@ -946,3 +946,71 @@ fn show(s: Str) {}
 		})
 	}
 }
+
+// A call given a pointer changes only the fields the function may write
+// through it, so a name for a part of another field keeps reading in place.
+func TestPlanCopiesOnlyWhatACallMayWrite(t *testing.T) {
+	const prelude = `struct Store {
+  items: [Str],
+  hits: Int,
+}
+
+fn bump(s: &mut Store) {
+  s.hits =+ 1
+}
+
+fn renew(s: &mut Store) {
+  s.items = ["n"]
+}
+
+fn later(s: &mut Store) {
+  bump(s)
+  renew(s)
+}
+
+fn show(s: Str) {}
+`
+	tests := []struct {
+		name   string
+		body   string
+		copied []string
+	}{
+		{
+			name: "a call that writes another field",
+			body: "let x = s.items[0]\n  bump(s)\n  show(x)",
+		},
+		{
+			name:   "a call that writes the field",
+			body:   "let x = s.items[0]\n  renew(s)\n  show(x)",
+			copied: []string{"x"},
+		},
+		{
+			name:   "a call that writes the field two calls down",
+			body:   "let x = s.items[0]\n  later(s)\n  show(x)",
+			copied: []string{"x"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			program := lowerForTest(t, prelude+"\nfn work(s: &mut Store) {\n  "+tt.body+"\n}\n")
+			diagnostics, plan := CheckWithPlan(program, Options{})
+			if len(diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %v", moveLines(diagnostics))
+			}
+			for i := range program.Functions {
+				fn := &program.Functions[i]
+				if fn.Name != "work" {
+					continue
+				}
+				var got []string
+				for local := range plan.Functions[fn].Copied {
+					got = append(got, fn.Locals[local].Name)
+				}
+				sort.Strings(got)
+				if strings.Join(got, ",") != strings.Join(tt.copied, ",") {
+					t.Errorf("copied = %v, want %v", got, tt.copied)
+				}
+			}
+		})
+	}
+}

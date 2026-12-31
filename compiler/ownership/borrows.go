@@ -936,7 +936,7 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, throug
 // left is a binding that owns the cell it points at, as `let xs = &mut
 // [..]` does, whose copies hold only a loan of the cell. It returns the
 // first conflict it finds, with the binding the change reaches.
-func (b *borrowCheck) changedThrough(local air.LocalID, what string) (root, holder air.LocalID, made air.SourcePos, mutable, found bool) {
+func (b *borrowCheck) changedThrough(local air.LocalID, path, what string) (root, holder air.LocalID, made air.SourcePos, mutable, found bool) {
 	t := b.localType(local)
 	if !b.holder(t) {
 		return 0, 0, air.SourcePos{}, false, false
@@ -951,7 +951,7 @@ func (b *borrowCheck) changedThrough(local air.LocalID, what string) (root, hold
 		if function && !(b.pointer(key.root) && !b.readOnly(key.root)) {
 			continue
 		}
-		h, m, mu, f := b.conflict(key.root, key.path, false, local)
+		h, m, mu, f := b.conflict(key.root, key.path+path, false, local)
 		if f && (!found || key.root < root) {
 			root, holder, made, mutable, found = key.root, h, m, mu, true
 		}
@@ -980,7 +980,7 @@ func (b *borrowCheck) note(mutable bool) string {
 func (b *borrowCheck) used(root air.LocalID, path string, reads bool, what string) {
 	holder, made, mutable, found := b.conflict(root, path, reads, -1)
 	if !found && !reads {
-		root, holder, made, mutable, found = b.changedThrough(root, what)
+		root, holder, made, mutable, found = b.changedThrough(root, path, what)
 	}
 	if !found {
 		return
@@ -1329,7 +1329,21 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		// only read through.
 		for i := range e.Args {
 			if local, ok := localOf(&e.Args[i]); ok && b.pointer(local) {
-				b.handed(local, b.readOnly(local) || b.readsThrough(e, i))
+				if b.readOnly(local) || b.readsThrough(e, i) {
+					b.handed(local, true)
+					continue
+				}
+				// The function changes only the fields it may write.
+				w := b.m.a.callWrites(e, i)
+				if w.none() {
+					b.handed(local, true)
+				}
+				for _, path := range w.paths() {
+					b.used(local, path, false, "used for writing")
+				}
+				continue
+			}
+			if b.lentFields(e, i) {
 				continue
 			}
 			if local, ok := localOf(&e.Args[i]); ok && b.function(local) {
@@ -1415,6 +1429,33 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		return
 	}
 	eachChild(e, b.expr, b.block)
+}
+
+// lentFields checks argument i of a call, when it lends a binding, or a
+// field of one, for writing to a function that writes only some of its
+// fields: as a borrow for writing of those fields alone. It reports
+// whether it did.
+func (b *borrowCheck) lentFields(e *air.Expr, i int) bool {
+	arg := &e.Args[i]
+	payload, _ := arg.Payload.(*air.ReferenceExprPayload)
+	if e.Kind != air.ExprCall || arg.Kind != air.ExprMutRef || payload == nil || payload.Mode != air.AddressablePlace || payload.ReadOnly {
+		return false
+	}
+	root, path, ok := b.place(arg.Target)
+	if !ok || b.holder(b.localType(root)) {
+		return false
+	}
+	w := b.m.a.callWrites(e, i)
+	if w.all {
+		return false
+	}
+	if w.none() {
+		b.used(root, path, true, "borrowed")
+	}
+	for _, field := range w.paths() {
+		b.used(root, path+field, false, "borrowed for writing")
+	}
+	return true
 }
 
 // mentions reports whether e reads local anywhere.
@@ -1675,12 +1716,20 @@ func (b *borrowCheck) lentUnder(e *air.Expr) {
 		if !b.writesThrough(e, operand, arg) {
 			continue
 		}
-		carried, _ := b.loansOf(operand)
-		for key := range carried {
-			writes = append(writes, key)
+		paths := []string{""}
+		if arg >= 0 && e.Kind == air.ExprCall {
+			// Only the fields the function may write.
+			paths = b.m.a.callWrites(e, arg).paths()
 		}
-		if local, ok := localOf(operand); ok && b.pointer(local) {
-			writes = append(writes, loan{root: local})
+		carried, _ := b.loansOf(operand)
+		for _, path := range paths {
+			for key := range carried {
+				key.path += path
+				writes = append(writes, key)
+			}
+			if local, ok := localOf(operand); ok && b.pointer(local) {
+				writes = append(writes, loan{root: local, path: path})
+			}
 		}
 	}
 	lent := len(writes)
