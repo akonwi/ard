@@ -542,6 +542,19 @@ with the function that declares it. It can be called there, passed to a
 call and captured by a closure that stays, but not returned or kept:
 declare it at module scope instead.
 
+A borrow taken through a copy of a pointer, however the copy was made,
+is a borrow of what the pointer points at: a change through any copy
+cannot be made while it is in use, and neither can one while a closure's
+result that reads through a pointer it captured is in use:
+
+```ard
+let p: &mut [Str] = &mut ["a"]
+let first = fn() &Str { &p[0] }
+let r = first()
+let q = p
+q.* = []                // error: `p` is used for writing while `r` still borrows it
+```
+
 ## Generic code
 
 Generic code may copy a value of one of its type parameters. Whether that is
@@ -555,6 +568,22 @@ fn twice(value: $T) [$T] {
 
 `twice([1])` is fine. `twice` given a function is an error at that call,
 because a function has no copy.
+
+Without the collector, a generic function is checked once for every type
+it may be used with, first as if each type parameter were a borrow. One
+that is sound only when none is, because it keeps a value of one in a
+list, a struct or a channel, or returns what a function value makes of a
+borrow of its own binding, can be used only with types that own their
+values; using it with a borrow or a slice is an error at that use:
+
+```ard
+let views = list::map(lists, whole)   // error: `map` cannot be used with `$B` as `Slice<Str>`
+```
+
+A borrow or a slice of a temporary cannot be given to a generic function
+that may return it. A function given a list by value that hands it to a
+function value may return a slice the function value made of it, so a
+call to it borrows the list, as a call to one that slices it does.
 
 ## Handles for C
 

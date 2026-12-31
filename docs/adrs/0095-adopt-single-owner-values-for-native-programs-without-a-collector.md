@@ -375,8 +375,37 @@ A closure that outlives its call and captures a `mut` binding takes the
 cell the binding lives in, so the binding cannot be assigned again. The
 plan verifier checks each call that returns a borrow against these rules
 worked out independently: each binding the callee or an argument the
-result may be of is read from must be among the result's loans, or the
-call refused. A match
+result may be of is read from (chosen by the operands' types at the call)
+must be among the result's loans, or the call refused; a binding taken
+out of a value that carries loans must carry them; and a loan of the
+kind a copy of a pointer holds may be held only by a binding that can
+hold that pointer. The verifier runs in every build without the
+collector, so a plan that disagrees with itself is an error of the
+compiler's and is never lowered. A loan is derived from the loan it
+came from by one rule: what the binding that holds it can do with it. A
+binding that can hold the pointer itself (a copy, a Maybe of one, a
+function value that may have captured one) holds a copy's loan, which a
+change through another copy leaves valid; anything else derived from a
+copy, however the copy was obtained (a borrow of an element, a field or
+a slice through it, a call's result, a pattern over it), reads what the
+pointer points at, and a change through any copy is refused while it is
+in use. A generic body is checked once for all its instantiations, so a
+value of a type parameter may be a borrow: what a body returns, and what
+a call returns of a type parameter, may be of what it was given or made,
+and taking a borrow or a view by an `own` parameter takes the pointer,
+not the temporary it points at. A generic body is checked first as if
+every type parameter were a pointer, a view or a list a view may be of.
+One that fails so is plain only: it is checked, and planned, as if no
+type parameter held a pointer, and each use of it (a call, a closure, a
+function value) that gives a type parameter a type holding a pointer or
+a view is an error at the use. A generic body that hands its own type
+parameter to a plain-only function fails the first check, so being
+plain only carries up through generic callers; the classes are found
+again until none changes. What a function may return a view of
+(summarizeViews) includes a list given by value that it hands to a
+function value or a trait method, and a body that returns a view of a
+by-value list the summary does not show is refused, so the summary is
+never trusted further than it was worked out. A match
 subject is read as a `let` is, before its arms run,
 against every borrow an arm still uses. A call that returns a value holding a borrow is tied to every borrow
 it is given, as one that returns the borrow itself. A call given a
