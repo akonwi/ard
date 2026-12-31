@@ -639,9 +639,9 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 	switch e.Kind {
 	case air.ExprLoadLocal:
 		local, _ := localOf(e)
-		if b.holder(e.Type) || b.m.a.types.holdsPointer(e.Type) {
+		if b.carrier(e.Type) {
 			// A pointer, a function value, or a value that holds one, as
-			// a Maybe of a borrow does.
+			// a Maybe of a borrow or of a closure does.
 			return b.carried(local), false
 		}
 		return nil, false
@@ -703,7 +703,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		}
 		return result, false
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
-		if !b.holder(e.Type) && !b.m.a.types.holdsPointer(e.Type) {
+		if !b.carrier(e.Type) {
 			return nil, false
 		}
 		for g, writes := range b.m.a.callReturns(e) {
@@ -719,7 +719,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		// With no lifetime annotations, a returned borrow may come from any
 		// borrow the call was given.
 		for _, arg := range b.callOperands(e) {
-			if !b.holder(arg.Type) && !b.m.a.types.holdsPointer(arg.Type) {
+			if !b.carrier(arg.Type) {
 				continue
 			}
 			if info := b.m.a.types.info(arg.Type); info != nil && info.Kind == air.TypeFunction && !b.m.a.types.holdsPointer(info.Return) {
@@ -883,6 +883,32 @@ func (b *borrowCheck) function(local air.LocalID) bool {
 	return info != nil && info.Kind == air.TypeFunction
 }
 
+// calledOutOf checks a call of the function value e, or a hand-on of it to
+// a call that may call it, as a call of each binding the value may be
+// taken out of: through wrappers, unwrappings, both sides of an `or` and
+// the results of blocks (eachSource).
+func (b *borrowCheck) calledOutOf(e *air.Expr) {
+	eachSource(e, func(source *air.Expr) {
+		if local, ok := localOf(source); ok && b.callable(local) {
+			b.used(local, "", false, "called")
+		}
+	})
+}
+
+// carrier reports whether a value of the type carries loans: it is a
+// pointer or a function value, or it holds one, as a Maybe of a closure
+// or of a borrow does.
+func (b *borrowCheck) carrier(t air.TypeID) bool {
+	types := b.m.a.types
+	return b.holder(t) || types.holdsPointer(t) || types.holds(t, air.TypeFunction)
+}
+
+// callable reports whether the binding local holds a function value that
+// may be called, bare or inside a Maybe, a Result or another value.
+func (b *borrowCheck) callable(local air.LocalID) bool {
+	return b.m.a.types.holds(b.localType(local), air.TypeFunction)
+}
+
 // pointer reports whether local is a pointer binding, which can be borrowed
 // from as well as carry borrows.
 func (b *borrowCheck) pointer(local air.LocalID) bool {
@@ -968,11 +994,153 @@ func (b *borrowCheck) report(message, help string, related air.SourcePos, note s
 	})
 }
 
+// holderKind is what a binding that holds a loan is to the storage the
+// loan is of. kindOf says which; verdictOf says what each access to the
+// storage does to each kind.
+type holderKind uint8
+
+const (
+	// kindCopy is a copy of a pointer that can only read, or a copy of a
+	// binding that owns the cell it points at, in a name or inside a
+	// Maybe, a tuple or another value: it points at the same cell.
+	kindCopy holderKind = iota + 1
+	// kindWritingCopy is a copy of a pointer that can be written through.
+	kindWritingCopy
+	// kindWriter is a borrow for writing: `&mut x`, or a closure that
+	// captured x for writing, a writer in waiting that writes when it is
+	// called.
+	kindWriter
+	// kindView is a slice of the list.
+	kindView
+	// kindElementView is a slice of a list that is an element of it.
+	kindElementView
+	// kindCopyingReader is a name that reads a part in place and is copied
+	// where it is bound instead when the part may change under it.
+	kindCopyingReader
+	// kindReader reads the storage in place: a name for a part, a loop, a
+	// pattern name over a part, a read-only borrow, a closure that
+	// captured it to read.
+	kindReader
+)
+
+// access is what is done to the storage a loan is of.
+type access uint8
+
+const (
+	// accessRead reads it.
+	accessRead access = iota + 1
+	// accessChange changes, assigns, moves or frees it directly.
+	accessChange
+	// accessHandOn hands a copy of a pointer to it on to be written
+	// through.
+	accessHandOn
+	// accessThrough changes it through a copy or a borrow of a pointer to
+	// it, or by calling a closure that captured one.
+	accessThrough
+	// accessElements replaces elements of a list through a slice of it.
+	accessElements
+)
+
+// verdict is what an access does to a holder of a loan.
+type verdict uint8
+
+const (
+	// unaffected: the holder is still right after the access.
+	unaffected verdict = iota + 1
+	// copiesInstead: the holder is a name that takes a copy where it is
+	// bound.
+	copiesInstead
+	// refused: the access is refused while the holder is in use.
+	refused
+)
+
+// verdictOf is the table of what each access does to each kind of holder.
+//
+//	                  read  change  hand on  through  elements
+//	copy              -     refuse  -        -        -
+//	writing copy      refuse refuse refuse   -        -
+//	writer            refuse refuse refuse   refuse   refuse
+//	view              -     refuse  refuse   refuse   -
+//	element view      -     refuse  refuse   refuse   refuse
+//	copying reader    -     copy    copy     copy     copy
+//	reader            -     refuse  refuse   refuse   refuse
+//
+// A writer is refused against every access, and is itself refused where
+// it is made against every reader then in use (a borrow for writing, or a
+// closure capturing for writing, is a change at its creation); when a
+// closure is called, what it changes through a pointer it captured is an
+// access through.
+func verdictOf(kind holderKind, how access) verdict {
+	switch kind {
+	case kindCopy:
+		if how == accessChange {
+			return refused
+		}
+		return unaffected
+	case kindWritingCopy:
+		if how == accessThrough || how == accessElements {
+			return unaffected
+		}
+		return refused
+	case kindWriter:
+		return refused
+	case kindView:
+		if how == accessRead || how == accessElements {
+			return unaffected
+		}
+		return refused
+	case kindElementView, kindReader:
+		if how == accessRead {
+			return unaffected
+		}
+		return refused
+	case kindCopyingReader:
+		if how == accessRead {
+			return unaffected
+		}
+		return copiesInstead
+	}
+	panic(fmt.Sprintf("ownership: no verdict for holder kind %d", kind))
+}
+
+// kindOf says what the binding local, holding key, is to what key is of.
+func (b *borrowCheck) kindOf(local air.LocalID, key loan) holderKind {
+	switch {
+	case key.alias && b.holdsCopy(local):
+		if key.mutable {
+			return kindWritingCopy
+		}
+		return kindCopy
+	case key.mutable:
+		return kindWriter
+	case key.view && key.element:
+		return kindElementView
+	case key.view:
+		return kindView
+	case key.copies:
+		return kindCopyingReader
+	}
+	return kindReader
+}
+
 // conflict looks for a loan that is still in use, covers storage in common
-// with path in root, and cannot coexist with the access described by reads:
-// any loan when the access changes or moves the storage, and a loan for
-// writing when it only reads.
+// with path in root, and cannot coexist with the access: reads when it
+// only reads, through when it is made through the binding through, and
+// otherwise a change, a hand-on or a replacement of elements, as the
+// borrowCheck's state says. What each access does to each kind of holder
+// is verdictOf's.
 func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, through air.LocalID) (holder air.LocalID, made air.SourcePos, mutable, found bool) {
+	how := accessChange
+	switch {
+	case reads:
+		how = accessRead
+	case through >= 0 && b.elements:
+		how = accessElements
+	case through >= 0:
+		how = accessThrough
+	case b.throughCopy:
+		how = accessHandOn
+	}
 	for local, carried := range b.held {
 		if !b.live.has(local) || local == b.replaced || local == through {
 			continue
@@ -983,21 +1151,13 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, throug
 			continue
 		}
 		for key, pos := range carried {
-			if key.root != root || key.called || !overlap(key.path, path) || (reads && !key.mutable) {
+			if key.root != root || key.called || !overlap(key.path, path) {
 				continue
 			}
-			if b.elements && key.view && !key.element {
+			switch verdictOf(b.kindOf(local, key), how) {
+			case unaffected:
 				continue
-			}
-			if key.alias && (through >= 0 || b.throughCopy && !key.mutable) && b.holdsCopy(local) {
-				// Another copy of the pointer the change is made through,
-				// in a name or inside a Maybe, a tuple, a struct or a
-				// list, still points where it did. Only a reader of what
-				// it points at can be left reading what the change freed.
-				continue
-			}
-			if key.copies {
-				// The name copies its value where it is bound instead.
+			case copiesInstead:
 				b.m.copied[key.name] = true
 				continue
 			}
@@ -1023,10 +1183,14 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, throug
 // first conflict it finds, with the binding the change reaches.
 func (b *borrowCheck) changedThrough(local air.LocalID, path, what string) (root, holder air.LocalID, made air.SourcePos, mutable, found bool) {
 	t := b.localType(local)
-	if !b.holder(t) {
+	if !b.carrier(t) {
 		return 0, 0, air.SourcePos{}, false, false
 	}
-	function := !b.m.a.types.isPointer(t)
+	// What holds a function value changes what its closure captured
+	// when it is called: through a pointer it captured that can be
+	// written through. A pointer, or a copy of one in a Maybe, changes
+	// what it points at.
+	function := !b.m.a.types.isPointer(t) && b.callable(local)
 	for key := range b.held[local] {
 		if !(key.alias || key.view) || key.mutable {
 			// A loan for writing lets nothing else use what it borrows
@@ -1450,10 +1614,19 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			if b.lentFields(e, i) {
 				continue
 			}
-			if local, ok := localOf(&e.Args[i]); ok && b.function(local) {
-				// What it is given may call it.
+			if local, ok := localOf(&e.Args[i]); ok && b.callable(local) {
+				// What it is given may call it, bare or out of the value
+				// that holds it.
 				b.used(local, "", false, "called")
+				if !b.function(local) {
+					b.expr(&e.Args[i])
+				}
 				continue
+			}
+			if types.holds(e.Args[i].Type, air.TypeFunction) {
+				// A function value taken out of a binding, as
+				// `h.expect("f")`, which what it is given may call.
+				b.calledOutOf(&e.Args[i])
 			}
 			if types.holdsPointer(e.Args[i].Type) && !types.isPointer(e.Args[i].Type) {
 				// A value that holds a pointer, as a Maybe of one does,
@@ -1466,6 +1639,12 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		if local, ok := localOf(e.Target); ok && e.Kind == air.ExprCallClosure && b.function(local) {
 			b.used(local, "", false, "called")
 			return
+		}
+		if e.Kind == air.ExprCallClosure {
+			// A closure taken out of the binding that holds it, as
+			// `mf.expect("f")()` or `mf.or(g)()` does, is called as that
+			// binding's.
+			b.calledOutOf(e.Target)
 		}
 		b.expr(e.Target)
 		return
@@ -1654,8 +1833,7 @@ func (b *borrowCheck) handed(local air.LocalID, reads bool) {
 // holdsCopy reports whether the binding local can hold a copy of a
 // pointer: it is one, or a value that holds one.
 func (b *borrowCheck) holdsCopy(local air.LocalID) bool {
-	t := b.localType(local)
-	return b.holder(t) || b.m.a.types.holdsPointer(t)
+	return b.carrier(b.localType(local))
 }
 
 // received returns the loans the binding local takes from the value of e
@@ -1666,7 +1844,7 @@ func (b *borrowCheck) holdsCopy(local air.LocalID) bool {
 // is added by the caller.
 func (b *borrowCheck) received(local air.LocalID, e *air.Expr) loans {
 	t := b.localType(local)
-	if !b.holder(t) && !b.m.a.types.holdsPointer(t) {
+	if !b.carrier(t) {
 		return nil
 	}
 	if b.viewOfTemporary(e) {
@@ -1854,7 +2032,7 @@ func (b *borrowCheck) lentToAssigner(e *air.Expr) bool {
 		return false
 	}
 	for _, operand := range b.callOperands(e) {
-		if !b.holder(operand.Type) && !b.m.a.types.holdsPointer(operand.Type) {
+		if !b.carrier(operand.Type) {
 			continue
 		}
 		carried, _ := b.loansOf(operand)
