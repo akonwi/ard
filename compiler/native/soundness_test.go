@@ -2128,6 +2128,149 @@ fn call_it(f: fn() &Str) &Str {
 	})
 }
 
+// A `mut` module binding owns what it holds: assigning it frees the value
+// it replaces. A name that reads part of one in place, a loop over one, or
+// a borrow of one, is then tied to it, and a call that may assign it,
+// directly or through what it calls, is a change to it.
+func TestModuleBindingsThatAreAssigned(t *testing.T) {
+	const decl = `mut G: [Str] = ["g {1}", "h"]
+mut T: [Tok] = [Tok{text: "t {1}", n: 1}]
+mut N: [[Int]] = [[1, 2], [3]]
+
+fn reset() {
+  G = ["r {2}"]
+  T = [make(2)]
+  N = [[9]]
+}
+
+fn later() {
+  reset()
+}
+
+fn show(s: Str) {
+  later()
+  io::print(s)
+}
+
+`
+	cases := []soundCase{
+		{
+			name: "names read in place, across a call that assigns",
+			program: decl + `fn main() {
+  let x = G[0]
+  let t = T[0]
+  later()
+  io::print(x)
+  io::print(t.text)
+  match G.at(0) {
+    s => {
+      reset()
+      io::print(s)
+    },
+    _ => (),
+  }
+}
+`,
+			stdout: "g 1\nt 1\nr 2\n",
+		},
+		{
+			name: "an argument read in place",
+			program: decl + `fn main() {
+  show(G[0])
+  io::print(G[0])
+}
+`,
+			stdout: "g 1\nr 2\n",
+		},
+		{
+			name: "a loop over it that only reads",
+			program: decl + `fn main() {
+  for s in G {
+    io::print(s)
+  }
+  reset()
+}
+`,
+			stdout: "g 1\nh\n",
+		},
+	}
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	for _, tt := range cases {
+		source := soundnessPrelude + tt.program
+		for _, debug := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/debug=%v", tt.name, debug), func(t *testing.T) {
+				t.Parallel()
+				stdout, live := runFreeing(t, source, debug)
+				if stdout != tt.stdout {
+					t.Fatalf("stdout = %q, want %q", stdout, tt.stdout)
+				}
+				// What the module bindings hold at the end is all that is
+				// left: three lists, a string, a Tok's string and a list.
+				if live > 8 {
+					t.Errorf("%d objects live at exit, want at most what the module bindings hold", live)
+				}
+			})
+		}
+		t.Run(tt.name+"/collector", func(t *testing.T) {
+			t.Parallel()
+			out, err := exec.Command(buildForTest(t, source)).Output()
+			if err != nil || string(out) != tt.stdout {
+				t.Fatalf("stdout = %q (%v), want %q", out, err, tt.stdout)
+			}
+		})
+	}
+	t.Run("assigned again and again", func(t *testing.T) {
+		count := func(resets int) int {
+			_, live := runFreeing(t, soundnessPrelude+decl+"fn main() {\n"+strings.Repeat("  reset()\n", resets)+"  io::print(G[0])\n}\n", true)
+			return live
+		}
+		if once, thrice := count(1), count(3); once != thrice {
+			t.Errorf("%d objects live after one assignment and %d after three: the values replaced are not freed", once, thrice)
+		}
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "a loop over it across a call that assigns",
+			program: decl + `fn main() {
+  for s in G {
+    later()
+    io::print(s)
+  }
+}
+`,
+			line:    22,
+			message: "`G` is changed by the call while the loop or match that is reading it still borrows it",
+			stdout:  "g 1\nh\n",
+		},
+		{
+			name: "an element that owns storage",
+			program: decl + `fn main() {
+  let n = N[0]
+  reset()
+  io::print("{n.size()}")
+}
+`,
+			line:    22,
+			message: "`N` is changed by the call while `n` still borrows it",
+			stdout:  "2\n",
+		},
+		{
+			name: "a borrow of an element",
+			program: decl + `fn main() {
+  let p = &N[0]
+  later()
+  io::print("{p.size()}")
+}
+`,
+			line:    22,
+			message: "`N` is changed by the call while `p` still borrows it",
+			stdout:  "2\n",
+		},
+	})
+}
+
 // A binding a closure assigns owns what it holds, and the assignment
 // through the closure frees the value it replaces.
 func TestBindingsAssignedByClosures(t *testing.T) {

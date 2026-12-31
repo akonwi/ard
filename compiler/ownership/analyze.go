@@ -177,6 +177,11 @@ type analysis struct {
 	include    func(air.Module) bool
 	// root is the directory relative source paths are resolved against.
 	root string
+	// globalChanges holds the `mut` module bindings each function may
+	// change, and anyChanges those any function does: see
+	// summarizeGlobals.
+	globalChanges map[air.FunctionID]map[air.GlobalID]bool
+	anyChanges    map[air.GlobalID]bool
 }
 
 func (a *analysis) moduleByID(id air.ModuleID) *air.Module {

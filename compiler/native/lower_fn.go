@@ -781,7 +781,15 @@ func (c *fnCtx) stmtBody(st *air.Stmt) error {
 		if err != nil {
 			return err
 		}
-		c.store(c.globalAddr(st.Global), value)
+		addr := c.globalAddr(st.Global)
+		if c.drops != nil {
+			// The module binding owns what it holds: the value it replaces
+			// is freed.
+			if err := c.dropAt(c.l.air.Globals[st.Global].Type, addr); err != nil {
+				return err
+			}
+		}
+		c.store(addr, value)
 		return nil
 	case air.StmtSetField:
 		elem, isRef, err := c.referent(st.Target.Type)

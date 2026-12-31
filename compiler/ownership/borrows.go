@@ -284,6 +284,10 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 		// A function value owns nothing to read in place.
 		return nil
 	}
+	if g, path, ok := b.globalPlace(e); ok {
+		// A `mut` module binding, which any call may assign.
+		return loans{loan{root: b.globalRoot(g), path: path}: b.pos}
+	}
 	switch e.Kind {
 	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:
 		// An element lies in its collection; which one is not known until
@@ -583,6 +587,9 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		if root, ok := localOf(placeRoot(borrowed)); ok && b.holder(b.localType(root)) {
 			return b.carried(root), false
 		}
+		if g, path, ok := b.globalPlace(e.Target); ok {
+			return loans{loan{root: b.globalRoot(g), path: path, mutable: !payload.ReadOnly}: b.pos}, false
+		}
 		return nil, false
 	case air.ExprMakeClosure:
 		payload, _ := e.Payload.(*air.CallExprPayload)
@@ -662,6 +669,9 @@ func (b *borrowCheck) inPlace(e *air.Expr) loans {
 		result := loans{}.add(b.held[root])
 		result[loan{root: root, path: path}] = b.pos
 		return result
+	}
+	if g, path, ok := b.globalPlace(e); ok {
+		return loans{loan{root: b.globalRoot(g), path: path}: b.pos}
 	}
 	return nil
 }
@@ -778,7 +788,12 @@ func (b *borrowCheck) callOperands(e *air.Expr) []*air.Expr {
 
 // ---- checks ----
 
-func (b *borrowCheck) name(local air.LocalID) string { return b.m.localName(local) }
+func (b *borrowCheck) name(local air.LocalID) string {
+	if g, ok := b.rootGlobal(local); ok {
+		return b.m.a.program.Globals[g].Name
+	}
+	return b.m.localName(local)
+}
 
 func (b *borrowCheck) report(message, help string, related air.SourcePos, note string) {
 	b.m.c.add(Diagnostic{
@@ -1113,10 +1128,13 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 				path += "." + strconv.Itoa(st.Field)
 			}
 			b.used(root, path, false, "changed")
+		} else if g, ok := mutableGlobalUnder(b.m.a.program, st.Target); ok {
+			b.used(b.globalRoot(g), "", false, "changed")
 		}
 		b.stored(st.Value, "a field")
 	case air.StmtAssignGlobal:
 		b.stored(st.Value, "a module binding")
+		b.used(b.globalRoot(st.Global), "", false, "assigned")
 	}
 	for _, local := range b.m.takes[st.Pos] {
 		if st.Pos.Line > 0 {
@@ -1173,6 +1191,9 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			if _, ok := localOf(placeRoot(borrowed)); ok {
 				return
 			}
+			if g, ok := mutableGlobalUnder(b.m.a.program, borrowed); ok && !payload.ReadOnly {
+				b.used(b.globalRoot(g), "", false, "borrowed for writing")
+			}
 		}
 	case air.ExprMakeClosure:
 		b.closure(e)
@@ -1198,6 +1219,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		}
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
 		b.call(e)
+		b.changedByCall(e)
 		// A pointer passed to a parameter that only reads through it is
 		// only read through.
 		for i := range e.Args {
@@ -1236,6 +1258,8 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		if root, path, ok := via(e.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
 			b.used(root, path, false, "changed")
 			changed = true
+		} else if g, ok := mutableGlobalUnder(b.m.a.program, e.Target); ok {
+			b.used(b.globalRoot(g), "", false, "changed")
 		}
 	}
 	if stores(e.Kind) {
@@ -1451,6 +1475,10 @@ func (b *borrowCheck) lentUnder(e *air.Expr) {
 		if local, ok := localOf(operand); ok && b.pointer(local) {
 			writes = append(writes, loan{root: local})
 		}
+	}
+	for _, g := range b.m.a.callChanges(e) {
+		// What the function called may assign.
+		writes = append(writes, loan{root: b.globalRoot(g)})
 	}
 	if len(writes) == 0 {
 		return

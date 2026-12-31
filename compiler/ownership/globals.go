@@ -1,0 +1,196 @@
+package ownership
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+// A `mut` module binding owns what it holds, and assigning it frees the
+// value it replaces. A name that reads part of one in place, a loop over
+// one, or a borrow of one, would read freed memory once it is assigned or
+// changed, and any call may do that: the function called, or one it calls,
+// may assign it. The borrow check gives each such binding a loan root of
+// its own, past the function's locals, and takes a call as a change to
+// every module binding the function called may change.
+
+// globalRoot returns the loan root that stands for the module binding g.
+func (b *borrowCheck) globalRoot(g air.GlobalID) air.LocalID {
+	return air.LocalID(len(b.m.fn.Locals) + int(g))
+}
+
+// rootGlobal returns the module binding a loan root stands for.
+func (b *borrowCheck) rootGlobal(root air.LocalID) (air.GlobalID, bool) {
+	i := int(root) - len(b.m.fn.Locals)
+	if i < 0 || i >= len(b.m.a.program.Globals) {
+		return 0, false
+	}
+	return air.GlobalID(i), true
+}
+
+// globalPlace resolves e, a chain of fields, tuple elements and elements
+// starting at a `mut` module binding, to the binding and the fields it
+// selects. ok is false for anything else, and for a module binding that is
+// never assigned, which is never freed.
+func (b *borrowCheck) globalPlace(e *air.Expr) (air.GlobalID, string, bool) {
+	var fields []int
+	for e != nil && e.Target != nil {
+		switch e.Kind {
+		case air.ExprGetField, air.ExprTupleElem:
+			payload, _ := e.Payload.(*air.FieldExprPayload)
+			if payload == nil {
+				return 0, "", false
+			}
+			fields = append(fields, payload.Field)
+		case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:
+			// An element lies in its collection.
+			fields = fields[:0]
+		default:
+			return 0, "", false
+		}
+		e = e.Target
+	}
+	if e == nil || e.Kind != air.ExprLoadGlobal {
+		return 0, "", false
+	}
+	payload, _ := e.Payload.(*air.GlobalExprPayload)
+	if payload == nil || int(payload.Global) >= len(b.m.a.program.Globals) || !b.m.a.program.Globals[payload.Global].Mutable {
+		return 0, "", false
+	}
+	var sb strings.Builder
+	for i := len(fields) - 1; i >= 0; i-- {
+		sb.WriteByte('.')
+		sb.WriteString(strconv.Itoa(fields[i]))
+	}
+	return payload.Global, sb.String(), true
+}
+
+// changedByCall checks a call as a change to each module binding it may
+// change.
+func (b *borrowCheck) changedByCall(e *air.Expr) {
+	for _, g := range b.m.a.callChanges(e) {
+		b.used(b.globalRoot(g), "", false, "changed by the call")
+	}
+}
+
+// callChanges lists the `mut` module bindings a call may change: those the
+// function called may change, or, for a call of a function value or a
+// trait method, which may run any function, those any function changes.
+func (a *analysis) callChanges(e *air.Expr) []air.GlobalID {
+	a.summarizeGlobals()
+	if len(a.anyChanges) == 0 {
+		return nil
+	}
+	var set map[air.GlobalID]bool
+	switch e.Kind {
+	case air.ExprCall:
+		payload, _ := e.Payload.(*air.CallExprPayload)
+		if payload == nil {
+			set = a.anyChanges
+			break
+		}
+		set = a.globalChanges[payload.Function]
+	case air.ExprCallClosure, air.ExprCallTrait:
+		set = a.anyChanges
+	}
+	var out []air.GlobalID
+	for g := range set {
+		out = append(out, g)
+	}
+	return out
+}
+
+// summarizeGlobals works out, once for the program, the module bindings
+// each function may change: those it assigns, changes in place or lends for
+// writing, and those the functions it calls may change. A function that
+// calls a function value or a trait method may change any of them.
+func (a *analysis) summarizeGlobals() {
+	if a.globalChanges != nil {
+		return
+	}
+	a.globalChanges = map[air.FunctionID]map[air.GlobalID]bool{}
+	a.anyChanges = map[air.GlobalID]bool{}
+	calls := map[air.FunctionID][]air.FunctionID{}
+	indirect := map[air.FunctionID]bool{}
+	for i := range a.program.Functions {
+		fn := &a.program.Functions[i]
+		id := air.FunctionID(i)
+		direct := map[air.GlobalID]bool{}
+		mark := func(target *air.Expr) {
+			if g, ok := mutableGlobalUnder(a.program, target); ok {
+				direct[g] = true
+			}
+		}
+		eachStmt(&fn.Body, func(st *air.Stmt) {
+			switch st.Kind {
+			case air.StmtAssignGlobal:
+				direct[st.Global] = true
+			case air.StmtSetField, air.StmtSetPointee:
+				mark(st.Target)
+			}
+		})
+		eachExpr(&fn.Body, func(e *air.Expr) {
+			switch {
+			case changesInPlace(e.Kind):
+				mark(e.Target)
+			case e.Kind == air.ExprMutRef:
+				if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && !payload.ReadOnly {
+					mark(e.Target)
+				}
+			case e.Kind == air.ExprCall:
+				if payload, _ := e.Payload.(*air.CallExprPayload); payload != nil {
+					calls[id] = append(calls[id], payload.Function)
+				}
+			case e.Kind == air.ExprCallClosure, e.Kind == air.ExprCallTrait:
+				indirect[id] = true
+			}
+		})
+		a.globalChanges[id] = direct
+		for g := range direct {
+			a.anyChanges[g] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for id, set := range a.globalChanges {
+			grow := func(g air.GlobalID) {
+				if !set[g] {
+					set[g] = true
+					changed = true
+				}
+			}
+			if indirect[id] {
+				for g := range a.anyChanges {
+					grow(g)
+				}
+			}
+			for _, callee := range calls[id] {
+				for g := range a.globalChanges[callee] {
+					grow(g)
+				}
+			}
+		}
+	}
+}
+
+// mutableGlobalUnder returns the `mut` module binding a place starts at,
+// through fields, elements and what a pointer points at.
+func mutableGlobalUnder(program *air.Program, e *air.Expr) (air.GlobalID, bool) {
+	for e != nil && e.Target != nil && e.Kind != air.ExprLoadGlobal {
+		switch e.Kind {
+		case air.ExprGetField, air.ExprTupleElem, air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprDeref:
+			e = e.Target
+		default:
+			return 0, false
+		}
+	}
+	if e == nil || e.Kind != air.ExprLoadGlobal {
+		return 0, false
+	}
+	payload, _ := e.Payload.(*air.GlobalExprPayload)
+	if payload == nil || int(payload.Global) >= len(program.Globals) || !program.Globals[payload.Global].Mutable {
+		return 0, false
+	}
+	return payload.Global, true
+}
