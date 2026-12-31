@@ -431,18 +431,35 @@ that holds one ties its result to where that value is kept (keptAt),
 through any place, a call in the place (`expect`, `at`, `get`, `slice`),
 a pattern or a loop name. `map`, `and_then` and `map_err` of a Maybe or a
 Result tie their result to the callback as a call given it does, and to
-what they are called on; the verifier checks them as calls. Called on a
-value nothing keeps (a call's result, a value made in place), where the
-callback may return a view of a list in the payload or a borrow a function
-value in it returns, they are refused ("the value it is called on is gone
-after this statement", with help to bind it first); a callback that
-returns what is its own, as `mk().map(fn(l: [Str]) Int { l.size() })`, is
-not. The checker and the verifier ask the same question of such an
-operand (goneAfterStatement), and the verifier no longer passes over a
-call's result as an operand the result may refer into. A function
-value read out of a part of a value that may be new, as `m.or(make()).f`,
-is gone after the statement, and a call of it that returns a borrow is
-refused. A borrow of a
+what they are called on; the verifier checks them as calls. Whether a
+callback's result may borrow what it is given is asked of the callback as
+of a function (summarizeViews, or a parameter that holds a function
+value); a callback whose body is not known, a parameter, a field or a
+call's result, may. One that returns a borrow only of what it captured is
+tied to the captures, whatever it is called on.
+
+A temporary (a value nothing keeps, made in a statement) is freed when
+that statement is done, so a borrow of it is refused only if it is still
+in use then. That is one rule for every operand of a call a returned
+borrow may be of: an argument (a temporary, a borrow or a view of one, an
+`or` whose default is new), the function value called (`mk().f()`,
+`m.or(make()).f()`) and the value `map`, `and_then` or `map_err` is called
+on. The mover records each such operand (mover.gone); the borrow checker
+gives the call's result a loan of it, as a root of its own past the
+function's bindings, and when the statement is done refuses the loan if a
+binding still in use holds it (goneAfter), or if the function returns it.
+A borrow used up within the statement, by a match whose arms copy out of
+it, an argument to a call that returns nothing borrowed, an
+interpolation, a comparison or `.size()`, is built; one bound to a name
+used later, or walked by a loop, is refused with the operand's message
+and help. The verifier asks the same functions: an operand the result may
+refer into that is a temporary must be covered by that loan. Until this
+rule, each such operand was refused wherever it was used, which refused
+within-statement uses 647b17ec built correctly (a slice of a temporary
+passed on, a function value called where it is made, a combinator on a
+temporary). A combinator that takes a Result whose other side carries
+over frees what the callback was given as soon as it returns, so on a
+temporary it is still refused at once. A borrow of a
 part of a value an expression yields, as `&pass(p)[0]` or
 `&mp.or(p)[0]`, borrows whatever that value may be read from: each
 binding it lies in, and the loans of a call's result. The verifier checks

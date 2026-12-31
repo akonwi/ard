@@ -154,14 +154,16 @@ as an `or` whose default is made there (a value the borrow cannot be of,
 such as a key given by value to a lookup, can):
 
 ```ard
-let v = whole(m.or(["d"]))   // error: the call returns a borrow, and one of its
-                             //        arguments is a value that is gone after this statement
+let v = whole(m.or(["d"]))   // error, when `v` is used later: the call returns a borrow,
+                             //   and one of its arguments is a value that is gone after
+                             //   this statement
 ```
 
 The same holds for a slice of a value nothing keeps, or a borrow of one,
 given to a call that returns a borrow, as it is or inside a Maybe:
 `view(make().slice(start: 1).expect(".."))` and `first(Maybe::new(&"t"))`
-are refused, and so is binding `Maybe::new(&"t")` to a name. A function
+cannot be kept past their statement, and binding `Maybe::new(&"t")` to a
+name is refused. A function
 value or a trait method given a list by value may return a slice of it,
 as a function may.
 
@@ -556,16 +558,25 @@ let m = Maybe::new(0).map(fn(i: Int) Slice<Str> { xs.slice(start: i).expect("s")
 xs = []                 // error: `xs` is assigned while `m` still borrows it
 ```
 
-Called on a value nothing keeps, such as what a call returns, a callback
-that returns a view of what it is given would outlive it. Bind the value
-first:
+A value nothing keeps, such as what a call returns, is freed when the
+statement that makes it is done. A borrow of it can be used within that
+statement, but not kept past it. That holds for an argument, for a
+function value called where it is made, and for the value `map` is called
+on when the callback returns a view of what it is given:
 
 ```ard
-let v = load().map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") }) // error
+io::print(view(load())[0])                       // fine: used up here
+let v = load().map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })
+io::print(v.expect("v")[0])                      // error: the value it is called on
+                                                 //        is gone after the statement
 let loaded = load()
 let w = loaded.map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })  // fine
 let n = load().map(fn(l: [Str]) Int { l.size() })                       // fine
 ```
+
+A callback that returns a borrow only of what it captured borrows that,
+whatever it is called on. A callback that is a parameter or a field may
+return a view of what it is given, as far as the compiler can tell.
 
 A method that calls a function value its receiver keeps, as
 `fn get() &Str { self.h.f() }`, returns a borrow of what that function
@@ -574,8 +585,8 @@ is called on cannot be changed meanwhile.
 
 A function value called out of an `or` whose default is made on the spot,
 as `m.get("k").or(make()).f()`, is gone after the statement when the
-default is used. Bind the default first, `let d = make()`, then
-`m.get("k").or(d).f()`.
+default is used, so what it returns can be used only there. To keep it,
+bind the default first, `let d = make()`, then `m.get("k").or(d).f()`.
 
 A borrow of a part of what an expression gives, as `&pass(p)[0]` or
 `&m.or(p)[0]`, borrows whatever that value is read from, as `&p[0]` does.
