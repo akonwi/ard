@@ -414,7 +414,11 @@ an owned wrapper (by a pattern, `expect` or destructuring) is that value,
 with what it borrows, not a borrow of the wrapper; a value given to a call
 whole, not as a list it may view, passes on what it borrows and lends no
 place of its own; and a function value read out of a parameter given by
-value, by any place, is the caller's, with what it keeps. A binding moved
+value, by any place, is the caller's, with what it keeps; so is one read
+out of a method's receiver, `self`, which every call of the method ties to
+where the receiver is (through a pointer it is called on, to what the
+pointer is of), whether the method is a struct's, a generic struct's or a
+trait's called on the value, on a trait value or through a pointer. A binding moved
 into a call is not lent to what the call returns: the result carries what
 the moved value carried (what a closure borrows), and the binding, no
 longer holding it, may be given another value. Whether a value holds
@@ -427,7 +431,15 @@ that holds one ties its result to where that value is kept (keptAt),
 through any place, a call in the place (`expect`, `at`, `get`, `slice`),
 a pattern or a loop name. `map`, `and_then` and `map_err` of a Maybe or a
 Result tie their result to the callback as a call given it does, and to
-what they are called on; the verifier checks them as calls. A function
+what they are called on; the verifier checks them as calls. Called on a
+value nothing keeps (a call's result, a value made in place), where the
+callback may return a view of a list in the payload or a borrow a function
+value in it returns, they are refused ("the value it is called on is gone
+after this statement", with help to bind it first); a callback that
+returns what is its own, as `mk().map(fn(l: [Str]) Int { l.size() })`, is
+not. The checker and the verifier ask the same question of such an
+operand (goneAfterStatement), and the verifier no longer passes over a
+call's result as an operand the result may refer into. A function
 value read out of a part of a value that may be new, as `m.or(make()).f`,
 is gone after the statement, and a call of it that returns a borrow is
 refused. A borrow of a

@@ -556,6 +556,27 @@ let m = Maybe::new(0).map(fn(i: Int) Slice<Str> { xs.slice(start: i).expect("s")
 xs = []                 // error: `xs` is assigned while `m` still borrows it
 ```
 
+Called on a value nothing keeps, such as what a call returns, a callback
+that returns a view of what it is given would outlive it. Bind the value
+first:
+
+```ard
+let v = load().map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") }) // error
+let loaded = load()
+let w = loaded.map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })  // fine
+let n = load().map(fn(l: [Str]) Int { l.size() })                       // fine
+```
+
+A method that calls a function value its receiver keeps, as
+`fn get() &Str { self.h.f() }`, returns a borrow of what that function
+value keeps, and the call is in use as long as the result is: the value it
+is called on cannot be changed meanwhile.
+
+A function value called out of an `or` whose default is made on the spot,
+as `m.get("k").or(make()).f()`, is gone after the statement when the
+default is used. Bind the default first, `let d = make()`, then
+`m.get("k").or(d).f()`.
+
 A borrow of a part of what an expression gives, as `&pass(p)[0]` or
 `&m.or(p)[0]`, borrows whatever that value is read from, as `&p[0]` does.
 
