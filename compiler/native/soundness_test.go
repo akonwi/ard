@@ -2519,3 +2519,39 @@ func TestPointersReceivedAnyWay(t *testing.T) {
 	}
 	runSoundCases(t, cases)
 }
+
+// A named function given to a binding is a function value that keeps
+// nothing, and a binding that held one and is given another frees
+// nothing for it.
+func TestNamedFunctionsInBindings(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "named, then a closure, then named again",
+			program: `fn bump(i: Int) {
+  io::print("bump {i}")
+}
+
+fn main() {
+  for i in [0, 1] {
+    let f = bump
+    f(i)
+  }
+  mut g = bump
+  g(5)
+  g = fn(i: Int) {
+    io::print("anon {i}")
+  }
+  g(6)
+  let s = "kept {7}"
+  mut h = fn(i: Int) {
+    io::print("{s} {i}")
+  }
+  h(7)
+  h = bump
+  h(8)
+}
+`,
+			stdout: "bump 0\nbump 1\nbump 5\nanon 6\nkept 7 7\nbump 8\n",
+		},
+	})
+}

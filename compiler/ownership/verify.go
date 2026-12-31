@@ -7,10 +7,10 @@ import (
 	"github.com/akonwi/ard/compiler/air"
 )
 
-// VerifyPlans has Check panic where a plan disagrees with itself: a binding
-// it makes an owner, which the lowering frees, is given a value that is not
-// its own to free. The tests turn it on, and ARD_VERIFY_OWNERSHIP does for
-// a compiler run.
+// VerifyPlans has Check report an internal error where a plan disagrees
+// with itself: a binding it makes an owner, which the lowering frees, is
+// given a value that is not its own to free. The tests turn it on, and
+// ARD_VERIFY_OWNERSHIP does for a compiler run.
 var VerifyPlans = os.Getenv("ARD_VERIFY_OWNERSHIP") != ""
 
 // verifyOwners checks that every value a binding that owns what it holds is
@@ -34,7 +34,7 @@ func (m *mover) verifyOwners(plan *FunctionPlan) {
 	// A temporary is freed when its statement is done.
 	for e := range m.temporaries {
 		if !m.ownable(e) {
-			panic(fmt.Sprintf("ownership: in %s, a temporary is a value something else owns (expression kind %d)", m.fn.Name, e.Kind))
+			m.internal(fmt.Sprintf("a temporary is a value something else owns (expression kind %d)", e.Kind), m.fn.Pos)
 		}
 	}
 	// A name a pattern binds owns the part it names when the match owns
@@ -62,8 +62,20 @@ func (m *mover) verifyOwners(plan *FunctionPlan) {
 }
 
 func (m *mover) disowned(local air.LocalID, value *air.Expr, pos air.SourcePos) {
-	panic(fmt.Sprintf("ownership: in %s, `%s` owns what it holds and is given a value it does not own (expression kind %d), at %d:%d",
-		m.fn.Name, m.localName(local), value.Kind, pos.Line, pos.Col))
+	m.internal(fmt.Sprintf("`%s` owns what it holds and is given a value it does not own (expression kind %d)", m.localName(local), value.Kind), pos)
+}
+
+// internal reports a plan that disagrees with itself as an error of the
+// compiler's, in the function it is in.
+func (m *mover) internal(what string, pos air.SourcePos) {
+	if pos.Line == 0 {
+		pos = m.fn.Pos
+	}
+	m.c.add(Diagnostic{
+		File: m.a.sourceFile(m.module), Pos: pos, Function: m.fn.Name,
+		Message: fmt.Sprintf("internal error: the ownership plan of `%s` disagrees with itself: %s", m.fn.Name, what),
+		Help:    "this is a bug in the compiler; please report it with this program",
+	})
 }
 
 // ownable reports whether the value of e is one a binding may own: it owns
@@ -79,9 +91,9 @@ func (m *mover) ownable(e *air.Expr) bool {
 		// What `map` hands out is new, or carries part of what it takes.
 		return m.fresh(e) || m.ownable(e.Target)
 	}
-	if empty(e) || e.Kind == air.ExprDiscardingFunctionCoercion {
-		// A Maybe with nothing in it, and a new function value around
-		// another.
+	if empty(e) || e.Kind == air.ExprDiscardingFunctionCoercion || e.Kind == air.ExprFunctionRef {
+		// A Maybe with nothing in it, a new function value around
+		// another, and a named function, which keeps nothing to free.
 		return true
 	}
 	if flowOf(e.Kind) == flowOwn {
