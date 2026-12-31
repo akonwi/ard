@@ -593,14 +593,26 @@ cell of its own binding, which the frame frees, and cannot be moved out
 of it.
 
 A borrow may not be stored in a struct field, a union, a collection, a module
-binding, or `Any`, and a closure that outlives the call that created it may not
-capture one.
+binding, a `c::Handle` (ADR 0137), or `Any`, and a closure that outlives the
+call that created it may not capture one. A closure given to `c::handle`
+outlives that call.
+
+A module binding's initializer is checked and lowered as a function that
+returns the binding's value: what it makes and does not return is freed as
+it returns, and it may not hand on another binding's value or keep a view
+of one, as a function may not.
 
 While a `&mut` borrow is live, nothing else may read or write the storage it
 points at. This reverses ADR 0073's statement that `&mut T` is not exclusive.
 
 `&mut T{...}` remains legal as a borrow of a fresh local value. It can be
-passed down but not returned.
+passed down but not returned. `&mut` of a value the statement does not own,
+such as a binding's value reached through `or`, what an `Any` holds, or
+what a `c::Handle` lends, is refused unless only C is given it: the pointer
+would be to a cell holding a copy of the value's descriptor, sharing its
+storage, and a change that grows or replaces that storage would free what
+the owner still holds. C writes the elements a pointer is to and cannot
+grow or free them.
 
 ### Heap placement
 

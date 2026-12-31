@@ -688,7 +688,31 @@ let copied = names.value().copy()     // fine
 
 C may give the handle to an export that deletes it while its value is lent,
 as may another fiber. The value is then freed when the statement it is lent
-to ends.
+to ends. A `for` loop over `value()` is lent the value until the loop is
+done.
+
+A handle can't hold a borrow or a slice, or a value that holds one: it
+lasts until C deletes it, longer than any borrow can be checked for. Give
+the handle the value itself, and reach it through `value()`; a closure
+given to `c::handle` owns what it captures. `&mut h.value()` is an error,
+as `&mut` of any value the statement doesn't own is: a change through it
+could free what the handle still holds. Copy the value to change it, or
+keep state that an export changes in a `mut` module binding.
+
+```ard
+fn context() c::Handle<[Int32]> {
+  mut xs: [Int32] = [5, 6]
+  c::handle<&mut [Int32]>(&mut xs)   // error: a borrow in a handle
+  c::handle<[Int32]>(xs)             // fine: the handle owns the list
+}
+```
+
+## Module bindings
+
+A module binding's initializer is checked as a function that returns the
+binding's value, and what it makes along the way is freed as a function's
+is. It can't hand on another binding's value, `let b = a`, or keep a slice
+of one; write `a.copy()`.
 
 ## The standard library
 

@@ -173,7 +173,33 @@ Without the collector, the handle owns its value (ADR 0095):
   Using or deleting a handle that is deleted, freed or not, panics.
 
 A function is held as it is: called where it is lent, it is the one
-closure, with the captures it owns.
+closure, with the captures it owns. A closure given to `c::handle` outlives
+the call that made it, as one that is returned does, so it owns what it
+captured; it cannot capture a borrow.
+
+A handle cannot hold a borrow or a view, or a value that holds one: a
+pointer, a slice, a Maybe, list, map, tuple or union of one, or a type
+parameter a call instantiates with one. A handle lasts until C deletes it,
+which no loan of the program's can be held for, so it is refused as a
+borrow stored in a collection, a channel or a field is. The way to give C
+a context it hands back is to give the handle the state itself, and have
+the export read it with `context.value()`. `value()` lends for reading:
+`&mut h.value()` is refused, since the pointer would be to a copy of the
+value's descriptor that shares its storage, and a change that grows or
+replaces that storage would free what the handle still holds (`&mut` of
+any value the statement does not own is refused alike). A C function given
+`&mut h.value()` for a call may write the elements it points at, which
+cannot grow or free Ard's storage. State an export changes lives in a
+`mut` module binding, which the checker refuses to lend to a call that may
+assign it.
+
+A `for` loop over `h.value()`, or over a part of it, holds the lend until
+the loop is done, however it is left: its header is one statement with the
+loop, in the checker and the lowering alike (`air.WalkedUntil`). So is a
+value made for the header that the loop reads in place.
+
+Deleting a handle frees the box its value is kept in, whether or not the
+value owns storage of its own.
 
 A program that builds without the collector prints the same on every
 target: what `value()` lends cannot be changed without a copy, there as
