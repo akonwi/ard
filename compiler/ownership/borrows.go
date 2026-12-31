@@ -737,6 +737,21 @@ func (b *borrowCheck) liveExpr(e *air.Expr, out localSet) localSet {
 		}
 		return out
 	}
+	if before, bodies, bound, ok := selectArms(e); ok {
+		// Every arm's channel and value are evaluated before one arm's
+		// body runs.
+		in := newLocalSet(len(b.m.fn.Locals))
+		for _, body := range bodies {
+			in.union(b.liveBlock(body, out.clone()))
+		}
+		for _, local := range bound {
+			in.remove(local)
+		}
+		for i := len(before) - 1; i >= 0; i-- {
+			in = b.liveExpr(before[i], in)
+		}
+		return in
+	}
 	// A conditional's branches are alternatives: what one mentions is not in
 	// use inside another.
 	var branches []*air.Block

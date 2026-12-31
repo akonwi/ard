@@ -188,6 +188,11 @@ func (b *borrowCheck) verifyOrder(exprs []*air.Expr, bound map[air.LocalID]bool)
 			for _, local := range patternNames(x) {
 				bound[local] = true
 			}
+			if _, _, names, ok := selectArms(x); ok {
+				for _, local := range names {
+					bound[local] = true
+				}
+			}
 			if payload, _ := x.Payload.(*air.TryExprPayload); payload != nil && payload.CatchLocal >= 0 {
 				bound[payload.CatchLocal] = true
 			}
@@ -242,6 +247,16 @@ func (b *borrowCheck) verifyOrder(exprs []*air.Expr, bound map[air.LocalID]bool)
 	walk = func(e *air.Expr, done []withinAccess) []withinAccess {
 		if e == nil {
 			return done
+		}
+		if before, bodies, _, ok := selectArms(e); ok {
+			for _, child := range before {
+				done = walk(child, done)
+			}
+			all := done
+			for _, blk := range bodies {
+				all = append(all, walkBlock(blk, done[:len(done):len(done)])[len(done):]...)
+			}
+			return all
 		}
 		var branches []*air.Block
 		var before []*air.Expr

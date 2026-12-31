@@ -2128,14 +2128,20 @@ func (m *mover) expr(e *air.Expr, how string) {
 		}
 	case air.ExprSelect:
 		if payload, _ := e.Payload.(*air.SelectExprPayload); payload != nil {
+			// Every arm's channel and value are evaluated, in the order
+			// they are written, before an arm is chosen, and a value to
+			// send is taken whichever arm is: one no arm sends is freed.
+			for i := range payload.Cases {
+				arm := &payload.Cases[i]
+				// An arm may wait on a channel made for the purpose, such
+				// as a timer's, which nothing else holds.
+				m.operand(arm.Channel)
+				m.expr(arm.Value, selectSend)
+			}
 			branches := make([]*moveState, 0, len(payload.Cases))
 			for i := range payload.Cases {
 				arm := &payload.Cases[i]
 				branches = append(branches, m.branch(func() {
-					// An arm may wait on a channel made for the purpose,
-					// such as a timer's, which nothing else holds.
-					m.operand(arm.Channel)
-					m.expr(arm.Value, "sent on a channel")
 					if arm.HasBind {
 						m.state.rebind(arm.BindLocal)
 					}
@@ -2567,6 +2573,9 @@ func (m *mover) read(local air.LocalID) bool {
 	return true
 }
 
+// selectSend is how a value an arm of a `select` sends is taken.
+const selectSend = "sent by an arm of a `select`, whichever arm is chosen"
+
 func (m *mover) usedAfterMove(local air.LocalID, site moveSite) {
 	key := reportedMove{local: local, pos: site.pos}
 	if m.reported[key] {
@@ -2578,9 +2587,12 @@ func (m *mover) usedAfterMove(local air.LocalID, site moveSite) {
 	if site.carried {
 		message = fmt.Sprintf("`%s` was moved in an earlier pass through this loop", name)
 	}
-	m.report(message,
-		fmt.Sprintf("write `%s.copy()` where it is moved", name),
-		site.pos, "moved here: "+site.how)
+	help := fmt.Sprintf("write `%s.copy()` where it is moved", name)
+	if site.how == selectSend {
+		// Every arm's value is evaluated before an arm is chosen.
+		help = fmt.Sprintf("give each arm that sends `%s` a copy, `%s.copy()`, or choose the channel in the `select` and send `%s` once after it", name, name, name)
+	}
+	m.report(message, help, site.pos, "moved here: "+site.how)
 }
 
 // take moves the value out of local.

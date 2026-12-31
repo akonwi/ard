@@ -106,6 +106,31 @@ func eachChild(e *air.Expr, expr func(*air.Expr), block func(*air.Block)) {
 	}
 }
 
+// selectArms splits a `select` into what it evaluates before an arm is
+// chosen, every arm's channel and then its value in the order they are
+// written, and the arms' bodies, one of which runs after. ok is false when
+// e is not a `select`.
+func selectArms(e *air.Expr) (before []*air.Expr, bodies []*air.Block, bound []air.LocalID, ok bool) {
+	payload, _ := e.Payload.(*air.SelectExprPayload)
+	if e.Kind != air.ExprSelect || payload == nil {
+		return nil, nil, nil, false
+	}
+	for i := range payload.Cases {
+		arm := &payload.Cases[i]
+		if arm.Channel != nil {
+			before = append(before, arm.Channel)
+		}
+		if arm.Value != nil {
+			before = append(before, arm.Value)
+		}
+		bodies = append(bodies, &arm.Body)
+		if arm.HasBind {
+			bound = append(bound, arm.BindLocal)
+		}
+	}
+	return before, bodies, bound, true
+}
+
 // eachResult calls expr for every expression whose value becomes the value of
 // e when e is a block, a conditional, or a match, and reports whether e was
 // one of those. Other sub-expressions are passed to rest.
