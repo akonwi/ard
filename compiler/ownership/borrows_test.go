@@ -957,6 +957,22 @@ fn main() {
 			wantHelp:    "`Lexer.tokens` holds a borrow: declare it `[Int]` so the struct owns the value",
 		},
 		{
+			name: "a field declared as a slice",
+			source: `struct View {
+  s: Slice<Str>,
+  n: Int,
+}
+
+fn main() {
+  let xs = ["a", "b"]
+  let v = View{s: xs.slice(start: 0).expect("b"), n: 1}
+  v.n
+}
+`,
+			wantMessage: "a borrow cannot be stored in field `s` of `View`",
+			wantHelp:    "`View.s` holds a slice, which owns nothing: declare it `[Str]`, keep the list there, and slice it where it is used",
+		},
+		{
 			name: "a field whose type holds a borrow",
 			source: `struct State {
   margin: Str,

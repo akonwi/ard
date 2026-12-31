@@ -3480,6 +3480,27 @@ fn main() {
 `,
 		},
 		{
+			name: "read in the last expression of a function a fiber calls",
+			program: `use ard/async
+use ard/io
+
+` + decl + `fn show() Str {
+  "{G[0]}"
+}
+
+fn main() {
+  let done = Chan::new<Bool>()
+  async::start(fn() {
+    io::print(show())
+    done.send(true)
+  })
+  done.recv()
+  reset()
+}
+`,
+			want: []string{"11: `G` is a `mut` module binding, and code a fiber runs reads it [16: a fiber that can reach this starts here]"},
+		},
+		{
 			name: "a closure given to a helper, while a spawn helper starts another",
 			program: `use ard/async
 use ard/io

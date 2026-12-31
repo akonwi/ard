@@ -1946,10 +1946,15 @@ func (b *borrowCheck) storedInField(value *air.Expr, structType air.TypeID, inde
 		what = "a value that holds borrows"
 	}
 	owner := types.name(structType)
+	help := fmt.Sprintf("`%s.%s` holds a borrow: declare it `%s` so the struct owns the value",
+		owner, field.Name, types.ownedName(field.Type))
+	if types.holds(field.Type, air.TypeSlice) {
+		// A slice owns nothing: the list it views does.
+		help = fmt.Sprintf("`%s.%s` holds a slice, which owns nothing: declare it `%s`, keep the list there, and slice it where it is used",
+			owner, field.Name, types.ownedName(field.Type))
+	}
 	b.report(fmt.Sprintf("%s cannot be stored in field `%s` of `%s`", what, field.Name, owner),
-		fmt.Sprintf("`%s.%s` holds a borrow: declare it `%s` so the struct owns the value",
-			owner, field.Name, types.ownedName(field.Type)),
-		air.SourcePos{}, "")
+		help, air.SourcePos{}, "")
 	return true
 }
 

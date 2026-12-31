@@ -217,6 +217,11 @@ func (m *mover) warnFiberGlobals() {
 		}
 	})
 	pos = m.fn.Pos
+	if m.fn.Body.ResultPos.Line > 0 {
+		// The function's last expression is where it is, not where the
+		// function is declared.
+		pos = m.fn.Body.ResultPos
+	}
 	eachExprShallow(m.fn.Body.Result, visit)
 }
 

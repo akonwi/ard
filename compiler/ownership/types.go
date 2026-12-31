@@ -285,6 +285,10 @@ func (t *typeFacts) nameAt(id air.TypeID, depth int, owned bool) string {
 	case air.TypeMap:
 		return "[" + t.nameAt(info.Key, depth+1, owned) + ": " + t.nameAt(info.Value, depth+1, owned) + "]"
 	case air.TypeSlice:
+		if owned {
+			// What owns the storage a slice views is the list.
+			return "[" + t.nameAt(info.Elem, depth+1, owned) + "]"
+		}
 		return "Slice<" + t.nameAt(info.Elem, depth+1, owned) + ">"
 	case air.TypeResult:
 		return t.nameAt(info.Value, depth+1, owned) + "!" + t.nameAt(info.Error, depth+1, owned)
