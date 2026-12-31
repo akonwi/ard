@@ -66,6 +66,7 @@ func (b *borrowCheck) changedByCall(e *air.Expr) {
 // callChanges lists the `mut` module bindings a call may change: those the
 // function called may change, or, for a call of a function value or a
 // trait method, which may run any function, those any function changes.
+// A call into C may call back any function the program exports.
 func (a *analysis) callChanges(e *air.Expr) []air.GlobalID {
 	a.summarizeGlobals()
 	if len(a.anyChanges) == 0 {
@@ -82,6 +83,8 @@ func (a *analysis) callChanges(e *air.Expr) []air.GlobalID {
 		set = a.globalChanges[payload.Function]
 	case air.ExprCallClosure, air.ExprCallTrait:
 		set = a.anyChanges
+	case air.ExprForeignCall, air.ExprForeignMethodCall:
+		set = a.exportChanges
 	}
 	var out []air.GlobalID
 	for g := range set {
@@ -93,7 +96,8 @@ func (a *analysis) callChanges(e *air.Expr) []air.GlobalID {
 // summarizeGlobals works out, once for the program, the module bindings
 // each function may change: those it assigns, changes in place or lends for
 // writing, and those the functions it calls may change. A function that
-// calls a function value or a trait method may change any of them.
+// calls a function value or a trait method may change any of them, and one
+// that calls into C what the functions C may call back may change.
 func (a *analysis) summarizeGlobals() {
 	if a.globalChanges != nil {
 		return
@@ -102,6 +106,12 @@ func (a *analysis) summarizeGlobals() {
 	a.anyChanges = map[air.GlobalID]bool{}
 	calls := map[air.FunctionID][]air.FunctionID{}
 	indirect := map[air.FunctionID]bool{}
+	var exports []air.FunctionID
+	for i := range a.program.Functions {
+		if a.program.Functions[i].Export != nil {
+			exports = append(exports, air.FunctionID(i))
+		}
+	}
 	for i := range a.program.Functions {
 		fn := &a.program.Functions[i]
 		id := air.FunctionID(i)
@@ -133,6 +143,8 @@ func (a *analysis) summarizeGlobals() {
 				}
 			case e.Kind == air.ExprCallClosure, e.Kind == air.ExprCallTrait:
 				indirect[id] = true
+			case e.Kind == air.ExprForeignCall, e.Kind == air.ExprForeignMethodCall:
+				calls[id] = append(calls[id], exports...)
 			}
 		})
 		a.globalChanges[id] = direct
@@ -159,6 +171,12 @@ func (a *analysis) summarizeGlobals() {
 					grow(g)
 				}
 			}
+		}
+	}
+	a.exportChanges = map[air.GlobalID]bool{}
+	for _, id := range exports {
+		for g := range a.globalChanges[id] {
+			a.exportChanges[g] = true
 		}
 	}
 }

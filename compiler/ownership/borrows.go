@@ -1263,6 +1263,13 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		}
 		b.expr(e.Target)
 		return
+	case air.ExprForeignCall, air.ExprForeignMethodCall:
+		// C may call back a function the program exports. C may also be
+		// given one value twice, and say what it does with it.
+		if !b.lentToAssigner(e) {
+			b.lentUnder(e)
+		}
+		b.changedByCall(e)
 	case air.ExprToAny, air.ExprInterfaceConversion:
 		if info := types.info(e.Type); info != nil && info.Kind == air.TypeAny {
 			operand := e.Target
@@ -1518,22 +1525,38 @@ func (b *borrowCheck) call(e *air.Expr) {
 			seen = append(seen, operandLoan{loan: key, operand: i})
 		}
 	}
-	if changes := b.m.a.callChanges(e); len(changes) > 0 {
-		// A module binding the function called may assign cannot be lent
-		// to it: what the function reads through the borrow in place would
-		// be freed under it.
+	if b.lentToAssigner(e) {
+		return
+	}
+	b.lentUnder(e)
+}
+
+// lentToAssigner reports a module binding lent to a call that may assign
+// it, by an operand or by a pointer or closure an operand holds: what the
+// function reads through the borrow in place would be freed under it. It
+// returns whether it reported one.
+func (b *borrowCheck) lentToAssigner(e *air.Expr) bool {
+	changes := b.m.a.callChanges(e)
+	if len(changes) == 0 {
+		return false
+	}
+	for _, operand := range b.callOperands(e) {
+		if !b.holder(operand.Type) && !b.m.a.types.holdsPointer(operand.Type) {
+			continue
+		}
+		carried, _ := b.loansOf(operand)
 		for _, g := range changes {
 			root := b.globalRoot(g)
-			for _, lent := range seen {
-				if lent.root == root {
+			for key := range carried {
+				if key.root == root {
 					b.report(fmt.Sprintf("`%s` is lent to a call that may assign it", b.name(root)),
 						fmt.Sprintf("lend the call a copy, with `&%s.copy()`, or have the function read `%s` itself", b.name(root), b.name(root)), air.SourcePos{}, "")
-					return
+					return true
 				}
 			}
 		}
 	}
-	b.lentUnder(e)
+	return false
 }
 
 // lentUnder checks the value operands of a call that read what they lend

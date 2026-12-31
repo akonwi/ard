@@ -182,6 +182,8 @@ type analysis struct {
 	// summarizeGlobals.
 	globalChanges map[air.FunctionID]map[air.GlobalID]bool
 	anyChanges    map[air.GlobalID]bool
+	// exportChanges holds those the functions C may call back may change.
+	exportChanges map[air.GlobalID]bool
 }
 
 func (a *analysis) moduleByID(id air.ModuleID) *air.Module {

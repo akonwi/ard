@@ -1,8 +1,15 @@
 package cli
 
 import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/akonwi/ard/compiler/checker"
 )
 
 // C calls the program back (ADR 0137): functions it exports, called from C
@@ -896,6 +903,62 @@ fn main() {
 		got := runNativeCChecked(t, mainPath, withoutCollector)
 		if want := "by a callback: 200\nby another fiber: 200\n"; got != want {
 			t.Fatalf("output = %q, want %q", got, want)
+		}
+	})
+}
+
+// A call into C may call back a function the program exports, so it
+// changes what that function may change: a name that reads a `mut`
+// module binding in place keeps the value it read when the callback
+// assigns the binding.
+func TestNativeCCallbacksThatAssignModuleBindings(t *testing.T) {
+	requireNativeC(t)
+	eachCollector(t, func(t *testing.T, withoutCollector bool) {
+		mainPath := writeNativeCProject(t, "", withoutCollector, map[string]string{
+			"ffi/poke/poke.h": "void poke(void);\n",
+			"ffi/poke/poke.c": "#include \"poke.h\"\n#include \"ard_export.h\"\nvoid poke(void) { on_poke(); }\n",
+			"main.ard": `use ard/io
+use c:ffi/poke
+
+mut G: [Str] = ["g {1}", "h"]
+
+#export
+fn on_poke() {
+  G = ["r {2}"]
+}
+
+fn main() {
+  let x = G[0]
+  poke::poke()
+  io::print(x)
+  io::print(G[0])
+}
+`,
+		})
+		binary := filepath.Join(t.TempDir(), "program")
+		if err := buildNativeBinary(mainPath, binary, checker.BuildOptions{}); err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		cmd := exec.Command(binary)
+		cmd.Env = append(os.Environ(), "ARD_GC_TRACE=1")
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("run: %v\n%s%s", err, stdout.String(), stderr.String())
+		}
+		if got, want := stdout.String(), "g 1\nr 2\n"; got != want {
+			t.Fatalf("output = %q, want %q", got, want)
+		}
+		if withoutCollector {
+			var collections, live int
+			if _, err := fmt.Sscanf(stderr.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
+				t.Fatalf("stderr = %q: %v", stderr.String(), err)
+			}
+			// What G holds at the end: a list and its string, and the
+			// one the module tables keep.
+			if live > 3 {
+				t.Fatalf("%d objects live at exit, want at most what G holds", live)
+			}
 		}
 	})
 }
