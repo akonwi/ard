@@ -110,7 +110,7 @@ private fn input(body: [Byte]) NoteInput!Str {
 private fn cached(id: Int) store::Note? {
   mut found: store::Note? = Maybe::new()
   cache.use(fn(c: &mut Cache) {
-    found = c.notes.get(id).copy()
+    found = c.notes.get(id)
   })
   found
 }
@@ -129,7 +129,7 @@ private fn remember(note: store::Note, read_at: Int) {
       if c.notes.size() >= cache_limit {
         c.notes = [:]
       }
-      c.notes.set(note.id, note.copy())
+      c.notes.set(note.id, note)
     }
   })
 }
