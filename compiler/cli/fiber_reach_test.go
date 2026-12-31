@@ -113,14 +113,19 @@ void run_threads(cb_fn cb, void *ctx, int32_t n) {
 // is reported, and the program is loaded with no plan of what it frees.
 // Without it, some of these break other rules (a fiber cannot capture a
 // borrow, for one): those errors are not compared. A fiber that writes the
-// binding through a borrow it captured (w12, w19) is not warned about with
-// either setting; without the collector it is refused instead.
+// binding through a borrow it captured (w12, w19) is warned about with the
+// collector; without it the program is refused for capturing the borrow,
+// and that error is all it gets.
 func TestFiberReachWithEitherCollector(t *testing.T) {
 	tests := []struct {
 		name   string
 		source string
-		// warnings is how many warnings the program gets.
+		// warnings is how many warnings the program gets with either
+		// setting.
 		warnings int
+		// borrowed is how many more it gets with the collector, of a use
+		// of the binding through a borrow a fiber holds.
+		borrowed int
 		// other imports x/other.
 		other bool
 		// c imports the C library.
@@ -223,7 +228,7 @@ func TestFiberReachWithEitherCollector(t *testing.T) {
   })
   reader()
 }
-`, warnings: 0},
+`, warnings: 0, borrowed: 1},
 		{name: "w13: a returned closure the fiber calls", source: fiberReachDecl + `fn main() {
   async::start(fn() {
     let f = maker()
@@ -281,7 +286,7 @@ func TestFiberReachWithEitherCollector(t *testing.T) {
   })
   reader()
 }
-`, warnings: 0},
+`, warnings: 0, borrowed: 1},
 		{name: "w20: a borrow of the binding a fiber takes", source: fiberReachDecl + `fn main() {
   async::start(fn() {
     let p = &mut G
@@ -603,7 +608,7 @@ fn main() {
 			if tt.c {
 				requireNativeC(t)
 			}
-			load := func(collector bool) (warnings []string, errors []string, loaded *nativeProgram) {
+			load := func(collector bool) (warnings []string, borrowed int, errors []string, loaded *nativeProgram) {
 				t.Helper()
 				root := t.TempDir()
 				manifest := "name = \"x\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
@@ -630,6 +635,9 @@ fn main() {
 					// this run's directory.
 					line = strings.ReplaceAll(line, root, "<root>")
 					switch {
+					case strings.HasPrefix(line, "warning:") && strings.Contains(line, "through the borrow"):
+						inWarning = false
+						borrowed++
 					case strings.HasPrefix(line, "warning:"):
 						inWarning = true
 						warnings = append(warnings, line)
@@ -646,13 +654,22 @@ fn main() {
 				if !collector && err != nil && len(errors) == 0 {
 					t.Fatalf("without the collector: %v\n%s", err, reported.String())
 				}
-				return warnings, errors, loaded
+				return warnings, borrowed, errors, loaded
 			}
-			with, errors, loaded := load(true)
+			with, borrowed, errors, loaded := load(true)
 			if len(errors) > 0 || loaded.drops != nil || loaded.noCollector {
 				t.Fatalf("with the collector: errors %v, a plan %v", errors, loaded.drops != nil)
 			}
-			without, _, _ := load(false)
+			if borrowed != tt.borrowed {
+				t.Fatalf("with the collector: %d warnings of a borrow, want %d", borrowed, tt.borrowed)
+			}
+			without, borrowedWithout, errorsWithout, _ := load(false)
+			if borrowedWithout != 0 {
+				t.Fatalf("without the collector: %d warnings of a borrow, want none", borrowedWithout)
+			}
+			if tt.borrowed > 0 && !strings.Contains(strings.Join(errorsWithout, "\n"), "a fiber cannot capture it") {
+				t.Fatalf("without the collector: errors %v, want the captured borrow refused", errorsWithout)
+			}
 			if strings.Join(with, "\n") != strings.Join(without, "\n") {
 				t.Fatalf("with the collector:\n  %s\nwithout it:\n  %s", strings.Join(with, "\n  "), strings.Join(without, "\n  "))
 			}

@@ -198,6 +198,9 @@ type analysis struct {
 	// fibers holds, for each function a started fiber may run, where the
 	// first such fiber starts: see fiberReach.
 	fibers map[air.FunctionID]fiberStart
+	// borrowsOf holds, for each function, the bindings that may hold a
+	// borrow of a `mut` module binding: see fiberBorrows.
+	borrowsOf map[air.FunctionID]map[air.LocalID]map[air.GlobalID]bool
 }
 
 func (a *analysis) moduleByID(id air.ModuleID) *air.Module {

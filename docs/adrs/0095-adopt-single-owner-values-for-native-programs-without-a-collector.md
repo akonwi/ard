@@ -675,6 +675,19 @@ of fibers is computed for it, not the move and borrow checks, and what it is
 built from does not change. The warning says nothing about freeing, which
 only a program without the collector does. The Go target does not give it.
 
+With the collector a fiber may also hold a borrow of a `mut` module binding,
+which a program without it refuses (a fiber cannot capture a borrow). A use
+of such a borrow in code a fiber may run is warned about as a use of the
+binding by name is, where the borrow comes into the function: a capture, or
+a parameter. Which bindings hold one is worked out from the program's text,
+with no borrow check: a binding given `&G` or `&mut G` (or a field, element
+or slice of it), another binding that holds one, or a value made of one (a
+struct, tuple, list, map, Maybe, Result, union or trait value, a part taken
+out of one, or a block's value); a parameter a direct call gives one; a
+capture of a binding that holds one where the closure is made. A borrow a
+call returns, one sent over a channel, one given to a closure called as a
+value or a trait method, and one bound by a pattern are not followed.
+
 ### Shared and graph-shaped data
 
 Two tools are provided, chosen per data structure:

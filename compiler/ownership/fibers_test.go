@@ -157,3 +157,165 @@ fn main() {
 		t.Fatalf("with the collector: %v", fiberLines(got))
 	}
 }
+
+// With the collector a fiber may hold a borrow of a `mut` module binding,
+// and reaches the binding through it: a read or a write through the borrow
+// races with main's use of the binding, so it is warned about as a use by
+// name is. A borrow of a binding the fiber owns, or of a module binding
+// that is not `mut`, is not.
+func TestFiberWarningsFollowBorrows(t *testing.T) {
+	const decl = `use ard/async
+use ard/io
+
+mut G: [Str] = ["g {1}", "h"]
+
+let H: [Str] = ["h {1}"]
+
+struct Holder {
+  p: &mut [Str],
+}
+
+fn poke(q: &mut [Str]) {
+  q.* = ["q {2}"]
+}
+
+fn spawn(q: &mut [Str]) {
+  async::start(fn() {
+    q.* = ["spawn {2}"]
+  })
+}
+
+`
+	tests := []struct {
+		name, program string
+		want          []string
+	}{
+		{
+			name: "written through a borrow the fiber captures",
+			program: decl + `fn main() {
+  let p = &mut G
+  async::start(fn() {
+    p.* = ["ptr {1}"]
+  })
+  io::print(G[0])
+}
+`,
+			want: []string{"25: `G` is a `mut` module binding, and code a fiber runs reaches it through the borrow `p` [24: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "rebound in the fiber",
+			program: decl + `fn main() {
+  let p = &mut G
+  async::start(fn() {
+    let q = p
+    q.* = ["ptr2 {1}"]
+  })
+  io::print(G[0])
+}
+`,
+			// Where the borrow comes in, not again for each name it is
+			// given.
+			want: []string{"25: `G` is a `mut` module binding, and code a fiber runs reaches it through the borrow `p` [24: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "read through a borrow the fiber captures",
+			program: decl + `fn main() {
+  let p = &G
+  async::start(fn() {
+    io::print(p.*[0])
+  })
+  G = ["main {1}"]
+}
+`,
+			want: []string{"25: `G` is a `mut` module binding, and code a fiber runs reaches it through the borrow `p` [24: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "held by a struct the fiber captures",
+			program: decl + `fn main() {
+  let h = Holder{p: &mut G}
+  async::start(fn() {
+    h.p.* = ["held {1}"]
+  })
+  io::print(G[0])
+}
+`,
+			want: []string{"25: `G` is a `mut` module binding, and code a fiber runs reaches it through the borrow `h` [24: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "held by a Maybe the fiber captures",
+			program: decl + `fn main() {
+  let m: (&mut [Str])? = Maybe::new(&mut G)
+  async::start(fn() {
+    m.expect("p").* = ["maybe {1}"]
+  })
+  io::print(G[0])
+}
+`,
+			want: []string{"25: `G` is a `mut` module binding, and code a fiber runs reaches it through the borrow `m` [24: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "given to a function the fiber calls",
+			program: decl + `fn main() {
+  let p = &mut G
+  async::start(fn() {
+    poke(p)
+  })
+  io::print(G[0])
+}
+`,
+			want: []string{
+				"13: `G` is a `mut` module binding, and code a fiber runs reaches it through the borrow `q` [24: a fiber that can reach this starts here]",
+				"25: `G` is a `mut` module binding, and code a fiber runs reaches it through the borrow `p` [24: a fiber that can reach this starts here]",
+			},
+		},
+		{
+			name: "given to a helper that starts a fiber with it",
+			program: decl + `fn main() {
+  spawn(&mut G)
+  io::print(G[0])
+}
+`,
+			want: []string{"18: `G` is a `mut` module binding, and code a fiber runs reaches it through the borrow `q` [17: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "a borrow the fiber makes, warned about where it is made",
+			program: decl + `fn main() {
+  async::start(fn() {
+    let p = &mut G
+    p.push("push {1}")
+  })
+}
+`,
+			want: []string{"24: `G` is a `mut` module binding, and code a fiber runs reads it [23: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "a borrow of a binding the fiber owns",
+			program: decl + `fn main() {
+  mut xs = ["x {1}"]
+  let p = &mut xs
+  async::start(fn() {
+    p.* = ["local {1}"]
+  })
+}
+`,
+		},
+		{
+			name: "a borrow of a module binding that is not mut",
+			program: decl + `fn main() {
+  let p = &H
+  async::start(fn() {
+    io::print(p.*[0])
+  })
+}
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := fiberLines(FiberWarnings(nativeLowerForTest(t, tt.program, false), Options{Include: native.FollowsOwnership}))
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Fatalf("with the collector:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tt.want, "\n  "))
+			}
+		})
+	}
+}

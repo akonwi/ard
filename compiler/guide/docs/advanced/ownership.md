@@ -482,7 +482,9 @@ The program is still built.
 
 The fibers race with the collector too, so this warning is given on the
 native target whichever the collector setting. It is the only one of these
-rules a collected program is held to.
+rules a collected program is held to. With the collector a fiber may also
+capture a borrow of a `mut` module binding, `let p = &mut G`, or be given
+one; a use of it in code the fiber runs is warned about too.
 
 To share a value between fibers, keep it in a `sync::Mutex` held by a
 module binding that is not `mut`:

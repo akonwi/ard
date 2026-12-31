@@ -2,6 +2,7 @@ package ownership
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -171,8 +172,11 @@ func eachExprShallow(e *air.Expr, visit func(*air.Expr)) {
 // bindings used in code a started fiber may run, and nothing else Check
 // finds. It is for a native program built with the collector: the rest of
 // the ownership rules do not apply to one, but two fibers that use a `mut`
-// module binding race whichever memory model the program has. Only the
-// reach of fibers is computed, not the move and borrow checks.
+// module binding race whichever memory model the program has. A fiber of
+// such a program may also hold a borrow of one, and a use of it is warned
+// about too (see fiberBorrows); without the collector capturing the borrow
+// is refused. Only the reach of fibers and what holds such a borrow are
+// computed, not the move and borrow checks.
 func FiberWarnings(program *air.Program, options Options) []Diagnostic {
 	include := options.Include
 	if include == nil {
@@ -196,7 +200,13 @@ func FiberWarnings(program *air.Program, options Options) []Diagnostic {
 		if module == nil || !a.include(*module) || fn.Pos.Line == 0 {
 			continue
 		}
-		a.warnFiberGlobals(air.FunctionID(i), fn, module, add)
+		id := air.FunctionID(i)
+		var borrows map[air.LocalID]map[air.GlobalID]bool
+		if _, ok := a.fiberReach(id); ok {
+			// Borrows are followed only in a program a fiber is started in.
+			borrows = a.fiberBorrows(id)
+		}
+		a.warnFiberGlobals(id, fn, module, add, borrows)
 	}
 	sortDiagnostics(found)
 	return found
@@ -205,13 +215,17 @@ func FiberWarnings(program *air.Program, options Options) []Diagnostic {
 // warnFiberGlobals warns about each use of a `mut` module binding in m's
 // function when a started fiber may run it.
 func (m *mover) warnFiberGlobals() {
-	m.a.warnFiberGlobals(m.a.functionID(m.fn), m.fn, m.module, m.c.add)
+	// Without the collector a fiber cannot hold a borrow at all, which is
+	// an error of its own, so borrows of module bindings are not followed.
+	m.a.warnFiberGlobals(m.a.functionID(m.fn), m.fn, m.module, m.c.add, nil)
 }
 
 // warnFiberGlobals gives add a warning for each use of a `mut` module
 // binding in fn, a function of module whose id is id, when a started
-// fiber may run it.
-func (a *analysis) warnFiberGlobals(id air.FunctionID, fn *air.Function, module *air.Module, add func(Diagnostic)) {
+// fiber may run it. borrows holds the bindings of fn that may hold a
+// borrow of a `mut` module binding (see fiberBorrows): a use of a
+// parameter or capture among them is a use of the module binding.
+func (a *analysis) warnFiberGlobals(id air.FunctionID, fn *air.Function, module *air.Module, add func(Diagnostic), borrows map[air.LocalID]map[air.GlobalID]bool) {
 	start, ok := a.fiberReach(id)
 	if !ok {
 		return
@@ -234,7 +248,7 @@ func (a *analysis) warnFiberGlobals(id air.FunctionID, fn *air.Function, module 
 		name := program.Globals[g].Name
 		add(Diagnostic{
 			File: a.sourceFile(module), Pos: pos, Function: fn.Name, Warning: true,
-			Message: fmt.Sprintf("`%s` is a `mut` module binding, and code a fiber runs %s it%s", name, what, where),
+			Message: fmt.Sprintf("`%s` is a `mut` module binding, and code a fiber runs %s%s", name, what, where),
 			Help: fmt.Sprintf("fibers run at once, and two that use a `mut` module binding race. Keep the value in a `sync::Mutex` held by a module binding that is not `mut`, as `let %s = sync::Mutex::new(..)` and `%s.use(fn(value: &mut ..) { .. })`; or pass each fiber the value it needs, or send it over a channel",
 				name, name),
 			Related: related, RelatedNote: note,
@@ -246,7 +260,36 @@ func (a *analysis) warnFiberGlobals(id air.FunctionID, fn *air.Function, module 
 			return
 		}
 		if payload, _ := e.Payload.(*air.GlobalExprPayload); payload != nil && int(payload.Global) < len(program.Globals) && program.Globals[payload.Global].Mutable {
-			warn(payload.Global, pos, "reads")
+			warn(payload.Global, pos, "reads it")
+		}
+	}
+	if len(borrows) > 0 {
+		// A borrow comes into the function as a parameter or a capture,
+		// and a use of one of those is warned about. A binding the
+		// function gives it to, or a borrow the function makes of the
+		// module binding, which is a use of it by name, is not warned about
+		// again.
+		entries := map[air.LocalID]bool{}
+		for i := range fn.Signature.Params {
+			entries[air.LocalID(i)] = true
+		}
+		for _, capture := range fn.Captures {
+			entries[capture.Local] = true
+		}
+		globals := visit
+		visit = func(e *air.Expr) {
+			local, ok := localOf(e)
+			if !ok || !entries[local] || len(borrows[local]) == 0 {
+				globals(e)
+				return
+			}
+			name := "a borrow of it"
+			if int(local) < len(fn.Locals) && fn.Locals[local].Name != "" {
+				name = fmt.Sprintf("the borrow `%s`", fn.Locals[local].Name)
+			}
+			for _, g := range sortedGlobals(borrows[local]) {
+				warn(g, pos, "reaches it through "+name)
+			}
 		}
 	}
 	eachStmt(&fn.Body, func(st *air.Stmt) {
@@ -254,7 +297,7 @@ func (a *analysis) warnFiberGlobals(id air.FunctionID, fn *air.Function, module 
 			pos = st.Pos
 		}
 		if st.Kind == air.StmtAssignGlobal && int(st.Global) < len(program.Globals) {
-			warn(st.Global, pos, "assigns")
+			warn(st.Global, pos, "assigns it")
 		}
 		for _, e := range []*air.Expr{st.Value, st.Expr, st.Target, st.Condition, st.Body.Result} {
 			eachExprShallow(e, visit)
@@ -267,6 +310,173 @@ func (a *analysis) warnFiberGlobals(id air.FunctionID, fn *air.Function, module 
 		pos = fn.Body.ResultPos
 	}
 	eachExprShallow(fn.Body.Result, visit)
+}
+
+// fiberBorrows returns the bindings of the function id that may hold a
+// borrow of a `mut` module binding, with the module bindings each may
+// borrow. With the collector a fiber may hold such a borrow, and reaches the
+// module binding through it as surely as by name.
+//
+// It is worked out from the program's text alone, with no move or borrow
+// check, once for the program. A binding holds such a borrow when it is
+// given `&G` or `&mut G` (or a field, element or slice of `G`, where `G` is
+// a `mut` module binding), another binding that holds one, or a value made
+// of one: a struct, tuple, list, map, Maybe, Result, union or trait value
+// built from it, a part taken out of such a value, or what a block, `if`
+// or `match` gives. A parameter holds one when a direct call of its
+// function gives it one, and a closure's capture when the binding it
+// captures holds one where the closure is made. Not followed: a borrow a
+// call returns, one sent over a channel, one a closure called as a value or
+// a trait method is given, and one bound by a pattern.
+func (a *analysis) fiberBorrows(id air.FunctionID) map[air.LocalID]map[air.GlobalID]bool {
+	a.summarizeFiberBorrows()
+	return a.borrowsOf[id]
+}
+
+func (a *analysis) summarizeFiberBorrows() {
+	if a.borrowsOf != nil {
+		return
+	}
+	a.borrowsOf = map[air.FunctionID]map[air.LocalID]map[air.GlobalID]bool{}
+	program := a.program
+	changed := false
+	// What one expression holds, reused: give copies it.
+	scratch := map[air.GlobalID]bool{}
+	give := func(fn air.FunctionID, local air.LocalID, globals map[air.GlobalID]bool) {
+		if len(globals) == 0 {
+			return
+		}
+		held := a.borrowsOf[fn]
+		if held == nil {
+			held = map[air.LocalID]map[air.GlobalID]bool{}
+			a.borrowsOf[fn] = held
+		}
+		if held[local] == nil {
+			held[local] = map[air.GlobalID]bool{}
+		}
+		for g := range globals {
+			if !held[local][g] {
+				held[local][g] = true
+				changed = true
+			}
+		}
+	}
+	for first := true; first || changed; first = false {
+		changed = false
+		for i := range program.Functions {
+			fn := &program.Functions[i]
+			id := air.FunctionID(i)
+			carries := func(e *air.Expr) map[air.GlobalID]bool {
+				clear(scratch)
+				a.borrowsIn(id, e, scratch)
+				return scratch
+			}
+			eachStmt(&fn.Body, func(st *air.Stmt) {
+				if (st.Kind == air.StmtLet || st.Kind == air.StmtAssign) && st.Value != nil {
+					give(id, st.Local, carries(st.Value))
+				}
+			})
+			eachExpr(&fn.Body, func(e *air.Expr) {
+				payload, _ := e.Payload.(*air.CallExprPayload)
+				if payload == nil {
+					return
+				}
+				callee := a.functionByID(payload.Function)
+				if callee == nil {
+					return
+				}
+				switch e.Kind {
+				case air.ExprCall:
+					for j := range e.Args {
+						if j < len(callee.Signature.Params) {
+							give(payload.Function, air.LocalID(j), carries(&e.Args[j]))
+						}
+					}
+				case air.ExprMakeClosure:
+					for k, local := range payload.CaptureLocals {
+						if k < len(callee.Captures) {
+							give(payload.Function, callee.Captures[k].Local, a.borrowsOf[id][local])
+						}
+					}
+				}
+			})
+		}
+		if first && len(a.borrowsOf) == 0 {
+			// No binding borrows a module binding: nothing to follow.
+			return
+		}
+	}
+}
+
+// borrowsIn adds to out the `mut` module bindings the value of e, in the
+// function fn, may hold a borrow of.
+func (a *analysis) borrowsIn(fn air.FunctionID, e *air.Expr, out map[air.GlobalID]bool) {
+	if e == nil {
+		return
+	}
+	switch e.Kind {
+	case air.ExprLoadLocal:
+		local, _ := localOf(e)
+		for g := range a.borrowsOf[fn][local] {
+			out[g] = true
+		}
+		return
+	case air.ExprMutRef, air.ExprListSlice:
+		if payload, _ := e.Payload.(*air.ReferenceExprPayload); e.Kind == air.ExprMutRef && (payload == nil || payload.Mode != air.AddressablePlace) {
+			// An existing borrow handed on, or a fresh value's storage.
+			a.borrowsIn(fn, e.Target, out)
+			return
+		}
+		// A borrow of a place: of the module binding it starts at, or of
+		// what a borrow it starts at borrows.
+		root := e.Target
+		for root != nil && root.Target != nil && root.Kind != air.ExprLoadGlobal {
+			switch root.Kind {
+			case air.ExprGetField, air.ExprTupleElem, air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprDeref:
+				root = root.Target
+				continue
+			}
+			break
+		}
+		if g, ok := mutableGlobalUnder(a.program, e.Target); ok {
+			out[g] = true
+		}
+		if root != nil && root.Kind == air.ExprLoadLocal {
+			a.borrowsIn(fn, root, out)
+		}
+		return
+	}
+	if !carriesBorrows(e.Kind) {
+		return
+	}
+	eachChild(e, func(child *air.Expr) { a.borrowsIn(fn, child, out) }, func(b *air.Block) {
+		a.borrowsIn(fn, b.Result, out)
+	})
+}
+
+// carriesBorrows reports whether an expression of kind gives a value that
+// holds what its operands hold: a value built of them, a part of one, or
+// the value of a block.
+func carriesBorrows(kind air.ExprKind) bool {
+	switch kind {
+	case air.ExprMakeStruct, air.ExprMakeTuple, air.ExprMakeList, air.ExprMakeFixedArray, air.ExprMakeMap,
+		air.ExprMakeMaybeSome, air.ExprMakeMaybeNew, air.ExprMakeResultOk, air.ExprMakeResultErr,
+		air.ExprUnionWrap, air.ExprTraitUpcast, air.ExprTraitRefProject, air.ExprToAny, air.ExprInterfaceConversion,
+		air.ExprBlock, air.ExprUnsafeBlock, air.ExprIf, air.ExprMatch, air.ExprMatchMaybe,
+		air.ExprGetField, air.ExprTupleElem, air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet,
+		air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr, air.ExprTryResult, air.ExprTryMaybe:
+		return true
+	}
+	return false
+}
+
+func sortedGlobals(set map[air.GlobalID]bool) []air.GlobalID {
+	out := make([]air.GlobalID, 0, len(set))
+	for g := range set {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // functionValues follows a function value back to the functions it may
