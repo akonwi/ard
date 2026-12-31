@@ -9,10 +9,11 @@ fn fresh() store::Store {
 
 test fn creates_and_finds_a_note() Void!Str {
   let s = fresh()
-  let made = s.create("first", "hello", 10).expect("created")
+  let made = s.create("first", "hello", ["a", "b"], 10).expect("created")
   try testing::assert(made.id == 1, "id {made.id}")
   try testing::assert(made.title == "first" and made.body == "hello", "fields")
   try testing::assert(made.created_at == 10 and made.updated_at == 10, "times")
+  try testing::assert(made.tags.size() == 2 and made.tags[1] == "b", "tags")
   let found = s.find(made.id).expect("no error").expect("found")
   try testing::assert(found.title == "first", "found {found.title}")
   try testing::assert(s.find(99).expect("no error").is_none(), "no note 99")
@@ -22,11 +23,12 @@ test fn creates_and_finds_a_note() Void!Str {
 
 test fn changes_and_removes_a_note() Void!Str {
   let s = fresh()
-  let made = s.create("first", "hello", 10).expect("created")
-  let changed = s.change(made.id, "second", "bye", 20).expect("no error").expect("there")
+  let made = s.create("first", "hello", ["a", "b"], 10).expect("created")
+  let changed = s.change(made.id, "second", "bye", ["c"], 20).expect("no error").expect("there")
   try testing::assert(changed.title == "second" and changed.body == "bye", "changed fields")
   try testing::assert(changed.created_at == 10 and changed.updated_at == 20, "changed times")
-  try testing::assert(s.change(42, "x", "y", 30).expect("no error").is_none(), "no note 42 to change")
+  try testing::assert(changed.tags.size() == 1 and changed.tags[0] == "c", "changed tags")
+  try testing::assert(s.change(42, "x", "y", [], 30).expect("no error").is_none(), "no note 42 to change")
   try testing::assert(s.remove(made.id).expect("no error"), "removed")
   try testing::assert(s.remove(made.id).expect("no error") == false, "already removed")
   try testing::assert(s.find(made.id).expect("no error").is_none(), "gone")
@@ -37,18 +39,43 @@ test fn changes_and_removes_a_note() Void!Str {
 test fn pages_through_notes_in_order() Void!Str {
   let s = fresh()
   for i in 1..7 {
-    let _ = s.create("note {i}", "", i)
+    let _ = s.create("note {i}", "", [], i)
   }
-  let first = s.page(0, 3).expect("a page")
+  let first = s.page(0, 3, Maybe::new()).expect("a page")
   try testing::assert(first.notes.size() == 3, "first page has {first.notes.size()}")
   try testing::assert(first.notes[0].id == 1 and first.notes[2].id == 3, "first page ids")
   let after = first.next.expect("a next page")
   try testing::assert(after == 3, "next is {after}")
-  let second = s.page(after, 3).expect("a page")
+  let second = s.page(after, 3, Maybe::new()).expect("a page")
   try testing::assert(second.notes.size() == 3 and second.notes[0].id == 4, "second page")
-  let third = s.page(second.next.expect("another"), 3).expect("a page")
+  let third = s.page(second.next.expect("another"), 3, Maybe::new()).expect("a page")
   try testing::assert(third.notes.size() == 1 and third.next.is_none(), "last page")
   try testing::assert(s.total().expect("a count") == 7, "seven notes")
+  s.close()
+  testing::pass()
+}
+
+test fn pages_through_notes_with_a_tag() Void!Str {
+  let s = fresh()
+  for i in 1..6 {
+    let tags = match i % 2 == 0 {
+      true => ["even", "all"],
+      false => ["all"],
+    }
+    let _ = s.create("note {i}", "", tags, i)
+  }
+  let first = s.page(0, 2, Maybe::new("even")).expect("a page")
+  try testing::assert(
+    first.notes.size() == 2 and first.notes[0].id == 2 and first.notes[1].id == 4,
+    "first page of evens",
+  )
+  let rest = s.page(first.next.expect("more evens"), 2, Maybe::new("even")).expect("a page")
+  try testing::assert(
+    rest.notes.size() == 1 and rest.notes[0].id == 6 and rest.next.is_none(),
+    "last page of evens",
+  )
+  try testing::assert(s.page(0, 10, Maybe::new("none")).expect("a page").notes.size() == 0, "no such tag")
+  try testing::assert(s.page(0, 10, Maybe::new("all")).expect("a page").notes.size() == 6, "every note")
   s.close()
   testing::pass()
 }
@@ -56,7 +83,7 @@ test fn pages_through_notes_in_order() Void!Str {
 test fn text_round_trips_with_quotes_and_unicode() Void!Str {
   let s = fresh()
   let title = "it's \"quoted\" — ünïcode ✓"
-  let made = s.create(title, "line\nbreak", 1).expect("created")
+  let made = s.create(title, "line\nbreak", [], 1).expect("created")
   let found = s.find(made.id).expect("no error").expect("found")
   try testing::assert(found.title == title, "title came back as {found.title}")
   try testing::assert(found.body == "line\nbreak", "body came back as {found.body}")
@@ -70,7 +97,7 @@ test fn a_full_database_says_so() Void!Str {
   mut failure: sqlite::Error? = Maybe::new()
   for i in 0..100 {
     if failure.is_none() {
-      match s.create("n", big, i) {
+      match s.create("n", big, [], i) {
         ok(_) => (),
         err(e) => { failure = Maybe::new(e) },
       }

@@ -1,3 +1,5 @@
+use ard/json
+
 use notes_service/sqlite
 
 // Notes kept in SQLite. A Store is one connection and its prepared
@@ -7,6 +9,7 @@ struct Note {
   id: Int,
   title: Str,
   body: Str,
+  tags: [Str],
   created_at: Int,
   updated_at: Int,
 }
@@ -28,9 +31,15 @@ struct Store {
   count: sqlite::Stmt,
 }
 
-let schema = "\n  PRAGMA journal_mode = WAL;\n  PRAGMA synchronous = NORMAL;\n  CREATE TABLE IF NOT EXISTS notes (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    title TEXT NOT NULL,\n    body TEXT NOT NULL,\n    created_at INTEGER NOT NULL,\n    updated_at INTEGER NOT NULL\n  );\n"
+// One statement to a line: the formatter writes a string with line breaks
+// in it as one line of `\n`s.
+let schema = [
+  "PRAGMA journal_mode = WAL",
+  "PRAGMA synchronous = NORMAL",
+  "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+]
 
-let columns = "id, title, body, created_at, updated_at"
+let columns = "id, title, body, tags, created_at, updated_at"
 
 // Opens a store on a database, creating its table if it is not there.
 // `max_pages`, when given, caps the database's size in pages, which is how
@@ -38,7 +47,9 @@ let columns = "id, title, body, created_at, updated_at"
 fn open(path: Str, max_pages: Int?) Store!sqlite::Error {
   let db = try sqlite::open(path)
   db.busy_timeout(5000)
-  try db.exec(schema)
+  for statement in schema {
+    try db.exec(statement)
+  }
   match max_pages {
     pages => try db.exec("PRAGMA max_page_count = {pages}"),
     _ => (),
@@ -47,12 +58,14 @@ fn open(path: Str, max_pages: Int?) Store!sqlite::Error {
     Store{
       db: db,
       insert: try db.prepare(
-        "INSERT INTO notes (title, body, created_at, updated_at) VALUES (?1, ?2, ?3, ?3) RETURNING {columns}",
+        "INSERT INTO notes (title, body, tags, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4) RETURNING {columns}",
       ),
       get: try db.prepare("SELECT {columns} FROM notes WHERE id = ?1"),
-      list: try db.prepare("SELECT {columns} FROM notes WHERE id > ?1 ORDER BY id LIMIT ?2"),
+      list: try db.prepare(
+        "SELECT {columns} FROM notes WHERE id > ?1 AND (?3 IS NULL OR EXISTS (SELECT 1 FROM json_each(notes.tags) WHERE json_each.value = ?3)) ORDER BY id LIMIT ?2",
+      ),
       update: try db.prepare(
-        "UPDATE notes SET title = ?1, body = ?2, updated_at = ?3 WHERE id = ?4 RETURNING {columns}",
+        "UPDATE notes SET title = ?1, body = ?2, tags = ?3, updated_at = ?4 WHERE id = ?5 RETURNING {columns}",
       ),
       delete: try db.prepare("DELETE FROM notes WHERE id = ?1"),
       count: try db.prepare("SELECT count(*) FROM notes"),
@@ -65,8 +78,9 @@ private fn read_note(stmt: sqlite::Stmt) Note {
     id: stmt.int(0),
     title: stmt.text(1),
     body: stmt.text(2),
-    created_at: stmt.int(3),
-    updated_at: stmt.int(4),
+    tags: json::decode<[Str]>(stmt.text(3)).or([]),
+    created_at: stmt.int(4),
+    updated_at: stmt.int(5),
   }
 }
 
@@ -88,10 +102,11 @@ private fn one(stmt: sqlite::Stmt) (Note?)!sqlite::Error {
 }
 
 impl Store {
-  fn create(title: Str, body: Str, now: Int) Note!sqlite::Error {
+  fn create(title: Str, body: Str, tags: [Str], now: Int) Note!sqlite::Error {
     try self.insert.bind_text(1, title)
     try self.insert.bind_text(2, body)
-    try self.insert.bind_int(3, now)
+    try self.insert.bind_text(3, json::encode(tags))
+    try self.insert.bind_int(4, now)
     let note = try one(self.insert)
     Result::ok(note.expect("INSERT .. RETURNING gives a row"))
   }
@@ -103,11 +118,12 @@ impl Store {
 
   // Changes a note's title and body, and gives the note as it now is, or
   // nothing if there is no note with that id.
-  fn change(id: Int, title: Str, body: Str, now: Int) (Note?)!sqlite::Error {
+  fn change(id: Int, title: Str, body: Str, tags: [Str], now: Int) (Note?)!sqlite::Error {
     try self.update.bind_text(1, title)
     try self.update.bind_text(2, body)
-    try self.update.bind_int(3, now)
-    try self.update.bind_int(4, id)
+    try self.update.bind_text(3, json::encode(tags))
+    try self.update.bind_int(4, now)
+    try self.update.bind_int(5, id)
     one(self.update)
   }
 
@@ -120,9 +136,14 @@ impl Store {
     Result::ok(self.db.changes() > 0)
   }
 
-  // Up to `limit` notes with ids above `after`, in order of id.
-  fn page(after: Int, limit: Int) Page!sqlite::Error {
+  // Up to `limit` notes with ids above `after`, in order of id, and only
+  // those with a tag when one is given.
+  fn page(after: Int, limit: Int, tag: Str?) Page!sqlite::Error {
     try self.list.bind_int(1, after)
+    match tag {
+      t => try self.list.bind_text(3, t),
+      _ => try self.list.bind_null(3),
+    }
     // One more than asked says whether there is a next page.
     try self.list.bind_int(2, limit + 1)
     let notes: &mut [Note] = &mut []

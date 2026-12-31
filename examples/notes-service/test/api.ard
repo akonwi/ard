@@ -53,11 +53,12 @@ fn fresh() store::Store {
 
 test fn creates_reads_updates_and_deletes() Void!Str {
   let s = fresh()
-  let made = call(s, "POST", "/notes", "{{\"title\":\"a\",\"body\":\"hello\"}}")
+  let made = call(s, "POST", "/notes", "{{\"title\":\"a\",\"body\":\"hello\",\"tags\":[\"x\"]}}")
   try testing::assert(made.status == 201, "create: {made.status} {made.text()}")
   try testing::assert(made.headers.get("Location").or("") == "/notes/1", "location")
   let note = json::decode<store::Note>(made.text()).expect("a note")
   try testing::assert(note.title == "a" and note.body == "hello", "created {made.text()}")
+  try testing::assert(note.tags.size() == 1 and note.tags[0] == "x", "created tags {made.text()}")
 
   let read = call(s, "GET", "/notes/1", "")
   try testing::assert(
@@ -72,6 +73,7 @@ test fn creates_reads_updates_and_deletes() Void!Str {
   try testing::assert(changed.status == 200, "update: {changed.status} {changed.text()}")
   let after = json::decode<store::Note>(call(s, "GET", "/notes/1", "").text()).expect("a note")
   try testing::assert(after.title == "b" and after.body == "bye", "the cache forgot the old note")
+  try testing::assert(after.tags.size() == 0, "no tags given is none")
 
   let gone = call(s, "DELETE", "/notes/1", "")
   try testing::assert(gone.status == 204 and gone.body.size() == 0, "delete: {gone.status}")
@@ -101,6 +103,15 @@ test fn lists_in_pages() Void!Str {
   try testing::assert(call(s, "GET", "/notes?limit=0", "").status == 400, "limit 0")
   try testing::assert(call(s, "GET", "/notes?limit=many", "").status == 400, "limit not a number")
   try testing::assert(call(s, "GET", "/notes?after=-1", "").status == 400, "negative after")
+  let tagged = call(
+    s,
+    "POST",
+    "/notes",
+    "{{\"title\":\"t\",\"body\":\"\",\"tags\":[\"red\",\"a b\"]}}",
+  )
+  try testing::assert(tagged.status == 201, "tagged: {tagged.status} {tagged.text()}")
+  let red = json::decode<store::Page>(call(s, "GET", "/notes?tag=a+b", "").text()).expect("a page")
+  try testing::assert(red.notes.size() == 1 and red.notes[0].title == "t", "by tag")
   s.close()
   testing::pass()
 }

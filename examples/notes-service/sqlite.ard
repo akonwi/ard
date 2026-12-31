@@ -126,6 +126,11 @@ impl Stmt {
     )
   }
 
+  // Binds NULL to a parameter, counted from 1.
+  fn bind_null(index: Int) Void!Error {
+    check(self.db, sqlite::sqlite3_bind_null(self.handle, Int32::fit(index)))
+  }
+
   // Runs the statement to its next row, or to its end.
   fn step() Step!Error {
     let rc = sqlite::sqlite3_step(self.handle)

@@ -1,5 +1,6 @@
 use ard/http
 use ard/json
+use ard/list
 use ard/sync
 use ard/time
 
@@ -14,6 +15,8 @@ use notes_service/store
 struct NoteInput {
   title: Str,
   body: Str,
+  // Missing, or null, is no tags.
+  tags: [Str]?,
 }
 
 struct Problem {
@@ -47,6 +50,8 @@ struct Cache {
 let cache_limit = 256
 let title_limit = 200
 let body_limit = 65536
+let tags_limit = 16
+let tag_limit = 32
 let page_default = 20
 let page_limit = 100
 
@@ -99,6 +104,12 @@ private fn input(body: [Byte]) NoteInput!Str {
         Result::err("a title is at most {title_limit} bytes")
       } else if given.body.size() > body_limit {
         Result::err("a body is at most {body_limit} bytes")
+      } else if given.tags.or([]).size() > tags_limit {
+        Result::err("a note has at most {tags_limit} tags")
+      } else if list::contains(given.tags.or([]), fn(t: Str) Bool {
+        t == "" or t.size() > tag_limit
+      }) {
+        Result::err("a tag is from 1 to {tag_limit} bytes")
       } else {
         Result::ok(given)
       }
@@ -110,7 +121,7 @@ private fn input(body: [Byte]) NoteInput!Str {
 private fn cached(id: Int) store::Note? {
   mut found: store::Note? = Maybe::new()
   cache.use(fn(c: &mut Cache) {
-    found = c.notes.get(id)
+    found = c.notes.get(id).copy()
   })
   found
 }
@@ -129,7 +140,7 @@ private fn remember(note: store::Note, read_at: Int) {
       if c.notes.size() >= cache_limit {
         c.notes = [:]
       }
-      c.notes.set(note.id, note)
+      c.notes.set(note.id, note.copy())
     }
   })
 }
@@ -173,7 +184,7 @@ private fn read_one(s: store::Store, id: Int, response: &mut http::Response) {
 private fn create(s: store::Store, request: http::Request, response: &mut http::Response) {
   match input(request.body) {
     ok(given) => {
-      match s.create(given.title, given.body, now()) {
+      match s.create(given.title, given.body, given.tags.or([]), now()) {
         ok(note) => {
           stats.use(fn(st: &mut Stats) {
             st.created =+ 1
@@ -192,7 +203,7 @@ private fn update(s: store::Store, id: Int, request: http::Request, response: &m
   match input(request.body) {
     ok(given) => {
       forget(id)
-      match s.change(id, given.title, given.body, now()) {
+      match s.change(id, given.title, given.body, given.tags.or([]), now()) {
         ok(changed) => {
           match changed {
             note => {
@@ -251,11 +262,12 @@ private fn number(request: http::Request, name: Str, default: Int, low: Int, hig
 private fn list(s: store::Store, request: http::Request, response: &mut http::Response) {
   let limit = number(request, "limit", page_default, 1, page_limit)
   let after = number(request, "after", 0, 0, 9223372036854775807)
+  let tag = request.param("tag")
   match limit {
     ok(l) => {
       match after {
         ok(a) => {
-          match s.page(a, l) {
+          match s.page(a, l, tag) {
             ok(page) => send(response, 200, json::encode(page)),
             err(e) => database_problem(response, e),
           }
