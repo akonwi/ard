@@ -339,22 +339,47 @@ binding some function changes, and a call into C as a call of every
 function the program exports. A `mut` module binding is a loan root as a
 binding is: it is lent, pointed into, read in place and changed by the
 same rules, and a borrow a function returns of one is a loan of it the
-caller holds. A borrow of one is not lent to a call that may assign it.
+caller holds. A borrow of one is not lent to a call that may assign it;
+a name that reads one in place, captured by or passed to such a call, is
+a reader, which the call changes the binding under and which is copied
+or refused. A call of a name bound only to closures written in the
+function counts as what those closures change. The finer rule for a
+borrow lent to a call that may assign the binding (the callee treats
+such a call as a change to whatever its pointer parameters reach) was
+considered and deferred: `mut` module bindings are rare, and a `&mut` to
+one alive across its assignment is against the exclusivity stated here.
 Module bindings that are not `mut` are never freed.
 
 A binding holds every loan of the value it is given, whatever gives it:
 a declaration, an assignment, a pattern at any depth, or a `try`'s catch.
 A pointer copied into a `Maybe` or a `Result` is a copy of the pointer,
-and a call that returns a value holding a borrow is tied to every borrow
+and a holder of a loan is one of two kinds: a copy of a pointer, in a
+name or inside a value, which still points at the same cell after a
+write through another copy; or a reader of the storage, a name for a
+part, a loop, a slice, a pattern name over a part, which such a write
+can free. A match subject is read as a `let` is, before its arms run,
+against every borrow an arm still uses. A call that returns a value holding a borrow is tied to every borrow
 it is given, as one that returns the borrow itself. A call given a
 pointer for writing changes only the first-level fields the function may
 write through it, directly or through the functions it gives the pointer
-to; a function that writes the whole value, or lets the pointer escape or
-reach a function value, a trait method or C, may write every field. A
+to; a write anywhere in a field, through elements, map entries, slices
+and unwrappings, writes that field. A summary is built the safe way
+round: every use of the pointer writes everything unless it is
+recognised as a read of a value that holds no pointer or function, a
+write of a place in a named field, or the pointer given to a known
+function, and every expression and statement kind has a decision. A
+function that writes the whole value, or lets the pointer escape or
+reach a function value, a trait method or C, may write every field. One
+resolver says which binding and field a place lies in, for these
+summaries and for the borrow check's changes; a place it cannot follow
+is the whole binding. A
 slice is a borrow of the list it views: a name that keeps one borrows the
 list, a slice of a value nothing keeps lasts only for its statement, and
 a function given a list by value may return a slice of it, which the
-caller's call then borrows. A write through a slice changes the list it
+caller's call then borrows; a call whose argument may be a value gone
+after the statement (an `or` with a new default, a conditional with a
+new value in one branch) is refused when what it returns may borrow it,
+as one whose argument is wholly new. A write through a slice changes the list it
 views, element by element: it leaves other views of that list valid, and
 is checked against everything else that reads the list in place. A local function that calls itself keeps the
 cell of its own binding, which the frame frees, and cannot be moved out
@@ -416,7 +441,10 @@ warns about a read or an assignment of one in code a started fiber may run
 (the function given to `async::start` and what it may call, directly, as a
 function value of the type called, or as an implementation of the trait
 method called; an export C may call from a thread of its own; a handler a
-library starts a fiber for), and says to keep the value in a `sync::Mutex`
+library starts a fiber for; a function value is followed back to the
+closures it may be through names, parameters of functions only called
+directly, and captures, and only a value that cannot be followed stands
+for every function of its type), and says to keep the value in a `sync::Mutex`
 held by a module binding that is not `mut`. It is a warning: the program is
 built, and behaves as before.
 

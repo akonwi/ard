@@ -138,15 +138,25 @@ impl Store {
 }
 ```
 
-A function that writes the whole value, or lets the pointer go anywhere
-else (keeps it, captures it, returns it, gives it to a function value),
-may write every field.
+A write anywhere inside a field writes that field: `self.rows[0][0] =
+..`, `self.rows[0].push(..)` and `self.boxes[0].items = ..` all write
+`rows` or `boxes`. A function that writes the whole value, or lets the
+pointer go anywhere else (keeps it, captures it, returns it, gives it to
+a function value), may write every field.
 
 A slice is a view of the list it is of: a name that keeps one borrows
 the list, which cannot be changed, moved or freed while the slice is in
 use. A slice of a value nothing keeps, such as the list a call returns,
 is good only for the statement that makes it. A function given a list by
-value may return a slice of it; the slice then borrows the caller's list.
+value may return a slice of it; the slice then borrows the caller's list,
+which cannot be a value that may be gone when the statement is done, such
+as an `or` whose default is made there:
+
+```ard
+let v = whole(m.or(["d"]))   // error: the call returns a borrow, and one of its
+                             //        arguments is a value that is gone after this statement
+```
+
 Writing through a `&mut` slice replaces elements of the list it views:
 other slices of the list see the change, but a loop over the list, or a
 slice of one of its elements, cannot be in use while it happens, and a
@@ -431,8 +441,12 @@ A `mut` module binding is lent, pointed into and read in place by the
 same rules as a binding of a function. A function may return a borrow of
 one: the caller holds that borrow as a loan of the binding, and a call
 that may assign the binding is refused while it is in use. A borrow of
-one is not lent to a call that may assign it, and a call into C counts as
-calling every function the program exports.
+one, `&names` or `&mut names`, is not lent to a call that may assign it;
+a name that reads it in place, captured by a closure the call is given,
+is not lent, and is copied or refused as across any call that may
+assign it. A call into C counts as calling every function the program
+exports, and a call of a closure a name holds counts as what that
+closure does.
 
 A module binding that is not `mut` is never freed, and is read where it is.
 
@@ -445,6 +459,9 @@ one frees what the other may be reading. The compiler warns about a read
 or an assignment of a `mut` module binding in code a fiber may run: the
 function given to `async::start` and what it calls, a function C may call
 from a thread of its own, and a handler `ard/http` runs for a connection.
+A function value is followed back to the closures it may be, through
+names, parameters and captures, so a helper that starts what it is given
+roots only what its callers give it.
 The program is still built.
 
 To share a value between fibers, keep it in a `sync::Mutex` held by a
