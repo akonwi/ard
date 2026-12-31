@@ -186,6 +186,51 @@ func viaFrom(e *air.Expr, rootOf func(*air.Expr) (air.LocalID, bool)) (root air.
 	return root, fieldPath(fields), true
 }
 
+// reach resolves the place e names to the binding it lies in and the path
+// of fields from that binding to it, through every kind of expression that
+// names a part of its target in place: fields, tuple parts, dereferences,
+// elements, map entries, slices, and the wrappers, unwrappings and
+// fallbacks writeUseOf passes a value through. Below an element, or a
+// value passed through, which part is not known, so the path stops at the
+// field above it: `p.rows[0][0]` is `.rows` of p, `p[0][0]` the whole of
+// p. exact is set when the path names e itself. ok is false only when e
+// lies in no binding at all, as a part of a value a call returns does.
+func reach(e *air.Expr, rootOf func(*air.Expr) (air.LocalID, bool)) (root air.LocalID, path string, exact, ok bool) {
+	var fields []int
+	exact = true
+	for e != nil {
+		if root, ok := rootOf(e); ok {
+			return root, fieldPath(fields), exact, true
+		}
+		if e.Target == nil {
+			return 0, "", false, false
+		}
+		switch use := writeUseOf(e.Kind); {
+		case e.Kind == air.ExprGetField || e.Kind == air.ExprTupleElem:
+			payload, _ := e.Payload.(*air.FieldExprPayload)
+			if payload == nil {
+				fields, exact = nil, false
+			} else {
+				fields = append(fields, payload.Field)
+			}
+		case e.Kind == air.ExprDeref:
+		case use == usePlace || use == usePass:
+			// Which element, or which value, is not known: what lies
+			// below the place is all that is.
+			fields, exact = nil, false
+		default:
+			return 0, "", false, false
+		}
+		e = e.Target
+	}
+	return 0, "", false, false
+}
+
+// reach is reach for a root that is a binding or a `mut` module binding.
+func (b *borrowCheck) reach(e *air.Expr) (air.LocalID, string, bool, bool) {
+	return reach(e, b.rootOf)
+}
+
 // loans maps each loan a value carries to where it was made.
 type loans map[loan]air.SourcePos
 
@@ -315,6 +360,12 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 		// An element lies in its collection; which one is not known until
 		// the program runs.
 		return b.readsFrom(e.Target)
+	case air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+		// A part of an element, or of what a pointer an element holds
+		// points at, lies where the element does.
+		if e.Target != nil {
+			return b.readsFrom(e.Target)
+		}
 	}
 	if b.m.fresh(e) {
 		return nil
@@ -1195,7 +1246,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 					continue
 				}
 			case e == st.Target && (st.Kind == air.StmtSetField || st.Kind == air.StmtSetPointee):
-				if root, _, ok := b.via(e); ok && b.pointer(root) {
+				if root, _, _, ok := b.reach(e); ok && b.pointer(root) {
 					// Checked below as a change to the part it names.
 					continue
 				}
@@ -1265,8 +1316,8 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 		// place, as one bound to it does.
 		b.held[st.Local] = b.held[st.Local].add(carried).add(b.nameLoans(st.Local, st.Value))
 	case air.StmtSetField, air.StmtSetPointee:
-		if root, path, ok := b.via(st.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
-			if st.Kind == air.StmtSetField {
+		if root, path, exact, ok := b.reach(st.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
+			if st.Kind == air.StmtSetField && exact {
 				path += "." + strconv.Itoa(st.Field)
 			}
 			b.used(root, path, false, "changed")
@@ -1432,7 +1483,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	if changesInPlace(e.Kind) {
 		// The value is changed where it is held, which no borrow of it may
 		// be around to see.
-		if root, path, ok := b.via(e.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
+		if root, path, _, ok := b.reach(e.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
 			b.used(root, path, false, "changed")
 			changed = true
 		} else if g, ok := mutableGlobalUnder(b.m.a.program, e.Target); ok {

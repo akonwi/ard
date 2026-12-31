@@ -25,6 +25,10 @@ const (
 	StmtSetPointee
 )
 
+// LastStmtKind is the highest valid StmtKind, for a pass that must say what
+// it does with every kind and tests that it does. Keep it at the end.
+const LastStmtKind = StmtSetPointee
+
 type Stmt struct {
 	Kind       StmtKind
 	Local      LocalID

@@ -296,3 +296,59 @@ func (t *typeFacts) nameAt(id air.TypeID, depth int, owned bool) string {
 	}
 	return fmt.Sprintf("type#%d", id)
 }
+
+// plainData reports whether a value of the type is data alone: no pointer,
+// slice, function, trait value, `Any`, channel or Go value anywhere in it,
+// through which what a pointer reaches could be reached again. A type it
+// does not know is not plain.
+func (t *typeFacts) plainData(id air.TypeID) bool {
+	return t.plainDataIn(id, map[air.TypeID]bool{})
+}
+
+func (t *typeFacts) plainDataIn(id air.TypeID, visiting map[air.TypeID]bool) bool {
+	info := t.info(id)
+	if info == nil {
+		return false
+	}
+	if visiting[id] {
+		return true
+	}
+	visiting[id] = true
+	defer delete(visiting, id)
+	all := func(ids ...air.TypeID) bool {
+		for _, part := range ids {
+			if !t.plainDataIn(part, visiting) {
+				return false
+			}
+		}
+		return true
+	}
+	switch info.Kind {
+	case air.TypeVoid, air.TypeInt, air.TypeScalar, air.TypeFloat64, air.TypeBool, air.TypeByte, air.TypeRune,
+		air.TypeStr, air.TypeEnum:
+		return true
+	case air.TypeList, air.TypeFixedArray, air.TypeMaybe:
+		return all(info.Elem)
+	case air.TypeMap:
+		return all(info.Key, info.Value)
+	case air.TypeResult:
+		return all(info.Value, info.Error)
+	case air.TypeTuple:
+		return all(info.Elems...)
+	case air.TypeUnion:
+		for _, member := range info.Members {
+			if !all(member.Type) {
+				return false
+			}
+		}
+		return true
+	case air.TypeStruct:
+		for _, field := range info.Fields {
+			if !all(field.Type) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}

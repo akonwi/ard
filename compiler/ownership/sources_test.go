@@ -20,3 +20,30 @@ func TestEveryExpressionKindHasAFlow(t *testing.T) {
 		}()
 	}
 }
+
+// Every expression and statement kind says what it does with a pointer
+// parameter read in its operands, for the fields a function may write: a
+// kind added to AIR fails here until scanWrites decides.
+func TestEveryKindHasAWriteUse(t *testing.T) {
+	for kind := air.ExprKind(0); kind <= air.LastExprKind; kind++ {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%v", r)
+				}
+			}()
+			writeUseOf(kind)
+		}()
+	}
+	none := func() *fieldWrites { return nil }
+	for kind := air.StmtKind(0); kind <= air.LastStmtKind; kind++ {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%v", r)
+				}
+			}()
+			scanStmtUse(&air.Stmt{Kind: kind}, nil, func(int) *fieldWrites { return nil }, none)
+		}()
+	}
+}
