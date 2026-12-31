@@ -59,6 +59,25 @@ func (m *mover) verifyOwners(plan *FunctionPlan) {
 			m.internal(fmt.Sprintf("a temporary is a value something else owns (expression kind %d)", e.Kind), m.fn.Pos)
 		}
 	}
+	// The cell a binding bound to `&` or `&mut` of a value is made for
+	// (Boxes) is freed with that value in it, so the value is the cell's
+	// own: one a binding may own, and not a temporary or made of one,
+	// which its statement frees.
+	for local := range plan.Boxes {
+		for _, def := range m.defs[local] {
+			if def == nil || def.Kind != air.ExprMutRef || def.Target == nil {
+				continue
+			}
+			if !m.ownable(def.Target) {
+				m.internal(fmt.Sprintf("the cell `%s` points at is freed with a value it does not own (expression kind %d)", m.localName(local), def.Target.Kind), m.fn.Pos)
+			}
+			eachSource(def.Target, func(source *air.Expr) {
+				if m.temporaries[source] {
+					m.internal(fmt.Sprintf("the cell `%s` points at is freed with a temporary in it (expression kind %d)", m.localName(local), source.Kind), m.fn.Pos)
+				}
+			})
+		}
+	}
 	// A name a pattern binds owns the part it names when the match owns
 	// what it looks at.
 	eachExpr(&m.fn.Body, func(e *air.Expr) {

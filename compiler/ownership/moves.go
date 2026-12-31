@@ -1385,6 +1385,58 @@ func (m *mover) writableCellOf(e *air.Expr, payload *air.ReferenceExprPayload) {
 		air.SourcePos{}, "")
 }
 
+// skipKeptCellRule turns keptCellOf off for `&`, for a test to show the
+// verifier finds what it would refuse.
+var skipKeptCellRule bool
+
+// keptCellOf reports `&` or `&mut` of a value the statement does not own
+// outright where the pointer outlives the statement: bound to a name,
+// assigned, returned or stored. The cell made for it is freed with the
+// value in it by whatever keeps the pointer (Boxes), so the value must be
+// the statement's own on every path: new, or a value with no storage that
+// freeing touches (ownsOutright). A value another owner holds, which is
+// freed by that owner too, would be freed twice. Within the statement
+// (operand) the pointer is to a copy that nothing frees, and `&` of any
+// value is accepted there.
+func (m *mover) keptCellOf(e *air.Expr, payload *air.ReferenceExprPayload) {
+	if !payload.ReadOnly {
+		m.writableCellOf(e, payload)
+		return
+	}
+	if skipKeptCellRule || m.toC[e] || e.Target == nil || !(m.movable(e.Target.Type) || m.implicit(e.Target.Type)) || m.ownsOutright(e.Target) {
+		return
+	}
+	what := "a value this statement does not own"
+	if isHandleValue(e.Target) {
+		what = "the value a `c::Handle` lends"
+	}
+	m.report(fmt.Sprintf("`&` of %s cannot be kept past the statement", what),
+		"bind the value to a name first and take `&` of that, or `.copy()` it",
+		air.SourcePos{}, "")
+}
+
+// ownsOutright reports whether every value e may be is the statement's own
+// to free: it is new (fresh), or each value it may be, through wrappers,
+// unwrappings, both sides of an `or` and the results of blocks
+// (eachSource), has no storage that freeing touches: an empty Maybe, a
+// literal, a named function, a number (storedStatic, storedNone).
+func (m *mover) ownsOutright(e *air.Expr) bool {
+	// fresh, all: every value e may be is new.
+	if m.fresh(e) {
+		return true
+	}
+	all := true
+	eachSource(e, func(source *air.Expr) {
+		switch {
+		case empty(source):
+		case m.storage(source) == storedStatic, m.storage(source) == storedNone:
+		default:
+			all = false
+		}
+	})
+	return all
+}
+
 // cArguments records the `&mut` arguments of a call to C (toC).
 func (m *mover) cArguments(e *air.Expr) {
 	for i := range e.Args {
@@ -1856,7 +1908,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 		// `&mut T{...}` puts a new value in a cell of its own, which keeps
 		// it; the value is not a temporary.
 		if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && payload.Mode == air.FreshValue {
-			m.writableCellOf(e, payload)
+			m.keptCellOf(e, payload)
 			m.expr(e.Target, "")
 			return
 		}
