@@ -577,6 +577,7 @@ func (m *mover) madeHere(e *air.Expr) bool {
 	if e == nil {
 		return false
 	}
+	// fresh, all: nothing else holds the value.
 	if m.fresh(e) {
 		return true
 	}
@@ -588,6 +589,7 @@ func (m *mover) madeHere(e *air.Expr) bool {
 	switch e.Kind {
 	case air.ExprGetField, air.ExprTupleElem:
 		root := placeRoot(e)
+		// fresh, all: the part is of a value nothing else holds.
 		return root != nil && root.Kind != air.ExprLoadLocal && root.Kind != air.ExprLoadGlobal && m.fresh(root) && m.partUnder(e, root)
 	}
 	all, any := true, false
@@ -604,7 +606,12 @@ func (m *mover) madeHere(e *air.Expr) bool {
 }
 
 // fresh reports whether e makes a value of its own, as opposed to reading
-// one that some binding or collection holds.
+// one that some binding or collection holds. It answers "is every value e
+// may be new", the question for "is the value mine to keep or to free":
+// an `or` whose default a binding holds, or a conditional with a binding
+// in one branch, is not fresh. The other question, "may the value be
+// gone when the statement is done", is mayBeNew's: it is asked of what a
+// borrow is made of, and an `or` with a new default may be gone.
 func (m *mover) fresh(e *air.Expr) bool {
 	switch e.Kind {
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait, air.ExprCopy,
@@ -643,19 +650,23 @@ func (m *mover) fresh(e *air.Expr) bool {
 	case air.ExprTryResult, air.ExprTryMaybe:
 		// What `try` hands out is as new as what it unwraps, and it takes a
 		// result whose error it may have to return.
+		// fresh, all: fresh's own recursion.
 		return e.Target != nil && (m.fresh(e.Target) || m.tried(e, "") != "")
 	case air.ExprMaybeExpect, air.ExprMaybeOr, air.ExprResultExpect, air.ExprResultOr, air.ExprResultExpectErr:
 		// So is what `expect` and `or` hand out: `next().expect("there")`
 		// is the value the call returned, and nothing else holds it. An
 		// `or` hands out its default when there is nothing to unwrap, so
 		// it is new only when that is too.
+		// fresh, all: fresh's own recursion; fallsBackToNew asks it of the default.
 		return e.Target != nil && m.fresh(e.Target) && m.fallsBackToNew(e)
 	case air.ExprMakeMaybeSome, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprUnionWrap,
 		air.ExprTraitUpcast, air.ExprToAny, air.ExprInterfaceConversion, air.ExprChannelNarrow:
 		// A wrapper is as new as what it wraps.
 		if e.Target != nil {
+			// fresh, all: fresh's own recursion.
 			return m.fresh(e.Target)
 		}
+		// fresh, all: fresh's own recursion.
 		return len(e.Args) == 1 && m.fresh(&e.Args[0])
 	}
 	return false
@@ -683,6 +694,7 @@ func (m *mover) subject(e *air.Expr) {
 		// Taken, so that what it came out of is not left to free it too.
 		m.matched[e] = true
 		m.expr(e, "matched")
+	// fresh, all: the matched value is the match's to free.
 	case m.fresh(e):
 		m.matched[e] = true
 		m.expr(e, "")
@@ -776,6 +788,7 @@ func (m *mover) unwrapsNew(e *air.Expr) bool {
 	if e == nil || !unwraps(e.Kind) || e.Target == nil || !m.fallsBackToNew(e) {
 		return false
 	}
+	// fresh, all: what is unwrapped is the unwrapping's to free.
 	return m.fresh(e.Target) || m.unwrapsNew(e.Target)
 }
 
@@ -787,6 +800,7 @@ func (m *mover) refers(e *air.Expr, how string) bool {
 	if types.holdsPointer(e.Type) || types.isPointer(e.Type) || types.holds(e.Type, air.TypeFunction) {
 		return true
 	}
+	// fresh, all: a value that may be read in place refers to its holder.
 	return how == "" && !m.fresh(e) && (m.movable(e.Type) || m.implicit(e.Type))
 }
 
@@ -815,6 +829,7 @@ func (m *mover) scoped(blk *air.Block) []air.LocalID {
 // the value `try` hands out. A result read in place is still taken when its
 // error owns storage, because a failure returns that error to the caller.
 func (m *mover) tried(e *air.Expr, how string) string {
+	// fresh, all: a result read in place is taken only for its error.
 	if how != "" || e.Kind != air.ExprTryResult || e.Target == nil || m.fresh(e.Target) {
 		return how
 	}
@@ -851,6 +866,7 @@ func (m *mover) operand(e *air.Expr) bool {
 			return m.operand(e.Target)
 		}
 	}
+	// fresh, all: the operand is the statement's to free (see mayBeNew for what may be gone).
 	temporary := m.fresh(e) && (m.movable(e.Type) || m.implicit(e.Type))
 	if temporary {
 		m.temporaries[e] = true
@@ -1002,6 +1018,7 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		}
 		m.expr(st.Value, how)
 		m.bind(st.Local, st.Value, how != "")
+		// fresh, all: a name for a value some binding may hold reads it in place.
 		if how == "" && st.Value != nil && !m.fresh(st.Value) {
 			// The name reads its value where it is.
 			m.tie(st.Local, st.Value)
@@ -1106,6 +1123,7 @@ func (m *mover) takeInto(st *air.Stmt) {
 // takes apart to a value that already has a place, and the destructuring
 // names an element that moves.
 func (m *mover) takenApart(st *air.Stmt) bool {
+	// fresh, all: the tuple taken apart is a binding's.
 	if st.Kind != air.StmtLet || st.Value == nil || !strings.HasSuffix(m.localName(st.Local), "$tuple") || m.fresh(st.Value) {
 		return false
 	}
@@ -1371,6 +1389,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 		// The adapter is the compiler's own value. It takes the function it
 		// adapts when that function is new or is taken along with it, and
 		// borrows it otherwise.
+		// fresh, all: the adapter owns what it adapts.
 		if e.Target != nil && (how != "" || m.fresh(e.Target)) {
 			m.owning[e] = true
 		}
@@ -1387,6 +1406,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 		}
 		// The value made here owns what it was made from when that is new
 		// or is taken along with it, and borrows it otherwise.
+		// fresh, all: the value made owns what it is made from.
 		if e.Target != nil && (how != "" || m.fresh(e.Target)) {
 			m.owning[e] = true
 		}
@@ -1427,6 +1447,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 			return
 		}
 	case air.ExprTryResult, air.ExprTryMaybe:
+		// fresh, all: what `try` unwraps is the try's to free.
 		if e.Kind == air.ExprTryMaybe && e.Target != nil && (how != "" || m.fresh(e.Target)) {
 			m.unwrapped[e] = true
 		}
@@ -1507,6 +1528,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 	}
 
 	switch {
+	// fresh, all: an unwrapping of a value some binding may hold reads in place.
 	case unwraps(e.Kind) && how == "" && !m.fresh(e):
 		// The unwrapped value is read in place where what it was unwrapped
 		// from is held. Something made here and unwrapped in place is the
@@ -1515,6 +1537,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 	case wraps(e.Kind) || unwraps(e.Kind):
 		switch {
 		case e.Kind == air.ExprMakeMaybeSome:
+			// fresh, all: the Maybe made owns its value.
 			if how != "" || m.fresh(e) {
 				m.owning[e] = true
 			}
@@ -1585,7 +1608,7 @@ func (m *mover) call(e *air.Expr) {
 	// called, as in `maker()(x)`, is a temporary like any argument. A
 	// borrow it returns may be of what it keeps, which goes with it.
 	calleeIsTemporary := m.operand(e.Target)
-	if calleeIsTemporary && m.a.types.holdsPointer(e.Type) {
+	if (calleeIsTemporary || m.mayBeNew(e.Target)) && m.a.types.holdsPointer(e.Type) {
 		m.report("the call returns a borrow, and the function value it calls is gone after this statement",
 			"bind the function value to a name first", air.SourcePos{}, "")
 	}
@@ -1633,7 +1656,11 @@ func (m *mover) call(e *air.Expr) {
 			}
 		}
 	}
-	borrowsTemporary := false
+	// borrowsTemporary: an argument is a temporary, which a pointer the
+	// call returns may point into. tiedTemporary: an argument that may be
+	// a temporary is one a borrow the call returns, of any shape, may be
+	// of (tiedToResult).
+	borrowsTemporary, tiedTemporary := false, false
 	var made []inFlight
 	arg := func(i int) {
 		if how := takes(i); how != "" {
@@ -1642,16 +1669,27 @@ func (m *mover) call(e *air.Expr) {
 		} else {
 			if m.operand(&e.Args[i]) {
 				borrowsTemporary = true
+				tiedTemporary = tiedTemporary || m.tiedToResult(e, i)
+			} else if m.mayBeNew(&e.Args[i]) && m.tiedToResult(e, i) {
+				// Some value the argument may be, as an `or`'s default or
+				// one branch of a conditional, is a temporary.
+				tiedTemporary = true
 			}
 			// Read in place: kept by its owner, or as a temporary.
 			made = append(made, inFlight{operand: &e.Args[i]})
 		}
 	}
+	at := m.pos
 	defer func() {
 		m.holdInFlight(e, made)
 		// The temporary is freed when the statement ends, which would leave
 		// a pointer the call returned into it dangling.
-		if borrowsTemporary && m.a.types.isPointer(e.Type) {
+		if borrowsTemporary && m.a.types.isPointer(e.Type) || tiedTemporary {
+			// Where the call is, not where its last argument's last
+			// statement was.
+			after := m.pos
+			m.pos = at
+			defer func() { m.pos = after }()
 			m.report("the call returns a borrow, and one of its arguments is a value that is gone after this statement",
 				"bind that argument to a name first", air.SourcePos{}, "")
 		}
@@ -1973,6 +2011,7 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 		// and the part is taken out of it there, as out of a temporary
 		// above. Any other, such as what was unwrapped from a binding's
 		// `Maybe`, still belongs where it was read from.
+		// fresh, all: the part is taken out of a temporary; a part of what may be a binding's is refused.
 		if m.at == e && m.fresh(root) && m.partUnder(e, root) {
 			m.emptied[e] = true
 			return false

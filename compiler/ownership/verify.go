@@ -89,6 +89,7 @@ func (m *mover) ownable(e *air.Expr) bool {
 	}
 	if adapts(e.Kind) {
 		// What `map` hands out is new, or carries part of what it takes.
+		// fresh, all: the verifier's "is it the program's to free".
 		return m.fresh(e) || m.ownable(e.Target)
 	}
 	if empty(e) || e.Kind == air.ExprDiscardingFunctionCoercion || e.Kind == air.ExprFunctionRef {
@@ -97,6 +98,7 @@ func (m *mover) ownable(e *air.Expr) bool {
 		return true
 	}
 	if flowOf(e.Kind) == flowOwn {
+		// fresh, all: the verifier's "is it the program's to free".
 		return m.fresh(e) || m.madeHere(e) || constant(e)
 	}
 	// A value handed on is ownable when every value it may be is: asked of

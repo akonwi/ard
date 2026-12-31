@@ -200,5 +200,45 @@ func (m *mover) fallsBackToNew(e *air.Expr) bool {
 		return true
 	}
 	d := &e.Args[0]
+	// fresh, all: the default is the `or`'s own.
 	return m.fresh(d) || constant(d) || empty(d)
+}
+
+// mayBeNew reports whether some value e may be is one nothing else holds,
+// and so is gone when its statement is done: a value made here, or an
+// `or` whose default, or a conditional one of whose branches, is one. It
+// answers "may it be gone after this statement", the question for what a
+// borrow kept past the statement is made of; fresh answers "is it new
+// whatever it is", the question for what is the program's to free.
+func (m *mover) mayBeNew(e *air.Expr) bool {
+	found := false
+	eachSource(e, func(source *air.Expr) {
+		if !empty(source) && !constant(source) && m.madeHere(source) && (m.movable(source.Type) || m.implicit(source.Type)) {
+			found = true
+		}
+	})
+	return found
+}
+
+// tiedToResult reports whether a borrow call e returns may be of the
+// storage of its argument i, given by value: a slice of a list the
+// function is given (callViews), or, for a function value or a trait
+// method whose body is not known, of any argument that holds a list.
+func (m *mover) tiedToResult(e *air.Expr, i int) bool {
+	if !m.a.types.holdsPointer(e.Type) {
+		return false
+	}
+	if m.a.types.isPointer(e.Args[i].Type) {
+		// A pointer to a temporary.
+		return true
+	}
+	if e.Kind == air.ExprCall {
+		for _, j := range m.a.callViews(e) {
+			if j == i {
+				return true
+			}
+		}
+		return false
+	}
+	return m.a.types.holds(e.Args[i].Type, air.TypeList)
 }

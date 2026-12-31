@@ -367,6 +367,7 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 			return b.readsFrom(e.Target)
 		}
 	}
+	// fresh, all: what bindings e reads; a source a binding holds is read below.
 	if b.m.fresh(e) {
 		return nil
 	}
@@ -799,7 +800,9 @@ func (b *borrowCheck) viewOfTemporary(e *air.Expr) bool {
 		for target.Kind == air.ExprListSlice && target.Target != nil {
 			target = target.Target
 		}
-		if b.m.fresh(target) && !b.holder(target.Type) {
+		// May the list be gone when the statement is done: some value it
+		// may be is new (mayBeNew), not every one (fresh).
+		if b.m.mayBeNew(target) && !b.holder(target.Type) {
 			found = true
 		}
 	})
@@ -1843,6 +1846,7 @@ func (b *borrowCheck) lentUnder(e *air.Expr) {
 		if b.holder(operand.Type) || !b.m.movable(operand.Type) && !b.m.implicit(operand.Type) {
 			continue
 		}
+		// fresh, all: whether the operand reads a binding in place; readsFrom finds the binding sources of a mixed one.
 		if b.m.fresh(operand) || b.m.copies[operand] || len(b.m.moves[operand]) > 0 {
 			continue
 		}
