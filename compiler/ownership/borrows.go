@@ -538,7 +538,9 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 	switch e.Kind {
 	case air.ExprLoadLocal:
 		local, _ := localOf(e)
-		if b.holder(e.Type) {
+		if b.holder(e.Type) || b.m.a.types.holdsPointer(e.Type) {
+			// A pointer, a function value, or a value that holds one, as
+			// a Maybe of a borrow does.
 			return b.carried(local), false
 		}
 		return nil, false
@@ -605,16 +607,18 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		}
 		return result, false
 	}
-	collect := func(child *air.Expr) {
-		inner, innerFresh := b.loansOf(child)
-		result = result.add(inner)
-		fresh = fresh || innerFresh
-	}
-	if eachResult(e, func(blk *air.Block) { collect(blk.Result) }, func(*air.Expr) {}) {
-		return result, fresh
-	}
-	if wraps(e.Kind) {
-		eachChild(e, collect, func(*air.Block) {})
+	if flowOf(e.Kind) != flowOwn {
+		// The value is one of the values e hands on, through wrappers,
+		// unwrappings, both sides of an `or`, and the results of blocks:
+		// see eachSource.
+		eachSource(e, func(source *air.Expr) {
+			if source == e {
+				return
+			}
+			inner, innerFresh := b.loansOf(source)
+			result = result.add(inner)
+			fresh = fresh || innerFresh
+		})
 	}
 	return result, fresh
 }

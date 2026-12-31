@@ -1913,3 +1913,60 @@ fn main() {
 		},
 	})
 }
+
+// A borrow returned through an `or`'s default, out of a binding that holds
+// one, or as one result of a match, is a borrow the function returns.
+func TestBorrowsOfParametersReturnedThroughOtherValues(t *testing.T) {
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "an or's default",
+			program: `fn text_of(t: Tok, m: (&Str)?) &Str {
+  m.or(&t.text)
+}
+
+fn main() {
+  let t = make(1)
+  io::print(text_of(t, Maybe::new()).*)
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `t`, which does not outlive it",
+			stdout:  "t1\n",
+		},
+		{
+			name: "a binding that holds a borrow",
+			program: `fn text_of(t: Tok) &Str {
+  let p: (&Str)? = Maybe::new(&t.text)
+  p.expect("there")
+}
+
+fn main() {
+  let t = make(1)
+  io::print(text_of(t).*)
+}
+`,
+			line:    3,
+			message: "the function returns a borrow of its parameter `t`, which does not outlive it",
+			stdout:  "t1\n",
+		},
+		{
+			name: "one result of a match",
+			program: `fn text_of(t: Tok, d: &Str) &Str {
+  match t.n > 0 {
+    true => &t.text,
+    false => d,
+  }
+}
+
+fn main() {
+  let t = make(1)
+  let d = "d"
+  io::print(text_of(t, &d).*)
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `t`, which does not outlive it",
+			stdout:  "t1\n",
+		},
+	})
+}
