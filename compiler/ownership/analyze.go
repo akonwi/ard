@@ -195,6 +195,9 @@ type analysis struct {
 	// paramWrites holds, for each function, what it may write through
 	// each of its parameters: see summarizeWrites.
 	paramWrites map[air.FunctionID][]*fieldWrites
+	// fibers holds, for each function a started fiber may run, where the
+	// first such fiber starts: see fiberReach.
+	fibers map[air.FunctionID]fiberStart
 }
 
 func (a *analysis) moduleByID(id air.ModuleID) *air.Module {
@@ -602,6 +605,16 @@ func (a *analysis) traitMethod(trait air.TraitID, method int) *air.TraitMethod {
 		return nil
 	}
 	return &methods[method]
+}
+
+// functionID returns the ID of fn, one of the program's functions.
+func (a *analysis) functionID(fn *air.Function) air.FunctionID {
+	for i := range a.program.Functions {
+		if &a.program.Functions[i] == fn {
+			return air.FunctionID(i)
+		}
+	}
+	return -1
 }
 
 func (a *analysis) functionByID(id air.FunctionID) *air.Function {

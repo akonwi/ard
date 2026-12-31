@@ -48,6 +48,7 @@ func buildProjectForTest(t *testing.T, manifest string, files map[string]string)
 	options := BuildOptions{Output: filepath.Join(dir, "program")}
 	if loaded.ProjectInfo != nil && loaded.ProjectInfo.NoCollector {
 		found, plan := ownership.CheckWithPlan(program, ownership.Options{Root: dir, Include: FollowsOwnership})
+		found = ownership.Errors(found)
 		if len(found) != 0 {
 			t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 		}

@@ -165,7 +165,11 @@ func enforceOwnership(out io.Writer, program *air.Program, root string) (*owners
 	if err := diagnostics.Render(out, ownership.CheckerDiagnostics(found), diagnostics.FileSourceProvider()); err != nil {
 		return nil, err
 	}
-	return nil, diagnostics.AlreadyReported(fmt.Errorf("%d ownership errors", len(found)))
+	// Warnings are shown, and the program is built.
+	if errors := ownership.Errors(found); len(errors) > 0 {
+		return nil, diagnostics.AlreadyReported(fmt.Errorf("%d ownership errors", len(errors)))
+	}
+	return plan, nil
 }
 
 func buildNativeBinary(inputPath, outputPath string, buildOptions checker.BuildOptions) error {

@@ -21,6 +21,20 @@ type Diagnostic struct {
 	// value was moved. Its Line is zero when there is none.
 	Related     air.SourcePos
 	RelatedNote string
+	// Warning marks a diagnostic that does not stop the program from
+	// being built.
+	Warning bool
+}
+
+// Errors returns the diagnostics in found that are errors, not warnings.
+func Errors(found []Diagnostic) []Diagnostic {
+	var errors []Diagnostic
+	for _, d := range found {
+		if !d.Warning {
+			errors = append(errors, d)
+		}
+	}
+	return errors
 }
 
 // Check reports where program moves a value and then uses it again, and where
@@ -478,6 +492,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 	// The function's own bindings are freed as it returns.
 	delete(m.scopes, &fn.Body)
 	checkBorrows(m)
+	m.warnFiberGlobals()
 	c.plan.Functions[fn] = m.plan()
 }
 

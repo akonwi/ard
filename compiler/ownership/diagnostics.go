@@ -22,8 +22,12 @@ func CheckerDiagnostics(found []Diagnostic) []checker.Diagnostic {
 	}
 	result := make([]checker.Diagnostic, 0, len(found))
 	for _, d := range found {
+		kind := checker.Error
+		if d.Warning {
+			kind = checker.Warn
+		}
 		diagnostic := checker.Diagnostic{
-			Kind:    checker.Error,
+			Kind:    kind,
 			Message: d.Message,
 			Title:   d.Message,
 			Primary: checker.DiagnosticLabel{Span: span(d.File, d.Pos)},

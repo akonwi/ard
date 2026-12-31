@@ -394,7 +394,55 @@ fn main() {
 }
 ```
 
+A `mut` module binding is lent, pointed into and read in place by the
+same rules as a binding of a function. A function may return a borrow of
+one: the caller holds that borrow as a loan of the binding, and a call
+that may assign the binding is refused while it is in use. A borrow of
+one is not lent to a call that may assign it, and a call into C counts as
+calling every function the program exports.
+
 A module binding that is not `mut` is never freed, and is read where it is.
+
+### Module bindings and fibers
+
+Fibers run at once, on as many threads as there are processors, and one
+may be stopped between any two steps of another. Two fibers that use the
+same `mut` module binding race, and without the collector an assignment in
+one frees what the other may be reading. The compiler warns about a read
+or an assignment of a `mut` module binding in code a fiber may run: the
+function given to `async::start` and what it calls, a function C may call
+from a thread of its own, and a handler `ard/http` runs for a connection.
+The program is still built.
+
+To share a value between fibers, keep it in a `sync::Mutex` held by a
+module binding that is not `mut`:
+
+```ard
+use ard/async
+use ard/io
+use ard/sync
+
+let hits = sync::Mutex::new(0)
+
+fn main() {
+  let done = Chan::new<Bool>(4)
+  for i in 0..3 {
+    async::start(fn() {
+      hits.use(fn(n: &mut Int) {
+        n.* = n.* + 1
+      })
+      done.send(true)
+    })
+  }
+  for i in 0..3 {
+    done.recv()
+  }
+  io::print("{hits.get()}")   // 4
+}
+```
+
+Or give each fiber the value it needs when it starts, or keep the value in
+one fiber and send it what to change over a channel.
 
 ## Closures
 

@@ -3268,3 +3268,231 @@ struct Bag {
 		},
 	})
 }
+
+// Fibers run at once, so two that use a `mut` module binding race. A use
+// of one in code a started fiber may run is warned about, and the program
+// is still built: by the closure `async::start` is given and what it
+// calls, by an export C may call from a thread of its own, and by a
+// handler a library runs in a fiber of its own. A module binding that is
+// not `mut` holding a `sync::Mutex` is the way to share a value.
+func TestModuleBindingsFibersUse(t *testing.T) {
+	const decl = `mut G: [Str] = ["g {1}", "h"]
+
+fn reset() {
+  G = ["r {2}"]
+}
+
+`
+	warnings := func(t *testing.T, source string) []string {
+		t.Helper()
+		program, err := singleOwnerFrontendForTest("main.ard", source)
+		if err != nil {
+			t.Fatalf("frontend: %v", err)
+		}
+		offset := 0
+		var got []string
+		for _, d := range ownership.Check(program, ownership.Options{Include: FollowsOwnership}) {
+			if !d.Warning {
+				t.Fatalf("error: %s at line %d", d.Message, int(d.Pos.Line)-offset)
+			}
+			line := fmt.Sprintf("%d: %s", int(d.Pos.Line)-offset, d.Message)
+			if d.Related.Line > 0 {
+				line += fmt.Sprintf(" [%d: %s]", int(d.Related.Line)-offset, d.RelatedNote)
+			}
+			got = append(got, line)
+		}
+		return got
+	}
+	tests := []struct {
+		name, program string
+		want          []string
+	}{
+		{
+			name: "assigned by the closure a fiber runs",
+			program: `use ard/async
+use ard/io
+
+` + decl + `fn main() {
+  let done = Chan::new<Bool>()
+  let x = G[0]
+  async::start(fn() {
+    G = ["r {2}"]
+    done.send(true)
+  })
+  done.recv()
+  io::print(x)
+}
+`,
+			want: []string{"14: `G` is a `mut` module binding, and code a fiber runs assigns it [13: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "assigned by a function the fiber calls, read by main",
+			program: `use ard/async
+use ard/io
+
+` + decl + `fn main() {
+  let done = Chan::new<Bool>()
+  async::start(fn() {
+    reset()
+    done.send(true)
+  })
+  done.recv()
+  io::print(G[0])
+}
+`,
+			want: []string{"7: `G` is a `mut` module binding, and code a fiber runs assigns it [12: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "read by an export",
+			program: decl + `#export
+fn poke() {
+  reset()
+}
+
+fn main() {
+  reset()
+}
+`,
+			want: []string{"4: `G` is a `mut` module binding, and code a fiber runs assigns it (C may call `poke`, which reaches it, from a thread of its own)"},
+		},
+		{
+			name: "read by a handler a library runs in a fiber",
+			program: `use ard/http
+
+` + decl + `fn handle(req: http::Request, res: &mut http::Response) {
+  res.body = G[0].bytes()
+}
+
+fn main() {
+  let _ = http::serve("127.0.0.1:0", fn() fn(http::Request, &mut http::Response) {
+    handle
+  })
+}
+`,
+			want: []string{"10: `G` is a `mut` module binding, and code a fiber runs reads it (a fiber started in `ard/http` reaches it)"},
+		},
+		{
+			name: "used by main alone",
+			program: `use ard/io
+
+` + decl + `fn main() {
+  let x = G[0]
+  reset()
+  io::print(x)
+  io::print(G[0])
+}
+`,
+		},
+		{
+			name: "a mutex held by a module binding that is not mut",
+			program: `use ard/async
+use ard/sync
+
+let counter = sync::Mutex::new(0)
+
+fn main() {
+  let done = Chan::new<Bool>(4)
+  for i in 0..3 {
+    async::start(fn() {
+      counter.use(fn(n: &mut Int) {
+        n.* = n.* + 1
+      })
+      done.send(true)
+    })
+  }
+}
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := warnings(t, tt.program)
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Fatalf("warnings:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tt.want, "\n  "))
+			}
+		})
+	}
+	// Warned about, and built as before; and the mutex shared by fibers
+	// on one thread and on four, with the collector and without it.
+	mutex := `use ard/async
+use ard/io
+use ard/sync
+
+let counter = sync::Mutex::new(0)
+let names = sync::Mutex::new(["start"])
+
+fn main() {
+  let done = Chan::new<Bool>(8)
+  for i in 0..7 {
+    async::start(fn() {
+      for k in 0..99 {
+        counter.use(fn(n: &mut Int) {
+          n.* = n.* + 1
+        })
+      }
+      names.use(fn(xs: &mut [Str]) {
+        xs.push("f {i}")
+      })
+      done.send(true)
+    })
+  }
+  for i in 0..7 {
+    done.recv()
+  }
+  io::print("{counter.get()}")
+  io::print("{names.get().size()}")
+}
+`
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	for _, threads := range []string{"1", "4"} {
+		for _, debug := range []bool{true, false} {
+			t.Run(fmt.Sprintf("a mutex, %s threads, debug=%v", threads, debug), func(t *testing.T) {
+				t.Parallel()
+				binary := filepath.Join(t.TempDir(), "program")
+				buildWithoutCollector(t, mutex, BuildOptions{Output: binary, Debug: debug})
+				cmd := exec.Command(binary)
+				cmd.Env = virtualTime("ARD_THREADS="+threads, "ARD_GC_TRACE=1")
+				var stdout bytes.Buffer
+				cmd.Stdout = &stdout
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("run: %v", err)
+				}
+				if got, want := stdout.String(), "800\n9\n"; got != want {
+					t.Fatalf("stdout = %q, want %q", got, want)
+				}
+			})
+		}
+		t.Run("a mutex, "+threads+" threads, collector", func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command(buildForTest(t, mutex))
+			cmd.Env = virtualTime("ARD_THREADS=" + threads)
+			out, err := cmd.Output()
+			if err != nil || string(out) != "800\n9\n" {
+				t.Fatalf("stdout = %q (%v)", out, err)
+			}
+		})
+	}
+	for _, debug := range []bool{true, false} {
+		t.Run(fmt.Sprintf("assigned by a fiber, built and run, debug=%v", debug), func(t *testing.T) {
+			t.Parallel()
+			stdout, _ := runFreeing(t, `use ard/async
+use ard/io
+
+`+decl+`fn main() {
+  let done = Chan::new<Bool>()
+  async::start(fn() {
+    reset()
+    done.send(true)
+  })
+  done.recv()
+  io::print(G[0])
+}
+`, debug)
+			if stdout != "r 2\n" {
+				t.Fatalf("stdout = %q", stdout)
+			}
+		})
+	}
+}

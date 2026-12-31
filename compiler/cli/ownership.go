@@ -102,7 +102,8 @@ func ownershipProject(loaded *frontend.LoadResult) ownership.Project {
 }
 
 // checkOwnership prints the places the programs rooted at args.Inputs break
-// the move rules of ADR 0095 and returns how many there are.
+// the move rules of ADR 0095, and the warnings the check gives, and returns
+// how many errors there are.
 func checkOwnership(out io.Writer, args ownershipArgs) (int, error) {
 	seen := map[ownership.Diagnostic]bool{}
 	var found []ownership.Diagnostic
@@ -123,8 +124,9 @@ func checkOwnership(out io.Writer, args ownershipArgs) (int, error) {
 			}
 		}
 	}
+	errors := len(ownership.Errors(found))
 	if err := diagnostics.Render(out, ownership.CheckerDiagnostics(found), diagnostics.FileSourceProvider()); err != nil {
-		return len(found), err
+		return errors, err
 	}
-	return len(found), nil
+	return errors, nil
 }

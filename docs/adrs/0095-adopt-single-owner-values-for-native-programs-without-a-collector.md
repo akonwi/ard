@@ -335,8 +335,12 @@ held. A name that reads part of one in place, a loop over one, or a borrow
 of one, is tied to it, and a call counts as a change to it when the
 function called, or one it calls, assigns or changes it; a call of a
 function value or a trait method counts as a change to every module
-binding some function changes. Module bindings that are not `mut` are
-never freed.
+binding some function changes, and a call into C as a call of every
+function the program exports. A `mut` module binding is a loan root as a
+binding is: it is lent, pointed into, read in place and changed by the
+same rules, and a borrow a function returns of one is a loan of it the
+caller holds. A borrow of one is not lent to a call that may assign it.
+Module bindings that are not `mut` are never freed.
 
 A borrow may not be stored in a struct field, a union, a collection, a module
 binding, or `Any`, and a closure that outlives the call that created it may not
@@ -387,8 +391,16 @@ keeps cannot return a borrow. A closure that stays within the call and
 assigns a captured `mut` binding gives it a value of its own: the binding
 owns what it holds, and the assignment frees what it replaces.
 
-Fibers share no memory. `async::start` moves its captures and channels move the
-values sent through them.
+Fibers share no memory, except a `mut` module binding. `async::start` moves its
+captures and channels move the values sent through them. A `mut` module
+binding is reached by every fiber, and two that use one race; the compiler
+warns about a read or an assignment of one in code a started fiber may run
+(the function given to `async::start` and what it may call, directly, as a
+function value of the type called, or as an implementation of the trait
+method called; an export C may call from a thread of its own; a handler a
+library starts a fiber for), and says to keep the value in a `sync::Mutex`
+held by a module binding that is not `mut`. It is a warning: the program is
+built, and behaves as before.
 
 ### Shared and graph-shaped data
 
@@ -486,8 +498,9 @@ exists because a `mut` binding cannot be changed in place today.
   scope exit.
 - The native target carries two memory models. The collector, the checker for
   these rules, and the code that frees values all have to be maintained.
-- Fibers in a program without a collector can later run on several cores
-  without data races on Ard values. Collected programs do not get this.
+- Fibers in a program without a collector can run on several cores without
+  data races on Ard values, except a `mut` module binding two fibers use,
+  which the compiler warns about. Collected programs do not get this.
 - Without a collector, list building gets shorter (the `&mut []` pattern
   becomes a `mut` binding), every implicit copy of a list or map becomes
   visible as `.copy()`, and programs built from pointer graphs must be

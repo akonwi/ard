@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/parse"
 )
 
@@ -1178,6 +1179,25 @@ func TestAnalyzeReportsAReturnedBorrowOfAParameter(t *testing.T) {
 		if !strings.Contains(got.Message, "returns a borrow of its parameter `t`") || got.Location().Start.Row != 6 {
 			t.Fatalf("diagnostic = %q at line %d, want the returned borrow of `t` at line 6", got.Message, got.Location().Start.Row)
 		}
+	}
+}
+
+// A `mut` module binding a started fiber may use is warned about without
+// the collector: a warning, not an error.
+func TestAnalyzeWarnsOfAModuleBindingAFiberUses(t *testing.T) {
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n\n[native]\ncollector = false\n"
+	const source = "use ard/async\n\nmut G: [Str] = [\"g\"]\n\nfn main() {\n  async::start(fn() {\n    G = [\"r\"]\n  })\n}\n"
+	root := writeProject(t, map[string]string{"ard.toml": manifest, "main.ard": source})
+	fa, err := NewWorkspace(NewEngine(root)).Snapshot().Analyze(filepath.Join(root, "main.ard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.Diagnostics) != 1 {
+		t.Fatalf("diagnostics = %v, want one", fa.Diagnostics)
+	}
+	got := fa.Diagnostics[0]
+	if got.Kind != checker.Warn || !strings.Contains(got.Message, "`G` is a `mut` module binding") || got.Location().Start.Row != 7 {
+		t.Fatalf("diagnostic = %s %q at line %d, want a warning about `G` at line 7", got.Kind, got.Message, got.Location().Start.Row)
 	}
 }
 

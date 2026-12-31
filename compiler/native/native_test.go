@@ -961,6 +961,7 @@ fn main() {
 			}
 			if !collected {
 				found, plan := ownership.CheckWithPlan(program, ownership.Options{Include: FollowsOwnership})
+				found = ownership.Errors(found)
 				if len(found) != 0 {
 					t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 				}
@@ -1557,6 +1558,7 @@ func buildWithoutCollector(t *testing.T, source string, options BuildOptions) {
 		t.Fatalf("frontend: %v", err)
 	}
 	found, plan := ownership.CheckWithPlan(program, ownership.Options{Include: FollowsOwnership})
+	found = ownership.Errors(found)
 	if len(found) != 0 {
 		t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 	}
@@ -1772,6 +1774,7 @@ fn main() {
 		t.Fatalf("frontend: %v", err)
 	}
 	found, plan := ownership.CheckWithPlan(program, ownership.Options{Include: FollowsOwnership})
+	found = ownership.Errors(found)
 	if len(found) != 0 {
 		t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 	}

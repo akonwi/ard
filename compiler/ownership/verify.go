@@ -18,7 +18,7 @@ var VerifyPlans = os.Getenv("ARD_VERIFY_OWNERSHIP") != ""
 // place it is given, or the binding copies every value it is given
 // (Copied).
 func (m *mover) verifyOwners(plan *FunctionPlan) {
-	if len(m.c.diagnostics) > 0 {
+	if len(Errors(m.c.diagnostics)) > 0 {
 		// A program with errors is not built.
 		return
 	}

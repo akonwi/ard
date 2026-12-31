@@ -105,6 +105,23 @@ func TestTLS13ExampleTests(t *testing.T) {
 	}
 }
 
+// fiberGlobalProgram assigns a `mut` module binding in a fiber it starts.
+const fiberGlobalProgram = `use ard/async
+use ard/io
+
+mut G: [Str] = ["g {1}"]
+
+fn main() {
+  let done = Chan::new<Bool>()
+  async::start(fn() {
+    G = ["r {2}"]
+    done.send(true)
+  })
+  done.recv()
+  io::print(G[0])
+}
+`
+
 func TestNativeProjectWithoutCollector(t *testing.T) {
 	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\n"
 	const withoutCollector = manifest + "\n[native]\ncollector = false\n"
@@ -114,10 +131,12 @@ func TestNativeProjectWithoutCollector(t *testing.T) {
 		source      string
 		noCollector bool
 		wantErr     string
+		wantWarning string
 	}{
 		{name: "a collected project is not held to the rules", manifest: manifest, source: useAfterMoveProgram},
 		{name: "a project without a collector that follows the rules", manifest: withoutCollector, source: keepProgram, noCollector: true},
 		{name: "a project without a collector that breaks them", manifest: withoutCollector, source: useAfterMoveProgram, wantErr: "`xs` is used after it was moved"},
+		{name: "a project without a collector that is warned", manifest: withoutCollector, source: fiberGlobalProgram, noCollector: true, wantWarning: "warning: `G` is a `mut` module binding, and code a fiber runs assigns it"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -138,6 +157,13 @@ func TestNativeProjectWithoutCollector(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("load: %v\n%s", err, reported.String())
+			}
+			if tt.wantWarning != "" {
+				// Shown, and the program is still built.
+				if !strings.Contains(reported.String(), tt.wantWarning) || loaded.drops == nil {
+					t.Fatalf("reported:\n%s\nwant it to contain %q, and a plan", reported.String(), tt.wantWarning)
+				}
+				return
 			}
 			if loaded.noCollector != tt.noCollector || reported.Len() != 0 {
 				t.Fatalf("noCollector = %v, reported %q", loaded.noCollector, reported.String())
