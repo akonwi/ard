@@ -130,9 +130,14 @@ func (c *fnCtx) selectExpr(e *air.Expr) (Temp, error) {
 		}
 		channelArms = append(channelArms, i)
 	}
-	count := c.constInt(c.l.u64, int64(len(channelArms)+1))
-	arms := c.rt("ard_alloc", c.bin(BinMul, c.sizeOf(armT), count))
 	slots := map[int]Temp{}
+	// The table is filled once every operand is evaluated: a `try` among
+	// them may leave the function first.
+	type entry struct {
+		channel, value Temp
+		kind           int64
+	}
+	entries := make([]entry, len(channelArms))
 	// unused frees, once an arm is chosen, the values no arm body will see.
 	var unused []func(chosen Temp) error
 	for n, i := range channelArms {
@@ -177,10 +182,15 @@ func (c *fnCtx) selectExpr(e *air.Expr) (Temp, error) {
 				})
 			}
 		}
-		entry := c.elemAddr(arms, armT, c.constInt(c.l.i64, int64(n)))
-		c.store(c.fieldAddr(entry, armT, 0), channel)
-		c.store(c.fieldAddr(entry, armT, 1), c.addrOf(value))
-		c.store(c.fieldAddr(entry, armT, 2), c.constInt(c.l.u8, kind))
+		entries[n] = entry{channel: channel, value: value, kind: kind}
+	}
+	count := c.constInt(c.l.u64, int64(len(channelArms)+1))
+	arms := c.rt("ard_alloc", c.bin(BinMul, c.sizeOf(armT), count))
+	for n, filled := range entries {
+		at := c.elemAddr(arms, armT, c.constInt(c.l.i64, int64(n)))
+		c.store(c.fieldAddr(at, armT, 0), filled.channel)
+		c.store(c.fieldAddr(at, armT, 1), c.addrOf(filled.value))
+		c.store(c.fieldAddr(at, armT, 2), c.constInt(c.l.u8, filled.kind))
 	}
 	var defaultFlag int64
 	if hasDefault {
@@ -203,6 +213,9 @@ func (c *fnCtx) selectExpr(e *air.Expr) (Temp, error) {
 				return NoTemp, err
 			}
 		}
+		// The values to send are the channels' or freed now, before an
+		// arm's body may leave the function.
+		c.letGo(e)
 	}
 	for n, i := range channelArms {
 		arm := &p.Cases[i]

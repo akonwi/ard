@@ -2131,13 +2131,22 @@ func (m *mover) expr(e *air.Expr, how string) {
 			// Every arm's channel and value are evaluated, in the order
 			// they are written, before an arm is chosen, and a value to
 			// send is taken whichever arm is: one no arm sends is freed.
+			// What is made in this order; see holdInFlight.
+			var made []inFlight
 			for i := range payload.Cases {
 				arm := &payload.Cases[i]
 				// An arm may wait on a channel made for the purpose, such
 				// as a timer's, which nothing else holds.
-				m.operand(arm.Channel)
-				m.expr(arm.Value, selectSend)
+				if arm.Channel != nil {
+					m.operand(arm.Channel)
+					made = append(made, inFlight{operand: arm.Channel})
+				}
+				if arm.Value != nil {
+					m.expr(arm.Value, selectSend)
+					made = append(made, inFlight{operand: arm.Value, taken: true})
+				}
 			}
+			m.holdInFlight(e, made)
 			branches := make([]*moveState, 0, len(payload.Cases))
 			for i := range payload.Cases {
 				arm := &payload.Cases[i]

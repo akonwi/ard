@@ -95,3 +95,38 @@ func TestSelectSendsAreTakenBeforeAnArmIsChosen(t *testing.T) {
 		},
 	})
 }
+
+// A `try` among a `select`'s operands may leave the function after a value
+// to send was taken and the table of arms was made. At 2f96ab4f both were
+// left allocated.
+func TestSelectOperandsAreFreedWhenALaterOneLeaves(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "a try in a later arm's value",
+			program: `fn mk(c: Bool) [Int]!Str {
+  match c {
+    true => Result::err("no"),
+    false => Result::ok([3]),
+  }
+}
+
+fn run(c: Bool) Int!Str {
+  let ch = Chan::new<[Int]>()
+  let ch2 = Chan::new<[Int]>()
+  let s = [1, 2]
+  select {
+    ch.send(s) => (),
+    ch2.send(try mk(c)) => (),
+    _ => (),
+  }
+  Result::ok(1)
+}
+
+fn main() {
+  io::print("{run(true).is_ok()} {run(false).is_ok()}")
+}
+`,
+			stdout: "false true\n",
+		},
+	})
+}
