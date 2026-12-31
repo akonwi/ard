@@ -754,7 +754,7 @@ fn main() {
   let r = items(&Bag{items: [1]})
   peek(r)
 }`,
-			want: []string{"6: the call returns a borrow, and one of its arguments is a value that is gone after this statement"},
+			want: []string{"6: the call returns a borrow, and one of its arguments is a value that is gone after this statement [6: `r` still borrows it here]"},
 		},
 		{
 			name: "a name a pattern binds in a binding's wrapper moves the binding",
@@ -1091,7 +1091,7 @@ fn main() {
   let kept = same(&[1, 2])
   kept.size()
 }`,
-			want: []string{"6: the call returns a borrow, and one of its arguments is a value that is gone after this statement"},
+			want: []string{"6: the call returns a borrow, and one of its arguments is a value that is gone after this statement [6: `kept` still borrows it here]"},
 		},
 		{
 			name: "a result that is kept takes what map was called on",

@@ -561,6 +561,12 @@ type mover struct {
 	// temporaries holds the new values that are read in place and never
 	// taken.
 	temporaries map[*air.Expr]bool
+	// gone holds, for each call, the operands that are or refer to a value
+	// gone after the statement and that a borrow the call returns may be
+	// of (tieGone): -1 for the function value called or the value a
+	// combinator is called on, i for argument i. Such a borrow is refused
+	// only if it outlives the statement (borrowCheck.goneAfter).
+	gone map[*air.Expr]map[int]goneOperand
 	// matched holds the subjects a match owns; see FunctionPlan.Matched.
 	matched map[*air.Expr]bool
 	// owning holds the closures that outlive the call they are made in.
@@ -632,7 +638,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, gone: map[*air.Expr]map[int]goneOperand{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{}, held: map[*air.Expr]*air.Expr{}, copied: map[air.LocalID]bool{},
 		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID][]air.LocalID{},
 	}
@@ -939,6 +945,7 @@ func (m *mover) carries(e *air.Expr) bool {
 // result read where it is made leaves what it was made from alone, and only
 // what the function returned is freed when the statement is done.
 func (m *mover) adapted(e *air.Expr, how string) {
+	at := m.pos
 	types := m.a.types
 	switch {
 	case e.Target == nil:
@@ -958,21 +965,53 @@ func (m *mover) adapted(e *air.Expr, how string) {
 	for i := range e.Args {
 		m.operand(&e.Args[i])
 	}
-	if m.receiverTied(e) && m.goneAfterStatement(e.Target) {
+	if m.receiverTied(e) {
 		// The callback is given the payload of a value nothing keeps, and
-		// may return a view of it or call what it keeps: the result would
-		// outlive what it refers to.
-		m.report("the call returns a borrow, and the value it is called on is gone after this statement",
-			"bind the value it is called on to a name first", air.SourcePos{}, "")
+		// may return a view of it or call what it keeps.
+		const message = "the call returns a borrow, and the value it is called on is gone after this statement"
+		const help = "bind the value it is called on to a name first"
+		if m.unwrapped[e] {
+			// Taken by the call, which frees what the callback was given
+			// as soon as it returns.
+			after := m.pos
+			m.pos = at
+			m.report(message, help, air.SourcePos{}, "")
+			m.pos = after
+		} else {
+			// Freed when the statement is done.
+			m.tieGone(e, -1, at, message, help)
+		}
 	}
 }
 
+// goneOperand is an operand of a call a borrow the call returns may be of,
+// which is gone after the statement (mover.gone).
+type goneOperand struct {
+	message, help string
+	// pos is where the statement that makes the call is.
+	pos air.SourcePos
+}
+
+// tieGone records that a borrow call e returns may be of its operand i
+// (-1 for the function value it calls, or the value a combinator is called
+// on), which is gone when the statement is done; at is where the call's
+// statement is, not where its last argument's last statement was. The borrow checker gives
+// the result a loan of that operand, and refuses it if the borrow is still
+// in use after the statement (borrowCheck.goneAfter).
+func (m *mover) tieGone(e *air.Expr, i int, at air.SourcePos, message, help string) {
+	if m.gone[e] == nil {
+		m.gone[e] = map[int]goneOperand{}
+	}
+	m.gone[e][i] = goneOperand{message: message, help: help, pos: at}
+}
+
 // receiverTied reports whether a borrow `map`, `and_then` or `map_err`
-// returns may be of the value it is called on, and not only of what that
-// value borrows: the callback is given its payload, and may return a view
-// of a list in it, or call a function value in it and return a borrow of
-// what that keeps. What the payload borrows, the result carries; the
-// payload itself is gone with the value when that is a temporary.
+// returns may be of a value gone after the statement through the value it
+// is called on: a borrow or a view of a temporary in the payload, which
+// the callback may return as it is; or the payload itself, when the value
+// is new and the callback may return a view of a list in it or a borrow a
+// function value in it returns (callbackBorrowsItsArgument). What the
+// payload borrows of a binding, the result carries.
 func (m *mover) receiverTied(e *air.Expr) bool {
 	if e.Target == nil {
 		return false
@@ -981,7 +1020,81 @@ func (m *mover) receiverTied(e *air.Expr) bool {
 	if !types.mayHoldPointer(e.Type) || types.isPointer(e.Target.Type) {
 		return false
 	}
-	return types.mayHoldList(e.Target.Type) || types.holdsFunction(e.Target.Type)
+	if gone, _ := m.refersToTemporary(e.Target); gone {
+		// A borrow or a view of a temporary in the payload, which the
+		// callback may return as it is.
+		return true
+	}
+	if !m.mayBeNew(e.Target) || !types.mayHoldList(e.Target.Type) && !types.holdsFunction(e.Target.Type) {
+		return false
+	}
+	return m.callbackBorrowsItsArgument(e)
+}
+
+// callbackBorrowsItsArgument reports whether a borrow the callback of
+// combinator e returns may be of what the callback is given: a view of its
+// parameter's storage (summarizeViews, as for a call given a list), or,
+// when the parameter holds a function value, a borrow of what that keeps.
+// A callback whose body is not known, a parameter or a field or a call's
+// result, may. A callback that returns a borrow only of what it captured
+// does not: its result is tied to the captures (borrowCheck.loansOf).
+func (m *mover) callbackBorrowsItsArgument(e *air.Expr) bool {
+	if len(e.Args) == 0 {
+		return false
+	}
+	callback := &e.Args[0]
+	functions, known := m.functionsOf(callback)
+	if !known {
+		return true
+	}
+	types := m.a.types
+	m.a.summarizeViews()
+	for _, f := range functions {
+		fn := &m.a.program.Functions[f]
+		if len(fn.Signature.Params) == 0 {
+			continue
+		}
+		if types.holdsFunction(fn.Signature.Params[0].Type) {
+			return true
+		}
+		for _, p := range m.a.viewParams[f] {
+			if p == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// functionsOf returns the functions whose body the function value e may
+// be: a closure made in place, a named function, or a binding of the
+// function's own every value of which is one of those. known is false when
+// e may be any other function value.
+func (m *mover) functionsOf(e *air.Expr) (functions []air.FunctionID, known bool) {
+	of := func(def *air.Expr) bool {
+		if def == nil || def.Kind != air.ExprMakeClosure && def.Kind != air.ExprFunctionRef {
+			return false
+		}
+		payload, _ := def.Payload.(*air.CallExprPayload)
+		if payload == nil || int(payload.Function) < 0 || int(payload.Function) >= len(m.a.program.Functions) {
+			return false
+		}
+		functions = append(functions, payload.Function)
+		return true
+	}
+	if of(e) {
+		return functions, true
+	}
+	local, ok := localOf(e)
+	if !ok || m.borrowed[local] != "" || len(m.defs[local]) == 0 {
+		return nil, false
+	}
+	for _, def := range m.defs[local] {
+		if !of(def) {
+			return nil, false
+		}
+	}
+	return functions, true
 }
 
 // goneAfterStatement reports whether e, an operand read where it is,
@@ -1859,6 +1972,7 @@ func (m *mover) newDefault(e *air.Expr) bool {
 // declared `own`; every other argument, a method's receiver included, stays
 // with the caller.
 func (m *mover) call(e *air.Expr) {
+	at := m.pos
 	// What is called is read where it is: a function value made only to be
 	// called, as in `maker()(x)`, is a temporary like any argument. A
 	// borrow it returns may be of what it keeps, which goes with it.
@@ -1868,8 +1982,7 @@ func (m *mover) call(e *air.Expr) {
 		if m.newDefault(e.Target) {
 			help = "bind the default of the `or` to a name first, as `let d = ..` before `x.or(d)`"
 		}
-		m.report("the call returns a borrow, and the function value it calls is gone after this statement",
-			help, air.SourcePos{}, "")
+		m.tieGone(e, -1, at, "the call returns a borrow, and the function value it calls is gone after this statement", help)
 	}
 	var order []int
 	// takes reports how the callee takes argument i, or "" when it does not.
@@ -1915,11 +2028,15 @@ func (m *mover) call(e *air.Expr) {
 			}
 		}
 	}
-	// tiedTemporary: an argument that is, or may be, a temporary is one a
-	// borrow the call returns may be of (tiedToResult). A temporary the
-	// borrow cannot be of, as a key given by value to a lookup, is not
-	// in the way.
-	tiedTemporary := false
+	// An argument that is, or may be, a temporary, or a borrow or a view
+	// of one, is one a borrow the call returns may be of (tiedToResult).
+	// The temporary is freed when the statement is done, so such a borrow
+	// may not outlive it (tieGone). A temporary the borrow cannot be of, as
+	// a key given by value to a lookup, is not in the way.
+	tied := func(i int) {
+		m.tieGone(e, i, at, "the call returns a borrow, and one of its arguments is a value that is gone after this statement",
+			"bind that argument to a name first")
+	}
 	var made []inFlight
 	arg := func(i int) {
 		if how := takes(i); how != "" {
@@ -1929,39 +2046,29 @@ func (m *mover) call(e *air.Expr) {
 				// Taking a borrow or a view takes the pointer, not what it
 				// points at: a temporary it refers to is still freed when
 				// the statement is done, and the result may be of it.
-				tiedTemporary = true
+				tied(i)
 			}
 		} else {
 			if m.operand(&e.Args[i]) {
-				tiedTemporary = tiedTemporary || m.tiedToResult(e, i)
+				if m.tiedToResult(e, i) {
+					tied(i)
+				}
 			} else if m.mayBeNew(&e.Args[i]) && m.tiedToResult(e, i) {
 				// Some value the argument may be, as an `or`'s default or
 				// one branch of a conditional, is a temporary.
-				tiedTemporary = true
+				tied(i)
 			} else if gone, _ := m.refersToTemporary(&e.Args[i]); gone && m.tiedToResult(e, i) {
 				// A borrow or a view of a temporary, given as it is or
 				// inside a Maybe, a Result or a block's value: what the
 				// call returns may be of the temporary.
-				tiedTemporary = true
+				tied(i)
 			}
 			// Read in place: kept by its owner, or as a temporary.
 			made = append(made, inFlight{operand: &e.Args[i]})
 		}
 	}
-	at := m.pos
 	defer func() {
 		m.holdInFlight(e, made)
-		// The temporary is freed when the statement ends, which would leave
-		// a pointer the call returned into it dangling.
-		if tiedTemporary {
-			// Where the call is, not where its last argument's last
-			// statement was.
-			after := m.pos
-			m.pos = at
-			defer func() { m.pos = after }()
-			m.report("the call returns a borrow, and one of its arguments is a value that is gone after this statement",
-				"bind that argument to a name first", air.SourcePos{}, "")
-		}
 	}()
 	if len(order) == len(e.Args) {
 		for _, i := range order {

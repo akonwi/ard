@@ -2,6 +2,7 @@ package ownership
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -340,6 +341,91 @@ type borrowCheck struct {
 	// unaccounted holds what verifyLoans found a borrow does not carry the
 	// loans of, reported once the function is known to have no errors.
 	unaccounted []unaccounted
+	// goneRoots names each operand of a call that is gone after the
+	// statement (mover.gone) as a root of its own, past the function's
+	// bindings and the module's: a borrow the call returns of it holds a
+	// loan of that root. goneOf says which operand a root is, and
+	// pendingGone lists the roots made by the statements being checked,
+	// innermost last, which are judged when their statement is done.
+	goneRoots    map[goneKey]air.LocalID
+	goneOf       map[air.LocalID]goneKey
+	pendingGone  []air.LocalID
+	goneReported map[air.LocalID]bool
+}
+
+type goneKey struct {
+	call *air.Expr
+	part int
+}
+
+// goneRoot returns the root that stands for operand part of call e, which
+// is gone after the statement, and lists it with its statement's.
+func (b *borrowCheck) goneRoot(e *air.Expr, part int) air.LocalID {
+	key := goneKey{call: e, part: part}
+	if root, ok := b.goneRoots[key]; ok {
+		// Made again, as on a second pass through a loop.
+		if !slices.Contains(b.pendingGone, root) {
+			b.pendingGone = append(b.pendingGone, root)
+		}
+		return root
+	}
+	if b.goneRoots == nil {
+		b.goneRoots = map[goneKey]air.LocalID{}
+		b.goneOf = map[air.LocalID]goneKey{}
+		b.goneReported = map[air.LocalID]bool{}
+	}
+	root := air.LocalID(len(b.m.fn.Locals) + len(b.m.a.program.Globals) + len(b.goneRoots))
+	b.goneRoots[key] = root
+	b.goneOf[root] = key
+	b.pendingGone = append(b.pendingGone, root)
+	return root
+}
+
+// goneLoans returns the loans a borrow call e returns holds of its operands
+// that are gone after the statement.
+func (b *borrowCheck) goneLoans(e *air.Expr) loans {
+	result := loans{}
+	for part := range b.m.gone[e] {
+		result = result.add(loans{loan{root: b.goneRoot(e, part)}: b.pos})
+	}
+	return result
+}
+
+// goneAfter refuses a borrow of an operand gone after its statement that
+// is still in use once the statement is done: a temporary is freed then.
+// A borrow used only within the statement, as by a match whose arms copy
+// out of it, an interpolation or a call that returns nothing borrowed, is
+// fine. roots are the operands made by the statement.
+func (b *borrowCheck) goneAfter(roots []air.LocalID) {
+	for _, root := range roots {
+		if b.goneReported[root] {
+			continue
+		}
+		holder, made, _, found := b.conflict(root, "", false, -1)
+		if !found {
+			continue
+		}
+		b.reportGone(root, fmt.Sprintf("%s still borrows it here", b.borrower(holder)), made)
+	}
+}
+
+func (b *borrowCheck) reportGone(root air.LocalID, note string, related air.SourcePos) {
+	key := b.goneOf[root]
+	what := b.m.gone[key.call][key.part]
+	b.goneReported[root] = true
+	pos := b.pos
+	if what.pos.Line > 0 {
+		b.pos = what.pos
+	}
+	b.report(what.message, what.help, related, note)
+	b.pos = pos
+}
+
+// isGone reports whether root stands for an operand gone after its
+// statement (goneRoot).
+func (b *borrowCheck) isGone(root air.LocalID) bool {
+	_, ok := b.goneOf[root]
+	return ok
 }
 
 // inconsistent records what a verifier found, to be reported as the
@@ -807,6 +893,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		if !b.carrier(e.Type) {
 			return nil, false
 		}
+		result = result.add(b.goneLoans(e))
 		if e.Target != nil {
 			inner, _ := b.loansOf(e.Target)
 			result = result.add(inner)
@@ -830,6 +917,7 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		if !b.carrier(e.Type) {
 			return nil, false
 		}
+		result = result.add(b.goneLoans(e))
 		for g, writes := range b.m.a.callReturns(e) {
 			// A borrow of a module binding the function took.
 			result = result.add(loans{loan{root: b.globalRoot(g), mutable: writes}: b.pos})
@@ -1696,6 +1784,7 @@ func boundWithin(blk *air.Block) []air.LocalID {
 
 func (b *borrowCheck) stmt(st *air.Stmt) {
 	outerLive, outerPos := b.live, b.pos
+	mark := len(b.pendingGone)
 	if live, ok := b.liveAfter[st]; ok {
 		b.live = live
 	}
@@ -1811,6 +1900,14 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 		if st.Pos.Line > 0 {
 			b.used(local, "", false, "moved")
 		}
+	}
+	if len(b.pendingGone) > mark {
+		// The temporaries the statement made are freed now.
+		if live, ok := b.liveAfter[st]; ok {
+			b.live = live
+		}
+		b.goneAfter(b.pendingGone[mark:])
+		b.pendingGone = b.pendingGone[:mark]
 	}
 	b.live, b.pos = outerLive, outerPos
 }
@@ -2551,6 +2648,13 @@ func (b *borrowCheck) returned(result *air.Expr) {
 	var made air.SourcePos
 	found := false
 	for key, pos := range carried {
+		if b.isGone(key.root) {
+			// A borrow of a temporary, freed before the function returns.
+			if !b.goneReported[key.root] {
+				b.reportGone(key.root, "returned here", air.SourcePos{})
+			}
+			continue
+		}
 		// A capture belongs to the enclosing function, and outlives the
 		// call.
 		if b.m.borrowed[key.root] == borrowedCapture {
@@ -2670,10 +2774,16 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 	// inPlace: the result may refer into the operand itself, not only to
 	// what it borrows: a view of a list in it, or a borrow a function
 	// value in it returns of what that keeps.
-	var check func(operand *air.Expr, what string, view, inPlace bool)
-	check = func(operand *air.Expr, what string, view, inPlace bool) {
+	// covered: the result holds a loan of the operand as a value gone
+	// after the statement (goneRoot), which is refused if it is still in
+	// use then: a value nothing keeps in it is accounted for.
+	var check func(operand *air.Expr, what string, view, inPlace, covered bool)
+	check = func(operand *air.Expr, what string, view, inPlace, covered bool) {
 		eachSource(operand, func(source *air.Expr) {
 			if empty(source) || constant(source) {
+				return
+			}
+			if _, ok := bindingUnder(source); !ok && covered && placeBase(source) == source && source.Kind != air.ExprListSlice && source.Kind != air.ExprMakeClosure {
 				return
 			}
 			switch source.Kind {
@@ -2712,11 +2822,11 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 				// A part of a value an expression yields, as
 				// `m.expect("m").f`: what that value is read from.
 				if base := placeBase(source); base != nil && base != source {
-					check(base, what, view, inPlace)
+					check(base, what, view, inPlace, covered)
 					return
 				}
 				if source.Kind == air.ExprListSlice && source.Target != nil {
-					check(source.Target, what, view, inPlace)
+					check(source.Target, what, view, inPlace, covered)
 					return
 				}
 			}
@@ -2767,6 +2877,7 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 	for _, i := range b.viewArgs(e) {
 		views[i] = true
 	}
+	combinator := e.Kind != air.ExprCall && e.Kind != air.ExprCallClosure && e.Kind != air.ExprCallTrait
 	operand := func(x *air.Expr, i int, what string) {
 		t := x.Type
 		switch {
@@ -2788,10 +2899,18 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 		view := i >= 0 && views[i]
 		inPlace := view
 		if !types.isPointer(t) {
-			combinator := i < 0 && e.Kind != air.ExprCallClosure && e.Kind != air.ExprCallTrait
 			inPlace = inPlace || types.holdsFunction(t) || (combinator && types.mayHoldList(t))
 		}
-		check(x, what, view, inPlace)
+		if combinator && i < 0 && !b.m.callbackBorrowsItsArgument(e) {
+			// The callback returns no borrow of what it is given: the
+			// result may be of what the value borrows, not of the value.
+			inPlace = false
+			if !types.mayHoldPointer(t) {
+				return
+			}
+		}
+		root, made := b.goneRoots[goneKey{call: e, part: i}]
+		check(x, what, view, inPlace, made && roots[root])
 	}
 	switch e.Kind {
 	case air.ExprCallClosure, air.ExprCallTrait:
