@@ -150,7 +150,8 @@ use. A slice of a value nothing keeps, such as the list a call returns,
 is good only for the statement that makes it. A function given a list by
 value may return a slice of it; the slice then borrows the caller's list,
 which cannot be a value that may be gone when the statement is done, such
-as an `or` whose default is made there:
+as an `or` whose default is made there (a value the borrow cannot be of,
+such as a key given by value to a lookup, can):
 
 ```ard
 let v = whole(m.or(["d"]))   // error: the call returns a borrow, and one of its
@@ -499,7 +500,15 @@ one fiber and send it what to change over a channel.
 A closure that stays within the call that made it borrows what it
 captures, and one that assigns a `mut` binding it captured gives that
 binding a value of its own: the binding owns what it holds, and the
-assignment frees the value it replaces.
+assignment frees the value it replaces. Such a closure borrows the
+binding for writing wherever it is kept, bare or inside a Maybe or a
+Result, so the binding cannot be read while it is held:
+
+```ard
+mut xs = ["a"]
+let later: (fn())? = Maybe::new(fn() { xs = [] })
+let x = xs[0]           // error: `xs` is read while `later` still borrows it for writing
+```
 
 A closure that outlives the call that made it owns copies of what it
 captured. A borrow it returns may be of one of those, so the borrow is

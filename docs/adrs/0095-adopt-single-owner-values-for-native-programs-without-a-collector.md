@@ -357,7 +357,16 @@ and a holder of a loan is one of two kinds: a copy of a pointer, in a
 name or inside a value, which still points at the same cell after a
 write through another copy; or a reader of the storage, a name for a
 part, a loop, a slice, a pattern name over a part, which such a write
-can free. A match subject is read as a `let` is, before its arms run,
+can free. A closure that captured a binding for writing is a writer in
+waiting: a read of the binding while it is held is refused, and calling
+it, bare or taken out of a Maybe, a Result or any value that holds it,
+is a change through what it captured. One table says what each access
+(a read, a change, a hand-on of a pointer, a change through a copy, a
+replacement of elements through a slice) does to each kind of holder (a
+copy, a writing copy, a writer, a view, a view of an element, a name
+that copies, a reader): nothing, a copy, or a refusal. A value carries
+loans whenever it is or holds a pointer or a function value. A match
+subject is read as a `let` is, before its arms run,
 against every borrow an arm still uses. A call that returns a value holding a borrow is tied to every borrow
 it is given, as one that returns the borrow itself. A call given a
 pointer for writing changes only the first-level fields the function may
@@ -379,7 +388,9 @@ a function given a list by value may return a slice of it, which the
 caller's call then borrows; a call whose argument may be a value gone
 after the statement (an `or` with a new default, a conditional with a
 new value in one branch) is refused when what it returns may borrow it,
-as one whose argument is wholly new. A write through a slice changes the list it
+as one whose argument is wholly new; an argument a returned borrow
+cannot be of, as a key given by value to a lookup, is not in the way. A
+write through a slice changes the list it
 views, element by element: it leaves other views of that list valid, and
 is checked against everything else that reads the list in place. A local function that calls itself keeps the
 cell of its own binding, which the frame frees, and cannot be moved out
