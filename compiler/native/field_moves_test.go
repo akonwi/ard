@@ -447,6 +447,10 @@ fn generic() Str {
   "{a.size()} {b.xs.size()}"
 }
 
+fn generic_part(own b: Box<$T>) [Int] {
+  b.xs
+}
+
 fn temporary_subject() Str {
   match ms(6) {
     s => {
@@ -483,6 +487,12 @@ fn main() {
   let o, t = others(mko(10))
   io::print("{o.size()} {t.size()}")
   io::print(generic())
+  let gl = generic_part(Box{v: ["a", "b"], xs: [1, 2, 3]})
+  let gs = generic_part(Box{v: "s", xs: [4]})
+  let gn = generic_part(Box{v: [[1], [2]], xs: []})
+  let ys = [5, 6]
+  let gf = generic_part(Box{v: fn() Int { ys.size() }, xs: [7, 8]})
+  io::print("{gl.size()} {gs.size()} {gn.size()} {gf.size()}")
   io::print(temporary_subject())
   io::print(literal_order())
   io::print(named_order())
