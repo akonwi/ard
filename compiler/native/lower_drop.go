@@ -97,6 +97,10 @@ type FunctionDrops struct {
 	// that binding is changed, moved or done with while they are in use.
 	// Each owns its copy.
 	Copied map[air.LocalID]bool
+	// Replaces holds the captures a closure assigns, of a binding that owns
+	// what it holds in the function that made the closure: an assignment
+	// through one frees the value it replaces.
+	Replaces map[air.LocalID]bool
 	// Held maps an operand that the expression around it takes to that
 	// expression, when an operand made after it may leave part way
 	// through. It is kept where the function frees it on the way out

@@ -593,7 +593,7 @@ func (c *fnCtx) storeLocal(id air.LocalID, value Temp) error {
 	if value, err = c.received(id, value); err != nil {
 		return err
 	}
-	if c.owns(id) {
+	if c.owns(id) || c.drops != nil && c.drops.Replaces[id] {
 		// The value being replaced is freed; the binding and its cell stay.
 		addr := v.temp
 		if !v.boxed {

@@ -124,6 +124,11 @@ type FunctionPlan struct {
 	// is changed, moved or done with. Each takes a copy of its value where
 	// it is bound, and owns it.
 	Copied map[air.LocalID]bool
+	// Replaces holds the captures a closure assigns, of a binding in the
+	// function that made it. That binding owns what it holds, so an
+	// assignment through the capture frees the value it replaces; the
+	// closure frees nothing else of it.
+	Replaces map[air.LocalID]bool
 	// Held maps an operand whose value the expression around it takes to
 	// that expression, when an operand made after it may leave the
 	// function or a loop part way through: a `try`, or a `break` in a
@@ -351,6 +356,8 @@ type mover struct {
 	// moves records what each such expression gives up.
 	at    *air.Expr
 	moves map[*air.Expr][]air.LocalID
+	// slotCaptured holds the bindings a closure the function makes assigns.
+	slotCaptured map[air.LocalID]bool
 	// shared holds every binding that was at some point bound to part of
 	// another binding's value, so it never owned what it held.
 	shared map[air.LocalID]bool
@@ -452,6 +459,21 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 			m.defs[st.Local] = append(m.defs[st.Local], st.Value)
 		}
 	})
+	// A binding a closure assigns is given values the closure makes, which
+	// the binding owns: see Replaces.
+	m.slotCaptured = map[air.LocalID]bool{}
+	eachExpr(&fn.Body, func(e *air.Expr) {
+		payload, _ := e.Payload.(*air.CallExprPayload)
+		if e.Kind != air.ExprMakeClosure || payload == nil {
+			return
+		}
+		child := m.a.functionByID(payload.Function)
+		for i, local := range payload.CaptureLocals {
+			if child != nil && i < len(child.Captures) && child.Captures[i].Mode == air.CaptureSlot {
+				m.slotCaptured[local] = true
+			}
+		}
+	})
 	m.block(&fn.Body, "returned")
 	// The function's own bindings are freed as it returns.
 	delete(m.scopes, &fn.Body)
@@ -461,7 +483,12 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 
 // plan summarizes the walk for a target that frees values.
 func (m *mover) plan() *FunctionPlan {
-	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Emptied: m.emptied, Held: m.held, Copied: m.copied, Scoped: map[*air.Block][]air.LocalID{}}
+	plan := &FunctionPlan{Owners: map[air.LocalID]bool{}, Boxes: map[air.LocalID]bool{}, Moves: m.moves, Copies: m.copies, CaptureCopies: m.captureCopies, Temporaries: m.temporaries, Matched: m.matched, Owning: m.owning, Unwrapped: m.unwrapped, Lent: m.lent, Emptied: m.emptied, Held: m.held, Copied: m.copied, Replaces: map[air.LocalID]bool{}, Scoped: map[*air.Block][]air.LocalID{}}
+	for _, capture := range m.fn.Captures {
+		if capture.Mode == air.CaptureSlot && (m.movable(capture.Type) || m.implicit(capture.Type)) {
+			plan.Replaces[capture.Local] = true
+		}
+	}
 	for blk := range m.scopes {
 		if ending := m.scoped(blk); len(ending) > 0 {
 			plan.Scoped[blk] = ending
@@ -978,6 +1005,10 @@ func (m *mover) walkStmt(st *air.Stmt) {
 // read where it is, `xs[i]`: the binding then names an element and never
 // owns what it holds.
 func (m *mover) namesElements(local air.LocalID) bool {
+	if m.slotCaptured[local] {
+		// A closure may give it a value of its own.
+		return false
+	}
 	defs := m.defs[local]
 	for _, def := range defs {
 		if def == nil || def.Kind != air.ExprListAt || m.ofTemporary(def) {

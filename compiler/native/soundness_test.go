@@ -2127,3 +2127,46 @@ fn call_it(f: fn() &Str) &Str {
 		},
 	})
 }
+
+// A binding a closure assigns owns what it holds, and the assignment
+// through the closure frees the value it replaces.
+func TestBindingsAssignedByClosures(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "a string",
+			program: `fn main() {
+  mut s = "a {1}"
+  let f = fn() { s = "c {2}" }
+  f()
+  f()
+  io::print(s)
+}
+`,
+			stdout: "c 2\n",
+		},
+		{
+			name: "a list",
+			program: `fn main() {
+  mut xs = ["a {1}"]
+  let f = fn() { xs = ["c {2}", "d"] }
+  f()
+  io::print("{xs.size()}")
+}
+`,
+			stdout: "2\n",
+		},
+		{
+			name: "a name given an element",
+			program: `fn main() {
+  let ys = ["y {1}", "z"]
+  mut s = ys[0]
+  let f = fn() { s = "c {2}" }
+  f()
+  io::print(s)
+  io::print(ys[0])
+}
+`,
+			stdout: "c 2\ny 1\n",
+		},
+	})
+}
