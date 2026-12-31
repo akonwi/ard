@@ -208,6 +208,10 @@ type moveSite struct {
 	how string
 	// carried marks a move that reaches the use around a loop's back edge.
 	carried bool
+	// cell marks a binding a closure that outlives the call took along
+	// with the cell it lives in: the binding names that cell still, so it
+	// cannot be given a value again.
+	cell bool
 }
 
 // moveState is what is known at one point of a function body.
@@ -274,7 +278,7 @@ func (s *moveState) join(other *moveState) {
 		return
 	}
 	for local, site := range other.moved {
-		if _, ok := s.moved[local]; !ok {
+		if mine, ok := s.moved[local]; !ok || site.cell && !mine.cell {
 			s.moved[local] = site
 		}
 	}
@@ -303,8 +307,8 @@ func (s *moveState) covers(other *moveState) bool {
 	if s.dead {
 		return false
 	}
-	for local := range other.moved {
-		if _, ok := s.moved[local]; !ok {
+	for local, site := range other.moved {
+		if mine, ok := s.moved[local]; !ok || site.cell && !mine.cell {
 			return false
 		}
 	}
@@ -972,6 +976,14 @@ func (m *mover) walkStmt(st *air.Stmt) {
 	m.setPos(st.Pos)
 	switch st.Kind {
 	case air.StmtLet, air.StmtAssign:
+		if site, ok := m.state.moved[st.Local]; ok && site.cell && st.Kind == air.StmtAssign {
+			// The closure keeps the cell the binding lives in, and frees
+			// it with itself: a value put there would be the closure's.
+			name := m.localName(st.Local)
+			m.report(fmt.Sprintf("`%s` is assigned after a closure that outlives this call took it", name),
+				fmt.Sprintf("the closure keeps `%s`: bind the new value to a new name with `let`", name), site.pos, "taken here")
+			return
+		}
 		if st.Take {
 			m.takeInto(st)
 			return
@@ -1673,6 +1685,11 @@ func (m *mover) call(e *air.Expr) {
 				// Some value the argument may be, as an `or`'s default or
 				// one branch of a conditional, is a temporary.
 				tiedTemporary = true
+			} else if gone, _ := m.refersToTemporary(&e.Args[i]); gone && m.tiedToResult(e, i) {
+				// A borrow or a view of a temporary, given as it is or
+				// inside a Maybe, a Result or a block's value: what the
+				// call returns may be of the temporary.
+				tiedTemporary = true
 			}
 			// Read in place: kept by its owner, or as a temporary.
 			made = append(made, inFlight{operand: &e.Args[i]})
@@ -1868,6 +1885,10 @@ func (m *mover) closure(e *air.Expr) {
 			capture := child.Captures[i]
 			if capture.Mode == air.CaptureSlot || m.movable(capture.Type) {
 				m.take(local, how)
+				if site, ok := m.state.moved[local]; ok && capture.Mode == air.CaptureSlot {
+					site.cell = true
+					m.state.moved[local] = site
+				}
 				continue
 			}
 			if m.implicit(capture.Type) {

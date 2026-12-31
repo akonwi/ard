@@ -220,6 +220,34 @@ func (m *mover) mayBeNew(e *air.Expr) bool {
 	return found
 }
 
+// refersToTemporary reports whether the value of e, a borrow or a view or
+// a value that holds one, may refer to a value nothing keeps, which is gone
+// when the statement that makes it is done. A borrow refers to what it
+// points at and a view to the storage of the list it is of, so this is a
+// pointer to a new value, as `&[1, 2]` is, or a slice of a list that may be
+// new (mayBeNew), or of such a pointer or slice, reached through wrappers,
+// unwrappings, both sides of an `or` and the results of blocks
+// (eachSource). slice is set when a slice is one such value.
+func (m *mover) refersToTemporary(e *air.Expr) (found, slice bool) {
+	eachSource(e, func(source *air.Expr) {
+		switch source.Kind {
+		case air.ExprMutRef:
+			if payload, _ := source.Payload.(*air.ReferenceExprPayload); payload != nil && payload.Mode == air.FreshValue {
+				found = true
+			}
+		case air.ExprListSlice:
+			if source.Target == nil {
+				return
+			}
+			inner, _ := m.refersToTemporary(source.Target)
+			if inner || m.mayBeNew(source.Target) {
+				found, slice = true, true
+			}
+		}
+	})
+	return found, slice
+}
+
 // tiedToResult reports whether a borrow call e returns may be of its
 // argument i: a pointer, or a value that holds one, which it may return;
 // a function value that returns a borrow, which may be of what it keeps;
