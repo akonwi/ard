@@ -147,7 +147,11 @@ the list, which cannot be changed, moved or freed while the slice is in
 use. A slice of a value nothing keeps, such as the list a call returns,
 is good only for the statement that makes it. A function given a list by
 value may return a slice of it; the slice then borrows the caller's list.
-A slice of text, and the bytes of text, are copies.
+Writing through a `&mut` slice replaces elements of the list it views:
+other slices of the list see the change, but a loop over the list, or a
+slice of one of its elements, cannot be in use while it happens, and a
+name for an element is copied. A slice of text, and the bytes of text,
+are copies.
 
 An element of a value nothing keeps, such as the list a call returns, is
 freed with that value when the statement is done. A name for one holds it

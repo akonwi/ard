@@ -354,7 +354,9 @@ reach a function value, a trait method or C, may write every field. A
 slice is a borrow of the list it views: a name that keeps one borrows the
 list, a slice of a value nothing keeps lasts only for its statement, and
 a function given a list by value may return a slice of it, which the
-caller's call then borrows. A local function that calls itself keeps the
+caller's call then borrows. A write through a slice changes the list it
+views, element by element: it leaves other views of that list valid, and
+is checked against everything else that reads the list in place. A local function that calls itself keeps the
 cell of its own binding, which the frame frees, and cannot be moved out
 of it.
 

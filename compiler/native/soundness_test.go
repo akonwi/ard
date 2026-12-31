@@ -2887,6 +2887,73 @@ fn main() {
 `,
 			stdout: "a 1\nz\n",
 		},
+		{
+			name: "written through a borrow of the slice, of a list behind a pointer",
+			program: `fn main() {
+  let values = &mut [10, 20, 30, 40]
+  mut view = values.slice(start: 1, end: 3).expect("bounds")
+  let writable = &mut view
+  writable.set(0, 99)
+  writable.swap(0, 1)
+  io::print("{values.at(1).or(0)} {values.at(2).or(0)} {view.size()}")
+}
+`,
+			stdout: "30 99 2\n",
+		},
+		{
+			name: "written through a borrow of the slice, of a list a binding owns",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  mut view = xs.slice(start: 0, end: 2).expect("bounds")
+  let w = &mut view
+  w.set(1, "d {3}")
+  io::print(view[1])
+  io::print(xs[1])
+}
+`,
+			stdout: "d 3\nd 3\n",
+		},
+		{
+			name: "written through the slice while a name reads an element of the list",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  mut view = xs.slice(start: 0, end: 2).expect("bounds")
+  let e = xs[1]
+  let w = &mut view
+  w.set(1, "d {3}")
+  io::print(e)
+}
+`,
+			stdout: "b 2\n",
+		},
+		{
+			name: "written through a borrow of a slice nothing names, another view read after",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  let r = xs.slice(start: 0, end: 2).expect("bounds")
+  let w = &mut xs.slice(start: 0, end: 2).expect("bounds")
+  w.set(0, "z {9}")
+  io::print(r[0])
+}
+`,
+			stdout: "z 9\n",
+		},
+		{
+			name: "written through a slice while a pattern names an element of the list",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  let w = &mut xs.slice(start: 0, end: 2).expect("bounds")
+  match xs.at(0) {
+    x => {
+      w.set(0, "z {9}")
+      io::print(x)
+    },
+    _ => io::print("none"),
+  }
+}
+`,
+			stdout: "a 1\n",
+		},
 	})
 	runRefusedCases(t, []refusedCase{
 		{
@@ -3051,6 +3118,35 @@ fn main() {
 `,
 			line:    8,
 			message: "`xs` is assigned while `s` still borrows it",
+			stdout:  "a 1\n",
+		},
+		{
+			name: "written through a slice while a loop walks the list",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  let w = &mut xs.slice(start: 0, end: 2).expect("bounds")
+  for x in xs {
+    w.set(0, "z {9}")
+    io::print(x)
+  }
+}
+`,
+			line:    5,
+			message: "`xs` is changed while the loop or match that is reading it still borrows it",
+			stdout:  "a 1\nb 2\nc\n",
+		},
+		{
+			name: "written through a slice while a slice of an element is in use",
+			program: `fn main() {
+  mut xs = [["a {1}"], ["b {2}"]]
+  let inner = xs[0].slice(start: 0).expect("b")
+  let w = &mut xs.slice(start: 0).expect("bounds")
+  w.set(0, ["q {3}"])
+  io::print(inner[0])
+}
+`,
+			line:    5,
+			message: "`xs` is changed while `inner` still borrows it",
 			stdout:  "a 1\n",
 		},
 	})

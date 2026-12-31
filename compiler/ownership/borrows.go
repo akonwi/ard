@@ -69,6 +69,9 @@ type loan struct {
 	// a view of, not of the binding that holds the list: for a list given
 	// by value, that storage is the caller's.
 	view bool
+	// element marks a view of a list that is an element of the binding,
+	// or of a part of one, rather than the list the binding holds there.
+	element bool
 }
 
 // overlap reports whether two paths into one binding name storage in common:
@@ -239,6 +242,9 @@ func (s localSet) union(other localSet) bool {
 
 type borrowCheck struct {
 	m *mover
+	// elements is set while a change through a view is checked: it
+	// replaces elements of the list, and other views of it see the change.
+	elements bool
 	// liveAfter holds, for each statement, the bindings mentioned at any
 	// point the program can reach after it.
 	liveAfter map[*air.Stmt]localSet
@@ -585,7 +591,10 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		}
 		switch payload.Mode {
 		case air.FreshValue:
-			return nil, true
+			// A cell made for the value: the value carries what it borrows,
+			// as a slice does the list it is a view of.
+			inner, _ := b.loansOf(e.Target)
+			return inner, true
 		case air.ExistingReference:
 			return b.loansOf(e.Target)
 		}
@@ -710,9 +719,17 @@ func (b *borrowCheck) viewed(e *air.Expr) loans {
 		inner, _ := b.loansOf(e)
 		result = result.add(inner)
 	}
+	element := false
+	eachExprIn(e, func(x *air.Expr) {
+		switch x.Kind {
+		case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:
+			element = true
+		}
+	})
 	views := loans{}
 	for key, pos := range result {
 		key.mutable, key.copies, key.name = false, false, 0
+		key.element = key.element || element
 		key.view = true
 		views[key] = pos
 	}
@@ -902,8 +919,16 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, throug
 		if !b.live.has(local) || local == b.replaced || local == through {
 			continue
 		}
+		if through >= 0 && b.borrowsHolder(through, local) {
+			// The change is made through a copy or a borrow of the pointer
+			// or view in local: what local reaches is reached the same way.
+			continue
+		}
 		for key, pos := range carried {
 			if key.root != root || key.called || !overlap(key.path, path) || (reads && !key.mutable) {
+				continue
+			}
+			if b.elements && key.view && !key.element {
 				continue
 			}
 			if through >= 0 && key.alias && b.holder(b.localType(local)) {
@@ -943,20 +968,40 @@ func (b *borrowCheck) changedThrough(local air.LocalID, path, what string) (root
 	}
 	function := !b.m.a.types.isPointer(t)
 	for key := range b.held[local] {
-		if !key.alias || key.mutable {
+		if !(key.alias || key.view) || key.mutable {
 			// A loan for writing lets nothing else use what it borrows
-			// while it lasts, so that is checked where it is made.
+			// while it lasts, so that is checked where it is made. A view
+			// reaches the storage of the list it is of: a change through
+			// it replaces elements of that list.
 			continue
 		}
 		if function && !(b.pointer(key.root) && !b.readOnly(key.root)) {
 			continue
 		}
+		// A change through a view replaces elements of the list it is of,
+		// which leaves another view of that list as it was.
+		b.elements = key.view && !key.element
 		h, m, mu, f := b.conflict(key.root, key.path+path, false, local)
+		b.elements = false
 		if f && (!found || key.root < root) {
 			root, holder, made, mutable, found = key.root, h, m, mu, true
 		}
 	}
 	return root, holder, made, mutable, found
+}
+
+// borrowsHolder reports whether local holds a copy, or a borrow for
+// writing, of the pointer or view in holder.
+func (b *borrowCheck) borrowsHolder(local, holder air.LocalID) bool {
+	if !b.m.a.types.isPointer(b.localType(holder)) {
+		return false
+	}
+	for key := range b.held[local] {
+		if key.root == holder && (key.alias || key.mutable) {
+			return true
+		}
+	}
+	return false
 }
 
 // borrower names the binding that holds a loan, for a message.
@@ -1521,7 +1566,10 @@ func (b *borrowCheck) handedIn(carried loans, reads bool) {
 		}
 		through := false
 		for other := range carried {
-			if copies(other) && other.root != key.root && b.reaches(other.root, key.root) {
+			// What is carried through a copy, or a borrow for writing, of
+			// another pointer or view was checked as a use of that one.
+			via := copies(other) || (other.mutable && b.m.a.types.isPointer(b.localType(other.root)))
+			if via && other.root != key.root && b.reaches(other.root, key.root) {
 				through = true
 				break
 			}
