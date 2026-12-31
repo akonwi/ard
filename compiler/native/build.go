@@ -386,15 +386,36 @@ func compile(files map[string][]byte, options BuildOptions) error {
 	if err == nil {
 		return nil
 	}
-	// An object kept may be gone since it was handed to this build, as
-	// another build's trimming may take it: compiled again, to where it
-	// was, and linked once more.
-	restored, restoreErr := restoreObjects(objects, caches)
-	if restoreErr != nil {
-		return restoreErr
-	}
-	if !restored {
+	if cache.dir == "" {
 		return err
+	}
+	// An object kept may be gone since it was handed to this build, as
+	// another build's trimming may take it: linked once more from objects
+	// of the build's own (privateObjects).
+	partials := filepath.Join(filepath.Dir(cache.dir), "partial")
+	if mkErr := os.MkdirAll(partials, 0o755); mkErr != nil {
+		return err
+	}
+	dir, dirErr := os.MkdirTemp(partials, "link-")
+	if dirErr != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	private, privateErr := privateObjects(objects, caches, dir)
+	if privateErr != nil {
+		return privateErr
+	}
+	if private == nil {
+		return err
+	}
+	replaced := make(map[string]string, len(objects))
+	for i, object := range objects {
+		replaced[object] = private[i]
+	}
+	for i, arg := range link {
+		if own, ok := replaced[arg]; ok {
+			link[i] = own
+		}
 	}
 	return runCC(cc, cache.include, link, nil)
 }

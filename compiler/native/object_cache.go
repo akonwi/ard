@@ -55,11 +55,11 @@ type objectCache struct {
 	// directories themselves are in each unit's key.
 	includes []string
 
-	// remakes compiles again, to where it was kept, each object this
-	// cache has handed out, should it be gone by the time it is linked
-	// (restoreObjects).
+	// remakes compiles, to a path it is given, each object this cache has
+	// handed out, should it be gone by the time it is linked
+	// (privateObjects).
 	remakesMu sync.Mutex
-	remakes   map[string]func() error
+	remakes   map[string]func(output string) error
 }
 
 var (
@@ -213,12 +213,14 @@ func (c *objectCache) kept(sum []byte, unit string, compileTo func(output string
 	kept := filepath.Join(c.dir, hex.EncodeToString(sum)+".o")
 	c.remakesMu.Lock()
 	if c.remakes == nil {
-		c.remakes = map[string]func() error{}
+		c.remakes = map[string]func(output string) error{}
 	}
 	if _, known := c.remakes[kept]; !known {
-		c.remakes[kept] = func() error {
-			_, err := c.keep(kept, unit, compileTo)
-			return err
+		c.remakes[kept] = func(output string) error {
+			if err := compileTo(output); err != nil {
+				return fmt.Errorf("%s: %w", unit, err)
+			}
+			return nil
 		}
 	}
 	c.remakesMu.Unlock()
@@ -263,17 +265,17 @@ func (c *objectCache) keep(kept, unit string, compileTo func(output string) erro
 	return kept, nil
 }
 
-// restoreObjects compiles again each of objects that one of caches handed
-// out and that is gone, and reports whether any was. A cache may lose what
-// it holds, as another build's trimming may take an object after it was
-// handed to this one (cacheLayout, trimCache); a build does not fail for
-// that, but links again.
-func restoreObjects(objects []string, caches []*objectCache) (bool, error) {
-	restored := false
-	for _, object := range objects {
-		if _, err := os.Stat(object); err == nil || !os.IsNotExist(err) {
-			continue
-		}
+// privateObjects is a build's second attempt at its link, made when the
+// first failed with a kept object gone: a cache may lose what it holds, as
+// another build's trimming may take an object after it was handed to this
+// one (cacheLayout, trimCache), and a build does not fail for that. Each
+// kept object is linked into dir, a directory of the build's own beside the
+// cache that nothing trims, or compiled there when it is gone; objects
+// returns the objects to link from instead, which the cache can no longer
+// take away. It reports nothing when no kept object is gone, as then the
+// link failed for another reason.
+func privateObjects(objects []string, caches []*objectCache, dir string) (private []string, err error) {
+	remakeOf := func(object string) func(string) error {
 		for _, c := range caches {
 			if c == nil {
 				continue
@@ -281,17 +283,41 @@ func restoreObjects(objects []string, caches []*objectCache) (bool, error) {
 			c.remakesMu.Lock()
 			remake := c.remakes[object]
 			c.remakesMu.Unlock()
-			if remake == nil {
-				continue
+			if remake != nil {
+				return remake
 			}
-			if err := remake(); err != nil {
-				return restored, err
-			}
-			restored = true
+		}
+		return nil
+	}
+	gone := false
+	for _, object := range objects {
+		if _, err := os.Stat(object); os.IsNotExist(err) && remakeOf(object) != nil {
+			gone = true
 			break
 		}
 	}
-	return restored, nil
+	if !gone {
+		return nil, nil
+	}
+	private = make([]string, len(objects))
+	for i, object := range objects {
+		remake := remakeOf(object)
+		if remake == nil {
+			// Not the cache's: made where the build is.
+			private[i] = object
+			continue
+		}
+		own := filepath.Join(dir, fmt.Sprintf("%d-%s", i, filepath.Base(object)))
+		// Another name for the same file, which removing the cache's name
+		// leaves; or, failing that, the object compiled again.
+		if err := os.Link(object, own); err != nil {
+			if err := remake(own); err != nil {
+				return nil, err
+			}
+		}
+		private[i] = own
+	}
+	return private, nil
 }
 
 // beforeLink, when set, is called with the objects of a build just before

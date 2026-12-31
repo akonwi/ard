@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/akonwi/ard/compiler/platform"
 )
 
 const cachedProgram = `use go:fmt
@@ -94,8 +96,9 @@ func TestBuildKeepsObjects(t *testing.T) {
 }
 
 // An object taken from the cache after it was handed to a build, as
-// another build's trimming may take it, is compiled again and the program
-// linked: a build does not fail because the cache lost something. A
+// another build's trimming may take it, is compiled again into a directory
+// of the build's own and the program linked from there: a build does not
+// fail because the cache lost something. A
 // compiler before cacheLayout trimmed `native/objects` with no grace while
 // builds of this one were linking from it.
 func TestBuildCompilesAgainWhatIsGoneBeforeTheLink(t *testing.T) {
@@ -132,11 +135,6 @@ func TestBuildCompilesAgainWhatIsGoneBeforeTheLink(t *testing.T) {
 	if len(taken) < 3 {
 		t.Fatalf("took %d objects, want the runtime's, the module's and the entry's", len(taken))
 	}
-	for _, object := range taken {
-		if _, err := os.Stat(object); err != nil {
-			t.Errorf("%s was not kept again: %v", object, err)
-		}
-	}
 	out, err := exec.Command(binary).Output()
 	if err != nil || strings.TrimSpace(string(out)) != "42" {
 		t.Fatalf("run printed %q: %v", out, err)
@@ -150,6 +148,72 @@ func TestBuildCompilesAgainWhatIsGoneBeforeTheLink(t *testing.T) {
 	for _, old := range []string{"objects", "include"} {
 		if _, err := os.Stat(filepath.Join(cache, "native", old)); err == nil {
 			t.Errorf("native/%s was written; a compiler before cacheLayout trims it", old)
+		}
+	}
+}
+
+// Builds made while the cache's objects are taken away over and over, as
+// often as every 10 ms, all succeed: the second attempt at the link does
+// not read the cache.
+func TestBuildSucceedsWhileTheCacheIsEmptiedOverAndOver(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	cache := t.TempDir()
+	t.Setenv("ARD_CACHE_DIR", cache)
+	kept := filepath.Join(cache, "native", cacheLayout, "objects")
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+			entries, _ := os.ReadDir(kept)
+			for _, entry := range entries {
+				os.Remove(filepath.Join(kept, entry.Name()))
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	for i := 0; i < 6; i++ {
+		source := strings.Replace(cachedProgram, "n * 2", fmt.Sprintf("n * 2 + %d", i), 1)
+		program, err := frontendForTest("main.ard", source)
+		if err != nil {
+			t.Fatalf("frontend: %v", err)
+		}
+		binary := filepath.Join(t.TempDir(), "program")
+		if err := Build(program, BuildOptions{Output: binary, Debug: i%2 == 0}); err != nil {
+			t.Fatalf("build %d with the cache emptied every 10 ms: %v", i, err)
+		}
+		out, err := exec.Command(binary).Output()
+		if want := fmt.Sprint(42 + i); err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("build %d printed %q, want %s: %v", i, out, want, err)
+		}
+	}
+	// A build for another system is linked by zig, which takes seconds:
+	// the widest window for an object to go.
+	if _, err := exec.LookPath("zig"); err != nil || os.Getenv("CC") != "" {
+		return
+	}
+	for i, target := range []platform.Platform{{OS: "linux", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}, {OS: "linux", Arch: "amd64"}} {
+		source := strings.Replace(cachedProgram, "n * 2", fmt.Sprintf("n * 3 + %d", i), 1)
+		program, err := frontendForTest("main.ard", source)
+		if err != nil {
+			t.Fatalf("frontend: %v", err)
+		}
+		binary := filepath.Join(t.TempDir(), "program")
+		if err := Build(program, BuildOptions{Output: binary, Target: target}); err != nil {
+			t.Fatalf("build for %s with the cache emptied every 10 ms: %v", target, err)
+		}
+		if info, err := os.Stat(binary); err != nil || info.Size() == 0 {
+			t.Fatalf("build for %s wrote no program: %v", target, err)
 		}
 	}
 }
