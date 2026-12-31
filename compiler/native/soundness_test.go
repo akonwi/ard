@@ -2599,3 +2599,50 @@ fn main() {
 		},
 	})
 }
+
+// A call that returns a value holding a borrow, as a Maybe of one, carries
+// the loans a call that returns the borrow itself does.
+func TestBorrowsReturnedInsideValues(t *testing.T) {
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "a Maybe of a borrow of an element of a parameter",
+			program: `fn pick(xs: &[Str]) (&Str)? {
+  Maybe::new(&xs[0])
+}
+
+fn main() {
+  mut xs = ["a {1}", "b"]
+  let m = pick(&xs)
+  xs = ["z"]
+  match m {
+    s => io::print(s.*),
+    _ => (),
+  }
+}
+`,
+			line:    8,
+			message: "`xs` is assigned while `m` still borrows it",
+			stdout:  "a 1\n",
+		},
+		{
+			name: "a Maybe of a borrow passed through",
+			program: `fn pass(m: (&Str)?) (&Str)? {
+  m
+}
+
+fn main() {
+  mut s = "a {1}"
+  let m = pass(Maybe::new(&s))
+  s = "z"
+  match m {
+    t => io::print(t.*),
+    _ => (),
+  }
+}
+`,
+			line:    8,
+			message: "`s` is assigned while `m` still borrows it",
+			stdout:  "z\n",
+		},
+	})
+}

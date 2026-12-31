@@ -613,13 +613,13 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		}
 		return result, false
 	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
-		if !b.holder(e.Type) {
+		if !b.holder(e.Type) && !b.m.a.types.holdsPointer(e.Type) {
 			return nil, false
 		}
 		// With no lifetime annotations, a returned borrow may come from any
 		// borrow the call was given.
 		for _, arg := range b.callOperands(e) {
-			if !b.holder(arg.Type) {
+			if !b.holder(arg.Type) && !b.m.a.types.holdsPointer(arg.Type) {
 				continue
 			}
 			if info := b.m.a.types.info(arg.Type); info != nil && info.Kind == air.TypeFunction && !b.m.a.types.holdsPointer(info.Return) {
