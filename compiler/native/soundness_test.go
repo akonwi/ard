@@ -3480,6 +3480,81 @@ fn main() {
 `,
 		},
 		{
+			name: "a closure given to a helper, while a spawn helper starts another",
+			program: `use ard/async
+use ard/io
+
+` + decl + `fn spawn(own f: fn()) {
+  async::start(f)
+}
+
+fn apply(f: fn()) {
+  f()
+}
+
+fn main() {
+  let done = Chan::new<Bool>()
+  spawn(fn() {
+    done.send(true)
+  })
+  done.recv()
+  apply(fn() {
+    io::print(G[0])
+  })
+  G = ["main {2}"]
+}
+`,
+		},
+		{
+			name: "a closure a spawn helper starts, two helpers down",
+			program: `use ard/async
+use ard/io
+
+` + decl + `fn spawn(own f: fn()) {
+  async::start(f)
+}
+
+fn go(own f: fn()) {
+  spawn(move f)
+}
+
+fn main() {
+  let done = Chan::new<Bool>()
+  go(fn() {
+    io::print(G[0])
+    done.send(true)
+  })
+  done.recv()
+  G = ["main {2}"]
+}
+`,
+			want: []string{"21: `G` is a `mut` module binding, and code a fiber runs reads it [11: a fiber that can reach this starts here]"},
+		},
+		{
+			name: "a closure a fiber runs calls a function value it was given",
+			program: `use ard/async
+use ard/io
+
+` + decl + `fn spawn(own f: fn()) {
+  async::start(fn() {
+    f()
+  })
+}
+
+fn main() {
+  let done = Chan::new<Bool>()
+  let show = fn() {
+    io::print(G[0])
+    done.send(true)
+  }
+  spawn(move show)
+  done.recv()
+  G = ["main {2}"]
+}
+`,
+			want: []string{"19: `G` is a `mut` module binding, and code a fiber runs reads it [11: a fiber that can reach this starts here]"},
+		},
+		{
 			name: "a mutex held by a module binding that is not mut",
 			program: `use ard/async
 use ard/sync

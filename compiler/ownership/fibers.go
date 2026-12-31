@@ -73,6 +73,16 @@ func (a *analysis) summarizeFibers() {
 		}
 		return values[typ]
 	}
+	follow := newFunctionValues(program)
+	// valuesOf is the functions the function value e in function fn may
+	// be: followed through names, parameters and captures (see
+	// functionValues), or every function of its type when it cannot be.
+	valuesOf := func(fn air.FunctionID, e *air.Expr) []air.FunctionID {
+		if fns, ok := follow.resolve(fn, e); ok {
+			return fns
+		}
+		return calledAs(e.Type)
+	}
 	type root struct {
 		fn    air.FunctionID
 		start fiberStart
@@ -94,7 +104,7 @@ func (a *analysis) summarizeFibers() {
 				}
 			case air.ExprCallClosure:
 				if e.Target != nil {
-					callees[i] = append(callees[i], calledAs(e.Target.Type)...)
+					callees[i] = append(callees[i], valuesOf(id, e.Target)...)
 				}
 			case air.ExprCallTrait:
 				if payload, _ := e.Payload.(*air.TraitExprPayload); payload != nil {
@@ -110,11 +120,7 @@ func (a *analysis) summarizeFibers() {
 				}
 				task := &e.Args[0]
 				start := fiberStart{module: fn.Module, pos: pos}
-				if payload, _ := task.Payload.(*air.CallExprPayload); payload != nil && (task.Kind == air.ExprMakeClosure || task.Kind == air.ExprFunctionRef) {
-					roots = append(roots, root{fn: payload.Function, start: start})
-					return
-				}
-				for _, f := range calledAs(task.Type) {
+				for _, f := range valuesOf(id, task) {
 					roots = append(roots, root{fn: f, start: start})
 				}
 			}
@@ -128,6 +134,9 @@ func (a *analysis) summarizeFibers() {
 			}
 		})
 		pos = fn.Pos
+		if fn.Body.ResultPos.Line > 0 {
+			pos = fn.Body.ResultPos
+		}
 		eachExprShallow(fn.Body.Result, visit)
 	}
 	for _, r := range roots {
@@ -209,4 +218,162 @@ func (m *mover) warnFiberGlobals() {
 	})
 	pos = m.fn.Pos
 	eachExprShallow(m.fn.Body.Result, visit)
+}
+
+// functionValues follows a function value back to the functions it may
+// be: a closure or a named function written where it is used; a name bound
+// only to such values; a parameter, through the arguments every call of
+// its function gives it, when the function is only ever called directly;
+// and a capture, through the name the closure captured where it is made.
+// A value it cannot follow, from a field, a list, a call's result, a
+// pattern, or a parameter of a function that is itself a value, a method
+// or an export, is not known.
+type functionValues struct {
+	program *air.Program
+	// sites holds, for each function, the direct calls of it, with the
+	// function they are in.
+	sites map[air.FunctionID][]callSite
+	// made holds, for each closure, where it is made.
+	made map[air.FunctionID][]callSite
+	// indirect marks a function that may be called as a value, a trait
+	// method, or from C: what its parameters are given is not known.
+	indirect map[air.FunctionID]bool
+	// bound holds, for each function, what each of its names is bound to.
+	bound map[air.FunctionID]map[air.LocalID][]*air.Expr
+}
+
+type callSite struct {
+	in   air.FunctionID
+	expr *air.Expr
+}
+
+func newFunctionValues(program *air.Program) *functionValues {
+	v := &functionValues{
+		program:  program,
+		sites:    map[air.FunctionID][]callSite{},
+		made:     map[air.FunctionID][]callSite{},
+		indirect: map[air.FunctionID]bool{},
+		bound:    map[air.FunctionID]map[air.LocalID][]*air.Expr{},
+	}
+	for _, impl := range program.Impls {
+		for _, m := range impl.Methods {
+			v.indirect[m] = true
+		}
+	}
+	for i := range program.Functions {
+		fn := &program.Functions[i]
+		id := air.FunctionID(i)
+		if fn.Export != nil {
+			v.indirect[id] = true
+		}
+		names := map[air.LocalID][]*air.Expr{}
+		v.bound[id] = names
+		eachStmt(&fn.Body, func(st *air.Stmt) {
+			if (st.Kind == air.StmtLet || st.Kind == air.StmtAssign) && st.Value != nil {
+				names[st.Local] = append(names[st.Local], st.Value)
+			}
+		})
+		eachExpr(&fn.Body, func(e *air.Expr) {
+			payload, _ := e.Payload.(*air.CallExprPayload)
+			if payload == nil {
+				return
+			}
+			switch e.Kind {
+			case air.ExprCall:
+				v.sites[payload.Function] = append(v.sites[payload.Function], callSite{in: id, expr: e})
+			case air.ExprMakeClosure:
+				v.made[payload.Function] = append(v.made[payload.Function], callSite{in: id, expr: e})
+				v.indirect[payload.Function] = true
+			case air.ExprFunctionRef:
+				v.indirect[payload.Function] = true
+			}
+		})
+	}
+	return v
+}
+
+type namedLocal struct {
+	fn    air.FunctionID
+	local air.LocalID
+}
+
+// resolve returns the functions the value e in fn may be, and whether
+// they are known.
+func (v *functionValues) resolve(fn air.FunctionID, e *air.Expr) ([]air.FunctionID, bool) {
+	seen := map[air.FunctionID]bool{}
+	var out []air.FunctionID
+	ok := v.walk(fn, e, map[namedLocal]bool{}, func(f air.FunctionID) {
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	})
+	return out, ok
+}
+
+func (v *functionValues) walk(fn air.FunctionID, e *air.Expr, visiting map[namedLocal]bool, found func(air.FunctionID)) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case air.ExprMakeClosure, air.ExprFunctionRef:
+		payload, _ := e.Payload.(*air.CallExprPayload)
+		if payload == nil {
+			return false
+		}
+		found(payload.Function)
+		return true
+	case air.ExprDiscardingFunctionCoercion:
+		return v.walk(fn, e.Target, visiting, found)
+	case air.ExprLoadLocal:
+		local, _ := localOf(e)
+		return v.walkLocal(fn, local, visiting, found)
+	}
+	return false
+}
+
+func (v *functionValues) walkLocal(fn air.FunctionID, local air.LocalID, visiting map[namedLocal]bool, found func(air.FunctionID)) bool {
+	key := namedLocal{fn: fn, local: local}
+	if visiting[key] {
+		// Already being followed: what it may be is found there.
+		return true
+	}
+	visiting[key] = true
+	f := &v.program.Functions[fn]
+	for k, capture := range f.Captures {
+		if capture.Local != local {
+			continue
+		}
+		if len(v.made[fn]) == 0 {
+			return false
+		}
+		for _, site := range v.made[fn] {
+			payload, _ := site.expr.Payload.(*air.CallExprPayload)
+			if payload == nil || k >= len(payload.CaptureLocals) || !v.walkLocal(site.in, payload.CaptureLocals[k], visiting, found) {
+				return false
+			}
+		}
+		return true
+	}
+	if int(local) < len(f.Signature.Params) {
+		if v.indirect[fn] {
+			return false
+		}
+		for _, site := range v.sites[fn] {
+			if int(local) >= len(site.expr.Args) || !v.walk(site.in, &site.expr.Args[local], visiting, found) {
+				return false
+			}
+		}
+		return true
+	}
+	values := v.bound[fn][local]
+	if len(values) == 0 {
+		return false
+	}
+	for _, value := range values {
+		if !v.walk(fn, value, visiting, found) {
+			return false
+		}
+	}
+	return true
 }
