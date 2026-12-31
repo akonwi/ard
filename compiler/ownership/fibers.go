@@ -11,7 +11,9 @@ import (
 // are preempted, so two that use one race, and without the collector an
 // assignment frees what the other may be reading. No copy rule repairs
 // that, so a use of one in code a started fiber may run is warned about,
-// with how to share the value instead.
+// with how to share the value instead. The race is there with the
+// collector too, so a program built with it gets the same warning, and
+// only it: see FiberWarnings.
 
 // fiberStart is where a fiber that may run a function starts: a call of
 // `async::start`, or an export C may call from a thread of its own.
@@ -165,38 +167,80 @@ func eachExprShallow(e *air.Expr, visit func(*air.Expr)) {
 	})
 }
 
+// FiberWarnings returns the warnings Check gives about `mut` module
+// bindings used in code a started fiber may run, and nothing else Check
+// finds. It is for a native program built with the collector: the rest of
+// the ownership rules do not apply to one, but two fibers that use a `mut`
+// module binding race whichever memory model the program has. Only the
+// reach of fibers is computed, not the move and borrow checks.
+func FiberWarnings(program *air.Program, options Options) []Diagnostic {
+	include := options.Include
+	if include == nil {
+		include = includeOutsideStdLib
+	}
+	a := &analysis{program: program, include: include, root: options.Root}
+	seen := map[Diagnostic]bool{}
+	var found []Diagnostic
+	add := func(d Diagnostic) {
+		// A generic function is lowered once per specialization.
+		if !seen[d] {
+			seen[d] = true
+			found = append(found, d)
+		}
+	}
+	for i := range program.Functions {
+		fn := &program.Functions[i]
+		module := a.moduleByID(fn.Module)
+		// The functions Check checks: a function without a position is
+		// synthesized by the compiler.
+		if module == nil || !a.include(*module) || fn.Pos.Line == 0 {
+			continue
+		}
+		a.warnFiberGlobals(air.FunctionID(i), fn, module, add)
+	}
+	sortDiagnostics(found)
+	return found
+}
+
 // warnFiberGlobals warns about each use of a `mut` module binding in m's
 // function when a started fiber may run it.
 func (m *mover) warnFiberGlobals() {
-	start, ok := m.a.fiberReach(m.a.functionID(m.fn))
+	m.a.warnFiberGlobals(m.a.functionID(m.fn), m.fn, m.module, m.c.add)
+}
+
+// warnFiberGlobals gives add a warning for each use of a `mut` module
+// binding in fn, a function of module whose id is id, when a started
+// fiber may run it.
+func (a *analysis) warnFiberGlobals(id air.FunctionID, fn *air.Function, module *air.Module, add func(Diagnostic)) {
+	start, ok := a.fiberReach(id)
 	if !ok {
 		return
 	}
-	program := m.a.program
+	program := a.program
 	where, related, note := "", air.SourcePos{}, ""
 	switch {
 	case start.export != "":
 		where = fmt.Sprintf(" (C may call `%s`, which reaches it, from a thread of its own)", start.export)
-	case start.module == m.fn.Module:
+	case start.module == fn.Module:
 		related, note = start.pos, "a fiber that can reach this starts here"
 	default:
 		name := "another module"
-		if module := m.a.moduleByID(start.module); module != nil {
+		if module := a.moduleByID(start.module); module != nil {
 			name = "`" + module.Path + "`"
 		}
 		where = fmt.Sprintf(" (a fiber started in %s reaches it)", name)
 	}
 	warn := func(g air.GlobalID, pos air.SourcePos, what string) {
 		name := program.Globals[g].Name
-		m.c.add(Diagnostic{
-			File: m.a.sourceFile(m.module), Pos: pos, Function: m.fn.Name, Warning: true,
+		add(Diagnostic{
+			File: a.sourceFile(module), Pos: pos, Function: fn.Name, Warning: true,
 			Message: fmt.Sprintf("`%s` is a `mut` module binding, and code a fiber runs %s it%s", name, what, where),
 			Help: fmt.Sprintf("fibers run at once, and two that use a `mut` module binding race. Keep the value in a `sync::Mutex` held by a module binding that is not `mut`, as `let %s = sync::Mutex::new(..)` and `%s.use(fn(value: &mut ..) { .. })`; or pass each fiber the value it needs, or send it over a channel",
 				name, name),
 			Related: related, RelatedNote: note,
 		})
 	}
-	pos := m.fn.Pos
+	pos := fn.Pos
 	visit := func(e *air.Expr) {
 		if e.Kind != air.ExprLoadGlobal {
 			return
@@ -205,7 +249,7 @@ func (m *mover) warnFiberGlobals() {
 			warn(payload.Global, pos, "reads")
 		}
 	}
-	eachStmt(&m.fn.Body, func(st *air.Stmt) {
+	eachStmt(&fn.Body, func(st *air.Stmt) {
 		if st.Pos.Line > 0 {
 			pos = st.Pos
 		}
@@ -216,13 +260,13 @@ func (m *mover) warnFiberGlobals() {
 			eachExprShallow(e, visit)
 		}
 	})
-	pos = m.fn.Pos
-	if m.fn.Body.ResultPos.Line > 0 {
+	pos = fn.Pos
+	if fn.Body.ResultPos.Line > 0 {
 		// The function's last expression is where it is, not where the
 		// function is declared.
-		pos = m.fn.Body.ResultPos
+		pos = fn.Body.ResultPos
 	}
-	eachExprShallow(m.fn.Body.Result, visit)
+	eachExprShallow(fn.Body.Result, visit)
 }
 
 // functionValues follows a function value back to the functions it may

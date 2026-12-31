@@ -1,6 +1,8 @@
 package ownership
 
 import (
+	"sort"
+
 	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/checker"
 	"github.com/akonwi/ard/compiler/parse"
@@ -41,4 +43,18 @@ func CheckerDiagnostics(found []Diagnostic) []checker.Diagnostic {
 		result = append(result, diagnostic)
 	}
 	return result
+}
+
+// sortDiagnostics puts found in source order: by file, then position.
+func sortDiagnostics(found []Diagnostic) {
+	sort.SliceStable(found, func(i, j int) bool {
+		x, y := found[i], found[j]
+		if x.File != y.File {
+			return x.File < y.File
+		}
+		if x.Pos.Line != y.Pos.Line {
+			return x.Pos.Line < y.Pos.Line
+		}
+		return x.Pos.Col < y.Pos.Col
+	})
 }
