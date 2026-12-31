@@ -583,7 +583,10 @@ type mover struct {
 	borrowed map[air.LocalID]string
 	defs     map[air.LocalID][]*air.Expr
 	fibers   map[*air.Expr]bool
-	loops    []*loopFrame
+	// handled is the closure being given to `c::handle`, which owns what
+	// it captures for as long as the handle lasts.
+	handled *air.Expr
+	loops   []*loopFrame
 	// reported holds the moves already named in a diagnostic, so one move is
 	// reported at its first later use only.
 	reported map[reportedMove]bool
@@ -1593,8 +1596,12 @@ func (m *mover) walkStmt(st *air.Stmt) {
 			// The closure keeps the cell the binding lives in, and frees
 			// it with itself: a value put there would be the closure's.
 			name := m.localName(st.Local)
-			m.report(fmt.Sprintf("`%s` is assigned after a closure that outlives this call took it", name),
-				fmt.Sprintf("the closure keeps `%s`: bind the new value to a new name with `let`", name), site.pos, "taken here")
+			taker := "a closure that outlives this call"
+			if site.how == capturedByHandle {
+				taker = "the closure given to `c::handle`"
+			}
+			m.report(fmt.Sprintf("`%s` is assigned after %s took it", name, taker),
+				fmt.Sprintf("the closure keeps `%s`: bind the new value to a new name with `let`, or keep a value this function and the closure both change in a `mut` module binding", name), site.pos, "taken here")
 			return
 		}
 		if st.Take {
@@ -2066,7 +2073,10 @@ func (m *mover) expr(e *air.Expr, how string) {
 	case air.ExprForeignCall:
 		if arg := handleArgument(e); arg != nil {
 			// c::handle takes the value it holds.
+			outer := m.handled
+			m.handled = arg
 			m.expr(arg, "passed to `c::handle`")
+			m.handled = outer
 			return
 		}
 		m.cArguments(e)
@@ -2552,9 +2562,12 @@ func (m *mover) closure(e *air.Expr) {
 	if owning {
 		m.owning[e] = true
 	}
-	how := "captured by a closure that outlives this call"
-	if m.fibers[e] {
+	how := capturedByClosure
+	switch {
+	case m.fibers[e]:
 		how = "captured by a fiber"
+	case m.handled == e:
+		how = capturedByHandle
 	}
 	for i, local := range payload.CaptureLocals {
 		if owning && child != nil && i < len(child.Captures) {
@@ -2596,6 +2609,13 @@ func (m *mover) read(local air.LocalID) bool {
 	return true
 }
 
+// How a closure that outlives the call it is made in takes what it
+// captures: one given to `c::handle`, and any other.
+const (
+	capturedByHandle  = "captured by a closure given to `c::handle`"
+	capturedByClosure = "captured by a closure that outlives this call"
+)
+
 // selectSend is how a value an arm of a `select` sends is taken.
 const selectSend = "sent by an arm of a `select`, whichever arm is chosen"
 
@@ -2611,7 +2631,12 @@ func (m *mover) usedAfterMove(local air.LocalID, site moveSite) {
 		message = fmt.Sprintf("`%s` was moved in an earlier pass through this loop", name)
 	}
 	help := fmt.Sprintf("write `%s.copy()` where it is moved", name)
-	if site.how == selectSend {
+	switch {
+	case site.cell:
+		// The closure assigns the binding: a copy would not see what it
+		// assigns.
+		help = fmt.Sprintf("the closure owns `%s` and keeps what it assigns to it: keep a value this function and the closure both change in a `mut` module binding", name)
+	case site.how == selectSend:
 		// Every arm's value is evaluated before an arm is chosen.
 		help = fmt.Sprintf("give each arm that sends `%s` a copy, `%s.copy()`, or choose the channel in the `select` and send `%s` once after it", name, name, name)
 	}

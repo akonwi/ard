@@ -705,11 +705,15 @@ done.
 
 A handle can't hold a borrow or a slice, or a value that holds one: it
 lasts until C deletes it, longer than any borrow can be checked for. Give
-the handle the value itself, and reach it through `value()`; a closure
-given to `c::handle` owns what it captures. `&mut h.value()` is an error,
-as `&mut` of any value the statement doesn't own is: a change through it
-could free what the handle still holds. Copy the value to change it, or
-keep state that an export changes in a `mut` module binding.
+the handle the value itself, and reach it through `value()`. A closure
+given to `c::handle` owns what it captures, so a `mut` binding it assigns
+is the closure's from then on: the function that made the closure can't
+read or assign the binding afterwards, where with the collector the two
+share it. Keep a value they both change in a `mut` module binding.
+`&mut h.value()` is an error, as `&mut` of any value the statement doesn't
+own is: a change through it could free what the handle still holds. Copy
+the value to change it, or keep state that an export changes in a `mut`
+module binding.
 
 ```ard
 fn context() c::Handle<[Int32]> {

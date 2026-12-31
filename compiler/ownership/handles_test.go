@@ -132,3 +132,53 @@ fn read(names: [Str]) Int {
 		})
 	}
 }
+
+// A closure given to `c::handle` owns what it captures, a `mut` binding it
+// assigns included, so the function that made it cannot read or assign the
+// binding afterwards. With the collector the two share it. The refusal
+// says which closure has it and what to write instead.
+func TestCheckHandleClosuresOwnTheirCaptures(t *testing.T) {
+	const help = "the closure owns `count` and keeps what it assigns to it: keep a value this function and the closure both change in a `mut` module binding"
+	tests := []struct {
+		name, body string
+		want, help string
+	}{
+		{"read after", `fn main() {
+  mut count = 0
+  let h = c::handle<fn()>(fn() {
+    count = count + 1
+  })
+  h.value()()
+  let n = count
+  h.delete()
+}`, "7: `count` is used after it was moved [3: moved here: captured by a closure given to `c::handle`]", help},
+		{"assigned after", `fn main() {
+  mut count = 0
+  let h = c::handle<fn()>(fn() {
+    count = count + 1
+  })
+  count = 5
+  h.delete()
+}`, "6: `count` is assigned after the closure given to `c::handle` took it [3: taken here]", "the closure keeps `count`: bind the new value to a new name with `let`, or keep a value this function and the closure both change in a `mut` module binding"},
+		{"read after, by a closure that reads it", `fn main() {
+  let names = ["a"]
+  let h = c::handle<fn() Int>(fn() Int {
+    names.size()
+  })
+  let n = names.size()
+  h.delete()
+}`, "6: `names` is used after it was moved [3: moved here: captured by a closure given to `c::handle`]", "write `names.copy()` where it is moved"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			found := Check(lowerForTest(t, "use ard/c\n\n"+tt.body), Options{})
+			got := moveLines(shiftLines(found, 2))
+			if len(got) == 0 || got[0] != tt.want {
+				t.Fatalf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(got, "\n  "), tt.want)
+			}
+			if found[0].Help != tt.help {
+				t.Errorf("help = %q, want %q", found[0].Help, tt.help)
+			}
+		})
+	}
+}
