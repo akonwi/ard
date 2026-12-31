@@ -1,0 +1,160 @@
+use ard/c
+
+use c:ffi/sqlite
+
+// A thin typed layer over SQLite's C API: a connection, prepared statements
+// with bound parameters, and errors that carry SQLite's result code.
+
+// SQLite's result codes this program tells apart.
+let ok = 0
+let busy = 5
+let full = 13
+let constraint = 19
+let row = 100
+let done = 101
+
+// What SQLite said went wrong: its primary result code and its message.
+struct Error {
+  code: Int,
+  message: Str,
+}
+
+// An open connection. It is a C pointer: copying the struct copies the
+// pointer, not the connection.
+struct Db {
+  handle: sqlite::sqlite3,
+}
+
+// A prepared statement on a connection.
+struct Stmt {
+  handle: sqlite::sqlite3_stmt,
+  db: sqlite::sqlite3,
+}
+
+// What a step of a statement found: a row to read, or the end.
+enum Step {
+  Row,
+  Done,
+}
+
+private fn failure(db: sqlite::sqlite3, rc: Int32) Error {
+  let message = c::string(sqlite::sqlite3_errmsg(db)).or("unknown error")
+  // The primary code is the low byte of an extended one.
+  Error{code: Int::from(rc) % 256, message: message}
+}
+
+private fn check(db: sqlite::sqlite3, rc: Int32) Void!Error {
+  match Int::from(rc) == ok {
+    true => Result::ok(()),
+    false => Result::err(failure(db, rc)),
+  }
+}
+
+// Opens, or creates, a database at a path. ":memory:" is one held in
+// memory alone.
+fn open(path: Str) Db!Error {
+  mut handle: sqlite::sqlite3 = c::null()
+  let flags = Int32::fit(
+    sqlite::SQLITE_OPEN_READWRITE + sqlite::SQLITE_OPEN_CREATE + sqlite::SQLITE_OPEN_NOMUTEX,
+  )
+  let rc = sqlite::sqlite3_open_v2(path, &mut handle, flags, c::null())
+  match Int::from(rc) == ok {
+    true => {
+      sqlite::sqlite3_extended_result_codes(handle, 1)
+      Result::ok(Db{handle: handle})
+    },
+    false => {
+      let problem = failure(handle, rc)
+      // A handle is returned even when opening fails, and has to be closed.
+      sqlite::sqlite3_close_v2(handle)
+      Result::err(problem)
+    },
+  }
+}
+
+impl Db {
+  // Runs SQL that returns no rows, one or more statements.
+  fn exec(sql: Str) Void!Error {
+    check(self.handle, sqlite::sqlite3_exec(self.handle, sql, c::null(), c::null(), c::null()))
+  }
+
+  // Prepares one statement.
+  fn prepare(sql: Str) Stmt!Error {
+    mut stmt: sqlite::sqlite3_stmt = c::null()
+    try check(
+      self.handle,
+      sqlite::sqlite3_prepare_v3(
+        self.handle,
+        sql,
+        -1,
+        sqlite::SQLITE_PREPARE_PERSISTENT,
+        &mut stmt,
+        c::null(),
+      ),
+    )
+    Result::ok(Stmt{handle: stmt, db: self.handle})
+  }
+
+  // How many rows the last INSERT, UPDATE or DELETE changed.
+  fn changes() Int {
+    Int::from(sqlite::sqlite3_changes(self.handle))
+  }
+
+  // How long a statement waits for another connection's lock before it
+  // fails with `busy`, in milliseconds.
+  fn busy_timeout(milliseconds: Int) {
+    sqlite::sqlite3_busy_timeout(self.handle, Int32::fit(milliseconds))
+  }
+
+  // Closes the connection. Its statements must have been finalized.
+  fn close() {
+    sqlite::sqlite3_close_v2(self.handle)
+  }
+}
+
+impl Stmt {
+  // Binds an integer to a parameter, counted from 1.
+  fn bind_int(index: Int, value: Int) Void!Error {
+    check(self.db, sqlite::sqlite3_bind_int64(self.handle, Int32::fit(index), Int64::from(value)))
+  }
+
+  // Binds text to a parameter, counted from 1. SQLite copies it.
+  fn bind_text(index: Int, value: Str) Void!Error {
+    check(
+      self.db,
+      sqlite::notes_bind_text(self.handle, Int32::fit(index), value, Int32::fit(value.size())),
+    )
+  }
+
+  // Runs the statement to its next row, or to its end.
+  fn step() Step!Error {
+    let rc = sqlite::sqlite3_step(self.handle)
+    match Int::from(rc) {
+      100 => Result::ok(Step::Row),
+      101 => Result::ok(Step::Done),
+      _ => Result::err(failure(self.db, rc)),
+    }
+  }
+
+  // The integer in a column of the current row, counted from 0.
+  fn int(column: Int) Int {
+    Int::fit(sqlite::sqlite3_column_int64(self.handle, Int32::fit(column)))
+  }
+
+  // The text in a column of the current row, counted from 0.
+  fn text(column: Int) Str {
+    let at = Int32::fit(column)
+    let p = sqlite::sqlite3_column_text(self.handle, at)
+    c::string(p, Int::from(sqlite::sqlite3_column_bytes(self.handle, at))).or("")
+  }
+
+  // Makes the statement ready to run again, and lets its bound values go.
+  fn reset() {
+    sqlite::sqlite3_reset(self.handle)
+    sqlite::sqlite3_clear_bindings(self.handle)
+  }
+
+  fn finalize() {
+    sqlite::sqlite3_finalize(self.handle)
+  }
+}

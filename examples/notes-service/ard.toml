@@ -1,0 +1,14 @@
+name = "notes_service"
+ard = ">= 0.1.0"
+target = "native"
+
+[native]
+collector = false
+
+# SQLite is Homebrew's libsqlite3, reached through a small project C
+# directory: its header includes <sqlite3.h>, so every sqlite3_ function is
+# named under `sqlite::`, and its one function binds text with
+# SQLITE_TRANSIENT, which Ard cannot name (see LOAD.md).
+[c."ffi/sqlite"]
+cflags = ["-I/opt/homebrew/opt/sqlite/include"]
+ldflags = ["-L/opt/homebrew/opt/sqlite/lib", "-lsqlite3"]

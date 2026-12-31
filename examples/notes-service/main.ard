@@ -1,0 +1,70 @@
+use ard/async
+use ard/env
+use ard/http
+use ard/io
+use ard/process
+
+use notes_service/api
+use notes_service/store
+
+// A JSON-over-HTTP service of notes kept in SQLite.
+//
+//   NOTES_ADDR      where to listen, 127.0.0.1:20480 unless said
+//   NOTES_DB        the database file, notes.db unless said
+//   NOTES_POOL      how many SQLite connections, 4 unless said
+//   NOTES_MAX_PAGES caps the database's size in pages, to test a full one
+//
+// SIGINT or SIGTERM stops listening; the program then closes its database
+// and ends.
+
+// The connections to SQLite, each with its prepared statements. A fiber
+// takes one for a request and gives it back; the channel holds those not
+// in use.
+let pool = Chan::new<store::Store>(64)
+
+fn setting(name: Str, default: Int) Int {
+  match env::get(name) {
+    text => Int::parse(text).or(default),
+    _ => default,
+  }
+}
+
+fn serve_one(request: http::Request, response: &mut http::Response) {
+  let s = pool.recv().expect("the pool is never closed")
+  api::handle(s, request, response)
+  let _ = pool.send(s)
+}
+
+fn main() {
+  let address = env::get("NOTES_ADDR").or("127.0.0.1:20480")
+  let path = env::get("NOTES_DB").or("notes.db")
+  let size = setting("NOTES_POOL", 4)
+  let max_pages: Int? = match env::get("NOTES_MAX_PAGES") {
+    text => Int::parse(text),
+    _ => Maybe::new(),
+  }
+  for i in 1..size {
+    match store::open(path, max_pages) {
+      ok(s) => {
+        let _ = pool.send(s)
+      },
+      err(e) => {
+        io::print_error("cannot open {path}: {e.message}")
+        process::exit(1)
+      },
+    }
+  }
+  let server = http::listen(address).expect("an address to listen at")
+  io::print("listening at {server.address()}")
+  async::start(fn() {
+    let _ = process::wait_for_signal([process::interrupt, process::terminate])
+    server.close()
+  })
+  server.serve(fn() {
+    serve_one
+  })
+  for i in 1..size {
+    pool.recv().expect("every connection is given back").close()
+  }
+  io::print("stopped")
+}

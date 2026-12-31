@@ -1,0 +1,164 @@
+use ard/http
+use ard/json
+use ard/testing
+
+use notes_service/api
+use notes_service/store
+
+// The handlers, called with a request and a response made here: no socket.
+
+fn request(method: Str, target: Str, body: Str) http::Request {
+  mut path = target
+  mut query = ""
+  match target.index_of("?") {
+    mark => {
+      path = target.slice(0, mark).or("")
+      query = target.slice(mark + 1, target.size()).or("")
+    },
+    _ => (),
+  }
+  http::Request{
+    method: method,
+    target: target,
+    path: path,
+    query: query,
+    headers: http::Headers::new(),
+    body: body.bytes(),
+    remote: "test",
+  }
+}
+
+fn blank() http::Response {
+  http::Response{
+    status: 200,
+    headers: http::Headers::new(),
+    body: [],
+    conn: Maybe::new(),
+    streaming: false,
+    failed: false,
+    bodiless: false,
+  }
+}
+
+// Sends one request to the handlers and gives back the response.
+fn call(s: store::Store, method: Str, target: Str, body: Str) http::Response {
+  let response = &mut blank()
+  api::handle(s, request(method, target, body), response)
+  response.*
+}
+
+fn fresh() store::Store {
+  store::open(":memory:", Maybe::new()).expect("an in-memory store")
+}
+
+test fn creates_reads_updates_and_deletes() Void!Str {
+  let s = fresh()
+  let made = call(s, "POST", "/notes", "{{\"title\":\"a\",\"body\":\"hello\"}}")
+  try testing::assert(made.status == 201, "create: {made.status} {made.text()}")
+  try testing::assert(made.headers.get("Location").or("") == "/notes/1", "location")
+  let note = json::decode<store::Note>(made.text()).expect("a note")
+  try testing::assert(note.title == "a" and note.body == "hello", "created {made.text()}")
+
+  let read = call(s, "GET", "/notes/1", "")
+  try testing::assert(
+    read.status == 200 and read.text() == made.text(),
+    "read: {read.status} {read.text()}",
+  )
+  // The second read comes from the cache, and is the same.
+  let again = call(s, "GET", "/notes/1", "")
+  try testing::assert(again.text() == made.text(), "cached read: {again.text()}")
+
+  let changed = call(s, "PUT", "/notes/1", "{{\"title\":\"b\",\"body\":\"bye\"}}")
+  try testing::assert(changed.status == 200, "update: {changed.status} {changed.text()}")
+  let after = json::decode<store::Note>(call(s, "GET", "/notes/1", "").text()).expect("a note")
+  try testing::assert(after.title == "b" and after.body == "bye", "the cache forgot the old note")
+
+  let gone = call(s, "DELETE", "/notes/1", "")
+  try testing::assert(gone.status == 204 and gone.body.size() == 0, "delete: {gone.status}")
+  try testing::assert(call(s, "GET", "/notes/1", "").status == 404, "deleted note is not found")
+  try testing::assert(call(s, "DELETE", "/notes/1", "").status == 404, "second delete is not found")
+  try testing::assert(
+    call(s, "PUT", "/notes/1", "{{\"title\":\"c\",\"body\":\"\"}}").status == 404,
+    "update of a deleted note",
+  )
+  s.close()
+  testing::pass()
+}
+
+test fn lists_in_pages() Void!Str {
+  let s = fresh()
+  for i in 1..5 {
+    let _ = call(s, "POST", "/notes", "{{\"title\":\"n{i}\",\"body\":\"\"}}")
+  }
+  let first = json::decode<store::Page>(
+    call(s, "GET", "/notes?limit=2", "").text(),
+  ).expect("a page")
+  try testing::assert(first.notes.size() == 2 and first.next.or(0) == 2, "first page")
+  let last = json::decode<store::Page>(
+    call(s, "GET", "/notes?limit=2&after=4", "").text(),
+  ).expect("a page")
+  try testing::assert(last.notes.size() == 1 and last.next.is_none(), "last page")
+  try testing::assert(call(s, "GET", "/notes?limit=0", "").status == 400, "limit 0")
+  try testing::assert(call(s, "GET", "/notes?limit=many", "").status == 400, "limit not a number")
+  try testing::assert(call(s, "GET", "/notes?after=-1", "").status == 400, "negative after")
+  s.close()
+  testing::pass()
+}
+
+test fn refuses_what_is_not_a_note() Void!Str {
+  let s = fresh()
+  let cases = [
+    "",
+    "{{",
+    "[]",
+    "{{\"title\":1,\"body\":\"\"}}",
+    "{{\"body\":\"no title\"}}",
+    "{{\"title\":\"\",\"body\":\"\"}}",
+    "{{\"title\":\"{"t".repeat(201)}\",\"body\":\"\"}}",
+  ]
+  for body in cases {
+    let response = call(s, "POST", "/notes", body)
+    try testing::assert(response.status == 400, "{body}: {response.status} {response.text()}")
+    try testing::assert(response.text().starts_with("{{\"error\":"), "{body}: {response.text()}")
+  }
+  try testing::assert(
+    call(s, "GET", "/notes", "").text() == "{{\"notes\":[],\"next\":null}}",
+    "nothing was made",
+  )
+  s.close()
+  testing::pass()
+}
+
+test fn answers_unknown_routes_and_methods() Void!Str {
+  let s = fresh()
+  try testing::assert(call(s, "GET", "/", "").status == 404, "root")
+  try testing::assert(call(s, "GET", "/notes/abc", "").status == 404, "id not a number")
+  let patch = call(s, "PATCH", "/notes/1", "")
+  try testing::assert(
+    patch.status == 405 and patch.headers.get("Allow").or("") == "GET, PUT, DELETE",
+    "patch",
+  )
+  try testing::assert(call(s, "DELETE", "/notes", "").status == 405, "delete all")
+  let stats = call(s, "GET", "/stats", "")
+  try testing::assert(
+    stats.status == 200 and stats.text().contains("\"requests\":"),
+    "stats {stats.text()}",
+  )
+  s.close()
+  testing::pass()
+}
+
+test fn a_full_database_is_507() Void!Str {
+  let s = store::open(":memory:", Maybe::new(8)).expect("a small store")
+  let body = "{{\"title\":\"big\",\"body\":\"{"x".repeat(4000)}\"}}"
+  mut status = 201
+  mut tries = 0
+  while status == 201 and tries < 100 {
+    status = call(s, "POST", "/notes", body).status
+    tries =+ 1
+  }
+  try testing::assert(status == 507, "status {status} after {tries}")
+  try testing::assert(call(s, "GET", "/notes/1", "").status == 200, "still reads")
+  s.close()
+  testing::pass()
+}

@@ -1,0 +1,298 @@
+use ard/http
+use ard/json
+use ard/sync
+use ard/time
+
+use notes_service/sqlite
+use notes_service/store
+
+// The service's routes, as functions of a request, a response and the store
+// to use. Nothing here touches a socket, so the tests call `handle`
+// directly.
+
+// What a client sends to create or change a note.
+struct NoteInput {
+  title: Str,
+  body: Str,
+}
+
+struct Problem {
+  error: Str,
+}
+
+struct Stats {
+  requests: Int,
+  created: Int,
+  updated: Int,
+  deleted: Int,
+  cache_hits: Int,
+  cache_misses: Int,
+  failures: Int,
+}
+
+// Recently read notes. `epoch` counts writes: a note read from the database
+// is put in only if no write happened while it was being read, so a reader
+// that raced a writer cannot put back what the writer changed.
+struct Cache {
+  epoch: Int,
+  notes: [Int: store::Note],
+}
+
+let cache_limit = 256
+let title_limit = 200
+let body_limit = 65536
+let page_default = 20
+let page_limit = 100
+
+// Shared by every connection's fiber, so each is behind a mutex.
+let stats = sync::Mutex::new(
+  Stats{
+    requests: 0,
+    created: 0,
+    updated: 0,
+    deleted: 0,
+    cache_hits: 0,
+    cache_misses: 0,
+    failures: 0,
+  },
+)
+let cache = sync::Mutex::new(Cache{epoch: 0, notes: [:]})
+
+fn now() Int {
+  time::now().unix_milli()
+}
+
+private fn send(response: &mut http::Response, status: Int, body: Str) {
+  response.status = status
+  response.headers.set("Content-Type", "application/json")
+  response.write_text(body)
+}
+
+private fn problem(response: &mut http::Response, status: Int, message: Str) {
+  send(response, status, json::encode(Problem{error: message}))
+}
+
+private fn database_problem(response: &mut http::Response, e: sqlite::Error) {
+  stats.use(fn(s: &mut Stats) {
+    s.failures =+ 1
+  })
+  match e.code {
+    13 => problem(response, 507, "the database is full"),
+    5 => problem(response, 503, "the database is busy"),
+    _ => problem(response, 500, "database error {e.code}: {e.message}"),
+  }
+}
+
+// The note's input, or why it is not one.
+private fn input(body: [Byte]) NoteInput!Str {
+  match json::decode<NoteInput>(Str::from(body)) {
+    ok(given) => {
+      if given.title == "" {
+        Result::err("a note needs a title")
+      } else if given.title.size() > title_limit {
+        Result::err("a title is at most {title_limit} bytes")
+      } else if given.body.size() > body_limit {
+        Result::err("a body is at most {body_limit} bytes")
+      } else {
+        Result::ok(given)
+      }
+    },
+    err(e) => Result::err("not a note: {e}"),
+  }
+}
+
+private fn cached(id: Int) store::Note? {
+  mut found: store::Note? = Maybe::new()
+  cache.use(fn(c: &mut Cache) {
+    found = c.notes.get(id).copy()
+  })
+  found
+}
+
+private fn epoch() Int {
+  let seen = &mut 0
+  cache.use(fn(c: &mut Cache) {
+    seen.* = c.epoch
+  })
+  seen.*
+}
+
+private fn remember(note: store::Note, read_at: Int) {
+  cache.use(fn(c: &mut Cache) {
+    if c.epoch == read_at {
+      if c.notes.size() >= cache_limit {
+        c.notes = [:]
+      }
+      c.notes.set(note.id, note.copy())
+    }
+  })
+}
+
+private fn forget(id: Int) {
+  cache.use(fn(c: &mut Cache) {
+    c.epoch =+ 1
+    c.notes.delete(id)
+  })
+}
+
+private fn read_one(s: store::Store, id: Int, response: &mut http::Response) {
+  match cached(id) {
+    note => {
+      stats.use(fn(st: &mut Stats) {
+        st.cache_hits =+ 1
+      })
+      send(response, 200, json::encode(note))
+    },
+    _ => {
+      stats.use(fn(st: &mut Stats) {
+        st.cache_misses =+ 1
+      })
+      let read_at = epoch()
+      match s.find(id) {
+        ok(found) => {
+          match found {
+            note => {
+              remember(note, read_at)
+              send(response, 200, json::encode(note))
+            },
+            _ => problem(response, 404, "no note {id}"),
+          }
+        },
+        err(e) => database_problem(response, e),
+      }
+    },
+  }
+}
+
+private fn create(s: store::Store, request: http::Request, response: &mut http::Response) {
+  match input(request.body) {
+    ok(given) => {
+      match s.create(given.title, given.body, now()) {
+        ok(note) => {
+          stats.use(fn(st: &mut Stats) {
+            st.created =+ 1
+          })
+          response.headers.set("Location", "/notes/{note.id}")
+          send(response, 201, json::encode(note))
+        },
+        err(e) => database_problem(response, e),
+      }
+    },
+    err(message) => problem(response, 400, message),
+  }
+}
+
+private fn update(s: store::Store, id: Int, request: http::Request, response: &mut http::Response) {
+  match input(request.body) {
+    ok(given) => {
+      forget(id)
+      match s.change(id, given.title, given.body, now()) {
+        ok(changed) => {
+          match changed {
+            note => {
+              stats.use(fn(st: &mut Stats) {
+                st.updated =+ 1
+              })
+              send(response, 200, json::encode(note))
+            },
+            _ => problem(response, 404, "no note {id}"),
+          }
+        },
+        err(e) => database_problem(response, e),
+      }
+    },
+    err(message) => problem(response, 400, message),
+  }
+}
+
+private fn remove(s: store::Store, id: Int, response: &mut http::Response) {
+  forget(id)
+  match s.remove(id) {
+    ok(there) => {
+      match there {
+        true => {
+          stats.use(fn(st: &mut Stats) {
+            st.deleted =+ 1
+          })
+          response.status = 204
+        },
+        false => problem(response, 404, "no note {id}"),
+      }
+    },
+    err(e) => database_problem(response, e),
+  }
+}
+
+// A number from the query, or the default when it is not there; an error
+// when it is there and is not a number in range.
+private fn number(request: http::Request, name: Str, default: Int, low: Int, high: Int) Int!Str {
+  match request.param(name) {
+    text => {
+      match Int::parse(text) {
+        n => {
+          match n >= low and n <= high {
+            true => Result::ok(n),
+            false => Result::err("{name} must be from {low} to {high}"),
+          }
+        },
+        _ => Result::err("{name} must be a number"),
+      }
+    },
+    _ => Result::ok(default),
+  }
+}
+
+private fn list(s: store::Store, request: http::Request, response: &mut http::Response) {
+  let limit = number(request, "limit", page_default, 1, page_limit)
+  let after = number(request, "after", 0, 0, 9223372036854775807)
+  match limit {
+    ok(l) => {
+      match after {
+        ok(a) => {
+          match s.page(a, l) {
+            ok(page) => send(response, 200, json::encode(page)),
+            err(e) => database_problem(response, e),
+          }
+        },
+        err(message) => problem(response, 400, message),
+      }
+    },
+    err(message) => problem(response, 400, message),
+  }
+}
+
+private fn not_allowed(response: &mut http::Response, allow: Str) {
+  response.headers.set("Allow", allow)
+  problem(response, 405, "allowed: {allow}")
+}
+
+// Answers one request with the store given.
+fn handle(s: store::Store, request: http::Request, response: &mut http::Response) {
+  stats.use(fn(st: &mut Stats) {
+    st.requests =+ 1
+  })
+  let path = request.path
+  if path == "/notes" {
+    match request.method {
+      "GET" => list(s, request, response),
+      "POST" => create(s, request, response),
+      _ => not_allowed(response, "GET, POST"),
+    }
+  } else if path.starts_with("/notes/") {
+    match Int::parse(path.trim_prefix("/notes/")) {
+      id => {
+        match request.method {
+          "GET" => read_one(s, id, response),
+          "PUT" => update(s, id, request, response),
+          "DELETE" => remove(s, id, response),
+          _ => not_allowed(response, "GET, PUT, DELETE"),
+        }
+      },
+      _ => problem(response, 404, "no such note"),
+    }
+  } else if path == "/stats" {
+    send(response, 200, json::encode(stats.get()))
+  } else {
+    problem(response, 404, "nothing at {path}")
+  }
+}

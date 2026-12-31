@@ -1,0 +1,184 @@
+use notes_service/sqlite
+
+// Notes kept in SQLite. A Store is one connection and its prepared
+// statements; it is used by one fiber at a time (see `pool` in main.ard).
+
+struct Note {
+  id: Int,
+  title: Str,
+  body: Str,
+  created_at: Int,
+  updated_at: Int,
+}
+
+// A page of notes, and the id to ask after for the next page, if there is
+// one.
+struct Page {
+  notes: [Note],
+  next: Int?,
+}
+
+struct Store {
+  db: sqlite::Db,
+  insert: sqlite::Stmt,
+  get: sqlite::Stmt,
+  list: sqlite::Stmt,
+  update: sqlite::Stmt,
+  delete: sqlite::Stmt,
+  count: sqlite::Stmt,
+}
+
+let schema = "\n  PRAGMA journal_mode = WAL;\n  PRAGMA synchronous = NORMAL;\n  CREATE TABLE IF NOT EXISTS notes (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    title TEXT NOT NULL,\n    body TEXT NOT NULL,\n    created_at INTEGER NOT NULL,\n    updated_at INTEGER NOT NULL\n  );\n"
+
+let columns = "id, title, body, created_at, updated_at"
+
+// Opens a store on a database, creating its table if it is not there.
+// `max_pages`, when given, caps the database's size in pages, which is how
+// a test fills it up.
+fn open(path: Str, max_pages: Int?) Store!sqlite::Error {
+  let db = try sqlite::open(path)
+  db.busy_timeout(5000)
+  try db.exec(schema)
+  match max_pages {
+    pages => try db.exec("PRAGMA max_page_count = {pages}"),
+    _ => (),
+  }
+  Result::ok(
+    Store{
+      db: db,
+      insert: try db.prepare(
+        "INSERT INTO notes (title, body, created_at, updated_at) VALUES (?1, ?2, ?3, ?3) RETURNING {columns}",
+      ),
+      get: try db.prepare("SELECT {columns} FROM notes WHERE id = ?1"),
+      list: try db.prepare("SELECT {columns} FROM notes WHERE id > ?1 ORDER BY id LIMIT ?2"),
+      update: try db.prepare(
+        "UPDATE notes SET title = ?1, body = ?2, updated_at = ?3 WHERE id = ?4 RETURNING {columns}",
+      ),
+      delete: try db.prepare("DELETE FROM notes WHERE id = ?1"),
+      count: try db.prepare("SELECT count(*) FROM notes"),
+    },
+  )
+}
+
+private fn read_note(stmt: sqlite::Stmt) Note {
+  Note{
+    id: stmt.int(0),
+    title: stmt.text(1),
+    body: stmt.text(2),
+    created_at: stmt.int(3),
+    updated_at: stmt.int(4),
+  }
+}
+
+// Runs a statement whose bindings are set to its first row, if any, and
+// readies it to run again.
+private fn one(stmt: sqlite::Stmt) (Note?)!sqlite::Error {
+  let step = stmt.step()
+  let found: (Note?)!sqlite::Error = match step {
+    ok(s) => {
+      match s {
+        sqlite::Step::Row => Result::ok(Maybe::new(read_note(stmt))),
+        sqlite::Step::Done => Result::ok(Maybe::new()),
+      }
+    },
+    err(e) => Result::err(e),
+  }
+  stmt.reset()
+  found
+}
+
+impl Store {
+  fn create(title: Str, body: Str, now: Int) Note!sqlite::Error {
+    try self.insert.bind_text(1, title)
+    try self.insert.bind_text(2, body)
+    try self.insert.bind_int(3, now)
+    let note = try one(self.insert)
+    Result::ok(note.expect("INSERT .. RETURNING gives a row"))
+  }
+
+  fn find(id: Int) (Note?)!sqlite::Error {
+    try self.get.bind_int(1, id)
+    one(self.get)
+  }
+
+  // Changes a note's title and body, and gives the note as it now is, or
+  // nothing if there is no note with that id.
+  fn change(id: Int, title: Str, body: Str, now: Int) (Note?)!sqlite::Error {
+    try self.update.bind_text(1, title)
+    try self.update.bind_text(2, body)
+    try self.update.bind_int(3, now)
+    try self.update.bind_int(4, id)
+    one(self.update)
+  }
+
+  // Deletes a note, and says whether there was one.
+  fn remove(id: Int) Bool!sqlite::Error {
+    try self.delete.bind_int(1, id)
+    let step = self.delete.step()
+    self.delete.reset()
+    try step
+    Result::ok(self.db.changes() > 0)
+  }
+
+  // Up to `limit` notes with ids above `after`, in order of id.
+  fn page(after: Int, limit: Int) Page!sqlite::Error {
+    try self.list.bind_int(1, after)
+    // One more than asked says whether there is a next page.
+    try self.list.bind_int(2, limit + 1)
+    let notes: &mut [Note] = &mut []
+    mut more = false
+    mut going = true
+    mut problem: sqlite::Error? = Maybe::new()
+    while going {
+      match self.list.step() {
+        ok(s) => {
+          match s {
+            sqlite::Step::Row => {
+              match notes.size() < limit {
+                true => notes.push(read_note(self.list)),
+                false => {
+                  more = true
+                  going = false
+                },
+              }
+            },
+            sqlite::Step::Done => { going = false },
+          }
+        },
+        err(e) => {
+          problem = Maybe::new(e)
+          going = false
+        },
+      }
+    }
+    self.list.reset()
+    match problem {
+      e => Result::err(e),
+      _ => {
+        let next: Int? = match more {
+          true => Maybe::new(notes.at(notes.size() - 1).expect("a full page").id),
+          false => Maybe::new(),
+        }
+        Result::ok(Page{notes: notes.*, next: next})
+      },
+    }
+  }
+
+  fn total() Int!sqlite::Error {
+    let step = self.count.step()
+    let n = self.count.int(0)
+    self.count.reset()
+    try step
+    Result::ok(n)
+  }
+
+  fn close() {
+    self.insert.finalize()
+    self.get.finalize()
+    self.list.finalize()
+    self.update.finalize()
+    self.delete.finalize()
+    self.count.finalize()
+    self.db.close()
+  }
+}
