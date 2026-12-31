@@ -1656,11 +1656,11 @@ func (m *mover) call(e *air.Expr) {
 			}
 		}
 	}
-	// borrowsTemporary: an argument is a temporary, which a pointer the
-	// call returns may point into. tiedTemporary: an argument that may be
-	// a temporary is one a borrow the call returns, of any shape, may be
-	// of (tiedToResult).
-	borrowsTemporary, tiedTemporary := false, false
+	// tiedTemporary: an argument that is, or may be, a temporary is one a
+	// borrow the call returns may be of (tiedToResult). A temporary the
+	// borrow cannot be of, as a key given by value to a lookup, is not
+	// in the way.
+	tiedTemporary := false
 	var made []inFlight
 	arg := func(i int) {
 		if how := takes(i); how != "" {
@@ -1668,7 +1668,6 @@ func (m *mover) call(e *air.Expr) {
 			made = append(made, inFlight{operand: &e.Args[i], taken: true})
 		} else {
 			if m.operand(&e.Args[i]) {
-				borrowsTemporary = true
 				tiedTemporary = tiedTemporary || m.tiedToResult(e, i)
 			} else if m.mayBeNew(&e.Args[i]) && m.tiedToResult(e, i) {
 				// Some value the argument may be, as an `or`'s default or
@@ -1684,7 +1683,7 @@ func (m *mover) call(e *air.Expr) {
 		m.holdInFlight(e, made)
 		// The temporary is freed when the statement ends, which would leave
 		// a pointer the call returned into it dangling.
-		if borrowsTemporary && m.a.types.isPointer(e.Type) || tiedTemporary {
+		if tiedTemporary {
 			// Where the call is, not where its last argument's last
 			// statement was.
 			after := m.pos

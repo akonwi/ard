@@ -122,6 +122,28 @@ fn pick(xs: &[Str]) &[Str] {
 			stdout:  "m 0\nd 1\n",
 		},
 		{
+			name: "a closure made in the call that returns a borrow of what it keeps",
+			program: decl + `fn mkf(n: Int) fn() &Str {
+  let s = "cap {n}"
+  fn() &Str {
+    &s
+  }
+}
+
+fn call(f: fn() &Str) &Str {
+  f()
+}
+
+fn main() {
+  let v = call(mkf(1))
+  io::print(v.*)
+}
+`,
+			line:    33,
+			message: message,
+			stdout:  "cap 1\n",
+		},
+		{
 			name: "a slice of an or with a new default",
 			program: decl + `fn main() {
   for i in [0, 1] {
@@ -137,6 +159,21 @@ fn pick(xs: &[Str]) &[Str] {
 		},
 	})
 	runSoundCases(t, []soundCase{
+		{
+			name: "a lookup with a key made in the call",
+			program: decl + `fn get(xs: &[Str], key: Str) &Str {
+  &xs[key.size() % 2]
+}
+
+fn main() {
+  let xs = ["a {1}", "b {2}"]
+  let k = 1
+  let v = get(&xs, "k {k}")
+  io::print(v.*)
+}
+`,
+			stdout: "b 2\n",
+		},
 		{
 			name: "an or whose default a binding holds",
 			program: decl + `fn main() {

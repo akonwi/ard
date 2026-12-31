@@ -220,16 +220,23 @@ func (m *mover) mayBeNew(e *air.Expr) bool {
 	return found
 }
 
-// tiedToResult reports whether a borrow call e returns may be of the
-// storage of its argument i, given by value: a slice of a list the
-// function is given (callViews), or, for a function value or a trait
-// method whose body is not known, of any argument that holds a list.
+// tiedToResult reports whether a borrow call e returns may be of its
+// argument i: a pointer, or a value that holds one, which it may return;
+// a function value that returns a borrow, which may be of what it keeps;
+// a list the function may return a view of (callViews); or, for a
+// function value or a trait method whose body is not known, any argument
+// that holds a list. A function cannot return a borrow of anything else
+// it is given by value.
 func (m *mover) tiedToResult(e *air.Expr, i int) bool {
-	if !m.a.types.holdsPointer(e.Type) {
+	types := m.a.types
+	if !types.holdsPointer(e.Type) {
 		return false
 	}
-	if m.a.types.isPointer(e.Args[i].Type) {
-		// A pointer to a temporary.
+	arg := e.Args[i].Type
+	if types.isPointer(arg) || types.holdsPointer(arg) {
+		return true
+	}
+	if info := types.info(arg); info != nil && info.Kind == air.TypeFunction && types.holdsPointer(info.Return) {
 		return true
 	}
 	if e.Kind == air.ExprCall {
@@ -240,5 +247,5 @@ func (m *mover) tiedToResult(e *air.Expr, i int) bool {
 		}
 		return false
 	}
-	return m.a.types.holds(e.Args[i].Type, air.TypeList)
+	return types.holds(arg, air.TypeList) || types.holds(arg, air.TypeSlice)
 }
