@@ -66,6 +66,9 @@ type soundCase struct {
 	// collector can do. Its stdout is what a program that does so through
 	// a pointer prints with the collector.
 	changesInPlace bool
+	// uses is the program's imports beyond the prelude's, which come
+	// before it.
+	uses string
 }
 
 // runSoundCases builds each program with the collector on, and with it off
@@ -79,7 +82,7 @@ func runSoundCases(t *testing.T, cases []soundCase) {
 		t.Skip("no C compiler available")
 	}
 	for _, tt := range cases {
-		source := soundnessPrelude + tt.program
+		source := tt.uses + soundnessPrelude + tt.program
 		if !tt.changesInPlace {
 			t.Run(tt.name+"/collector", func(t *testing.T) {
 				t.Parallel()
@@ -145,13 +148,16 @@ type refusedCase struct {
 	message string
 	line    int
 	stdout  string
+	// uses is the program's imports beyond the prelude's, which come
+	// before it.
+	uses string
 }
 
 func runRefusedCases(t *testing.T, cases []refusedCase) {
 	t.Helper()
-	offset := strings.Count(soundnessPrelude, "\n")
 	for _, tt := range cases {
-		source := soundnessPrelude + tt.program
+		offset := strings.Count(tt.uses+soundnessPrelude, "\n")
+		source := tt.uses + soundnessPrelude + tt.program
 		t.Run(tt.name+"/refused", func(t *testing.T) {
 			program, err := singleOwnerFrontendForTest("main.ard", source)
 			if err != nil {
@@ -2291,9 +2297,10 @@ fn show(s: Str) {
 			stdout: "g 1\nh\n",
 		},
 	}
-	// What the module bindings hold at the end is all that is left: three
-	// lists, a string, a Tok's string and a list.
-	runModuleCases(t, cases, 8)
+	// What the module bindings hold at the end is all that is left, and
+	// every program calls reset: G's list and its string, T's list and
+	// its Tok's string, N's list and the list in it.
+	runModuleCases(t, cases, 6)
 	t.Run("assigned again and again", func(t *testing.T) {
 		count := func(resets int) int {
 			_, live := runFreeing(t, soundnessPrelude+decl+"fn main() {\n"+strings.Repeat("  reset()\n", resets)+"  io::print(G[0])\n}\n", true)
@@ -2345,7 +2352,10 @@ fn show(s: Str) {
 }
 
 // runModuleCases is runSoundCases for programs with `mut` module bindings,
-// whose values are not freed at exit: at most live objects may be left.
+// whose values are not freed at exit: exactly live objects are left, which
+// is what the bindings hold. An initializer's temporaries are freed as a
+// function's are; at f530ad7b they were not, and were counted as the
+// bindings' own.
 func runModuleCases(t *testing.T, cases []soundCase, live int) {
 	t.Helper()
 	if _, err := exec.LookPath("cc"); err != nil {
@@ -2360,8 +2370,8 @@ func runModuleCases(t *testing.T, cases []soundCase, live int) {
 				if stdout != tt.stdout {
 					t.Fatalf("stdout = %q, want %q", stdout, tt.stdout)
 				}
-				if left > live {
-					t.Errorf("%d objects live at exit, want at most the %d the module bindings hold", left, live)
+				if left != live {
+					t.Errorf("%d objects live at exit, want the %d the module bindings hold", left, live)
 				}
 			})
 		}
@@ -2446,7 +2456,9 @@ fn main() {
 `,
 			stdout: "g 1\n",
 		},
-	}, 3)
+		// G's list and the one string it holds that is not a constant:
+		// "g 1", or "r 2" once it is assigned.
+	}, 2)
 	offset := strings.Count(decl, "\n")
 	runRefusedCases(t, []refusedCase{
 		{

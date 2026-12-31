@@ -191,7 +191,13 @@ fn main() {
 	} {
 		t.Run("", func(t *testing.T) {
 			t.Parallel()
-			checkRefusedOrSound(t, soundnessPrelude+program, 4)
+			// What G holds, in a program that has it: its list and the
+			// string written through pm.
+			live := 0
+			if strings.Contains(program, "mut G") {
+				live = 2
+			}
+			checkRefusedOrSound(t, soundnessPrelude+program, live)
 		})
 	}
 }
@@ -257,6 +263,9 @@ fn apply(f: fn()) {
 `,
 			stdout: "g 1\n",
 		},
+		// G's list and the one string it holds that is not a constant.
+	}, 2)
+	runModuleCases(t, []soundCase{
 		{
 			name: "a local closure that assigns nothing, called while a name owns a part",
 			program: `mut G: [[Str]] = [["g {1}"], ["h"]]
@@ -300,7 +309,8 @@ fn main() {
 `,
 			stdout: "g 1\ng 1\n",
 		},
-	}, 4)
+		// G's list, the list in it, and that list's string.
+	}, 3)
 	runRefusedCases(t, []refusedCase{
 		{
 			name: "a list of lists, a closure over a name for an element",

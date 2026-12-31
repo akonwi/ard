@@ -51,6 +51,11 @@ import (
 // values instead of collecting them.
 type DropPlan struct {
 	Functions map[*air.Function]*FunctionDrops
+	// Globals maps each module-level binding to the function the
+	// ownership check made of its initializer (ownership.Plan.Globals),
+	// whose drops are in Functions. A binding without one is set by
+	// lowering its initializer as an expression, freeing nothing.
+	Globals map[air.GlobalID]*air.Function
 }
 
 // FunctionDrops is the DropPlan of one function.

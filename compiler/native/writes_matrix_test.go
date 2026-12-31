@@ -253,7 +253,7 @@ fn main() {
 
 // checkRefusedOrSound passes when the ownership check refuses program, and
 // otherwise when it prints with the collector off what it prints with the
-// collector on, and leaves at most live objects, those `mut` module
+// collector on, and leaves exactly live objects, those `mut` module
 // bindings hold, at exit.
 func checkRefusedOrSound(t *testing.T, program string, live int) {
 	t.Helper()
@@ -281,7 +281,7 @@ func checkRefusedOrSound(t *testing.T, program string, live int) {
 	if got != string(want) {
 		t.Fatalf("stdout = %q, with the collector %q", got, want)
 	}
-	if left > live {
-		t.Errorf("%d objects live at exit, want at most %d", left, live)
+	if left != live {
+		t.Errorf("%d objects live at exit, want %d", left, live)
 	}
 }

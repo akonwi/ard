@@ -683,9 +683,25 @@ func (l *lowerer) envType(inst *instance) (*Type, error) {
 
 // block lowers a block and returns its result value, if it has one.
 func (c *fnCtx) block(b *air.Block) (Temp, bool, error) {
+	// The statement a `for` loop's walked value is bound by lasts until
+	// the loop is done (air.WalkedUntil): what it lends or makes is given
+	// back or freed after the loop, or as the function returns.
+	walked := map[int][]int{}
 	for i := range b.Stmts {
+		if until := air.WalkedUntil(b.Stmts, i); until != i {
+			walked[until] = append(walked[until], len(c.pending))
+			if err := c.stmtBody(&b.Stmts[i]); err != nil {
+				return NoTemp, false, err
+			}
+			continue
+		}
 		if err := c.stmt(&b.Stmts[i]); err != nil {
 			return NoTemp, false, err
+		}
+		for _, mark := range walked[i] {
+			if err := c.releaseTemporaries(mark); err != nil {
+				return NoTemp, false, err
+			}
 		}
 	}
 	if b.Result == nil {

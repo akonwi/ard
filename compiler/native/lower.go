@@ -741,29 +741,56 @@ func (l *lowerer) lowerGlobals() error {
 		}
 		i := int(step.global)
 		global := &l.air.Globals[i]
-		synthetic := &air.Function{
-			ID:     air.NoFunction,
-			Module: global.Module,
-			Name:   "init " + global.Name,
-			Locals: global.Initializer.Locals,
-		}
 		one := &Func{Name: fmt.Sprintf("ard_init_g%d_%s", i, cIdent(global.Name)), Comment: "module-level binding " + global.Name}
 		if int(global.Module) >= 0 && int(global.Module) < len(l.air.Modules) {
 			one.SourceFile = l.air.Modules[global.Module].SourceFile
 		}
 		l.out.Funcs = append(l.out.Funcs, one)
-		c := newFnCtx(l, &instance{fn: synthetic}, one)
-		if err := c.declareLocals(); err != nil {
+		if err := l.lowerInitializer(one, air.GlobalID(i)); err != nil {
 			return fmt.Errorf("global %s: %w", global.Name, err)
 		}
-		value, err := c.expr(&global.Initializer.Value)
-		if err != nil {
-			return fmt.Errorf("global %s: %w", global.Name, err)
-		}
-		c.store(c.globalAddr(air.GlobalID(i)), value)
 		all.call(one.Name, nil)
 	}
 	return nil
+}
+
+// lowerInitializer makes one, which sets a module-level binding to the
+// value of its initializer. In a program that frees its values the
+// initializer is the function the ownership check made of it, which
+// returns the value: what it makes along the way and does not return is
+// freed as a function's is, as it returns.
+func (l *lowerer) lowerInitializer(one *Func, id air.GlobalID) error {
+	global := &l.air.Globals[id]
+	fn := &air.Function{
+		ID:     air.NoFunction,
+		Module: global.Module,
+		Name:   "init " + global.Name,
+		Locals: global.Initializer.Locals,
+		Body:   air.Block{Result: &global.Initializer.Value},
+	}
+	planned := false
+	if l.drops != nil {
+		if made := l.drops.Globals[id]; made != nil {
+			fn, planned = made, true
+		}
+	}
+	c := newFnCtx(l, &instance{fn: fn}, one)
+	if planned {
+		c.drops = l.drops.Functions[fn]
+	}
+	if err := c.declareLocals(); err != nil {
+		return err
+	}
+	c.clearOwners()
+	value, _, err := c.block(&fn.Body)
+	if err != nil {
+		return err
+	}
+	for e := range c.inFlight {
+		return fmt.Errorf("native: the operands of an expression of kind %d were held and never taken", e.Kind)
+	}
+	c.store(c.globalAddr(id), value)
+	return c.leave(NoTemp)
 }
 
 // initStep is one thing done before main: a module-level binding set, or,

@@ -965,10 +965,7 @@ fn main() {
 				if len(found) != 0 {
 					t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 				}
-				drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
-				for fn, facts := range plan.Functions {
-					drops.Functions[fn] = dropsOf(facts)
-				}
+				drops := dropPlanOf(plan)
 				options.NoCollector = true
 				options.Drops = drops
 			}
@@ -1562,10 +1559,7 @@ func buildWithoutCollector(t *testing.T, source string, options BuildOptions) {
 	if len(found) != 0 {
 		t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 	}
-	drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
-	for fn, facts := range plan.Functions {
-		drops.Functions[fn] = dropsOf(facts)
-	}
+	drops := dropPlanOf(plan)
 	options.NoCollector = true
 	options.Drops = drops
 	if err := Build(program, options); err != nil {
@@ -1582,10 +1576,6 @@ func TestProgramsWithoutCollector(t *testing.T) {
 	if _, err := exec.LookPath("cc"); err != nil {
 		t.Skip("no C compiler available")
 	}
-	// liveAtExit bounds the objects each program may still hold when it
-	// exits: a channel, a string that was being printed, a table the module
-	// keeps for as long as it runs, and the like.
-	const liveAtExit = 32
 	programs := 49
 	sources, err := filepath.Glob(filepath.Join("testdata", "nogc", "*.ard"))
 	if err != nil {
@@ -1595,8 +1585,25 @@ func TestProgramsWithoutCollector(t *testing.T) {
 		t.Fatalf("found %d programs, want %d", len(sources), programs)
 	}
 	for _, path := range sources {
-		runWithoutCollector(t, path, liveAtExit)
+		runWithoutCollector(t, path, heldAtExit[strings.TrimSuffix(filepath.Base(path), ".ard")])
 	}
+}
+
+// heldAtExit is what the module bindings of a program under testdata/nogc
+// or testdata/cases hold when it exits, which is all that is left: ard/time
+// keeps the lists month_names and weekday_names (2), and ard/fs, ard/net,
+// ard/io's readers and ard/process use it; ard/crypto/x509 keeps the list
+// bundles (1) besides, and ard/tls and ard/http use it; a program that
+// decodes JSON into structs keeps a module binding the compiler makes for
+// each, of the names of its fields. A program not named holds nothing.
+var heldAtExit = map[string]int{
+	"datagrams": 2, "dates": 2, "empty_strings": 2, "file_lines": 2, "files": 2,
+	"net": 2, "process": 2, "readers": 2, "time": 2,
+	"http":         3,
+	"certificates": 3,
+	"file_info":    2,
+	// Owner, Story, Tree and Loose: four lists, of 2, 7, 2 and 3 names.
+	"json": 18,
 }
 
 // ownedCases are the programs under testdata/cases that are also built
@@ -1612,15 +1619,15 @@ func TestCasesWithoutCollector(t *testing.T) {
 		t.Skip("no C compiler available")
 	}
 	for _, name := range ownedCases {
-		runWithoutCollector(t, filepath.Join("testdata", "cases", name+".ard"), 8)
+		runWithoutCollector(t, filepath.Join("testdata", "cases", name+".ard"), heldAtExit[name])
 	}
 }
 
 // runWithoutCollector builds the program at path with the collector off,
 // for debugging and for release, and expects what the file beside it says
-// it writes, no collections, and at most liveAtExit objects still
-// allocated when it exits.
-func runWithoutCollector(t *testing.T, path string, liveAtExit int) {
+// it writes, no collections, and exactly held objects still allocated
+// when it exits: what its module bindings hold.
+func runWithoutCollector(t *testing.T, path string, held int) {
 	name := strings.TrimSuffix(filepath.Base(path), ".ard")
 	for _, debug := range []bool{true, false} {
 		mode := "release"
@@ -1656,8 +1663,8 @@ func runWithoutCollector(t *testing.T, path string, liveAtExit int) {
 			if _, err := fmt.Sscanf(stderr.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
 				t.Fatalf("stderr = %q: %v", stderr.String(), err)
 			}
-			if collections != 0 || live > liveAtExit {
-				t.Fatalf("%d collections and %d objects live at exit, want 0 and at most %d", collections, live, liveAtExit)
+			if collections != 0 || live != held {
+				t.Fatalf("%d collections and %d objects live at exit, want 0 and the %d its module bindings hold", collections, live, held)
 			}
 		})
 	}
@@ -1778,10 +1785,7 @@ fn main() {
 	if len(found) != 0 {
 		t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 	}
-	drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
-	for fn, facts := range plan.Functions {
-		drops.Functions[fn] = dropsOf(facts)
-	}
+	drops := dropPlanOf(plan)
 	lowered, err := LowerWithDrops(program, drops)
 	if err != nil {
 		t.Fatalf("lower: %v", err)

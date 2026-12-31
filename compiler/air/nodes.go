@@ -68,6 +68,28 @@ type Stmt struct {
 	// the map. Only a target that frees values needs to look at it: one
 	// that collects them runs the statements as they stand.
 	Take bool
+	// Walked marks the StmtLet ahead of a `for` loop over a list or a map
+	// that binds the value the loop walks. That statement lasts until the
+	// loop that follows it in the block is done, however it is left: a
+	// value lent until the statement ends, as a c::Handle's value(), and a
+	// value made for it that the binding reads in place, are good for the
+	// whole loop (WalkedUntil).
+	Walked bool
+}
+
+// WalkedUntil returns the index of the statement in stmts that ends the
+// statement at i: the loop that walks what a Walked StmtLet binds, or i
+// itself for any other statement.
+func WalkedUntil(stmts []Stmt, i int) int {
+	if !stmts[i].Walked {
+		return i
+	}
+	for j := i + 1; j < len(stmts); j++ {
+		if stmts[j].Kind == StmtWhile || stmts[j].Kind == StmtForMap {
+			return j
+		}
+	}
+	return i
 }
 
 // ExprKind values are iota-assigned and NOT stable across compiler

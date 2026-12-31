@@ -355,9 +355,12 @@ type borrowCheck struct {
 	// loan of that root. goneOf says which operand a root is, and
 	// pendingGone lists the roots made by the statements being checked,
 	// innermost last, which are judged when their statement is done.
-	goneRoots    map[goneKey]air.LocalID
-	goneOf       map[air.LocalID]goneKey
-	pendingGone  []air.LocalID
+	goneRoots   map[goneKey]air.LocalID
+	goneOf      map[air.LocalID]goneKey
+	pendingGone []air.LocalID
+	// keepGone is set for the statement that binds what a `for` loop
+	// walks, whose temporaries block frees after the loop.
+	keepGone     bool
 	goneReported map[air.LocalID]bool
 }
 
@@ -1686,8 +1689,19 @@ func (b *borrowCheck) used(root air.LocalID, path string, reads bool, what strin
 }
 
 func (b *borrowCheck) block(blk *air.Block) {
+	// The statement a `for` loop's walked value is bound by lasts until
+	// the loop is done (air.WalkedUntil): the temporaries it makes are
+	// freed after the loop, as the native lowering frees them.
+	walked := map[int][]int{}
 	for i := range blk.Stmts {
+		if until := air.WalkedUntil(blk.Stmts, i); until != i {
+			walked[until] = append(walked[until], len(b.pendingGone))
+			b.keepGone = true
+		}
 		b.stmt(&blk.Stmts[i])
+		for _, mark := range walked[i] {
+			b.releaseGone(&blk.Stmts[i], mark)
+		}
 	}
 	outer := b.pos
 	if blk.ResultPos.Line > 0 {
@@ -1806,6 +1820,10 @@ func boundWithin(blk *air.Block) []air.LocalID {
 func (b *borrowCheck) stmt(st *air.Stmt) {
 	outerLive, outerPos := b.live, b.pos
 	mark := len(b.pendingGone)
+	// A loop's walked value is bound by a statement whose temporaries the
+	// block frees after the loop.
+	keep := b.keepGone
+	b.keepGone = false
 	if live, ok := b.liveAfter[st]; ok {
 		b.live = live
 	}
@@ -1927,15 +1945,25 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.verifySlotNeeds(live)
 		}
 	}
-	if len(b.pendingGone) > mark {
-		// The temporaries the statement made are freed now.
-		if live, ok := b.liveAfter[st]; ok {
-			b.live = live
-		}
-		b.goneAfter(b.pendingGone[mark:])
-		b.pendingGone = b.pendingGone[:mark]
+	if !keep {
+		b.releaseGone(st, mark)
 	}
 	b.live, b.pos = outerLive, outerPos
+}
+
+// releaseGone frees the temporaries made since mark, after st: the
+// statement that made them, or the loop that walks what it bound.
+func (b *borrowCheck) releaseGone(st *air.Stmt, mark int) {
+	if len(b.pendingGone) <= mark {
+		return
+	}
+	outer := b.live
+	if live, ok := b.liveAfter[st]; ok {
+		b.live = live
+	}
+	b.goneAfter(b.pendingGone[mark:])
+	b.pendingGone = b.pendingGone[:mark]
+	b.live = outer
 }
 
 func (b *borrowCheck) expr(e *air.Expr) {
@@ -2085,6 +2113,9 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			b.lentUnder(e)
 		}
 		b.changedByCall(e)
+		if arg := handleArgument(e); arg != nil {
+			b.storedInHandle(arg)
+		}
 	case air.ExprToAny, air.ExprInterfaceConversion:
 		if info := types.info(e.Type); info != nil && info.Kind == air.TypeAny {
 			operand := e.Target
@@ -2419,6 +2450,24 @@ func (b *borrowCheck) stored(value *air.Expr, into string) {
 	}
 	b.report(fmt.Sprintf("%s cannot be stored in %s", what, into),
 		"store a copy of the value, or an id that finds it in a table", air.SourcePos{}, "")
+}
+
+// storedInHandle reports a borrow, or a value that holds one, given to
+// `c::handle`. A handle owns its value for as long as C keeps it (ADR 0137),
+// which no loan of the program's can be held for; so it is refused, as a
+// borrow stored in a collection, a channel or a field is.
+func (b *borrowCheck) storedInHandle(value *air.Expr) {
+	types := b.m.a.types
+	if value == nil || !types.mayHoldPointer(value.Type) {
+		return
+	}
+	what := "a borrow"
+	if !types.isPointer(value.Type) {
+		what = "a value that holds borrows"
+	}
+	b.report(fmt.Sprintf("%s cannot be stored in a `c::Handle`", what),
+		"a handle owns its value for as long as C keeps it: give the handle the value itself, as `c::handle(xs)`, which moves it in, and reach it through `value()`; or keep an index or a copy",
+		air.SourcePos{}, "")
 }
 
 // storedInField reports a borrow put in a field of a struct that is

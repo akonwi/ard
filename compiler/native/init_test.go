@@ -52,10 +52,7 @@ func buildProjectForTest(t *testing.T, manifest string, files map[string]string)
 		if len(found) != 0 {
 			t.Fatalf("ownership: %s at line %d", found[0].Message, found[0].Pos.Line)
 		}
-		drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}}
-		for fn, facts := range plan.Functions {
-			drops.Functions[fn] = dropsOf(facts)
-		}
+		drops := dropPlanOf(plan)
 		options.NoCollector = true
 		options.Drops = drops
 	}
@@ -349,7 +346,8 @@ fn main() {
 	if _, err := fmt.Sscanf(stderr, "ard: %d collections, %d objects live", &collections, &live); err != nil {
 		t.Fatalf("stderr = %q: %v", stderr, err)
 	}
-	if collections != 0 || live > 8 {
-		t.Fatalf("%d collections and %d objects live at exit, want 0 and at most 8", collections, live)
+	// What `known` holds: its list and the three names pushed.
+	if collections != 0 || live != 4 {
+		t.Fatalf("%d collections and %d objects live at exit, want 0 and 4", collections, live)
 	}
 }

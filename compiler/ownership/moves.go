@@ -65,6 +65,12 @@ func Check(program *air.Program, options Options) []Diagnostic {
 // collecting them builds on it.
 type Plan struct {
 	Functions map[*air.Function]*FunctionPlan
+	// Globals maps each module-level binding to a function the check
+	// makes of its initializer, which returns the binding's value: its
+	// temporaries, and the bindings of its blocks, are freed as a
+	// function's are. The target sets the binding by lowering it, with
+	// its plan in Functions.
+	Globals map[air.GlobalID]*air.Function
 }
 
 // FunctionPlan is the Plan of one function.
@@ -166,7 +172,7 @@ type FunctionPlan struct {
 // meaningful when there are no diagnostics.
 func CheckWithPlan(program *air.Program, options Options) ([]Diagnostic, *Plan) {
 	a := newAnalysis(program, options, nil)
-	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}}}
+	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}, Globals: map[air.GlobalID]*air.Function{}}}
 	c.plainOnly = c.genericVerdicts(program)
 	for i := range program.Functions {
 		fn := &program.Functions[i]
@@ -180,6 +186,31 @@ func CheckWithPlan(program *air.Program, options Options) ([]Diagnostic, *Plan) 
 		c.function(fn, module)
 		a.types.plainParams = false
 	}
+	for i := range program.Globals {
+		global := &program.Globals[i]
+		module := a.moduleByID(global.Module)
+		if module == nil || !a.include(*module) {
+			continue
+		}
+		fn := initializerFunction(global)
+		if a.types.holdsPointer(global.Type) {
+			// As a borrow assigned to a module binding is (borrowCheck's
+			// stored): nothing the program does keeps what it is of for
+			// as long as the binding.
+			what := "a borrow"
+			if !a.types.isPointer(global.Type) {
+				what = "a value that holds borrows"
+			}
+			c.add(Diagnostic{
+				File: a.sourceFile(module), Pos: fn.Pos, Function: global.Name,
+				Message: what + " cannot be stored in a module binding",
+				Help:    "store a copy of the value, or an id that finds it in a table",
+			})
+			continue
+		}
+		c.function(fn, module)
+		c.plan.Globals[air.GlobalID(i)] = fn
+	}
 	sort.SliceStable(c.diagnostics, func(i, j int) bool {
 		x, y := c.diagnostics[i], c.diagnostics[j]
 		if x.File != y.File {
@@ -191,6 +222,26 @@ func CheckWithPlan(program *air.Program, options Options) ([]Diagnostic, *Plan) 
 		return x.Pos.Col < y.Pos.Col
 	})
 	return c.diagnostics, c.plan
+}
+
+// initializerFunction makes a function of a module-level binding's
+// initializer, which returns the value the binding is set to. Its body is
+// the initializer itself, so a plan made of it names the initializer's own
+// expressions and blocks.
+func initializerFunction(global *air.Global) *air.Function {
+	pos := global.Pos
+	if pos.Line == 0 {
+		pos.Line = 1
+	}
+	return &air.Function{
+		ID:        air.NoFunction,
+		Module:    global.Module,
+		Name:      global.Name,
+		Signature: air.Signature{Return: global.Type},
+		Locals:    global.Initializer.Locals,
+		Body:      air.Block{Result: &global.Initializer.Value, ResultPos: pos},
+		Pos:       pos,
+	}
 }
 
 type moveCheck struct {
@@ -581,6 +632,10 @@ type mover struct {
 	// lent holds the pointers made to a value nothing keeps; see
 	// FunctionPlan.Lent.
 	lent map[*air.Expr]bool
+	// toC holds the `&mut` arguments of a call to C, which writes the
+	// elements or fields they point at but cannot grow or free Ard's
+	// storage (writableCellOf).
+	toC map[*air.Expr]bool
 	// emptied holds the reads that take part of a temporary; see
 	// FunctionPlan.Emptied.
 	emptied map[*air.Expr]bool
@@ -642,7 +697,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, gone: map[*air.Expr]map[int]goneOperand{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, gone: map[*air.Expr]map[int]goneOperand{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, toC: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{}, held: map[*air.Expr]*air.Expr{}, copied: map[air.LocalID]bool{},
 		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID][]air.LocalID{},
 	}
@@ -1287,6 +1342,7 @@ func (m *mover) operand(e *air.Expr) bool {
 		// a cell for the value, so the value is a temporary and the
 		// pointer is to where it is kept until the statement is done.
 		m.lent[e] = true
+		m.writableCellOf(e, payload)
 		m.operand(e.Target)
 		return true
 	}
@@ -1305,6 +1361,37 @@ func (m *mover) operand(e *air.Expr) bool {
 	}
 	m.expr(e, "")
 	return temporary
+}
+
+// writableCellOf reports `&mut` of a value the statement does not own:
+// one a binding, an `Any` or a c::Handle holds, reached through `or`, a
+// match, `unsafe::cast` or `value()`. The pointer is to a cell made for the
+// statement, which gets a copy of the value's descriptor and shares its
+// storage; a change through it that grows or replaces that storage frees
+// what the owner still holds, which frees it again. `&` of such a value
+// only reads it, and `&mut` of a new value is the cell's own. C, given
+// the pointer for a call, writes the elements or fields it points at,
+// which are the owner's own, and cannot grow or free the storage.
+func (m *mover) writableCellOf(e *air.Expr, payload *air.ReferenceExprPayload) {
+	if payload.ReadOnly || m.toC[e] || e.Target == nil || m.fresh(e.Target) || !(m.movable(e.Target.Type) || m.implicit(e.Target.Type)) {
+		return
+	}
+	what := "a value this statement does not own"
+	if isHandleValue(e.Target) {
+		what = "the value a `c::Handle` lends"
+	}
+	m.report(fmt.Sprintf("`&mut` of %s cannot be written through", what),
+		"bind the value to a `mut` name and pass `&mut` of that, or pass `&` to only read it",
+		air.SourcePos{}, "")
+}
+
+// cArguments records the `&mut` arguments of a call to C (toC).
+func (m *mover) cArguments(e *air.Expr) {
+	for i := range e.Args {
+		if e.Args[i].Kind == air.ExprMutRef {
+			m.toC[&e.Args[i]] = true
+		}
+	}
 }
 
 // share records that local is bound to part of another binding's value.
@@ -1769,6 +1856,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 		// `&mut T{...}` puts a new value in a cell of its own, which keeps
 		// it; the value is not a temporary.
 		if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && payload.Mode == air.FreshValue {
+			m.writableCellOf(e, payload)
 			m.expr(e.Target, "")
 			return
 		}
@@ -1883,6 +1971,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 			m.expr(arg, "passed to `c::handle`")
 			return
 		}
+		m.cArguments(e)
 	case air.ExprForeignMethodCall:
 		if isHandleValue(e) {
 			m.expr(e.Target, "")
@@ -1893,6 +1982,7 @@ func (m *mover) expr(e *air.Expr, how string) {
 			m.taken(e, how)
 			return
 		}
+		m.cArguments(e)
 	case air.ExprTryResult, air.ExprTryMaybe:
 		// fresh, all: what `try` unwraps is the try's to free.
 		if e.Kind == air.ExprTryMaybe && e.Target != nil && (how != "" || m.fresh(e.Target)) {

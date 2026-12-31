@@ -437,13 +437,15 @@ func (c *fnCtx) newCHandle(e *air.Expr) (Temp, error) {
 		if err != nil {
 			return NoTemp, err
 		}
+		fn := c.l.dropNothingFn()
 		if owns {
-			fn, err := c.l.dropFn(valueID)
-			if err != nil {
+			if fn, err = c.l.dropFn(valueID); err != nil {
 				return NoTemp, err
 			}
-			drop = c.funcAddr(fn)
 		}
+		// Without the collector the runtime frees the box after calling
+		// the drop, so a value that owns nothing has one that does nothing.
+		drop = c.funcAddr(fn)
 	}
 	return c.rt("ard_c_handle_new", c.box(v), c.constStr(c.handleTypeName(valueID)), drop), nil
 }
@@ -468,8 +470,15 @@ func (c *fnCtx) handleValueType(handle air.TypeID) (air.TypeID, *Type, error) {
 	if len(info.GenericArgs) != 1 {
 		return air.NoType, nil, fmt.Errorf("native: a c::Handle without its value's type")
 	}
-	t, err := c.ty(info.GenericArgs[0])
-	return info.GenericArgs[0], t, err
+	// Under this instance's type arguments: in a generic function the
+	// argument may be a type parameter, which ownsStorage and dropFn,
+	// asked of the lowerer, would not resolve.
+	id, err := c.cty(info.GenericArgs[0])
+	if err != nil {
+		return air.NoType, nil, err
+	}
+	t, err := c.l.nt(id)
+	return id, t, err
 }
 
 // cHandleMethod lowers a method of a c::Handle.

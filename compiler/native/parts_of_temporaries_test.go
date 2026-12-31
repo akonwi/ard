@@ -301,12 +301,11 @@ fn tag(t: &mut [Str]) {
 	}
 	for _, c := range cases {
 		program := soundnessPrelude + decls + "fn main() {\n  " + c.body + "\n}\n"
-		// The module binding's list and string, and the list's storage,
-		// are live at exit.
+		// The module binding's list and its string are live at exit.
 		live := 0
 		if strings.Contains(c.body, "GL") {
 			program = soundnessPrelude + global + decls + "fn main() {\n  " + c.body + "\n}\n"
-			live = 3
+			live = 2
 		}
 		want := c.want
 		t.Run(c.name, func(t *testing.T) {

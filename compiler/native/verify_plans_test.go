@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/akonwi/ard/compiler/air"
 	"github.com/akonwi/ard/compiler/ownership"
 )
 
@@ -18,6 +19,16 @@ func dropsOf(plan *ownership.FunctionPlan) *FunctionDrops {
 	to := reflect.ValueOf(drops).Elem()
 	for i := 0; i < from.NumField(); i++ {
 		to.FieldByName(from.Type().Field(i).Name).Set(from.Field(i))
+	}
+	return drops
+}
+
+// dropPlanOf hands an ownership plan to the native lowering, as cli's
+// dropPlan does.
+func dropPlanOf(plan *ownership.Plan) *DropPlan {
+	drops := &DropPlan{Functions: map[*air.Function]*FunctionDrops{}, Globals: plan.Globals}
+	for fn, facts := range plan.Functions {
+		drops.Functions[fn] = dropsOf(facts)
 	}
 	return drops
 }

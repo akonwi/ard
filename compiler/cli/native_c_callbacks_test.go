@@ -954,10 +954,11 @@ fn main() {
 			if _, err := fmt.Sscanf(stderr.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
 				t.Fatalf("stderr = %q: %v", stderr.String(), err)
 			}
-			// What G holds at the end: a list and its string, and the
-			// one the module tables keep.
-			if live > 3 {
-				t.Fatalf("%d objects live at exit, want at most what G holds", live)
+			// What G holds at the end: its list and the string "r 2". At
+			// f530ad7b a third was allowed for, which was the temporary
+			// G's initializer made and never freed.
+			if live != 2 {
+				t.Fatalf("%d objects live at exit, want the 2 G holds", live)
 			}
 		}
 	})

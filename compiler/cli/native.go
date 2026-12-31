@@ -147,7 +147,7 @@ func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions 
 
 // dropPlan hands the ownership check's findings to the native target.
 func dropPlan(plan *ownership.Plan) *native.DropPlan {
-	drops := &native.DropPlan{Functions: make(map[*air.Function]*native.FunctionDrops, len(plan.Functions))}
+	drops := &native.DropPlan{Functions: make(map[*air.Function]*native.FunctionDrops, len(plan.Functions)), Globals: plan.Globals}
 	for fn, facts := range plan.Functions {
 		drops.Functions[fn] = &native.FunctionDrops{Owners: facts.Owners, Moves: facts.Moves, Copies: facts.Copies, CaptureCopies: facts.CaptureCopies, Temporaries: facts.Temporaries, Matched: facts.Matched, Owning: facts.Owning, Unwrapped: facts.Unwrapped, Lent: facts.Lent, Emptied: facts.Emptied, Held: facts.Held, Copied: facts.Copied, Replaces: facts.Replaces, Boxes: facts.Boxes, Scoped: facts.Scoped}
 	}

@@ -248,7 +248,8 @@ fn maker(own ys: [Str]) fn() Str {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			if want == "" {
-				checkBuildsAndSound(t, src, 3)
+				// GS's list and its string.
+				checkBuildsAndSound(t, src, 2)
 				return
 			}
 			checkBuildsUnlessRefusedFor(t, src, want)

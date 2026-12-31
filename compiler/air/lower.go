@@ -3896,7 +3896,7 @@ func (fl *functionLowerer) lowerForInList(loop *checker.ForInList) ([]Stmt, erro
 		visibleIndex = fl.defineLocal(loop.Index, intType, false)
 	}
 
-	stmts := []Stmt{{Kind: StmtLet, Local: listLocal, Name: loop.Cursor + "$list", Type: list.Type, Value: list, Take: loop.Own}}
+	stmts := []Stmt{{Kind: StmtLet, Local: listLocal, Name: loop.Cursor + "$list", Type: list.Type, Value: list, Take: loop.Own, Walked: true}}
 	if loop.Vacate != nil {
 		vacate, err := fl.lowerVacate(loop.Vacate)
 		if err != nil {
@@ -3964,7 +3964,7 @@ func (fl *functionLowerer) lowerForInMap(loop *checker.ForInMap) ([]Stmt, error)
 		return nil, err
 	}
 
-	stmts := []Stmt{{Kind: StmtLet, Local: mapLocal, Name: loop.Key + "$map", Type: m.Type, Value: m, Take: loop.Own}}
+	stmts := []Stmt{{Kind: StmtLet, Local: mapLocal, Name: loop.Key + "$map", Type: m.Type, Value: m, Take: loop.Own, Walked: true}}
 	if loop.Vacate != nil {
 		vacate, err := fl.lowerVacate(loop.Vacate)
 		if err != nil {

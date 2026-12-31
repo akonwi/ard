@@ -264,6 +264,11 @@ func (f *fnFlow) value(e *air.Expr, dst flowDest) {
 // Inference cannot see into any of them. A declaration is available for the
 // first two: a function type and a trait method both mark `own` parameters.
 func (f *fnFlow) indirectSink(e *air.Expr, i int) escape {
+	if i == 0 && handleArgument(e) != nil {
+		// `c::handle` keeps its value until C deletes the handle (ADR
+		// 0137): a closure given to it owns what it captured.
+		return stored
+	}
 	if !f.escapes.declared {
 		return assumed
 	}

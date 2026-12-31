@@ -672,8 +672,11 @@ func TestTLS(t *testing.T) {
 			if _, err := fmt.Sscanf(stderr.String(), "ard: %d collections, %d objects live", &collections, &live); err != nil {
 				t.Fatalf("stderr = %q: %v", stderr.String(), err)
 			}
-			if collections != 0 || live > 32 {
-				t.Errorf("%s: %d collections and %d objects live at exit, want 0 and at most 32", asked, collections, live)
+			// What the module bindings of the modules it uses hold:
+			// ard/time's month_names and weekday_names, and
+			// ard/crypto/x509's bundles (heldAtExit).
+			if collections != 0 || live != 3 {
+				t.Errorf("%s: %d collections and %d objects live at exit, want 0 and 3", asked, collections, live)
 			}
 		}
 	})
