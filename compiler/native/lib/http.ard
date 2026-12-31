@@ -2,6 +2,7 @@ use ard/async
 use ard/io
 use ard/net
 use ard/rt
+use ard/time
 use ard/tls
 
 // HTTP/1.1, as a server and as a client, over `ard/net`, and as a client
@@ -845,15 +846,36 @@ impl Server {
   // by no other, so it may count or change what it captures.
   fn serve(make: fn() fn(Request, &mut Response)) {
     mut open = true
+    mut pause = 0
     while open {
       match self.accept() {
         ok(conn) => {
+          pause = 0
           let handler = make()
           async::start(fn() {
             conn.serve(handler)
           })
         },
-        err(_) => { open = false },
+        err(problem) => {
+          match problem == "the socket is closed" {
+            true => { open = false },
+            false => {
+              // Out of descriptors or memory for now, as a busy server
+              // may be: it waits a while and accepts again, longer each
+              // time it fails, up to a second.
+              pause = match pause == 0 {
+                true => 5 * time::millisecond,
+                false => {
+                  match pause * 2 > time::second {
+                    true => time::second,
+                    false => pause * 2,
+                  }
+                },
+              }
+              time::sleep(pause)
+            },
+          }
+        },
       }
     }
   }
