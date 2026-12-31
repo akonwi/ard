@@ -2,6 +2,30 @@ package ownership
 
 import "github.com/akonwi/ard/compiler/air"
 
+// eachOperand is eachChild in the order the program evaluates the
+// operands: a call's arguments in the order they are written (ArgOrder),
+// which is not the order of its parameters when some are named, as the
+// moves walk (mover.call) and the native lowering take them.
+func eachOperand(e *air.Expr, expr func(*air.Expr), block func(*air.Block)) {
+	order := e.ArgOrder()
+	if len(order) == 0 || len(order) != len(e.Args) {
+		eachChild(e, expr, block)
+		return
+	}
+	if e.Target != nil {
+		expr(e.Target)
+	}
+	for _, i := range order {
+		if i >= 0 && i < len(e.Args) {
+			expr(&e.Args[i])
+		}
+	}
+	// Nothing but the arguments of a call has an order of its own.
+	shallow := *e
+	shallow.Target, shallow.Args = nil, nil
+	eachChild(&shallow, expr, block)
+}
+
 // eachChild calls expr for every direct sub-expression of e and block for
 // every block nested directly in it.
 func eachChild(e *air.Expr, expr func(*air.Expr), block func(*air.Block)) {

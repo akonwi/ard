@@ -362,6 +362,8 @@ type borrowCheck struct {
 	// walks, whose temporaries block frees after the loop.
 	keepGone     bool
 	goneReported map[air.LocalID]bool
+	// within is what is kept of the order within a statement.
+	within *within
 }
 
 type goneKey struct {
@@ -595,7 +597,7 @@ func (b *borrowCheck) nameLoans(local air.LocalID, e *air.Expr) loans {
 
 // checkBorrows reports the borrow errors in the function m has walked.
 func checkBorrows(m *mover) {
-	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, assignedBy: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1, subjectDone: map[*air.Expr]bool{}}
+	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, assignedBy: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1, subjectDone: map[*air.Expr]bool{}, within: newWithin()}
 	b.ending = map[air.LocalID]bool{}
 	b.catches = map[*air.Block]bool{}
 	eachExpr(&m.fn.Body, func(e *air.Expr) {
@@ -629,6 +631,7 @@ func checkBorrows(m *mover) {
 			atExit.add(captured.Local)
 		}
 	}
+	b.within.exit = atExit
 	b.liveBlock(&m.fn.Body, atExit)
 	b.live = atExit
 	b.block(&m.fn.Body)
@@ -720,6 +723,8 @@ func (b *borrowCheck) liveExpr(e *air.Expr, out localSet) localSet {
 	if e == nil {
 		return out
 	}
+	b.noteLiveAt(e, out)
+	b.pinLends(e, out)
 	if local, ok := localOf(e); ok {
 		out.add(local)
 		return out
@@ -738,12 +743,16 @@ func (b *borrowCheck) liveExpr(e *air.Expr, out localSet) localSet {
 	var before []*air.Expr
 	if eachResult(e, func(blk *air.Block) { branches = append(branches, blk) }, func(child *air.Expr) { before = append(before, child) }) {
 		in := newLocalSet(len(b.m.fn.Locals))
+		after := out
 		if _, isTry := e.Payload.(*air.TryExprPayload); isTry {
-			// A try that succeeds skips its catch block.
+			// A try that succeeds skips its catch block, and the function
+			// returns the catch block's value: what is in use after it is
+			// what is in use as the function returns.
 			in.union(out)
+			after = b.within.exit
 		}
 		for _, branch := range branches {
-			in.union(b.liveBlock(branch, out.clone()))
+			in.union(b.liveBlock(branch, after.clone()))
 		}
 		// A name a pattern binds is bound anew each time the expression
 		// runs, before any branch reads it.
@@ -760,7 +769,7 @@ func (b *borrowCheck) liveExpr(e *air.Expr, out localSet) localSet {
 		block *air.Block
 	}
 	var parts []part
-	eachChild(e, func(child *air.Expr) { parts = append(parts, part{expr: child}) }, func(blk *air.Block) { parts = append(parts, part{block: blk}) })
+	eachOperand(e, func(child *air.Expr) { parts = append(parts, part{expr: child}) }, func(blk *air.Block) { parts = append(parts, part{block: blk}) })
 	for i := len(parts) - 1; i >= 0; i-- {
 		if parts[i].block != nil {
 			out = b.liveBlock(parts[i].block, out)
@@ -1558,7 +1567,7 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, throug
 		how = accessHandOn
 	}
 	for local, carried := range b.held {
-		if !b.live.has(local) || local == b.replaced || local == through {
+		if !b.inUse(local, reads) || local == b.replaced || local == through {
 			continue
 		}
 		if through >= 0 && b.borrowsHolder(through, local) {
@@ -1667,6 +1676,13 @@ func (b *borrowCheck) note(mutable bool) string {
 // outstanding loan forbids. what completes the sentence "`root` is ... while
 // ...".
 func (b *borrowCheck) used(root air.LocalID, path string, reads bool, what string) {
+	if !reads {
+		how := accessChange
+		if b.throughCopy {
+			how = accessHandOn
+		}
+		b.noteAccess(root, path, how, what)
+	}
 	holder, made, mutable, found := b.conflict(root, path, reads, -1)
 	if !found && !reads {
 		root, holder, made, mutable, found = b.changedThrough(root, path, what)
@@ -1712,7 +1728,15 @@ func (b *borrowCheck) block(blk *air.Block) {
 	if blk.ResultPos.Line > 0 {
 		b.pos = blk.ResultPos
 	}
+	if b.catches[blk] {
+		outer := b.within.returning
+		b.within.returning = true
+		defer func() { b.within.returning = outer }()
+	}
 	b.expr(blk.Result)
+	if VerifyPlans {
+		b.verifyOrder([]*air.Expr{blk.Result}, map[air.LocalID]bool{})
+	}
 	if b.catches[blk] {
 		// What a catch block makes is returned, with the loans it carries
 		// as they are while its bindings are still there.
@@ -1823,7 +1847,9 @@ func boundWithin(blk *air.Block) []air.LocalID {
 }
 
 func (b *borrowCheck) stmt(st *air.Stmt) {
-	outerLive, outerPos := b.live, b.pos
+	outerLive, outerPos, outerWithin := b.live, b.pos, withinMark{at: b.within.at, live: b.within.live}
+	b.within.at, b.within.live = nil, nil
+	defer b.restore(outerWithin)
 	mark := len(b.pendingGone)
 	// A loop's walked value is bound by a statement whose temporaries the
 	// block frees after the loop.
@@ -1950,6 +1976,9 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.verifySlotNeeds(live)
 		}
 	}
+	if VerifyPlans {
+		b.verifyWithin(st)
+	}
 	if !keep {
 		b.releaseGone(st, mark)
 	}
@@ -1975,6 +2004,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	if e == nil {
 		return
 	}
+	defer b.restore(b.enter(e))
 	types := b.m.a.types
 	switch e.Kind {
 	case air.ExprLoadLocal, air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
@@ -2083,6 +2113,9 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				b.used(local, "", false, "called")
 				if !b.function(local) {
 					b.expr(&e.Args[i])
+				} else {
+					// What it gives up is given up here.
+					b.restore(b.enter(&e.Args[i]))
 				}
 				continue
 			}
