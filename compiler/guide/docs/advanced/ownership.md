@@ -673,7 +673,10 @@ let handle = c::handle<fn(Int32)>(handler)
 `value()` lends the value until the end of the statement that calls it.
 Call it, call a method on it, or pass it to a parameter that borrows it,
 there and then. Binding it to a name, returning it or storing it is an
-error; write `.copy()` to keep a copy. A `Str` is copied as it is bound.
+error; write `.copy()` to keep a copy. A `Str` is copied as it is bound,
+and so is a `Str` element or field of the value, as in
+`let first = names.value()[0]`. A slice of the value can't be kept past
+the statement.
 
 ```ard
 handle.value()(7)                     // fine

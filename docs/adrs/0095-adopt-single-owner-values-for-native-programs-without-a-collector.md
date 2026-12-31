@@ -520,7 +520,35 @@ capture for writing while the binding still borrows it from the earlier pass.
 From round ten through eleven, the verifier also reported an internal
 error for `first(&G)`, a call returning a borrow of a module binding or a
 part of one: it followed `placeRoot`, which stops at an element. It now
-follows the same places bindingUnder does (globalUnder).
+follows the same places bindingUnder does (globalUnder). A closure that
+stores its own parameter, as `each(&xs, fn(s: &Str) { best = s })` does,
+is refused, since the parameter may be a borrow of the caller's own
+binding; the help says to keep a copy or an index. A function value held
+in a field or an element and reassigned in a closure is still taken to
+change every module binding when called: everyDef answers for bindings
+only.
+
+Where a value lies is decided once for every expression kind (storageOf,
+with storage resolving what depends on the expression): a binding's or a
+module binding's or behind a pointer; a part or a view of its operand's;
+a pointer; new; lent until the statement ends; lasting as long as the
+program; no storage at all; or handed on from an operand, which is
+exactly what eachSource follows. A test fails for a kind added to AIR
+until it is placed. fresh, and through it madeHere, are the "new" class;
+goneAfterStatement adds the lent one; ofTemporary walks every part kind
+to the value the part lies in; and the verifier's storageNamed accepts only
+the named, static and storage-free classes. Before round thirteen each
+rule listed kinds of its own, and some missed:
+- The value a c::Handle lends, `names.value()[0]`, was not counted as gone
+  after its statement. A name for a part of it read in place. At 647b17ec
+  it read freed memory once the handle was deleted, and from c7fee347 the
+  verifier stopped it as an internal error. The name now takes a `Str` or
+  a value that copies implicitly, and a slice of it kept past the
+  statement is refused with help to copy it first.
+- The value an `Any` holds, `unsafe::cast<[Str]>(mkany()).expect("c")[0]`,
+  was not a part of the `Any`. The same happened as for the handle.
+- Embedded text bound to a name was an internal error from 166d3cf1. It
+  is the program's own bytes, which freeing leaves alone, as a literal's.
 
 A borrow of a
 part of a value an expression yields, as `&pass(p)[0]` or
