@@ -35,7 +35,13 @@ fn main() {
       ok(conn) => async::start(fn() {
         answer(conn)
       }),
-      err(e) => { open = false },
+      err(e) => {
+        match e == "the socket is closed" {
+          true => { open = false },
+          // Out of descriptors for the moment, as a busy server may be.
+          false => time::sleep(10 * time::millisecond),
+        }
+      },
     }
   }
 }
@@ -75,8 +81,10 @@ Connects to whatever is listening at `address`.
 ## `Listener`
 
 - `accept(timeout: Int?) Conn!Str` waits for the next connection. It fails
-  once the listener is closed, which is how a fiber waiting here is told to
-  stop.
+  with `the socket is closed` once the listener is closed, which is how a
+  fiber waiting here is told to stop. It also fails, for the moment, when the
+  program has no file descriptors left for the connection, as a busy server
+  may not: a server goes on listening, waits a little, and accepts again.
 - `address() Str` is the address being listened at.
 - `close()` stops listening. Connections already accepted stay open.
 

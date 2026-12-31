@@ -40,7 +40,7 @@ client asks otherwise.
 | `http::listen(address, max_body:)` | a server that is listening and has not begun to answer |
 | `server.address()` | where it is listening, which tells the port when the address said `:0` |
 | `server.serve(make)` | answers requests until the server is closed |
-| `server.accept()` | waits for the next client and returns its connection |
+| `server.accept()` | waits for the next client and returns its connection; fails with `the socket is closed` once the server is closed, and for the moment when no file descriptor is left |
 | `conn.serve(handler)` | answers that connection's requests until the client is done |
 | `server.close()` | stops listening; requests being answered are finished |
 
@@ -95,6 +95,7 @@ connections it has at once or to stop on a request, accepts them.
 ```ard
 use ard/async
 use ard/http
+use ard/time
 
 fn main() {
   let server = http::listen(":8080").expect("a port to listen at")
@@ -111,7 +112,13 @@ fn main() {
           })
         })
       },
-      err(_) => { open = false },
+      err(problem) => {
+        match problem == "the socket is closed" {
+          true => { open = false },
+          // Out of descriptors for the moment, as a busy server may be.
+          false => time::sleep(10 * time::millisecond),
+        }
+      },
     }
   }
 }
