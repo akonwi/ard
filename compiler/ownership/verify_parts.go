@@ -187,6 +187,20 @@ func (v *partVerifier) pathOf(e *air.Expr) (partPath, bool) {
 	return partPath{local: local, path: reversed(fields)}, true
 }
 
+// fieldOf resolves the field a StmtSetField assigns to a part of a
+// binding's value.
+func (v *partVerifier) fieldOf(st *air.Stmt) (partPath, bool) {
+	field := "." + strconv.Itoa(st.Field)
+	if path, ok := v.pathOf(st.Target); ok {
+		path.path += field
+		return path, true
+	}
+	if local, ok := localOf(st.Target); ok {
+		return partPath{local: local, path: field, boxed: v.pointer(st.Target.Type)}, true
+	}
+	return partPath{}, false
+}
+
 func reversed(fields []string) string {
 	var sb strings.Builder
 	for i := len(fields) - 1; i >= 0; i-- {
@@ -309,6 +323,25 @@ func (v *partVerifier) stmt(st *air.Stmt, s *partState) *partState {
 	case air.StmtDefer:
 		// It runs as the function returns; what it reads is checked above.
 		return s
+	case air.StmtSetField:
+		if field, ok := v.fieldOf(st); ok {
+			// A value put in a field of a binding's value: what holds the
+			// field must still be there, and the field, and whatever was
+			// moved out of it, is there again afterwards, even when the
+			// value was moved out of it: `s.items = s.items`.
+			for p := range s.moved[field.local] {
+				if strings.HasPrefix(field.path, p+".") {
+					v.readAfterMove(st.Target, field.local, field.path, p)
+				}
+			}
+			s = v.expr(st.Value, s)
+			for p := range s.moved[field.local] {
+				if p == field.path || strings.HasPrefix(p, field.path+".") {
+					delete(s.moved[field.local], p)
+				}
+			}
+			return s
+		}
 	}
 	s = v.expr(st.Target, s)
 	s = v.expr(st.Value, s)

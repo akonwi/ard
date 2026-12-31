@@ -3,6 +3,7 @@ package ownership
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/akonwi/ard/compiler/air"
@@ -1753,8 +1754,18 @@ func (m *mover) walkStmt(st *air.Stmt) {
 	case air.StmtAssignGlobal:
 		m.expr(st.Value, "stored in a module binding")
 	case air.StmtSetField, air.StmtSetPointee:
+		if st.Kind == air.StmtSetField && m.refill(st) {
+			return
+		}
 		m.expr(st.Target, "")
 		m.expr(st.Value, "stored in "+m.describe(st.Target))
+		if st.Kind == air.StmtSetField {
+			// The value may have been moved out of the field it is put
+			// back in: `s.items = s.items`.
+			if local, field, ok := m.fieldSet(st); ok {
+				m.putBack(local, field)
+			}
+		}
 	case air.StmtWhile:
 		m.loop(st.Condition, &st.Body, nil)
 	case air.StmtForMap:
@@ -1786,6 +1797,74 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		m.expr(st.Condition, "")
 		m.block(&st.Body, "")
 	}
+}
+
+// refill walks an assignment to a field of a partly moved value, which
+// puts a value back where parts were moved out: `s.items = ..` after
+// `let items = s.items`. It reports false, leaving the statement to the
+// rest of walkStmt, when the field is not in such a value. The value is
+// made before it is stored, and the field's old value, which the move
+// left empty, is freed as any field's old value is: the assignment
+// frees nothing a move took. A field inside a part that was moved out is
+// gone with that part, and cannot be assigned.
+func (m *mover) refill(st *air.Stmt) bool {
+	local, field, ok := m.fieldSet(st)
+	if !ok || len(m.state.parts[local]) == 0 {
+		return false
+	}
+	place := m.describe(&air.Expr{Kind: air.ExprGetField, Type: air.NoType, Target: st.Target, Payload: &air.FieldExprPayload{Field: st.Field}})
+	root := st.Target
+	for root.Kind == air.ExprGetField || root.Kind == air.ExprTupleElem {
+		root = root.Target
+	}
+	m.walked[root] = true
+	m.endCopies(local)
+	if site, moved := m.state.moved[local]; moved {
+		m.usedAfterMove(local, site)
+		return true
+	}
+	for _, moved := range sortedPaths(m.state.parts[local]) {
+		if overlap(moved, field) && len(moved) < len(field) {
+			m.usedAfterPartMove(local, place, m.state.parts[local][moved])
+			return true
+		}
+	}
+	m.expr(st.Value, "stored in "+place)
+	m.putBack(local, field)
+	return true
+}
+
+// fieldSet resolves the field a StmtSetField assigns, when it lies in the
+// value of a binding (partPlace), to that binding and the field's path.
+func (m *mover) fieldSet(st *air.Stmt) (air.LocalID, string, bool) {
+	local, path, _, ok := m.partPlace(st.Target)
+	if !ok {
+		target, isLocal := localOf(st.Target)
+		if !isLocal || m.a.types.isPointer(st.Target.Type) && !m.boxes(target) {
+			return 0, "", false
+		}
+		local, path = target, ""
+	}
+	return local, path + "." + strconv.Itoa(st.Field), true
+}
+
+// putBack records that the field at path in the value of local holds a
+// value again, and so does every part of it that was moved out.
+func (m *mover) putBack(local air.LocalID, path string) {
+	for _, moved := range sortedPaths(m.state.parts[local]) {
+		if overlap(moved, path) && len(moved) >= len(path) {
+			delete(m.state.parts[local], moved)
+		}
+	}
+}
+
+func sortedPaths(parts map[string]moveSite) []string {
+	paths := make([]string, 0, len(parts))
+	for path := range parts {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // namesElements reports whether every value local is bound to is an element

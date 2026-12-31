@@ -94,11 +94,14 @@ type fieldWay struct {
 	// pointer marks a binding that holds a pointer to the value, which a
 	// borrow of the whole copies instead of making.
 	pointer bool
+	// mutable marks a way whose fields may be assigned.
+	mutable bool
 }
 
 var fieldWays = []fieldWay{
 	{name: "let", params: "c: Bool", args: "c", open: "  let s = mk(N)\n"},
-	{name: "box", params: "c: Bool", args: "c", open: "  let s = &mut mk(N)\n", pointer: true},
+	{name: "mut", params: "c: Bool", args: "c", open: "  mut s = mk(N)\n", mutable: true},
+	{name: "box", params: "c: Bool", args: "c", open: "  let s = &mut mk(N)\n", pointer: true, mutable: true},
 	{name: "own parameter", params: "own s: S, c: Bool", args: "mk(N), c"},
 	{name: "match name", params: "src: &mut [S], c: Bool", args: "&mut [mk(N)], c", open: "  match src.pop() {\n    s => {\n", close: "    },\n    _ => NONE,\n  }\n"},
 }
@@ -113,15 +116,17 @@ type fieldKind struct {
 	empty bool
 	// ret is the field's type, for a function that returns it.
 	ret string
+	// fresh is a new value of the type.
+	fresh string
 }
 
 var fieldKinds = []fieldKind{
-	{field: "s", ret: "Str"},
-	{field: "l", moves: true, empty: true, ret: "[Int]"},
-	{field: "i", moves: true, empty: true, ret: "Inner"},
-	{field: "m", moves: true, empty: true, ret: "[Int]?"},
-	{field: "f", moves: true, ret: "fn() Int"},
-	{field: "t", ret: "Tok"},
+	{field: "s", ret: "Str", fresh: "\"new\""},
+	{field: "l", moves: true, empty: true, ret: "[Int]", fresh: "[9, 8, 7]"},
+	{field: "i", moves: true, empty: true, ret: "Inner", fresh: "Inner{xs: [5]}"},
+	{field: "m", moves: true, empty: true, ret: "[Int]?", fresh: "Maybe::new([3])"},
+	{field: "f", moves: true, ret: "fn() Int", fresh: "fn() Int { 0 }"},
+	{field: "t", ret: "Tok", fresh: "Tok{text: \"nt\", n: 0}"},
 }
 
 // fieldAfter is what a function does with the struct around taking the
@@ -134,6 +139,8 @@ type fieldAfter struct {
 	refused string
 	// notPointer skips the way that holds a pointer.
 	notPointer bool
+	// assigns marks what assigns a field, which only a mutable way may.
+	assigns bool
 }
 
 var fieldAfters = []fieldAfter{
@@ -154,6 +161,12 @@ var fieldAfters = []fieldAfter{
 	{name: "borrow of the field alive", body: "let r = &s.F\nlet v = s.F\n\"{show(v)} {show(r.*)}\"", refused: "still borrows it"},
 	{name: "borrow of the struct alive", body: "let r = BORROW\nlet v = s.F\n\"{show(v)} {r.n}\"", refused: "still borrows it"},
 	{name: "borrow of another field alive", body: "let r = &s.o\nlet v = s.F\n\"{show(v)} {r.size()}\""},
+	{name: "assigned again, then whole", body: "let v = s.F\ns.F = FRESH\n\"{show(v)} {show(s.F)} {peek(WHOLE)}\"", assigns: true},
+	{name: "taken and put back", body: "s.F = s.F\n\"{show(s.F)} {peek(WHOLE)}\"", assigns: true},
+	{name: "in a loop, assigned again before the next pass", body: "mut acc = \"\"\nfor mut k = 0; k < 2; k =+ 1 {\n  let v = s.F\n  acc = \"{acc}{show(v)}\"\n  s.F = FRESH\n}\n\"{acc} {peek(WHOLE)}\"", assigns: true},
+	{name: "in a loop, assigned again on one path", body: "mut acc = \"\"\nfor mut k = 0; k < 2; k =+ 1 {\n  let v = s.F\n  acc = \"{acc}{show(v)}\"\n  if c {\n    s.F = FRESH\n  }\n}\nacc", refused: "`s.F` was moved in an earlier pass through this loop", assigns: true},
+	{name: "in a branch, assigned again on the other", body: "mut acc = \"-\"\nif c {\n  let v = s.F\n  acc = show(v)\n} else {\n  s.F = FRESH\n}\n\"{acc} {peek(WHOLE)}\"", refused: "is used after `s.F` was moved", assigns: true},
+	{name: "in a branch, assigned again after it", body: "mut acc = \"-\"\nif c {\n  let v = s.F\n  acc = show(v)\n}\ns.F = FRESH\n\"{acc} {show(s.F)} {peek(WHOLE)}\"", assigns: true},
 }
 
 // fieldCase is one program of the grid: the functions it adds to the
@@ -183,7 +196,7 @@ func fieldGrid() []fieldCase {
 	for _, way := range fieldWays {
 		for _, kind := range fieldKinds {
 			for _, after := range fieldAfters {
-				if after.notPointer && way.pointer {
+				if after.notPointer && way.pointer || after.assigns && !way.mutable {
 					continue
 				}
 				n++
@@ -192,7 +205,7 @@ func fieldGrid() []fieldCase {
 				if way.pointer {
 					whole, borrow = "s.*", "s"
 				}
-				body := strings.NewReplacer("F", kind.field, "show(", "show_"+kind.field+"(", "WHOLE", whole, "BORROW", borrow).Replace(after.body)
+				body := strings.NewReplacer("FRESH", kind.fresh, "F", kind.field, "show(", "show_"+kind.field+"(", "WHOLE", whole, "BORROW", borrow).Replace(after.body)
 				var funcs string
 				ret := "Str"
 				if body == "RETURNED" {
@@ -298,8 +311,8 @@ func TestFieldMovesGrid(t *testing.T) {
 			runAgainstCollector(t, source)
 		})
 	}
-	if len(cases) != 402 || accepted != 230 || refused != 172 {
-		t.Errorf("%d programs, %d accepted and %d refused, want 402, 230 and 172", len(cases), accepted, refused)
+	if len(cases) != 576 || accepted != 336 || refused != 240 {
+		t.Errorf("%d programs, %d accepted and %d refused, want 576, 336 and 240", len(cases), accepted, refused)
 	}
 }
 
@@ -640,6 +653,17 @@ fn f() Int {
 }
 `,
 			line: 3, message: "`s.l` is used after it was moved",
+		},
+		{
+			name: "a field of a moved part assigned",
+			program: `fn f() Int {
+  mut s = mk(1)
+  let v = s.i
+  s.i.xs = [1]
+  v.xs.size()
+}
+`,
+			line: 4, message: "`s.i.xs` is used after `s.i` was moved",
 		},
 		{
 			name: "in the value of a select's arm",
