@@ -224,9 +224,11 @@ compiles only the modules that changed. The runtime is compiled once.
 A build writes the executable and little else. A unit's C goes straight to
 the C compiler, and only when its object is not already kept.
 
-Objects are kept under `~/.ard/cache/native/objects`, or under
+Objects are kept under `~/.ard/cache/native/v2/objects`, or under
 `ARD_CACHE_DIR` if that is set. The cache holds a few thousand and drops the
-ones used longest ago. `ARD_NATIVE_CACHE=off` compiles everything every time.
+ones used longest ago. A build whose object is dropped while it is building
+compiles that object again. `ARD_NATIVE_CACHE=off` compiles everything every
+time.
 
 A release build made with clang on macOS leaves optimizing to the linker,
 which then sees every module and the runtime as one program. Elsewhere a

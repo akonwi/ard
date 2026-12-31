@@ -332,17 +332,23 @@ func compile(files map[string][]byte, options BuildOptions) error {
 			return err
 		}
 	}
+	// Every cache an object of the build was kept in.
+	caches := []*objectCache{cache}
+	if mbed != nil {
+		caches = append(caches, mbed.cache)
+	}
 	var cLinkFlags []string
 	if len(options.CImports.All()) > 0 {
 		work := cache.work
 		if work == "" && cache.dir == "" {
 			return fmt.Errorf("native: no directory to build C imports in")
 		}
-		cObjects, flags, err := cImportObjects(cc, forTarget, options, work)
+		cObjects, flags, cCaches, err := cImportObjects(cc, forTarget, options, work)
 		if err != nil {
 			return err
 		}
 		objects = append(objects, cObjects...)
+		caches = append(caches, cCaches...)
 		cLinkFlags = flags
 	}
 	// The runtime runs fibers on several threads. The math library is its
@@ -372,7 +378,24 @@ func compile(files map[string][]byte, options BuildOptions) error {
 			link = append(link, "-Wl,-cache_path_lto,"+filepath.Join(filepath.Dir(cache.dir), "lto"))
 		}
 	}
+	if beforeLink != nil {
+		beforeLink(objects)
+	}
 	// Linked in a directory of the build's own, as each unit is compiled.
+	err = runCC(cc, cache.include, link, nil)
+	if err == nil {
+		return nil
+	}
+	// An object kept may be gone since it was handed to this build, as
+	// another build's trimming may take it: compiled again, to where it
+	// was, and linked once more.
+	restored, restoreErr := restoreObjects(objects, caches)
+	if restoreErr != nil {
+		return restoreErr
+	}
+	if !restored {
+		return err
+	}
 	return runCC(cc, cache.include, link, nil)
 }
 

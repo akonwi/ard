@@ -23,6 +23,17 @@ import (
 //
 // Set ARD_NATIVE_CACHE=off to compile every unit every time.
 
+// cacheLayout names the directory under the Ard cache that this layout of
+// kept objects, headers and link-time code is in. Compilers before it kept
+// objects in `native/objects` and headers in `native/include`, and trimmed
+// them down to the newest three thousand with no grace for what another
+// build had just been handed. They are still in use beside this one and
+// share the cache, so what this one keeps is where they do not look: a
+// build of theirs cannot remove an object a build of this one is linking.
+// A layout an older compiler may trim in a way this one cannot defend
+// against takes a new name.
+const cacheLayout = "v2"
+
 // objectCacheLimit is how many objects are kept. When there are more, the
 // ones used longest ago are removed down to three quarters of it.
 const objectCacheLimit = 4000
@@ -43,6 +54,12 @@ type objectCache struct {
 	// are (mbedtls.go). What the headers in them say is in common; the
 	// directories themselves are in each unit's key.
 	includes []string
+
+	// remakes compiles again, to where it was kept, each object this
+	// cache has handed out, should it be gone by the time it is linked
+	// (restoreObjects).
+	remakesMu sync.Mutex
+	remakes   map[string]func() error
 }
 
 var (
@@ -75,7 +92,7 @@ func newObjectCache(cc string, args []string, headers []byte) *objectCache {
 	if strings.EqualFold(os.Getenv("ARD_NATIVE_CACHE"), "off") {
 		return cache
 	}
-	dir := filepath.Join(checker.ArdCacheDir(), "native", "objects")
+	dir := filepath.Join(checker.ArdCacheDir(), "native", cacheLayout, "objects")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return cache
 	}
@@ -194,6 +211,22 @@ func (c *objectCache) fileObject(path string) (string, error) {
 // when no build has before.
 func (c *objectCache) kept(sum []byte, unit string, compileTo func(output string) error) (string, error) {
 	kept := filepath.Join(c.dir, hex.EncodeToString(sum)+".o")
+	c.remakesMu.Lock()
+	if c.remakes == nil {
+		c.remakes = map[string]func() error{}
+	}
+	if _, known := c.remakes[kept]; !known {
+		c.remakes[kept] = func() error {
+			_, err := c.keep(kept, unit, compileTo)
+			return err
+		}
+	}
+	c.remakesMu.Unlock()
+	return c.keep(kept, unit, compileTo)
+}
+
+// keep returns kept, compiling it with compileTo when it is not there.
+func (c *objectCache) keep(kept, unit string, compileTo func(output string) error) (string, error) {
 	if _, err := os.Stat(kept); err == nil {
 		// Mark it used, so that it outlasts objects no build asks for.
 		now := time.Now()
@@ -201,8 +234,14 @@ func (c *objectCache) kept(sum []byte, unit string, compileTo func(output string
 		return kept, nil
 	}
 	// Written under another name and then renamed, so that a build running
-	// at the same time never reads half an object.
-	partial, err := os.CreateTemp(c.dir, "partial-*.o")
+	// at the same time never reads half an object. It is written beside
+	// the objects, not among them, where no trimming of the objects, this
+	// compiler's or an older one's, takes it while it is being compiled.
+	partials := filepath.Join(filepath.Dir(c.dir), "partial")
+	if err := os.MkdirAll(partials, 0o755); err != nil {
+		return "", err
+	}
+	partial, err := os.CreateTemp(partials, "partial-*.o")
 	if err != nil {
 		return "", err
 	}
@@ -215,9 +254,49 @@ func (c *objectCache) kept(sum []byte, unit string, compileTo func(output string
 		os.Remove(partial.Name())
 		return "", err
 	}
-	trimObjects.Do(func() { trimObjectCache(c.dir); trimObjectCache(filepath.Join(filepath.Dir(c.dir), "include")) })
+	trimObjects.Do(func() {
+		trimObjectCache(c.dir)
+		trimObjectCache(filepath.Join(filepath.Dir(c.dir), "include"))
+		// What a build that was stopped left half written.
+		trimCache(partials, 0, time.Now().Add(-trimGrace))
+	})
 	return kept, nil
 }
+
+// restoreObjects compiles again each of objects that one of caches handed
+// out and that is gone, and reports whether any was. A cache may lose what
+// it holds, as another build's trimming may take an object after it was
+// handed to this one (cacheLayout, trimCache); a build does not fail for
+// that, but links again.
+func restoreObjects(objects []string, caches []*objectCache) (bool, error) {
+	restored := false
+	for _, object := range objects {
+		if _, err := os.Stat(object); err == nil || !os.IsNotExist(err) {
+			continue
+		}
+		for _, c := range caches {
+			if c == nil {
+				continue
+			}
+			c.remakesMu.Lock()
+			remake := c.remakes[object]
+			c.remakesMu.Unlock()
+			if remake == nil {
+				continue
+			}
+			if err := remake(); err != nil {
+				return restored, err
+			}
+			restored = true
+			break
+		}
+	}
+	return restored, nil
+}
+
+// beforeLink, when set, is called with the objects of a build just before
+// they are linked: tests take one away there.
+var beforeLink func(objects []string)
 
 // trimGrace is how long after its last use an object or a directory of
 // headers is safe from trimming. Every build marks what it uses as used when

@@ -30,7 +30,7 @@ func TestBuildKeepsObjects(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("ARD_CACHE_DIR", cache)
 	objects := func() map[string]bool {
-		entries, err := os.ReadDir(filepath.Join(cache, "native", "objects"))
+		entries, err := os.ReadDir(filepath.Join(cache, "native", cacheLayout, "objects"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,6 +90,67 @@ func TestBuildKeepsObjects(t *testing.T) {
 	}
 	if release := objects(); len(release) <= len(changed) {
 		t.Fatalf("a release build kept no objects of its own")
+	}
+}
+
+// An object taken from the cache after it was handed to a build, as
+// another build's trimming may take it, is compiled again and the program
+// linked: a build does not fail because the cache lost something. A
+// compiler before cacheLayout trimmed `native/objects` with no grace while
+// builds of this one were linking from it.
+func TestBuildCompilesAgainWhatIsGoneBeforeTheLink(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	cache := t.TempDir()
+	t.Setenv("ARD_CACHE_DIR", cache)
+	program, err := frontendForTest("main.ard", cachedProgram)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	kept := filepath.Join(cache, "native", cacheLayout, "objects")
+	// Kept first, so that the build below is handed objects already there.
+	if err := Build(program, BuildOptions{Output: filepath.Join(t.TempDir(), "program"), Debug: true}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	var taken []string
+	beforeLink = func(objects []string) {
+		for _, object := range objects {
+			if filepath.Dir(object) == kept {
+				if err := os.Remove(object); err != nil {
+					t.Errorf("remove %s: %v", object, err)
+				}
+				taken = append(taken, object)
+			}
+		}
+	}
+	defer func() { beforeLink = nil }()
+	binary := filepath.Join(t.TempDir(), "program")
+	if err := Build(program, BuildOptions{Output: binary, Debug: true}); err != nil {
+		t.Fatalf("build with its objects taken before the link: %v", err)
+	}
+	if len(taken) < 3 {
+		t.Fatalf("took %d objects, want the runtime's, the module's and the entry's", len(taken))
+	}
+	for _, object := range taken {
+		if _, err := os.Stat(object); err != nil {
+			t.Errorf("%s was not kept again: %v", object, err)
+		}
+	}
+	out, err := exec.Command(binary).Output()
+	if err != nil || strings.TrimSpace(string(out)) != "42" {
+		t.Fatalf("run printed %q: %v", out, err)
+	}
+	// What is being compiled is written where no trimming looks, and
+	// nothing is left there.
+	if left, err := os.ReadDir(filepath.Join(cache, "native", cacheLayout, "partial")); err != nil || len(left) > 0 {
+		t.Errorf("left half written: %v, %v", left, err)
+	}
+	// A build of an older compiler trims only where it kept its own.
+	for _, old := range []string{"objects", "include"} {
+		if _, err := os.Stat(filepath.Join(cache, "native", old)); err == nil {
+			t.Errorf("native/%s was written; a compiler before cacheLayout trims it", old)
+		}
 	}
 }
 

@@ -17,13 +17,14 @@ import (
 
 // cImportObjects compiles the C of each of the program's C imports: a
 // project directory's C files and the file made for the import's calls,
-// each with the import's own flags. It returns their objects and the flags
-// the program is linked with for them.
+// each with the import's own flags. It returns their objects, the flags
+// the program is linked with for them, and the caches the objects were
+// kept in.
 //
 // An object is kept as the program's are, under a key that holds every C
 // file in the import's directory, at any depth, so that a change to a
 // header a source includes from a subdirectory builds it again.
-func cImportObjects(cc string, forTarget []string, options BuildOptions, work string) (objects, ldflags []string, err error) {
+func cImportObjects(cc string, forTarget []string, options BuildOptions, work string) (objects, ldflags []string, caches []*objectCache, err error) {
 	units := map[string]*CUnit{}
 	for _, unit := range options.cUnits {
 		units[unit.Import.Path] = unit
@@ -41,23 +42,24 @@ func cImportObjects(cc string, forTarget []string, options BuildOptions, work st
 		inputs.Write(exportHeader)
 		if imp.Dir != "" {
 			if err := hashCFiles(inputs, imp.Dir); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		cache := newObjectCache(cc, args, inputs.Sum(nil))
+		caches = append(caches, cache)
 		if cache.dir == "" {
 			cache.work = work
 			if err := os.WriteFile(filepath.Join(work, checker.ExportHeaderName), exportHeader, 0o644); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		if err := cache.keepHeaders(map[string][]byte{checker.ExportHeaderName: exportHeader}, []string{checker.ExportHeaderName}); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, source := range imp.Sources {
 			object, err := cache.fileObject(source)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			objects = append(objects, object)
 		}
@@ -65,18 +67,18 @@ func cImportObjects(cc string, forTarget []string, options BuildOptions, work st
 			name, source := cUnitName(i), cUnitSource(unit)
 			if work != "" {
 				if err := os.WriteFile(filepath.Join(work, name), source, 0o644); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 			}
 			object, err := cache.object(name, source)
 			if err != nil {
-				return nil, nil, layoutError(imp, err)
+				return nil, nil, nil, layoutError(imp, err)
 			}
 			objects = append(objects, object)
 		}
 		ldflags = append(ldflags, imp.LDFlags...)
 	}
-	return objects, ldflags, nil
+	return objects, ldflags, caches, nil
 }
 
 // hashCFiles adds every C file under dir, at any depth, to sum.
