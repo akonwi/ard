@@ -363,16 +363,64 @@ fn longest(own pair: ([Str], Str)) Int {
 ```
 
 An element named `_` is freed with the rest of the tuple. A tuple the
-function may not give away, such as a parameter without `own` or a field,
-is taken apart as a copy: `let words, title = pair.copy()`.
+function may not give away, such as a parameter without `own`, is taken
+apart as a copy: `let words, title = pair.copy()`.
+
+## Taking a field out of a value
+
+A field, at any depth, can be moved out of a value one binding of the
+function owns outright (a binding it declares, an `own` parameter, a name a
+pattern gives to a value nothing else holds, or `let x = &mut T{..}`); the
+binding is then partly moved, and only the field, what holds it and the
+whole value cannot be used until the binding or the field is given a value
+again.
+
+```ard
+struct Lexer {
+  tokens: [Token],
+  errors: [ParseError],
+  cursor: Int,
+}
+
+fn scan(text: Str) ([Token], [ParseError]) {
+  let lexer = &mut Lexer::new(text)
+  lexer.scan()
+  (lexer.tokens, lexer.errors)   // both lists are taken; the rest is freed
+}
+```
+
+Other fields stay readable, and assigning the field makes the value whole
+again:
+
+```ard
+mut bag = make_bag()
+let items = bag.items      // `bag` is partly moved
+io::print(bag.name)        // another field: fine
+bag.items = []             // whole again
+keep(move bag)
+```
+
+The field is left empty where it was: an empty string, list or map, a
+`Maybe` with nothing in it. A field that has no empty value, a function
+value or a trait value, or a struct holding one, is not moved; move the
+struct whole, or keep the function in a `Maybe`. A field is not moved
+either out of a binding a closure or deferred work reads, since they read
+it when they run, or in the value of a `select`'s arm, since every arm's
+value is made before one is chosen.
+
+A field that copies implicitly, such as a string, is copied when it is
+taken, unless that is the binding's last use, where it is taken out as a
+moving one is.
 
 ## What cannot be moved
 
 A value cannot be moved out of something the binding does not own outright:
-a parameter that is not `own`, a field of another value, what a pointer
-points at, a module-level binding, the item a plain `for` loop is on, or
-what a closure captured. Those need `.copy()`. A list or a map in a field
-can be taken whole by a `for own` loop, as above.
+a parameter that is not `own`, `self` in a method, what a pointer the
+function did not make points at, a module-level binding, the item a plain
+`for` loop is on, or what a closure captured. Those need `.copy()`; a
+parameter can be declared `own` instead. A list or a map in a field the
+function may change can be taken whole by a `for own` loop, as above, which
+leaves it empty.
 
 A part of an element is the collection's as the element is, so
 `let items = bags[0].items` needs a copy too. A field of a value that a call

@@ -312,7 +312,9 @@ A value cannot be moved out of storage the binding does not own outright: a
 parameter that is not `own`, a field of another binding, the target of a
 pointer, a module binding, the element a `for` loop is visiting, or a
 closure's capture. Those need `.copy()`. A name bound by a pattern is part of
-the matched value, so moving it moves the matched binding.
+the matched value, so moving it moves the matched binding. (Amended by ADR
+0138: a field of a value one binding of the function owns outright can be
+moved out of it, which leaves that binding partly moved.)
 
 A match on a value nothing holds, such as the result of a call, owns that
 value. Each name a pattern binds owns the part it names and may give it
