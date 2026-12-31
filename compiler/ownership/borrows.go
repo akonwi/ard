@@ -616,6 +616,18 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			inner, _ := b.loansOf(arg)
 			result = result.add(inner)
 		}
+		if e.Kind == air.ExprCallClosure {
+			// A closure that outlives the call it was made in owns copies of
+			// what it captured, and a borrow it returns may be of one: the
+			// result borrows the closure where it is kept.
+			if local, ok := localOf(e.Target); ok {
+				result = result.add(loans{loan{root: local}: b.pos})
+			} else if root, path, ok := place(holderOf(e.Target)); ok && !b.holder(b.localType(root)) {
+				result = result.add(loans{loan{root: root, path: path}: b.pos})
+			} else if root, path, ok := via(holderOf(e.Target)); ok && b.pointer(root) {
+				result = result.add(loans{loan{root: root, path: path}: b.pos})
+			}
+		}
 		return result, false
 	}
 	if flowOf(e.Kind) != flowOwn {
@@ -1085,7 +1097,9 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.held[local] = b.held[local].add(b.inPlace(st.Target)).add(b.nameLoans(local, st.Target))
 		}
 	case air.StmtAssign:
-		if !b.holder(b.localType(st.Local)) {
+		if !b.holder(b.localType(st.Local)) || b.function(st.Local) {
+			// A function value that is replaced frees what it kept, which a
+			// borrow it returned may be of.
 			b.used(st.Local, "", false, "assigned")
 		}
 		carried, _ := b.loansOf(st.Value)
@@ -1515,6 +1529,11 @@ func (b *borrowCheck) returned(result *air.Expr) {
 		if b.pointer(key.root) && !b.m.boxes(key.root) {
 			// A loan of a pointer is a loan of what it borrowed, which is
 			// judged by its own entry. A pointer parameter is the caller's.
+			continue
+		}
+		if b.function(key.root) && !b.m.holdsNewValues(key.root) {
+			// A function value the function was given, and what it keeps,
+			// are the caller's.
 			continue
 		}
 		if !found || key.root < local {

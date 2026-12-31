@@ -2028,3 +2028,102 @@ func TestLoopsThatLeaveAfterAChange(t *testing.T) {
 		},
 	})
 }
+
+// A closure that outlives the call that made it owns copies of what it
+// captured, and a borrow it returns may be of one of them: the borrow is
+// tied to the closure value as one returned from a `&` parameter is tied to
+// the argument.
+func TestBorrowsReturnedByClosures(t *testing.T) {
+	const decl = `struct Keeper {
+  f: fn() &Str,
+}
+
+fn mk(n: Int) fn() &Str {
+  let s = "cap {n}"
+  fn() &Str { &s }
+}
+
+fn call_it(f: fn() &Str) &Str {
+  f()
+}
+
+`
+	runSoundCases(t, []soundCase{
+		{
+			name: "read while the closure is kept",
+			program: decl + `fn main() {
+  let f = mk(1)
+  let r = f()
+  io::print(r.*)
+  let k = Keeper{f: mk(2)}
+  io::print(k.f().*)
+  let fs = [mk(3)]
+  io::print(fs[0]().*)
+}
+`,
+			stdout: "cap 1\ncap 2\ncap 3\n",
+		},
+		{
+			name: "passed on by a function given the closure",
+			program: decl + `fn main() {
+  let f = mk(4)
+  io::print(call_it(f).*)
+}
+`,
+			stdout: "cap 4\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "the closure replaced",
+			program: decl + `fn main() {
+  mut f = mk(1)
+  let r = f()
+  f = mk(3)
+  io::print(r.*)
+}
+`,
+			line:    17,
+			message: "`f` is assigned while `r` still borrows it",
+			stdout:  "cap 1\n",
+		},
+		{
+			name: "the closure a temporary",
+			program: decl + `fn main() {
+  let r2 = mk(2)()
+  io::print(r2.*)
+}
+`,
+			line:    15,
+			message: "the call returns a borrow, and the function value it calls is gone after this statement",
+			stdout:  "cap 2\n",
+		},
+		{
+			name: "what a closure that stays in the call reads, replaced",
+			program: decl + `fn main() {
+  mut s = "a {1}"
+  let f = fn() &Str { &s }
+  let r = f()
+  s = "b {2}"
+  io::print(r.*)
+}
+`,
+			line:    18,
+			message: "`s` is assigned while `r` still borrows it for writing",
+			stdout:  "b 2\n",
+		},
+		{
+			name: "the list that keeps the closure replaced",
+			program: decl + `fn main() {
+  mut fs = [mk(3)]
+  let r = fs[0]()
+  fs = [mk(4)]
+  io::print(r.*)
+}
+`,
+			line:    17,
+			message: "`fs` is assigned while `r` still borrows it",
+			stdout:  "cap 3\n",
+		},
+	})
+}

@@ -1508,8 +1508,13 @@ func (m *mover) expr(e *air.Expr, how string) {
 // with the caller.
 func (m *mover) call(e *air.Expr) {
 	// What is called is read where it is: a function value made only to be
-	// called, as in `maker()(x)`, is a temporary like any argument.
-	m.operand(e.Target)
+	// called, as in `maker()(x)`, is a temporary like any argument. A
+	// borrow it returns may be of what it keeps, which goes with it.
+	calleeIsTemporary := m.operand(e.Target)
+	if calleeIsTemporary && m.a.types.holdsPointer(e.Type) {
+		m.report("the call returns a borrow, and the function value it calls is gone after this statement",
+			"bind the function value to a name first", air.SourcePos{}, "")
+	}
 	var order []int
 	// takes reports how the callee takes argument i, or "" when it does not.
 	takes := func(int) string { return "" }
