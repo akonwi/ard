@@ -472,7 +472,9 @@ func (e *cEmitter) function(f *Func) error {
 		return err
 	}
 	if f.Sig.Ret == nil {
-		e.line("return;")
+		if n := len(f.Body); n == 0 || f.Body[n-1].Op != OpReturn {
+			e.line("return;")
+		}
 	} else {
 		// Every path returns explicitly; this satisfies the compiler when
 		// the body ends in a call that never returns.
