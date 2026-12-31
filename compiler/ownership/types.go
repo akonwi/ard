@@ -314,6 +314,11 @@ func (t *typeFacts) holdsFunctionIn(id air.TypeID, visiting map[air.TypeID]bool)
 		// A type parameter may stand for a function value.
 		return true
 	}
+	if t.holds(id, air.TypeTraitObject) {
+		// So may the value behind a trait value, whose methods may
+		// return what it keeps.
+		return true
+	}
 	info := t.info(id)
 	if info == nil || visiting[id] {
 		return false

@@ -1186,7 +1186,7 @@ func checkBuildsUnlessRefusedFor(t *testing.T, program, refusal string) {
 	t.Helper()
 	air, err := singleOwnerFrontendForTest("main.ard", program)
 	if err != nil {
-		t.Fatalf("frontend: %v", err)
+		t.Fatalf("frontend: %v\n%s", err, program)
 	}
 	found := ownership.Check(air, ownership.Options{Include: FollowsOwnership})
 	if refusal != "" {
@@ -1285,4 +1285,296 @@ func TestCombinatorsTieTheirResultToTheCallback(t *testing.T) {
 `,
 		stdout: "6 n 2 r 4\n",
 	}})
+}
+
+// A combinator called on a value nothing keeps (a call's result, or a
+// value made in place) gives its callback the
+// payload of a temporary: a view of a list in it, or a borrow a function
+// value in it returns, outlives it. Refused, with the receiver to be bound
+// first, as an argument of a user's function is. At 069cc659 `mk().map(..)`
+// read freed memory, and `Maybe::new([..]).map(..)` was an internal error.
+// The bound receiver, and a callback returning what is its own, build.
+func TestCombinatorsOnATemporaryReceiver(t *testing.T) {
+	const decls = `struct H {
+  f: fn() &Str,
+}
+
+fn mkh(n: Int) H {
+  let s = "m {n}"
+  H{f: fn() &Str { &s }}
+}
+
+fn mk() [Str]? {
+  Maybe::new(["a {1}", "b"])
+}
+
+fn mkr() [Str]!Str {
+  Result::ok(["a {1}", "b"])
+}
+
+fn mke() Int![Str] {
+  Result::err(["a {1}", "b"])
+}
+
+fn view(l: [Str]) Slice<Str> {
+  l.slice().expect("s")
+}
+
+`
+	const refusal = "the call returns a borrow, and the value it is called on is gone after this statement"
+	show := "\n  let junk = [\"x {3}\", \"y {4}\", \"w {5}\"]\n  io::print(SHOW)\n  io::print(junk[0])\n}\n"
+	refused := map[string]string{
+		"Maybe.map on a call's result":               `let v = mk().map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })`,
+		"Maybe.map on a value made in place":         `let v = Maybe::new(["a {1}", "b"]).map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })`,
+		"Maybe.map given a named function":           `let v = mk().map(view)`,
+		"Maybe.and_then on a call's result":          `let v = mk().and_then(fn(l: [Str]) Slice<Str>? { l.slice() })`,
+		"Maybe.map on a value made of an unwrapping": `let v = Maybe::new(mk().expect("m")).map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })`,
+		"Result.map on a call's result":              `let v = mkr().map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })`,
+		"Result.and_then on a call's result":         `let v = mkr().and_then(fn(l: [Str]) Slice<Str>!Str { Result::ok(l.slice().expect("s")) })`,
+		"Result.map_err on a call's result":          `let v = mke().map_err(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })`,
+		"Maybe.map calling a function value in it":   `let v = Maybe::new(mkh(1)).map(fn(h: H) &Str { h.f() })`,
+	}
+	for name, line := range refused {
+		w := "v.expect(\"v\")[0]"
+		switch {
+		case strings.Contains(name, "map_err"):
+			w = "v.expect_err(\"v\")[0]"
+		case strings.Contains(name, "function value"):
+			w = "v.expect(\"v\").*"
+		}
+		program := soundnessPrelude + decls + "fn main() {\n  " + line + strings.Replace(show, "SHOW", w, 1)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkBuildsUnlessRefusedFor(t, program, refusal)
+		})
+	}
+	runSoundCases(t, []soundCase{{
+		name: "a temporary receiver whose callback returns what is its own, and a bound receiver",
+		program: decls + `fn main() {
+  let n = mk().map(fn(l: [Str]) Int { l.size() })
+  let s = Maybe::new(["c {1}"]).map(fn(l: [Str]) Str { "{l[0]}!" })
+  let c = mkr().map(fn(l: [Str]) [Str] { [l[0], l[1]] })
+  let e = mke().map_err(fn(l: [Str]) Int { l.size() })
+  let m = mk()
+  let v = m.map(fn(l: [Str]) Slice<Str> { l.slice().expect("s") })
+  let r = mkr()
+  let w = r.and_then(fn(l: [Str]) Slice<Str>!Str { Result::ok(l.slice(start: 1).expect("s")) })
+  let junk = ["x {3}", "y {4}", "w {5}"]
+  io::print("{n.expect("n")} {s.expect("s")} {c.expect("c")[1]} {e.expect_err("e")} {v.expect("v")[0]} {w.expect("w")[0]} {junk[0]}")
+}
+`,
+		stdout: "2 c 1! b 2 a 1 b x 3\n",
+	}})
+}
+
+// TestFunctionValuesKeptInPartsOfParameters with the holder as a method's
+// receiver: `self.p` in place of the parameter, for a method called on a
+// binding or through a pointer to it, and a `mut` method called on a
+// writable pointer or a copy of it. The same verdicts are expected: each
+// change refused at the caller, each unchanged program built. At 069cc659
+// every method was refused where it was defined ("the method returns a
+// borrow of `self`") while the same function taking the holder was
+// accepted.
+func TestFunctionValuesKeptInPartsOfReceivers(t *testing.T) {
+	const decls = `struct H {
+  f: fn() &Str,
+}
+
+struct W {
+  hs: [H],
+  h: H,
+}
+
+fn mk(n: Int) H {
+  let s = "m {n}"
+  H{f: fn() &Str { &s }}
+}
+
+`
+	type holder struct{ typ, init, init2 string }
+	holders := map[string]holder{
+		"H":         {"H", "mk(1)", "mk(2)"},
+		"list":      {"[H]", "[mk(1)]", "[mk(2)]"},
+		"list2":     {"[[H]]", "[[mk(1)]]", "[[mk(2)]]"},
+		"maybe":     {"H?", "Maybe::new(mk(1))", "Maybe::new(mk(2))"},
+		"map":       {"[Str: H]", `["k": mk(1)]`, `["k": mk(2)]`},
+		"tuple":     {"(H, Int)", "(mk(1), 1)", "(mk(2), 2)"},
+		"wstruct":   {"W", "W{hs: [mk(1)], h: mk(3)}", "W{hs: [mk(2)], h: mk(4)}"},
+		"result":    {"H!Str", "Result::ok(mk(1))", "Result::ok(mk(2))"},
+		"maybelist": {"[H]?", "Maybe::new([mk(1)])", "Maybe::new([mk(2)])"},
+	}
+	places := []struct{ holder, name, body string }{
+		{"H", "a field", "self.p.f()"},
+		{"list", "an element", "self.p[0].f()"},
+		{"list", "an element through at", `self.p.at(0).expect("h").f()`},
+		{"list", "an element of a slice", `self.p.slice().expect("s")[0].f()`},
+		{"list", "a loop", "mut found: (&Str)? = Maybe::new()\n    for h in self.p {\n      found = Maybe::new(h.f())\n    }\n    found.expect(\"e\")"},
+		{"list2", "an element of an element", "self.p[0][0].f()"},
+		{"list2", "an element through at", `self.p.at(0).expect("a")[0].f()`},
+		{"maybe", "an unwrapping", `self.p.expect("m").f()`},
+		{"maybe", "a pattern", "match self.p {\n      h => h.f(),\n      _ => panic(\"n\"),\n    }"},
+		{"maybe", "an or with a new default", "self.p.or(mk(9)).f()"},
+		{"map", "an entry", `self.p.get("k").expect("h").f()`},
+		{"map", "a pattern over an entry", "match self.p.get(\"k\") {\n      h => h.f(),\n      _ => panic(\"n\"),\n    }"},
+		{"tuple", "a destructuring", "let h, n = self.p\n    h.f()"},
+		{"wstruct", "a field of a field", "self.p.h.f()"},
+		{"wstruct", "an element of a field", "self.p.hs[0].f()"},
+		{"result", "an unwrapping", `self.p.expect("r").f()`},
+		{"result", "a pattern", "match self.p {\n      ok(h) => h.f(),\n      err(e) => panic(e),\n    }"},
+		{"maybelist", "an element of an unwrapping", `self.p.expect("m")[0].f()`},
+	}
+	// A `mut` method needs a writable pointer to call it on with the
+	// collector as well, so its binding is a cell (`&mut R{..}`).
+	modes := []struct{ name, method, call string }{
+		{"a method", "fn call() &Str", "let r = v.call()"},
+		{"a method through a pointer", "fn call() &Str", "let pv0 = &v\n  let r = pv0.call()"},
+		{"a mut method", "fn mut call() &Str", "let r = v.call()"},
+		{"a mut method through a copy of the pointer", "fn mut call() &Str", "let pv0 = v\n  let r = pv0.call()"},
+	}
+	type change struct{ name, value, cell string }
+	changes := []change{
+		{"unchanged", "", ""},
+		{"assigned", "v = R{p: INIT2}", "v.* = R{p: INIT2}"},
+		{"written through a pointer", "let pv = &mut v\n  pv.* = R{p: INIT2}", "let pv = v\n  pv.* = R{p: INIT2}"},
+		{"a field assigned", "v.p = INIT2", "v.p = INIT2"},
+	}
+	// Refused for a rule of their own, with or without a hazard.
+	refusedAnyway := map[string]string{
+		"a destructuring":          "`self.p` cannot be moved out of `self`",
+		"an or with a new default": "the call returns a borrow, and the function value it calls is gone after this statement",
+	}
+	for _, place := range places {
+		h := holders[place.holder]
+		want, anyway := refusedAnyway[place.name]
+		for _, mode := range modes {
+			for _, c := range changes {
+				cell := strings.Contains(mode.method, "mut")
+				main := "  mut v = R{p: INIT}\n  " + mode.call
+				act := c.value
+				if cell {
+					main = "  let v = &mut R{p: INIT}\n  " + mode.call
+					act = c.cell
+				}
+				if act != "" {
+					main += "\n  " + act
+				}
+				main = strings.NewReplacer("INIT2", h.init2, "INIT", h.init).Replace(main)
+				program := soundnessPrelude + decls + "struct R {\n  p: " + h.typ + ",\n}\n\nimpl R {\n  " + mode.method + " {\n    " + place.body + "\n  }\n}\n\nfn main() {\n" + main +
+					"\n  let junk = [\"x {3}\", \"y {4}\", \"w {5}\"]\n  io::print(r.*)\n  io::print(junk[0])\n}\n"
+				name := fmt.Sprintf("%s of %s, %s, %s", place.name, h.typ, mode.name, c.name)
+				unchanged := c.name == "unchanged"
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					if unchanged || anyway {
+						checkBuildsUnlessRefusedFor(t, program, want)
+						return
+					}
+					checkRefusedOrSound(t, program, 0)
+				})
+			}
+		}
+	}
+}
+
+// The receiver of a trait's method, called on the value itself, on a trait
+// value made from it or from a pointer to it, or kept in a list of trait
+// values, and the receiver of a generic struct's method: the result is tied
+// to what the receiver keeps the function value in, as for a struct's own
+// method (TestFunctionValuesKeptInPartsOfReceivers).
+func TestFunctionValuesKeptInReceiversOfTraitsAndGenerics(t *testing.T) {
+	const decls = `struct H {
+  f: fn() &Str,
+}
+
+fn mk(n: Int) H {
+  let s = "m {n}"
+  H{f: fn() &Str { &s }}
+}
+
+trait Get {
+  fn get() &Str
+}
+
+struct R {
+  p: H,
+}
+
+impl Get for R {
+  fn get() &Str {
+    self.p.f()
+  }
+}
+
+struct B {
+  item: $T,
+  h: H,
+}
+
+impl B {
+  fn get() &Str {
+    self.h.f()
+  }
+}
+
+fn via(g: Get) &Str {
+  g.get()
+}
+
+`
+	type form struct{ name, main string }
+	// MAKE binds `v`, then CALL makes `r`; each change is applied after.
+	forms := []struct {
+		name, make, call string
+		changes          []form
+	}{
+		{"a trait's method on the value", "mut v = R{p: mk(1)}", "let r = v.get()", []form{
+			{"assigned", "v = R{p: mk(2)}"},
+			{"a field assigned", "v.p = mk(2)"},
+			{"written through a pointer", "let pv = &mut v\n  pv.* = R{p: mk(2)}"},
+		}},
+		{"a trait value made from the value", "mut g: Get = R{p: mk(1)}", "let r = g.get()", []form{
+			{"assigned", "g = R{p: mk(2)}"},
+		}},
+		{"a trait value in a list", "mut gs: [Get] = [R{p: mk(1)}]", "let r = gs[0].get()", []form{
+			{"assigned", "gs = [R{p: mk(2)}]"},
+			{"an element assigned", "gs[0] = R{p: mk(2)}"},
+		}},
+		{"a trait value made from a pointer, passed", "mut v = R{p: mk(1)}", "let r = via(&v)", []form{
+			{"assigned", "v = R{p: mk(2)}"},
+			{"a field assigned", "v.p = mk(2)"},
+			{"written through a pointer", "let pv = &mut v\n  pv.* = R{p: mk(2)}"},
+		}},
+		{"a trait value made from the value, passed", "mut v = R{p: mk(1)}", "let r = via(v)", []form{
+			{"assigned", "v = R{p: mk(2)}"},
+			{"a field assigned", "v.p = mk(2)"},
+		}},
+		{"a generic struct's method", "mut v = B{item: 1, h: mk(1)}", "let r = v.get()", []form{
+			{"assigned", "v = B{item: 2, h: mk(2)}"},
+			{"a field assigned", "v.h = mk(2)"},
+			{"written through a pointer", "let pv = &mut v\n  pv.* = B{item: 2, h: mk(2)}"},
+		}},
+		{"a generic struct's method, holding the function value as its item", "mut v = B{item: mk(5), h: mk(1)}", "let r = v.get()", []form{
+			{"assigned", "v = B{item: mk(6), h: mk(2)}"},
+		}},
+	}
+	const tail = "\n  let junk = [\"x {3}\", \"y {4}\", \"w {5}\"]\n  io::print(r.*)\n  io::print(junk[0])\n}\n"
+	for _, f := range forms {
+		safe := soundnessPrelude + decls + "fn main() {\n  " + f.make + "\n  " + f.call + tail
+		t.Run(f.name+", unchanged", func(t *testing.T) {
+			t.Parallel()
+			checkBuildsUnlessRefusedFor(t, safe, "")
+		})
+		ended := soundnessPrelude + decls + "fn main() {\n  let r = {\n    " + f.make + "\n    " + strings.TrimPrefix(f.call, "let r = ") + "\n  }" + tail
+		t.Run(f.name+", let go at the end of a block", func(t *testing.T) {
+			t.Parallel()
+			checkRefusedOrSound(t, ended, 0)
+		})
+		for _, c := range f.changes {
+			program := soundnessPrelude + decls + "fn main() {\n  " + f.make + "\n  " + f.call + "\n  " + c.main + tail
+			t.Run(f.name+", "+c.name, func(t *testing.T) {
+				t.Parallel()
+				checkRefusedOrSound(t, program, 0)
+			})
+		}
+	}
 }

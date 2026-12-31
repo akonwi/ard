@@ -958,6 +958,46 @@ func (m *mover) adapted(e *air.Expr, how string) {
 	for i := range e.Args {
 		m.operand(&e.Args[i])
 	}
+	if m.receiverTied(e) && m.goneAfterStatement(e.Target) {
+		// The callback is given the payload of a value nothing keeps, and
+		// may return a view of it or call what it keeps: the result would
+		// outlive what it refers to.
+		m.report("the call returns a borrow, and the value it is called on is gone after this statement",
+			"bind the value it is called on to a name first", air.SourcePos{}, "")
+	}
+}
+
+// receiverTied reports whether a borrow `map`, `and_then` or `map_err`
+// returns may be of the value it is called on, and not only of what that
+// value borrows: the callback is given its payload, and may return a view
+// of a list in it, or call a function value in it and return a borrow of
+// what that keeps. What the payload borrows, the result carries; the
+// payload itself is gone with the value when that is a temporary.
+func (m *mover) receiverTied(e *air.Expr) bool {
+	if e.Target == nil {
+		return false
+	}
+	types := m.a.types
+	if !types.mayHoldPointer(e.Type) || types.isPointer(e.Target.Type) {
+		return false
+	}
+	return types.mayHoldList(e.Target.Type) || types.holdsFunction(e.Target.Type)
+}
+
+// goneAfterStatement reports whether e, an operand read where it is,
+// may be or refer to a value nothing keeps, which is freed when its
+// statement is done: one made here (mayBeNew) or a borrow or view of one
+// (refersToTemporary). The verifier asks the same of an operand a call's
+// result may refer into (verifyResultLoans).
+func (m *mover) goneAfterStatement(e *air.Expr) bool {
+	if e == nil {
+		return false
+	}
+	if m.mayBeNew(e) {
+		return true
+	}
+	gone, _ := m.refersToTemporary(e)
+	return gone
 }
 
 // unwrapsNew reports whether e takes a value out of a new one, through one
@@ -1786,6 +1826,35 @@ func (m *mover) expr(e *air.Expr, how string) {
 	}
 }
 
+// newDefault reports whether e is read out of an `or` whose default may be
+// new.
+func (m *mover) newDefault(e *air.Expr) bool {
+	found := false
+	var walk func(x *air.Expr)
+	walk = func(x *air.Expr) {
+		for x != nil {
+			switch x.Kind {
+			case air.ExprMaybeOr, air.ExprResultOr:
+				if len(x.Args) > 0 && m.mayBeNew(&x.Args[0]) {
+					found = true
+					return
+				}
+			}
+			if base := placeBase(x); base != nil && base != x {
+				x = base
+				continue
+			}
+			if flowOf(x.Kind) != flowOwn && x.Target != nil {
+				x = x.Target
+				continue
+			}
+			return
+		}
+	}
+	walk(e)
+	return found
+}
+
 // call walks a call. The callee takes an argument only when the parameter is
 // declared `own`; every other argument, a method's receiver included, stays
 // with the caller.
@@ -1795,8 +1864,12 @@ func (m *mover) call(e *air.Expr) {
 	// borrow it returns may be of what it keeps, which goes with it.
 	calleeIsTemporary := m.operand(e.Target)
 	if (calleeIsTemporary || m.mayBeNew(e.Target)) && m.a.types.mayHoldPointer(e.Type) {
+		help := "bind the function value to a name first"
+		if m.newDefault(e.Target) {
+			help = "bind the default of the `or` to a name first, as `let d = ..` before `x.or(d)`"
+		}
 		m.report("the call returns a borrow, and the function value it calls is gone after this statement",
-			"bind the function value to a name first", air.SourcePos{}, "")
+			help, air.SourcePos{}, "")
 	}
 	var order []int
 	// takes reports how the callee takes argument i, or "" when it does not.
