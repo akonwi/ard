@@ -1587,6 +1587,7 @@ func (b *borrowCheck) lentUnder(e *air.Expr) {
 			writes = append(writes, loan{root: local})
 		}
 	}
+	lent := len(writes)
 	for _, g := range b.m.a.callChanges(e) {
 		// What the function called may assign.
 		writes = append(writes, loan{root: b.globalRoot(g)})
@@ -1602,7 +1603,7 @@ func (b *borrowCheck) lentUnder(e *air.Expr) {
 			continue
 		}
 		for key := range b.readsFrom(operand) {
-			for _, w := range writes {
+			for i, w := range writes {
 				if w.root != key.root || !overlap(w.path, key.path) {
 					continue
 				}
@@ -1610,6 +1611,11 @@ func (b *borrowCheck) lentUnder(e *air.Expr) {
 					b.m.copies[operand] = true
 					b.m.temporaries[operand] = true
 					continue
+				}
+				if i >= lent {
+					b.report(fmt.Sprintf("`%s` may be assigned by the call while an argument of it reads it in place", b.name(w.root)),
+						"pass a copy of the argument, with `.copy()`", air.SourcePos{}, "")
+					return
 				}
 				b.report(fmt.Sprintf("%s is lent for writing while another argument of the call still borrows it", b.subject(w.root)),
 					"pass a copy of the other argument, with `.copy()`", air.SourcePos{}, "")

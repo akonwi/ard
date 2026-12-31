@@ -2399,6 +2399,50 @@ fn main() {
 			stdout:  "g 1\n",
 		},
 		{
+			name: "lent to a function that assigns it two calls down",
+			program: `mut G: [Str] = ["g {1}", "h"]
+
+fn reset() {
+  G = ["r {2}"]
+}
+
+fn log(xs: &[Str]) {
+  let x = xs[0]
+  reset()
+  io::print(x)
+  io::print(xs[0])
+}
+
+fn main() {
+  log(&G)
+}
+`,
+			line:    15,
+			message: "`G` is lent to a call that may assign it",
+			stdout:  "g 1\nr 2\n",
+		},
+		{
+			name: "an element that owns storage passed to a function that assigns it",
+			program: `mut N: [[Int]] = [[1, 2], [3]]
+
+fn reset() {
+  N = [[9]]
+}
+
+fn count(row: [Int]) {
+  reset()
+  io::print("{row.size()}")
+}
+
+fn main() {
+  count(N[0])
+}
+`,
+			line:    13,
+			message: "`N` may be assigned by the call while an argument of it reads it in place",
+			stdout:  "2\n",
+		},
+		{
 			name: "returned",
 			program: decl + `fn gp() &mut [Str] {
   &mut G
