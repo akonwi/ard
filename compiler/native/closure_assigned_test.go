@@ -34,6 +34,17 @@ fn callit(f: fn()) {
   f()
 }
 
+fn each(xs: &[Str], f: fn(&Str)) {
+  for i in [0, 1] {
+    f(&xs[i])
+  }
+}
+
+fn eachLocal(f: fn(&Str)) {
+  let mine = ["l {1}"]
+  f(&mine[0])
+}
+
 mut GS: [Str] = ["s {1}"]
 
 fn getg() &Str {
@@ -190,6 +201,26 @@ fn getg() &Str {
   }
   g()
 ` + tail, "`r` keeps a borrow of `GS` after the closure returns"},
+		// A closure given each element by a function that calls it cannot
+		// know the element outlives its call: one given a borrow of a
+		// binding of the caller's own, freed as it returns, reads freed
+		// memory, so one given a borrow into `xs` is refused as well.
+		tc{"a callback's parameter, a borrow into a list", `let xs = ["c {1}", "d {2}"]
+  mut best = first(&xs)
+  each(&xs, fn(s: &Str) {
+    if s.* == "d 2" {
+      best = s
+    }
+  })
+  let n = churn()
+  io::print(best.*)`, "`best` keeps a borrow of `s` after the closure returns"},
+		tc{"a callback's parameter, a borrow of the caller's own binding", `let xs = ["c {1}", "d {2}"]
+  mut best = first(&xs)
+  eachLocal(fn(s: &Str) {
+    best = s
+  })
+  let n = churn()
+  io::print(best.*)`, "`best` keeps a borrow of `s` after the closure returns"},
 		// A returned closure that assigns a binding of the frame it was
 		// made in, and calls what it gave it.
 		tc{"a returned closure that assigns and calls a captured function value", `let g = maker(["e {1}"])

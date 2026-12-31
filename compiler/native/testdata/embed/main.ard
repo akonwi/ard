@@ -94,7 +94,9 @@ fn once(quiet: Bool) Int {
 }
 
 fn main() {
-  say("[{embed::text("LICENSE")}]")
+  // Bound to a name, which holds the program's own bytes.
+  let license = embed::text("LICENSE")
+  say("[{license}]")
   let logo = embed::bytes("assets/logo.bin")
   say("{logo.size()} {logo.at(0).or(0)} {logo.at(2).or(9)}")
   let all = embed::bytes("assets/all.bin")

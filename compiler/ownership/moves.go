@@ -807,40 +807,19 @@ func (m *mover) madeHere(e *air.Expr) bool {
 // gone when the statement is done", is mayBeNew's: it is asked of what a
 // borrow is made of, and an `or` with a new default may be gone.
 func (m *mover) fresh(e *air.Expr) bool {
+	// storage, all: the kind's class, with a call outside the program, a
+	// conversion and a combinator decided.
+	switch m.storage(e) {
+	case storedNew:
+		return true
+	case storedHandedOn:
+	default:
+		return false
+	}
 	switch e.Kind {
-	case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait, air.ExprCopy,
-		air.ExprMakeStruct, air.ExprMakeList, air.ExprMakeListSized, air.ExprMakeFixedArray, air.ExprMakeMap, air.ExprMakeTuple,
-		air.ExprStrConcat, air.ExprToStr, air.ExprStrTrim, air.ExprStrReplace, air.ExprStrReplaceAll,
-		air.ExprStrSlice, air.ExprStrBytes, air.ExprStrRunes,
-		air.ExprMapKeys, air.ExprListToList, air.ExprChannelRecv, air.ExprMakeChannel, air.ExprMakeClosure,
-		air.ExprListPop, air.ExprDiscardingFunctionCoercion, air.ExprStrOp:
+	case air.ExprDiscardingFunctionCoercion:
 		// An adapted function is a new function value around the original.
 		return true
-	case air.ExprEmbeddedBytes, air.ExprEmbeddedFSReadFile, air.ExprEmbeddedFSReadText,
-		air.ExprEmbeddedFSReadDir, air.ExprEmbeddedFSStat, air.ExprEmbeddedFSSub:
-		// Bytes and lists made from an embedded file, and the error one of
-		// its filesystem's methods may return.
-		return true
-	case air.ExprMakeError:
-		// An error keeps a message of its own.
-		return true
-	case air.ExprForeignCall, air.ExprForeignMethodCall:
-		// What a function outside the program returns is the caller's, as
-		// what one inside it returns is, except the value a c::Handle
-		// lends.
-		return !isHandleValue(e)
-	case air.ExprScalarConvert:
-		// `Str::from` of a list of bytes or runes, or of a slice of one,
-		// makes a string with bytes of its own. Every other conversion is
-		// between numbers.
-		to, from := m.a.types.info(e.Type), (*air.TypeInfo)(nil)
-		if e.Target != nil {
-			from = m.a.types.info(e.Target.Type)
-		}
-		return to != nil && from != nil && to.Kind == air.TypeStr && (from.Kind == air.TypeList || from.Kind == air.TypeSlice)
-	case air.ExprMaybeMap, air.ExprMaybeAndThen, air.ExprResultMap, air.ExprResultAndThen, air.ExprResultMapErr:
-		// New, unless part of what it was called on carries over into it.
-		return !m.carries(e)
 	case air.ExprTryResult, air.ExprTryMaybe:
 		// What `try` hands out is as new as what it unwraps, and it takes a
 		// result whose error it may have to return.
@@ -1019,7 +998,7 @@ func (m *mover) tieGone(e *air.Expr, i int, at air.SourcePos, message, help stri
 // returns may be of a value gone after the statement through the value it
 // is called on: a borrow or a view of a temporary in the payload, which
 // the callback may return as it is; or the payload itself, when the value
-// is new and the callback may return a view of a list in it or a borrow a
+// is new or lent (mayBeGone) and the callback may return a view of a list in it or a borrow a
 // function value in it returns (callbackBorrowsItsArgument). What the
 // payload borrows of a binding, the result carries.
 func (m *mover) receiverTied(e *air.Expr) bool {
@@ -1035,7 +1014,7 @@ func (m *mover) receiverTied(e *air.Expr) bool {
 		// callback may return as it is.
 		return true
 	}
-	if !m.mayBeNew(e.Target) || !types.mayHoldList(e.Target.Type) && !types.holdsFunction(e.Target.Type) {
+	if !m.mayBeGone(e.Target) || !types.mayHoldList(e.Target.Type) && !types.holdsFunction(e.Target.Type) {
 		return false
 	}
 	return m.callbackBorrowsItsArgument(e)
@@ -1219,15 +1198,16 @@ func (m *mover) writablePointerTo(e *air.Expr) (air.LocalID, bool) {
 }
 
 // goneAfterStatement reports whether e, an operand read where it is,
-// may be or refer to a value nothing keeps, which is freed when its
-// statement is done: one made here (mayBeNew) or a borrow or view of one
-// (refersToTemporary). The verifier asks the same of an operand a call's
-// result may refer into (verifyResultLoans).
+// may be or refer to a value that is gone when its statement is done: one
+// made here that nothing keeps (mayBeNew), one lent only for the statement
+// (mayBeLent), or a borrow or view of either (refersToTemporary). The
+// verifier asks the same of an operand a call's result may refer into
+// (verifyResultLoans).
 func (m *mover) goneAfterStatement(e *air.Expr) bool {
 	if e == nil {
 		return false
 	}
-	if m.mayBeNew(e) {
+	if m.mayBeNew(e) || m.mayBeLent(e) {
 		return true
 	}
 	gone, _ := m.refersToTemporary(e)
@@ -1547,15 +1527,16 @@ func (m *mover) namesElements(local air.LocalID) bool {
 // root does not outlive the name: it takes it, as a copy when it copies
 // implicitly.
 func (m *mover) ofTemporary(e *air.Expr) bool {
-	for e != nil && e.Target != nil {
-		switch e.Kind {
-		case air.ExprListAt, air.ExprGetField, air.ExprTupleElem:
-			e = e.Target
-			continue
-		}
-		break
+	// storage, all: a part lies where its Target's value does; a slice is
+	// asked of as a whole (refersToTemporary).
+	for e != nil && e.Target != nil && e.Kind != air.ExprListSlice && storageOf(e.Kind) == storedPart {
+		e = e.Target
 	}
-	if e == nil || e.Kind == air.ExprLoadLocal || e.Kind == air.ExprLoadGlobal {
+	if e == nil {
+		return false
+	}
+	switch storageOf(e.Kind) {
+	case storedNamed, storedStatic, storedNone:
 		return false
 	}
 	return m.madeHere(e) || m.goneAfterStatement(e)
@@ -2104,7 +2085,7 @@ func (m *mover) call(e *air.Expr) {
 	// called, as in `maker()(x)`, is a temporary like any argument. A
 	// borrow it returns may be of what it keeps, which goes with it.
 	calleeIsTemporary := m.operand(e.Target)
-	if (calleeIsTemporary || m.mayBeNew(e.Target)) && m.a.types.mayHoldPointer(e.Type) {
+	if (calleeIsTemporary || m.mayBeGone(e.Target)) && m.a.types.mayHoldPointer(e.Type) {
 		help := "bind the function value to a name first"
 		if m.newDefault(e.Target) {
 			help = "bind the default of the `or` to a name first, as `let d = ..` before `x.or(d)`"
@@ -2180,9 +2161,10 @@ func (m *mover) call(e *air.Expr) {
 				if m.tiedToResult(e, i) {
 					tied(i)
 				}
-			} else if m.mayBeNew(&e.Args[i]) && m.tiedToResult(e, i) {
+			} else if m.mayBeGone(&e.Args[i]) && m.tiedToResult(e, i) {
 				// Some value the argument may be, as an `or`'s default or
-				// one branch of a conditional, is a temporary.
+				// one branch of a conditional, is a temporary, or is lent
+				// only for the statement.
 				tied(i)
 			} else if gone, _ := m.refersToTemporary(&e.Args[i]); gone && m.tiedToResult(e, i) {
 				// A borrow or a view of a temporary, given as it is or

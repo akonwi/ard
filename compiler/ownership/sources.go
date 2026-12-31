@@ -218,8 +218,10 @@ func (m *mover) mayBeNew(e *air.Expr) bool {
 			return
 		}
 		// A part of a value that may be new, as the closure in
-		// `m.or(make()).f` may be: it goes with that value.
-		if base := placeBase(source); base != nil && base != source && base.Kind != air.ExprDeref && m.mayBeNew(base) {
+		// `m.or(make()).f` may be, or the value an `Any` made here holds:
+		// it goes with that value. A slice is asked of as a whole
+		// (refersToTemporary).
+		if storageOf(source.Kind) == storedPart && source.Kind != air.ExprListSlice && source.Target != nil && m.mayBeNew(source.Target) {
 			found = true
 		}
 	})
@@ -228,7 +230,8 @@ func (m *mover) mayBeNew(e *air.Expr) bool {
 
 // refersToTemporary reports whether the value of e, a borrow or a view or
 // a value that holds one, may refer to a value nothing keeps, which is gone
-// when the statement that makes it is done. A borrow refers to what it
+// when the statement that makes it is done, or to one lent only for the
+// statement (mayBeLent). A borrow refers to what it
 // points at and a view to the storage of the list it is of, so this is a
 // pointer to a new value, as `&[1, 2]` is, or a slice of a list that may be
 // new (mayBeNew), or of such a pointer or slice, reached through wrappers,
@@ -246,7 +249,7 @@ func (m *mover) refersToTemporary(e *air.Expr) (found, slice bool) {
 				return
 			}
 			inner, _ := m.refersToTemporary(source.Target)
-			if inner || m.mayBeNew(source.Target) {
+			if inner || m.mayBeNew(source.Target) || m.mayBeLent(source.Target) {
 				found, slice = true, true
 			}
 		}

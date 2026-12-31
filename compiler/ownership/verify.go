@@ -115,9 +115,12 @@ func (m *mover) ownable(e *air.Expr) bool {
 		// fresh, all: the verifier's "is it the program's to free".
 		return m.fresh(e) || m.ownable(e.Target)
 	}
-	if empty(e) || e.Kind == air.ExprDiscardingFunctionCoercion || e.Kind == air.ExprFunctionRef {
+	if empty(e) || e.Kind == air.ExprDiscardingFunctionCoercion || storageOf(e.Kind) == storedStatic {
 		// A Maybe with nothing in it, a new function value around
-		// another, and a named function, which keeps nothing to free.
+		// another, and a value that lasts as long as the program: a named
+		// function, which keeps nothing to free, or embedded text, whose
+		// bytes are the program's, as a literal's are, and which freeing
+		// leaves alone.
 		return true
 	}
 	if flowOf(e.Kind) == flowOwn {
@@ -157,19 +160,17 @@ func storageNamed(e *air.Expr) bool {
 			if !named || empty(source) || constant(source) {
 				return
 			}
-			if localOrGlobal(source) || source.Kind == air.ExprDeref {
+			switch storageOf(source.Kind) {
+			case storedNamed, storedStatic, storedNone:
 				return
-			}
-			if source.Kind == air.ExprListSlice && source.Target != nil {
-				walk(source.Target)
-				return
-			}
-			switch source.Kind {
-			case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprGetField, air.ExprTupleElem:
+			case storedPart:
 				if source.Target != nil {
 					walk(source.Target)
 					return
 				}
+			case storedBorrow, storedNew, storedDepends, storedHandedOn:
+				// New, lent, a call's, or a pointer: not storage a name
+				// may read in place.
 			}
 			named = false
 		})

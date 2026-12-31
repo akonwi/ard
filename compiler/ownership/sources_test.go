@@ -47,3 +47,23 @@ func TestEveryKindHasAWriteUse(t *testing.T) {
 		}()
 	}
 }
+
+// Every expression kind says where its value lies, for the rules that ask
+// whether it outlives its statement (storage): a kind added to AIR fails
+// here until storageOf places it. A kind whose value is an operand's is
+// exactly one eachSource follows.
+func TestEveryExpressionKindHasAStorage(t *testing.T) {
+	for kind := air.ExprKind(0); kind <= air.LastExprKind; kind++ {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%v", r)
+				}
+			}()
+			s := storageOf(kind)
+			if (s == storedHandedOn) != (flowOf(kind) != flowOwn) {
+				t.Errorf("expression kind %d: storage %d, but flow %d", kind, s, flowOf(kind))
+			}
+		}()
+	}
+}

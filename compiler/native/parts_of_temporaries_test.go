@@ -17,6 +17,20 @@ import (
 // (`mk().slice().expect("s")[0]`), and through `.or`, a block or a field,
 // read the freed list's string once bound to a name.
 func TestPartsOfTemporariesReceivedByNames(t *testing.T) {
+	partsGrid(t, false)
+}
+
+// The same grid over the value a c::Handle lends (ADR 0137), which is gone
+// when its statement ends as a temporary is: each `mk…()` above is the
+// value() of a handle holding what it makes, and every handle is deleted
+// before the name is read. At 647b17ec an element of it, or of a slice of
+// it, bound to a name read freed memory once the handle was deleted; from
+// c7fee347 to c6dd7c1f the verifier stopped those as an internal error.
+func TestPartsOfHandleValuesReceivedByNames(t *testing.T) {
+	partsGrid(t, true)
+}
+
+func partsGrid(t *testing.T, handles bool) {
 	type kind struct {
 		name, typ, elem, other, show, init string
 	}
@@ -115,6 +129,26 @@ fn churn() Int {
 				}
 				program := soundnessPrelude + fill(decls) + fill(r.decl) + "fn main() {\n  " + fill(r.body) +
 					"\n  let n = churn()\n  io::print(" + k.show + ")\n  io::print(\"{n}\")\n}\n"
+				if handles {
+					made := strings.NewReplacer("mkw()", "hw.value()", "mkm()", "hm.value()", "mko()", "ho.value()", "mkl()", "hml.value()", "mk()", "hl.value()")
+					open := fill("let hl = c::handle<[T]>([E1, E2, E3])\n  let hw = c::handle<W>(W{s: E1, xs: [E1, E2]})\n  let hm = c::handle<[Str: T]>([\"k\": E1])\n  let ho = c::handle<T?>(Maybe::new(E1))\n  let hml = c::handle<[T]?>(Maybe::new([E1, E2]))\n  ")
+					shut := "hl.delete()\n  hw.delete()\n  hm.delete()\n  ho.delete()\n  hml.delete()\n  "
+					decl := fill(r.decl)
+					if decl != "" {
+						// The function makes its own handles, and deletes them
+						// before it returns what it read.
+						decl = fill("fn get() T {\n  ") + open + "let r = " + made.Replace(place) + "\n  " + shut + "r\n}\n\n"
+					}
+					body := fill(r.body)
+					after := shut
+					if r.decl == "" {
+						body = open + made.Replace(body)
+					} else {
+						after = ""
+					}
+					program = "use ard/c\n" + soundnessPrelude + fill(decls) + decl + "fn main() {\n  " + body +
+						"\n  " + after + "let n = churn()\n  io::print(" + k.show + ")\n  io::print(\"{n}\")\n}\n"
+				}
 				name := fmt.Sprintf("%s, %s, %s", k.name, p.name, r.name)
 				copies := k.name == "Str"
 				t.Run(name, func(t *testing.T) {

@@ -2327,10 +2327,24 @@ func (b *borrowCheck) received(local air.LocalID, e *air.Expr) loans {
 			// A Maybe, a Result or another value that holds one.
 			what = "`" + b.name(local) + "` holds"
 		}
+		lent := false
+		eachSource(e, func(source *air.Expr) {
+			if (source.Kind == air.ExprListSlice || source.Kind == air.ExprMutRef) && source.Target != nil && b.m.mayBeLent(source.Target) {
+				lent = true
+			}
+		})
+		kind := "borrow"
 		if slice {
+			kind = "slice"
+		}
+		switch {
+		case lent:
+			b.report(fmt.Sprintf("%s a %s of the value a `c::Handle` lends only until the statement ends", what, kind),
+				fmt.Sprintf("write `.copy()` on the value, bind the copy to a name, and %s that", kind), air.SourcePos{}, "")
+		case slice:
 			b.report(fmt.Sprintf("%s a slice of a value that is freed when the statement that makes it is done", what),
 				"bind the value to a name first, and slice that", air.SourcePos{}, "")
-		} else {
+		default:
 			b.report(fmt.Sprintf("%s a borrow of a value that is freed when the statement that makes it is done", what),
 				"bind the value to a name first, and borrow that", air.SourcePos{}, "")
 		}
@@ -2754,8 +2768,13 @@ func (b *borrowCheck) slotsKept() {
 		if !found {
 			continue
 		}
-		b.report(fmt.Sprintf("`%s` keeps a borrow of `%s` after the closure returns", b.name(captured.Local), b.name(root)),
-			fmt.Sprintf("give `%s` a value it owns, or a borrow of something the enclosing function keeps", b.name(captured.Local)), made, "borrowed here")
+		help := fmt.Sprintf("give `%s` a value it owns, or a borrow of something the enclosing function keeps", b.name(captured.Local))
+		if int(root) < len(b.m.fn.Signature.Params) {
+			// What the closure is given lasts only for its call, whatever
+			// it is a borrow of.
+			help = fmt.Sprintf("`%s` lasts only for the closure's call: keep a copy of what it points at, or an index into what the enclosing function keeps", b.name(root))
+		}
+		b.report(fmt.Sprintf("`%s` keeps a borrow of `%s` after the closure returns", b.name(captured.Local), b.name(root)), help, made, "borrowed here")
 	}
 }
 
