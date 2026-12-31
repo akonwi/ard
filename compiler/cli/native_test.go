@@ -566,3 +566,108 @@ func withoutTheGoToolchain(t *testing.T, test string, files map[string]string) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// fiberGlobalTests is a test that assigns a `mut` module binding in a fiber
+// it starts.
+const fiberGlobalTests = `use ard/async
+use ard/testing
+
+mut G: [Str] = ["g {1}"]
+
+test fn assigns_in_a_fiber() Void!Str {
+  let done = Chan::new<Bool>()
+  async::start(fn() {
+    G = ["r {2}"]
+    done.send(true)
+  })
+  done.recv()
+  testing::assert(G.size() == 1, "one")
+}
+`
+
+// Two fibers that use a `mut` module binding race whether the collector is
+// on or not, so a native project built with it is warned too, by every
+// command that builds it, and the program is still built. Nothing said
+// about freeing memory early applies with the collector, and no other
+// ownership rule does.
+func TestNativeFiberWarningWithTheCollector(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	const warning = "warning: `G` is a `mut` module binding, and code a fiber runs assigns it"
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "ard.toml"), []byte("name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"))
+	input := filepath.Join(root, "main.ard")
+	writeTestFile(t, input, []byte(fiberGlobalProgram))
+	writeTestFile(t, filepath.Join(root, "fiber_test.ard"), []byte(fiberGlobalTests))
+	commands := []struct {
+		name string
+		args []string
+	}{
+		{name: "build", args: []string{"build", input, "--out", filepath.Join(root, "demo")}},
+		{name: "run", args: []string{"run", input}},
+		{name: "test", args: []string{"test", root}},
+	}
+	for _, command := range commands {
+		t.Run(command.name, func(t *testing.T) {
+			stdout, stderr, err := runCLIForTest(t, command.args...)
+			if err != nil {
+				t.Fatalf("ard %s: %v\nstdout:\n%s\nstderr:\n%s", command.name, err, stdout, stderr)
+			}
+			if !strings.Contains(stderr, warning) || !strings.Contains(stderr, "sync::Mutex") {
+				t.Fatalf("stderr:\n%s\nwant the warning, with its help", stderr)
+			}
+			if strings.Contains(stderr, "error") || strings.Contains(stderr, "free") {
+				t.Fatalf("stderr:\n%s\nwant only the warning", stderr)
+			}
+		})
+	}
+	// The program is built as it was before the warning was given.
+	var reported bytes.Buffer
+	loaded, err := loadNativeProgram(&reported, input, checker.BuildOptions{})
+	if err != nil {
+		t.Fatalf("load: %v\n%s", err, reported.String())
+	}
+	if loaded.noCollector || loaded.drops != nil {
+		t.Fatalf("noCollector = %v, drops = %v: want a collected program", loaded.noCollector, loaded.drops)
+	}
+}
+
+// A native project built with the collector is not held to the other
+// ownership rules: a program that would break them without it gets no
+// diagnostic at all.
+func TestNativeCollectedProjectGetsNoOtherOwnershipDiagnostic(t *testing.T) {
+	const program = `use ard/io
+
+struct Bag {
+  items: [Int],
+}
+
+fn items(bag: Bag) &[Int] {
+  &bag.items
+}
+
+fn main() {
+  io::print("{items(Bag{items: [1]}).size()}")
+}
+`
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
+	for _, collector := range []bool{true, false} {
+		root := t.TempDir()
+		toml := manifest
+		if !collector {
+			toml += "\n[native]\ncollector = false\n"
+		}
+		writeTestFile(t, filepath.Join(root, "ard.toml"), []byte(toml))
+		input := filepath.Join(root, "main.ard")
+		writeTestFile(t, input, []byte(program))
+		var reported bytes.Buffer
+		_, err := loadNativeProgram(&reported, input, checker.BuildOptions{})
+		if collector && (err != nil || reported.Len() != 0) {
+			t.Fatalf("with the collector: err = %v, reported:\n%s", err, reported.String())
+		}
+		if !collector && (err == nil || !strings.Contains(reported.String(), "the function returns a borrow of its parameter `bag`")) {
+			t.Fatalf("without the collector: err = %v, reported:\n%s", err, reported.String())
+		}
+	}
+}

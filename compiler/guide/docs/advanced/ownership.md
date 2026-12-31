@@ -18,9 +18,10 @@ its owner goes out of scope. The compiler checks that a program never uses a
 value after it has given it away, and never keeps a value it was only lent.
 There are no lifetime annotations.
 
-These rules apply only to a project that turns the collector off. Everywhere
-else `own` and `move` are accepted and change nothing, and `.copy()` makes a
-copy.
+These rules apply only to a project that turns the collector off, apart
+from the warning about [module bindings fibers use](#module-bindings-and-fibers),
+which every native program gets. Everywhere else `own` and `move` are accepted
+and change nothing, and `.copy()` makes a copy.
 
 `ard ownership --check main.ard` reports where a program breaks the rules, and
 so does building it. The language server reports them in the editor as the
@@ -478,6 +479,10 @@ A function value is followed back to the closures it may be, through
 names, parameters and captures, so a helper that starts what it is given
 roots only what its callers give it.
 The program is still built.
+
+The fibers race with the collector too, so this warning is given on the
+native target whichever the collector setting. It is the only one of these
+rules a collected program is held to.
 
 To share a value between fibers, keep it in a `sync::Mutex` held by a
 module binding that is not `mut`:

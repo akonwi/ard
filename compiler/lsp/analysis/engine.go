@@ -813,8 +813,8 @@ func (s *Snapshot) check(filePath string, relPath string, program *parse.Program
 
 	module := c.Module()
 	diagnostics := c.Diagnostics()
-	if projectInfo != nil && projectInfo.Target == nativeTarget && projectInfo.NoCollector && len(parseErrors) == 0 {
-		diagnostics = append(diagnostics, ownershipDiagnostics(module, diagnostics, projectInfo.RootPath, filePath)...)
+	if projectInfo != nil && projectInfo.Target == nativeTarget && len(parseErrors) == 0 {
+		diagnostics = append(diagnostics, ownershipDiagnostics(module, diagnostics, projectInfo.RootPath, filePath, projectInfo.NoCollector)...)
 	}
 	return &FileAnalysis{
 		FilePath:    filePath,
@@ -830,11 +830,12 @@ func (s *Snapshot) check(filePath string, relPath string, program *parse.Program
 }
 
 // ownershipDiagnostics returns where a file breaks the ownership rules a
-// native project without the collector is built by (ADR 0095), as building
-// it would report them. The rules are checked on a program that has
-// passed the checker, so a file with errors of that kind has none of
-// these yet.
-func ownershipDiagnostics(module checker.Module, found []checker.Diagnostic, root string, filePath string) (result []checker.Diagnostic) {
+// native project is built by (ADR 0095), as building it would report them:
+// every rule without the collector, and with it only the warning about a
+// `mut` module binding code a fiber runs uses. The rules are checked on a
+// program that has passed the checker, so a file with errors of that kind
+// has none of these yet.
+func ownershipDiagnostics(module checker.Module, found []checker.Diagnostic, root string, filePath string, noCollector bool) (result []checker.Diagnostic) {
 	for _, diagnostic := range found {
 		if diagnostic.Kind == checker.Error {
 			return nil
@@ -855,8 +856,13 @@ func ownershipDiagnostics(module checker.Module, found []checker.Diagnostic, roo
 	if err != nil {
 		target = filePath
 	}
+	options := ownership.Options{Root: root, Include: native.FollowsOwnership}
+	check := ownership.FiberWarnings
+	if noCollector {
+		check = ownership.Check
+	}
 	var here []ownership.Diagnostic
-	for _, diagnostic := range ownership.Check(program, ownership.Options{Root: root, Include: native.FollowsOwnership}) {
+	for _, diagnostic := range check(program, options) {
 		// The modules a file imports are checked with it, and report in
 		// their own files.
 		if diagnostic.File == target {

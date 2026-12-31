@@ -1182,22 +1182,29 @@ func TestAnalyzeReportsAReturnedBorrowOfAParameter(t *testing.T) {
 	}
 }
 
-// A `mut` module binding a started fiber may use is warned about without
-// the collector: a warning, not an error.
+// A `mut` module binding a started fiber may use is warned about on the
+// native target, with the collector and without it: a warning, not an
+// error. With the collector it is the only ownership finding.
 func TestAnalyzeWarnsOfAModuleBindingAFiberUses(t *testing.T) {
-	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n\n[native]\ncollector = false\n"
+	const manifest = "name = \"demo\"\nard = \">= 0.1.0\"\ntarget = \"native\"\n"
 	const source = "use ard/async\n\nmut G: [Str] = [\"g\"]\n\nfn main() {\n  async::start(fn() {\n    G = [\"r\"]\n  })\n}\n"
-	root := writeProject(t, map[string]string{"ard.toml": manifest, "main.ard": source})
-	fa, err := NewWorkspace(NewEngine(root)).Snapshot().Analyze(filepath.Join(root, "main.ard"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(fa.Diagnostics) != 1 {
-		t.Fatalf("diagnostics = %v, want one", fa.Diagnostics)
-	}
-	got := fa.Diagnostics[0]
-	if got.Kind != checker.Warn || !strings.Contains(got.Message, "`G` is a `mut` module binding") || got.Location().Start.Row != 7 {
-		t.Fatalf("diagnostic = %s %q at line %d, want a warning about `G` at line 7", got.Kind, got.Message, got.Location().Start.Row)
+	for _, collector := range []bool{true, false} {
+		m := manifest
+		if !collector {
+			m += "\n[native]\ncollector = false\n"
+		}
+		root := writeProject(t, map[string]string{"ard.toml": m, "main.ard": source})
+		fa, err := NewWorkspace(NewEngine(root)).Snapshot().Analyze(filepath.Join(root, "main.ard"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fa.Diagnostics) != 1 {
+			t.Fatalf("collector %v: diagnostics = %v, want one", collector, fa.Diagnostics)
+		}
+		got := fa.Diagnostics[0]
+		if got.Kind != checker.Warn || !strings.Contains(got.Message, "`G` is a `mut` module binding") || got.Location().Start.Row != 7 {
+			t.Fatalf("collector %v: diagnostic = %s %q at line %d, want a warning about `G` at line 7", collector, got.Kind, got.Message, got.Location().Start.Row)
+		}
 	}
 }
 

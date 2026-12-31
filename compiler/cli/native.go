@@ -134,15 +134,38 @@ func loadNativeProgram(diagnosticsOut io.Writer, inputPath string, buildOptions 
 		return nil, err
 	}
 	loadedProgram := &nativeProgram{program: program, cimports: options.GoResolver.(*native.HostResolver).CImports()}
-	if project := loaded.ProjectInfo; project != nil && project.NoCollector {
-		loadedProgram.noCollector = true
-		plan, err := enforceOwnership(diagnosticsOut, program, project.RootPath)
-		if err != nil {
-			return nil, err
-		}
-		loadedProgram.drops = dropPlan(plan)
+	root := ""
+	if project := loaded.ProjectInfo; project != nil {
+		loadedProgram.noCollector = project.NoCollector
+		root = project.RootPath
 	}
+	drops, err := nativeOwnership(diagnosticsOut, program, loadedProgram.noCollector, root)
+	if err != nil {
+		return nil, err
+	}
+	loadedProgram.drops = drops
 	return loadedProgram, nil
+}
+
+// nativeOwnership holds a native program to the ownership rules of its
+// memory model (ADR 0095), writing what breaks them to out. Without the
+// collector that is every rule, and what the program frees and where is
+// returned. With it, the rules are only the warning about a `mut` module
+// binding that code a fiber runs uses, since two fibers that use one race
+// either way, and nothing is returned.
+func nativeOwnership(out io.Writer, program *air.Program, noCollector bool, root string) (*native.DropPlan, error) {
+	if !noCollector {
+		found := ownership.FiberWarnings(program, ownership.Options{Root: root, Include: native.FollowsOwnership})
+		if len(found) == 0 {
+			return nil, nil
+		}
+		return nil, diagnostics.Render(out, ownership.CheckerDiagnostics(found), diagnostics.FileSourceProvider())
+	}
+	plan, err := enforceOwnership(out, program, root)
+	if err != nil {
+		return nil, err
+	}
+	return dropPlan(plan), nil
 }
 
 // dropPlan hands the ownership check's findings to the native target.
@@ -290,15 +313,12 @@ func runNativeTests(out io.Writer, diagnosticsOut io.Writer, args testArgs) (boo
 		cases[i] = native.TestCase{Name: test.name, Function: functions[i]}
 	}
 	// Tests are built the way `ard run` builds a program.
-	build := native.BuildOptions{CImports: host.CImports()}
-	if project != nil && project.NoCollector {
-		plan, err := enforceOwnership(diagnosticsOut, program, project.RootPath)
-		if err != nil {
-			return false, err
-		}
-		build.NoCollector = true
-		build.Drops = dropPlan(plan)
+	build := native.BuildOptions{CImports: host.CImports(), NoCollector: project != nil && project.NoCollector}
+	drops, err := nativeOwnership(diagnosticsOut, program, build.NoCollector, root)
+	if err != nil {
+		return false, err
 	}
+	build.Drops = drops
 	ran, err := native.RunTests(program, cases, native.TestOptions{FailFast: args.FailFast, Build: build, Stdout: os.Stdout, Stderr: os.Stderr})
 	if err != nil {
 		return false, err

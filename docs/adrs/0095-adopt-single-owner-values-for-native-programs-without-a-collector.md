@@ -667,6 +667,13 @@ for every function of its type), and says to keep the value in a `sync::Mutex`
 held by a module binding that is not `mut`. It is a warning: the program is
 built, and behaves as before.
 
+The race does not depend on the memory model, so the warning is given on the
+native target whichever the collector setting. A program built with the
+collector gets this warning and nothing else from these rules: only the reach
+of fibers is computed for it, not the move and borrow checks, and what it is
+built from does not change. The warning says nothing about freeing, which
+only a program without the collector does. The Go target does not give it.
+
 ### Shared and graph-shaped data
 
 Two tools are provided, chosen per data structure:
@@ -684,7 +691,8 @@ Two tools are provided, chosen per data structure:
 
 These rules apply to native programs that turn the collector off. Collected
 native programs and projects that target `go` keep ADR 0057 and ADR 0073
-unchanged.
+unchanged; a collected native program gets only the warning about a `mut`
+module binding code a fiber runs uses (see Closures and fibers).
 
 `own` parameters, `move` arguments, and `.copy()` are accepted everywhere. In
 a collected program the two markers change nothing, and `.copy()` returns a value that shares no storage with its
@@ -765,7 +773,8 @@ exists because a `mut` binding cannot be changed in place today.
   these rules, and the code that frees values all have to be maintained.
 - Fibers in a program without a collector can run on several cores without
   data races on Ard values, except a `mut` module binding two fibers use,
-  which the compiler warns about. Collected programs do not get this.
+  which the compiler warns about. Collected programs do not get this, but
+  a collected native program is given the same warning.
 - Without a collector, list building gets shorter (the `&mut []` pattern
   becomes a `mut` binding), every implicit copy of a list or map becomes
   visible as `.copy()`, and programs built from pointer graphs must be
