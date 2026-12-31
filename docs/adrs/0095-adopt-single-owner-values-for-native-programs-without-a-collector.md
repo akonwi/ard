@@ -365,7 +365,18 @@ is a change through what it captured. One table says what each access
 replacement of elements through a slice) does to each kind of holder (a
 copy, a writing copy, a writer, a view, a view of an element, a name
 that copies, a reader): nothing, a copy, or a refusal. A value carries
-loans whenever it is or holds a pointer or a function value. A match
+loans whenever it is or holds a pointer or a function value, and the
+loans of everything it holds: a part taken out of it, by element, entry,
+field or pattern, carries every loan the whole does. A borrow a call
+returns carries the loans of every binding its function value, and every
+function value it is given, may be read from, since a closure that
+outlives its call owns what it captured and may return a borrow of that.
+A closure that outlives its call and captures a `mut` binding takes the
+cell the binding lives in, so the binding cannot be assigned again. The
+plan verifier checks each call that returns a borrow against these rules
+worked out independently: each binding the callee or an argument the
+result may be of is read from must be among the result's loans, or the
+call refused. A match
 subject is read as a `let` is, before its arms run,
 against every borrow an arm still uses. A call that returns a value holding a borrow is tied to every borrow
 it is given, as one that returns the borrow itself. A call given a
@@ -389,7 +400,13 @@ caller's call then borrows; a call whose argument may be a value gone
 after the statement (an `or` with a new default, a conditional with a
 new value in one branch) is refused when what it returns may borrow it,
 as one whose argument is wholly new; an argument a returned borrow
-cannot be of, as a key given by value to a lookup, is not in the way. A
+cannot be of, as a key given by value to a lookup, is not in the way.
+What may be gone is decided by one predicate for borrows and views alike:
+a borrow of a new value, or a slice of a list that may be new, as it is
+or inside a Maybe, a Result or a block's value. It applies to what a call
+is given, to what a name is bound to and to what a function returns. A
+function value or trait method given a list by value may return a view
+of it, as a function may. A
 write through a slice changes the list it
 views, element by element: it leaves other views of that list valid, and
 is checked against everything else that reads the list in place. A local function that calls itself keeps the

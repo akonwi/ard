@@ -158,10 +158,17 @@ let v = whole(m.or(["d"]))   // error: the call returns a borrow, and one of its
                              //        arguments is a value that is gone after this statement
 ```
 
+The same holds for a slice of a value nothing keeps, or a borrow of one,
+given to a call that returns a borrow, as it is or inside a Maybe:
+`view(make().slice(start: 1).expect(".."))` and `first(Maybe::new(&"t"))`
+are refused, and so is binding `Maybe::new(&"t")` to a name. A function
+value or a trait method given a list by value may return a slice of it,
+as a function may.
+
 Writing through a `&mut` slice replaces elements of the list it views:
 other slices of the list see the change, but a loop over the list, or a
 slice of one of its elements, cannot be in use while it happens, and a
-name for an element is copied. A slice of text, and the bytes of text,
+name for an element, read through a slice or not, is copied. A slice of text, and the bytes of text,
 are copies.
 
 An element of a value nothing keeps, such as the list a call returns, is
@@ -511,11 +518,21 @@ let x = xs[0]           // error: `xs` is read while `later` still borrows it fo
 ```
 
 A closure that outlives the call that made it owns copies of what it
-captured. A borrow it returns may be of one of those, so the borrow is
+captured, and takes a `mut` binding it captured along with the place the
+binding lives in: the binding cannot be assigned again afterwards.
+
+```ard
+mut s = "a"
+let later = [fn() { s = "c" }]
+s = "b"                 // error: `s` is assigned after a closure that outlives this call took it
+```
+
+A borrow such a closure returns may be of what it owns, so the borrow is
 tied to the closure value as a borrow a function returns is tied to its
-`&` argument: the closure cannot be replaced or freed while the borrow is
-in use, and calling a closure nothing keeps, as in `make()()`, cannot hand
-back a borrow. A closure that calls a function value it captured returns
+`&` argument, wherever the closure is kept: in a name, a list, a map, a
+field or a Maybe, or given to the call. The closure, and what holds it,
+cannot be replaced or freed while the borrow is in use, and calling a
+closure nothing keeps, as in `make()()`, cannot hand back a borrow. A closure that calls a function value it captured returns
 what that value returns, so its result borrows that binding too, and a
 function given a closure `own` cannot return what the closure returns:
 it frees the closure as it returns.
