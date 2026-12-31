@@ -660,14 +660,9 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			return b.loansOf(e.Target)
 		}
 		borrowed := holderOf(e.Target)
-		if root, path, ok := b.place(borrowed); ok && !b.holder(b.localType(root)) {
-			// A name that reads its value in place lends what it reads too.
-			result = loans{}.add(b.held[root])
-			result[loan{root: root, path: path, mutable: !payload.ReadOnly, cell: true}] = b.pos
-			return result, false
-		}
-		if root, path, ok := b.via(borrowed); ok && b.pointer(root) {
-			// A borrow of what a pointer points at is a borrow of whatever
+		if root, path, _, ok := b.reach(borrowed); ok && (!b.holder(b.localType(root)) || b.pointer(root)) {
+			// A name that reads its value in place lends what it reads too;
+			// a borrow of what a pointer points at is a borrow of whatever
 			// the pointer borrowed, and of the pointer.
 			result = loans{}.add(b.held[root])
 			result[loan{root: root, path: path, mutable: !payload.ReadOnly, cell: true}] = b.pos
@@ -1383,15 +1378,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			for _, index := range indexesOf(e.Target) {
 				b.expr(index)
 			}
-			if root, path, ok := b.place(borrowed); ok && !b.holder(b.localType(root)) {
-				if payload.ReadOnly {
-					b.used(root, path, true, "borrowed")
-				} else {
-					b.used(root, path, false, "borrowed for writing")
-				}
-				return
-			}
-			if root, path, ok := b.via(borrowed); ok && b.pointer(root) {
+			if root, path, _, ok := b.reach(borrowed); ok && (!b.holder(b.localType(root)) || b.pointer(root)) {
 				// A borrow made through a pointer is an access through it.
 				if payload.ReadOnly {
 					b.used(root, path, true, "borrowed")
