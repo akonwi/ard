@@ -1,9 +1,6 @@
 package ownership
 
 import (
-	"strconv"
-	"strings"
-
 	"github.com/akonwi/ard/compiler/air"
 )
 
@@ -20,6 +17,35 @@ func (b *borrowCheck) globalRoot(g air.GlobalID) air.LocalID {
 	return air.LocalID(len(b.m.fn.Locals) + int(g))
 }
 
+// rootOf resolves e to the loan root it names: a binding of the
+// function, or a `mut` module binding. A module binding that is never
+// assigned is never freed, and is no root.
+func (b *borrowCheck) rootOf(e *air.Expr) (air.LocalID, bool) {
+	if local, ok := localOf(e); ok {
+		return local, true
+	}
+	if e == nil || e.Kind != air.ExprLoadGlobal {
+		return 0, false
+	}
+	payload, _ := e.Payload.(*air.GlobalExprPayload)
+	if payload == nil || int(payload.Global) >= len(b.m.a.program.Globals) || !b.m.a.program.Globals[payload.Global].Mutable {
+		return 0, false
+	}
+	return b.globalRoot(payload.Global), true
+}
+
+// place is place for a root that is a binding or a `mut` module binding,
+// so that a module binding is lent, read in place and changed by the same
+// rules as a binding.
+func (b *borrowCheck) place(e *air.Expr) (air.LocalID, string, bool) {
+	return placeFrom(e, b.rootOf)
+}
+
+// via is via for a root that is a binding or a `mut` module binding.
+func (b *borrowCheck) via(e *air.Expr) (air.LocalID, string, bool) {
+	return viaFrom(e, b.rootOf)
+}
+
 // rootGlobal returns the module binding a loan root stands for.
 func (b *borrowCheck) rootGlobal(root air.LocalID) (air.GlobalID, bool) {
 	i := int(root) - len(b.m.fn.Locals)
@@ -27,43 +53,6 @@ func (b *borrowCheck) rootGlobal(root air.LocalID) (air.GlobalID, bool) {
 		return 0, false
 	}
 	return air.GlobalID(i), true
-}
-
-// globalPlace resolves e, a chain of fields, tuple elements and elements
-// starting at a `mut` module binding, to the binding and the fields it
-// selects. ok is false for anything else, and for a module binding that is
-// never assigned, which is never freed.
-func (b *borrowCheck) globalPlace(e *air.Expr) (air.GlobalID, string, bool) {
-	var fields []int
-	for e != nil && e.Target != nil {
-		switch e.Kind {
-		case air.ExprGetField, air.ExprTupleElem:
-			payload, _ := e.Payload.(*air.FieldExprPayload)
-			if payload == nil {
-				return 0, "", false
-			}
-			fields = append(fields, payload.Field)
-		case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:
-			// An element lies in its collection.
-			fields = fields[:0]
-		default:
-			return 0, "", false
-		}
-		e = e.Target
-	}
-	if e == nil || e.Kind != air.ExprLoadGlobal {
-		return 0, "", false
-	}
-	payload, _ := e.Payload.(*air.GlobalExprPayload)
-	if payload == nil || int(payload.Global) >= len(b.m.a.program.Globals) || !b.m.a.program.Globals[payload.Global].Mutable {
-		return 0, "", false
-	}
-	var sb strings.Builder
-	for i := len(fields) - 1; i >= 0; i-- {
-		sb.WriteByte('.')
-		sb.WriteString(strconv.Itoa(fields[i]))
-	}
-	return payload.Global, sb.String(), true
 }
 
 // changedByCall checks a call as a change to each module binding it may

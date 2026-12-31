@@ -74,6 +74,11 @@ func overlap(a, b string) bool {
 // and the path it selects. ok is false when e is not such a chain, or when it
 // goes through a pointer.
 func place(e *air.Expr) (root air.LocalID, path string, ok bool) {
+	return placeFrom(e, localOf)
+}
+
+// placeFrom is place with rootOf saying which expressions are bindings.
+func placeFrom(e *air.Expr, rootOf func(*air.Expr) (air.LocalID, bool)) (root air.LocalID, path string, ok bool) {
 	var fields []int
 	for e != nil && (e.Kind == air.ExprGetField || e.Kind == air.ExprTupleElem) && e.Target != nil {
 		payload, _ := e.Payload.(*air.FieldExprPayload)
@@ -83,16 +88,21 @@ func place(e *air.Expr) (root air.LocalID, path string, ok bool) {
 		fields = append(fields, payload.Field)
 		e = e.Target
 	}
-	root, ok = localOf(e)
+	root, ok = rootOf(e)
 	if !ok {
 		return 0, "", false
 	}
+	return root, fieldPath(fields), true
+}
+
+// fieldPath spells the path of fields, collected innermost last.
+func fieldPath(fields []int) string {
 	var sb strings.Builder
 	for i := len(fields) - 1; i >= 0; i-- {
 		sb.WriteByte('.')
 		sb.WriteString(strconv.Itoa(fields[i]))
 	}
-	return root, sb.String(), true
+	return sb.String()
 }
 
 // holderOf returns what a borrowed place lies in for the borrow rules: the
@@ -135,6 +145,11 @@ func indexesOf(e *air.Expr) []*air.Expr {
 // via is place for a chain that may also step through a pointer with `.*`:
 // it resolves what a pointer binding is used to reach.
 func via(e *air.Expr) (root air.LocalID, path string, ok bool) {
+	return viaFrom(e, localOf)
+}
+
+// viaFrom is via with rootOf saying which expressions are bindings.
+func viaFrom(e *air.Expr, rootOf func(*air.Expr) (air.LocalID, bool)) (root air.LocalID, path string, ok bool) {
 	var fields []int
 	for e != nil && e.Target != nil {
 		if e.Kind == air.ExprDeref {
@@ -151,16 +166,11 @@ func via(e *air.Expr) (root air.LocalID, path string, ok bool) {
 		fields = append(fields, payload.Field)
 		e = e.Target
 	}
-	root, ok = localOf(e)
+	root, ok = rootOf(e)
 	if !ok {
 		return 0, "", false
 	}
-	var sb strings.Builder
-	for i := len(fields) - 1; i >= 0; i-- {
-		sb.WriteByte('.')
-		sb.WriteString(strconv.Itoa(fields[i]))
-	}
-	return root, sb.String(), true
+	return root, fieldPath(fields), true
 }
 
 // loans maps each loan a value carries to where it was made.
@@ -266,13 +276,13 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 	if e == nil {
 		return nil
 	}
-	if root, path, ok := place(e); ok && !b.holder(b.localType(root)) {
+	if root, path, ok := b.place(e); ok && !b.holder(b.localType(root)) {
 		// What a name reads in place reads in turn.
 		result := loans{}.add(b.held[root])
 		result[loan{root: root, path: path}] = b.pos
 		return result
 	}
-	if root, path, ok := via(e); ok && b.pointer(root) {
+	if root, path, ok := b.via(e); ok && b.pointer(root) {
 		// What a pointer reaches, read from the pointer and from whatever
 		// the pointer borrowed: a change made through the pointer is a
 		// change to it.
@@ -280,13 +290,9 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 		result[loan{root: root, path: path}] = b.pos
 		return result
 	}
-	if _, _, ok := place(e); ok {
+	if _, _, ok := b.place(e); ok {
 		// A function value owns nothing to read in place.
 		return nil
-	}
-	if g, path, ok := b.globalPlace(e); ok {
-		// A `mut` module binding, which any call may assign.
-		return loans{loan{root: b.globalRoot(g), path: path}: b.pos}
 	}
 	switch e.Kind {
 	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt:
@@ -308,7 +314,7 @@ func (b *borrowCheck) readsFrom(e *air.Expr) loans {
 		return result
 	}
 	eachExprIn(e, func(x *air.Expr) {
-		if root, ok := localOf(x); ok && !b.holder(b.localType(root)) {
+		if root, ok := b.rootOf(x); ok && !b.holder(b.localType(root)) {
 			result = result.add(b.held[root])
 			result = result.add(loans{loan{root: root}: b.pos})
 		}
@@ -535,6 +541,9 @@ func (b *borrowCheck) localType(local air.LocalID) air.TypeID {
 	if local >= 0 && int(local) < len(b.m.fn.Locals) {
 		return b.m.fn.Locals[local].Type
 	}
+	if g, ok := b.rootGlobal(local); ok {
+		return b.m.a.program.Globals[g].Type
+	}
 	return air.NoType
 }
 
@@ -571,13 +580,13 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			return b.loansOf(e.Target)
 		}
 		borrowed := holderOf(e.Target)
-		if root, path, ok := place(borrowed); ok && !b.holder(b.localType(root)) {
+		if root, path, ok := b.place(borrowed); ok && !b.holder(b.localType(root)) {
 			// A name that reads its value in place lends what it reads too.
 			result = loans{}.add(b.held[root])
 			result[loan{root: root, path: path, mutable: !payload.ReadOnly}] = b.pos
 			return result, false
 		}
-		if root, path, ok := via(borrowed); ok && b.pointer(root) {
+		if root, path, ok := b.via(borrowed); ok && b.pointer(root) {
 			// A borrow of what a pointer points at is a borrow of whatever
 			// the pointer borrowed, and of the pointer.
 			result = loans{}.add(b.held[root])
@@ -586,9 +595,6 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		}
 		if root, ok := localOf(placeRoot(borrowed)); ok && b.holder(b.localType(root)) {
 			return b.carried(root), false
-		}
-		if g, path, ok := b.globalPlace(e.Target); ok {
-			return loans{loan{root: b.globalRoot(g), path: path, mutable: !payload.ReadOnly}: b.pos}, false
 		}
 		return nil, false
 	case air.ExprMakeClosure:
@@ -629,9 +635,9 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			// result borrows the closure where it is kept.
 			if local, ok := localOf(e.Target); ok {
 				result = result.add(loans{loan{root: local}: b.pos})
-			} else if root, path, ok := place(holderOf(e.Target)); ok && !b.holder(b.localType(root)) {
+			} else if root, path, ok := b.place(holderOf(e.Target)); ok && !b.holder(b.localType(root)) {
 				result = result.add(loans{loan{root: root, path: path}: b.pos})
-			} else if root, path, ok := via(holderOf(e.Target)); ok && b.pointer(root) {
+			} else if root, path, ok := b.via(holderOf(e.Target)); ok && b.pointer(root) {
 				result = result.add(loans{loan{root: root, path: path}: b.pos})
 			}
 		}
@@ -660,18 +666,15 @@ func (b *borrowCheck) inPlace(e *air.Expr) loans {
 	if !b.m.movable(e.Type) {
 		return nil
 	}
-	if root, path, ok := place(e); ok && !b.holder(b.localType(root)) {
+	if root, path, ok := b.place(e); ok && !b.holder(b.localType(root)) {
 		return loans{loan{root: root, path: path}: b.pos}
 	}
-	if root, path, ok := via(e); ok && b.pointer(root) {
+	if root, path, ok := b.via(e); ok && b.pointer(root) {
 		// The value is reached through a pointer: it is read from the
 		// pointer, and from whatever the pointer borrowed.
 		result := loans{}.add(b.held[root])
 		result[loan{root: root, path: path}] = b.pos
 		return result
-	}
-	if g, path, ok := b.globalPlace(e); ok {
-		return loans{loan{root: b.globalRoot(g), path: path}: b.pos}
 	}
 	return nil
 }
@@ -1059,7 +1062,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 					continue
 				}
 			case e == st.Target && (st.Kind == air.StmtSetField || st.Kind == air.StmtSetPointee):
-				if root, _, ok := via(e); ok && b.pointer(root) {
+				if root, _, ok := b.via(e); ok && b.pointer(root) {
 					// Checked below as a change to the part it names.
 					continue
 				}
@@ -1123,7 +1126,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 		// place, as one bound to it does.
 		b.held[st.Local] = b.held[st.Local].add(carried).add(b.nameLoans(st.Local, st.Value))
 	case air.StmtSetField, air.StmtSetPointee:
-		if root, path, ok := via(st.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
+		if root, path, ok := b.via(st.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
 			if st.Kind == air.StmtSetField {
 				path += "." + strconv.Itoa(st.Field)
 			}
@@ -1150,8 +1153,8 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	}
 	types := b.m.a.types
 	switch e.Kind {
-	case air.ExprLoadLocal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
-		if root, path, ok := via(e); ok {
+	case air.ExprLoadLocal, air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+		if root, path, ok := b.via(e); ok {
 			switch {
 			case !b.holder(b.localType(root)):
 				b.used(root, path, true, "read")
@@ -1171,7 +1174,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 			for _, index := range indexesOf(e.Target) {
 				b.expr(index)
 			}
-			if root, path, ok := place(borrowed); ok && !b.holder(b.localType(root)) {
+			if root, path, ok := b.place(borrowed); ok && !b.holder(b.localType(root)) {
 				if payload.ReadOnly {
 					b.used(root, path, true, "borrowed")
 				} else {
@@ -1179,7 +1182,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 				}
 				return
 			}
-			if root, path, ok := via(borrowed); ok && b.pointer(root) {
+			if root, path, ok := b.via(borrowed); ok && b.pointer(root) {
 				// A borrow made through a pointer is an access through it.
 				if payload.ReadOnly {
 					b.used(root, path, true, "borrowed")
@@ -1255,7 +1258,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	if changesInPlace(e.Kind) {
 		// The value is changed where it is held, which no borrow of it may
 		// be around to see.
-		if root, path, ok := via(e.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
+		if root, path, ok := b.via(e.Target); ok && (b.pointer(root) || !b.holder(b.localType(root))) {
 			b.used(root, path, false, "changed")
 			changed = true
 		} else if g, ok := mutableGlobalUnder(b.m.a.program, e.Target); ok {
@@ -1445,6 +1448,21 @@ func (b *borrowCheck) call(e *air.Expr) {
 			seen = append(seen, operandLoan{loan: key, operand: i})
 		}
 	}
+	if changes := b.m.a.callChanges(e); len(changes) > 0 {
+		// A module binding the function called may assign cannot be lent
+		// to it: what the function reads through the borrow in place would
+		// be freed under it.
+		for _, g := range changes {
+			root := b.globalRoot(g)
+			for _, lent := range seen {
+				if lent.root == root {
+					b.report(fmt.Sprintf("`%s` is lent to a call that may assign it", b.name(root)),
+						fmt.Sprintf("lend the call a copy, with `&%s.copy()`, or have the function read `%s` itself", b.name(root), b.name(root)), air.SourcePos{}, "")
+					return
+				}
+			}
+		}
+	}
 	b.lentUnder(e)
 }
 
@@ -1573,7 +1591,13 @@ func (b *borrowCheck) returned(result *air.Expr) {
 	}
 	name := b.name(local)
 	params := b.m.fn.Signature.Params
+	_, global := b.rootGlobal(local)
 	switch {
+	case global:
+		// Nothing ties the borrow, once returned, to the module binding,
+		// so an assignment of it would free what the borrow reaches.
+		b.report(fmt.Sprintf("the function returns a borrow of the module binding `%s`, which can be assigned while the borrow is in use", name),
+			fmt.Sprintf("return a copy of the value, or borrow `%s` where it is used", name), made, "borrowed here")
 	case local == 0 && b.m.fn.Kind == air.FunctionMethod && len(params) > 0:
 		b.report(fmt.Sprintf("the method returns a borrow of `%s`, which does not outlive it", name),
 			"return a copy of the value instead of a borrow", made, "borrowed here")

@@ -2194,33 +2194,9 @@ fn show(s: Str) {
 			stdout: "g 1\nh\n",
 		},
 	}
-	if _, err := exec.LookPath("cc"); err != nil {
-		t.Skip("no C compiler available")
-	}
-	for _, tt := range cases {
-		source := soundnessPrelude + tt.program
-		for _, debug := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/debug=%v", tt.name, debug), func(t *testing.T) {
-				t.Parallel()
-				stdout, live := runFreeing(t, source, debug)
-				if stdout != tt.stdout {
-					t.Fatalf("stdout = %q, want %q", stdout, tt.stdout)
-				}
-				// What the module bindings hold at the end is all that is
-				// left: three lists, a string, a Tok's string and a list.
-				if live > 8 {
-					t.Errorf("%d objects live at exit, want at most what the module bindings hold", live)
-				}
-			})
-		}
-		t.Run(tt.name+"/collector", func(t *testing.T) {
-			t.Parallel()
-			out, err := exec.Command(buildForTest(t, source)).Output()
-			if err != nil || string(out) != tt.stdout {
-				t.Fatalf("stdout = %q (%v), want %q", out, err, tt.stdout)
-			}
-		})
-	}
+	// What the module bindings hold at the end is all that is left: three
+	// lists, a string, a Tok's string and a list.
+	runModuleCases(t, cases, 8)
 	t.Run("assigned again and again", func(t *testing.T) {
 		count := func(resets int) int {
 			_, live := runFreeing(t, soundnessPrelude+decl+"fn main() {\n"+strings.Repeat("  reset()\n", resets)+"  io::print(G[0])\n}\n", true)
@@ -2267,6 +2243,177 @@ fn show(s: Str) {
 			line:    22,
 			message: "`N` is changed by the call while `p` still borrows it",
 			stdout:  "2\n",
+		},
+	})
+}
+
+// runModuleCases is runSoundCases for programs with `mut` module bindings,
+// whose values are not freed at exit: at most live objects may be left.
+func runModuleCases(t *testing.T, cases []soundCase, live int) {
+	t.Helper()
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("no C compiler available")
+	}
+	for _, tt := range cases {
+		source := soundnessPrelude + tt.program
+		for _, debug := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/debug=%v", tt.name, debug), func(t *testing.T) {
+				t.Parallel()
+				stdout, left := runFreeing(t, source, debug)
+				if stdout != tt.stdout {
+					t.Fatalf("stdout = %q, want %q", stdout, tt.stdout)
+				}
+				if left > live {
+					t.Errorf("%d objects live at exit, want at most the %d the module bindings hold", left, live)
+				}
+			})
+		}
+		t.Run(tt.name+"/collector", func(t *testing.T) {
+			t.Parallel()
+			out, err := exec.Command(buildForTest(t, source)).Output()
+			if err != nil || string(out) != tt.stdout {
+				t.Fatalf("stdout = %q (%v), want %q", out, err, tt.stdout)
+			}
+		})
+	}
+}
+
+// A `mut` module binding is lent, pointed into and read in place by the
+// same rules as a binding of the function, and a borrow of one is not
+// handed to a call that may assign it.
+func TestModuleBindingsLentLikeBindings(t *testing.T) {
+	const decl = `mut G: [Str] = ["g {1}", "h"]
+
+fn reset() {
+  G = ["r {2}"]
+}
+
+fn put(xs: &mut [Str], s: Str) {
+  xs.push(s)
+  io::print(s)
+}
+
+`
+	// As many as a program that only calls `reset` leaves.
+	runModuleCases(t, []soundCase{
+		{
+			name: "a name read in place before a borrow for writing",
+			program: decl + `fn main() {
+  let x = G[0]
+  let p = &mut G
+  p.* = ["w {3}"]
+  io::print(x)
+  io::print(G[0])
+  reset()
+}
+`,
+			stdout: "g 1\nw 3\n",
+		},
+		{
+			name: "an element passed beside a borrow for writing",
+			program: decl + `fn main() {
+  put(&mut G, G[0])
+  io::print("{G.size()}")
+  reset()
+}
+`,
+			stdout: "g 1\n3\n",
+		},
+	}, 3)
+	offset := strings.Count(decl, "\n")
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "read while borrowed for writing",
+			program: decl + `fn main() {
+  let p = &mut G
+  let x = G[0]
+  p.* = ["w {3}"]
+  io::print(x)
+}
+`,
+			line:    offset + 3,
+			message: "`G` is read while `p` still borrows it for writing",
+			stdout:  "g 1\n",
+		},
+		{
+			name: "read while borrowed for writing, then changed in place",
+			program: decl + `fn main() {
+  let p = &mut G
+  let x = G[0]
+  p.push("v")
+  p[0] = "w {3}"
+  io::print(x)
+}
+`,
+			line:    offset + 3,
+			message: "`G` is read while `p` still borrows it for writing",
+			stdout:  "g 1\n",
+		},
+		{
+			name: "lent to a function that assigns it",
+			program: decl + `fn first(xs: &[Str]) {
+  let x = xs[0]
+  reset()
+  io::print(x)
+}
+
+fn main() {
+  first(&G)
+}
+`,
+			line:    offset + 8,
+			message: "`G` is lent to a call that may assign it",
+			stdout:  "g 1\n",
+		},
+		{
+			name: "lent for writing to a function that assigns it",
+			program: decl + `fn first(xs: &mut [Str]) {
+  let x = xs[0]
+  reset()
+  io::print(x)
+}
+
+fn main() {
+  let p = &mut G
+  first(p)
+}
+`,
+			line:    offset + 9,
+			message: "`G` is lent to a call that may assign it",
+			stdout:  "g 1\n",
+		},
+		{
+			name: "captured through a pointer by a closure that assigns it",
+			program: decl + `fn main() {
+  let p = &G
+  let f = fn() {
+    let x = p[0]
+    reset()
+    io::print(x)
+  }
+  f()
+}
+`,
+			line:    offset + 8,
+			message: "`G` is lent to a call that may assign it",
+			stdout:  "g 1\n",
+		},
+		{
+			name: "returned",
+			program: decl + `fn gp() &mut [Str] {
+  &mut G
+}
+
+fn main() {
+  let p = gp()
+  let x = p[0]
+  reset()
+  io::print(x)
+}
+`,
+			line:    offset + 2,
+			message: "the function returns a borrow of the module binding `G`, which can be assigned while the borrow is in use",
+			stdout:  "g 1\n",
 		},
 	})
 }
