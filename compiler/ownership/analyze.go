@@ -16,6 +16,15 @@ type Options struct {
 	// Root is the directory an entry file's recorded path is relative to: its
 	// project's root. An empty Root means the working directory.
 	Root string
+	// UncheckedPartReads, for tests only, lets a program read a part moved
+	// out of a binding's value, or the whole value, without an error, and
+	// move a part out of a binding a closure or deferred work reads, or in
+	// the value of a select's arm, which is made whichever arm runs. The
+	// plan's verification still reports each as an internal error. The
+	// program then reads what the move left in the part's place. It shows
+	// what a read the check missed would do, and that the verification
+	// finds it.
+	UncheckedPartReads bool
 }
 
 // Project identifies the project a program's entry file belongs to.

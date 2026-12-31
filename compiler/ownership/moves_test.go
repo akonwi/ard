@@ -202,13 +202,13 @@ fn main() {
 }`,
 		},
 		{
-			name: "a list cannot be moved out of a field",
+			name: "a struct is not used whole after a field is moved out of it",
 			body: `fn main() {
   let bag = Bag{items: [1]}
   let items = bag.items
   items.size() + bag.total()
 }`,
-			want: []string{"3: `bag.items` cannot be moved out of `bag`"},
+			want: []string{"4: `bag` is used after `bag.items` was moved [3: moved here: bound to `items`]"},
 		},
 		{
 			name: "taking a tuple apart takes it when an element moves",
@@ -238,7 +238,7 @@ fn main() {
 			want: []string{"2: `pair` cannot be moved: it belongs to the caller"},
 		},
 		{
-			name: "a tuple in a field cannot be taken apart",
+			name: "a tuple in a field can be taken apart",
 			body: `struct Kept {
   pair: ([Int], Str),
 }
@@ -248,7 +248,6 @@ fn main() {
   let items, _ = kept.pair
   items.size()
 }`,
-			want: []string{"7: `kept.pair` cannot be moved out of `kept`"},
 		},
 		{
 			name: "keeping a side of a Result takes the Result",
@@ -302,7 +301,7 @@ fn main() {
     self.items
   }
 }`,
-			want: []string{"3: `self.items` cannot be moved out of `self`"},
+			want: []string{"3: `self.items` cannot be moved out of `self`: it belongs to the method's caller"},
 		},
 		{
 			name: "a field of a temporary can be moved out",

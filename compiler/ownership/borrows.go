@@ -643,6 +643,9 @@ func checkBorrows(m *mover) {
 	for _, local := range m.takes[m.exitPos()] {
 		b.used(local, "", false, "moved")
 	}
+	for _, part := range m.partTakes[m.exitPos()] {
+		b.used(part.local, part.path, false, "moved")
+	}
 	b.returned(m.fn.Body.Result)
 	b.slotsKept()
 	if VerifyPlans {
@@ -1998,6 +2001,13 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 	for _, local := range b.m.takes[st.Pos] {
 		if st.Pos.Line > 0 {
 			b.used(local, "", false, "moved")
+		}
+	}
+	for _, part := range b.m.partTakes[st.Pos] {
+		if st.Pos.Line > 0 {
+			// Only what borrows the part, or the value it is in, is in
+			// the way: a name for another field still has it.
+			b.used(part.local, part.path, false, "moved")
 		}
 	}
 	if VerifyPlans && len(b.slotNeeds) > 0 {

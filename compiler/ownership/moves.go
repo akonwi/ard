@@ -172,7 +172,7 @@ type FunctionPlan struct {
 // meaningful when there are no diagnostics.
 func CheckWithPlan(program *air.Program, options Options) ([]Diagnostic, *Plan) {
 	a := newAnalysis(program, options, nil)
-	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}, Globals: map[air.GlobalID]*air.Function{}}}
+	c := &moveCheck{a: a, uncheckedPartReads: options.UncheckedPartReads, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}, Globals: map[air.GlobalID]*air.Function{}}}
 	c.plainOnly = c.genericVerdicts(program)
 	for i := range program.Functions {
 		fn := &program.Functions[i]
@@ -255,6 +255,8 @@ type moveCheck struct {
 	// none were, and a use of one that gives a type parameter such a type
 	// is an error (plainArgs).
 	plainOnly map[air.FunctionID]Diagnostic
+	// uncheckedPartReads is Options.UncheckedPartReads.
+	uncheckedPartReads bool
 }
 
 // genericVerdicts finds the generic functions that are sound only when their
@@ -435,11 +437,20 @@ type moveSite struct {
 	// with the cell it lives in: the binding names that cell still, so it
 	// cannot be given a value again.
 	cell bool
+	// place is the part moved, as the program wrote it, for a part moved
+	// out of a binding's value (moveState.parts).
+	place string
 }
 
 // moveState is what is known at one point of a function body.
 type moveState struct {
 	moved map[air.LocalID]moveSite
+	// parts holds, for each binding, the parts moved out of its value, by
+	// their path (fieldPath): the binding is partly moved. Reading a moved
+	// part, a part that holds one, or the whole value is a use after the
+	// move, until the binding is bound again or the part is assigned
+	// again. See takePart.
+	parts map[air.LocalID]map[string]moveSite
 	// deferred holds the bindings that deferred work will read when the
 	// function returns.
 	deferred map[air.LocalID]air.SourcePos
@@ -453,12 +464,13 @@ type moveState struct {
 }
 
 func newMoveState() *moveState {
-	return &moveState{moved: map[air.LocalID]moveSite{}, deferred: map[air.LocalID]air.SourcePos{}, copied: map[air.LocalID]map[*air.Expr]bool{}}
+	return &moveState{moved: map[air.LocalID]moveSite{}, parts: map[air.LocalID]map[string]moveSite{}, deferred: map[air.LocalID]air.SourcePos{}, copied: map[air.LocalID]map[*air.Expr]bool{}}
 }
 
 func (s *moveState) clone() *moveState {
 	c := &moveState{
 		moved:    make(map[air.LocalID]moveSite, len(s.moved)),
+		parts:    make(map[air.LocalID]map[string]moveSite, len(s.parts)),
 		deferred: make(map[air.LocalID]air.SourcePos, len(s.deferred)),
 		copied:   make(map[air.LocalID]map[*air.Expr]bool, len(s.copied)),
 		dead:     s.dead,
@@ -471,6 +483,17 @@ func (s *moveState) clone() *moveState {
 	}
 	for local, reads := range s.copied {
 		c.copied[local] = cloneReads(reads)
+	}
+	for local, parts := range s.parts {
+		c.parts[local] = clonePartSites(parts)
+	}
+	return c
+}
+
+func clonePartSites(parts map[string]moveSite) map[string]moveSite {
+	c := make(map[string]moveSite, len(parts))
+	for path, site := range parts {
+		c[path] = site
 	}
 	return c
 }
@@ -488,6 +511,7 @@ func cloneReads(reads map[*air.Expr]bool) map[*air.Expr]bool {
 func (s *moveState) rebind(local air.LocalID) {
 	delete(s.moved, local)
 	delete(s.copied, local)
+	delete(s.parts, local)
 }
 
 // join merges the state of another path that reaches the same point. A
@@ -508,6 +532,18 @@ func (s *moveState) join(other *moveState) {
 	for local, pos := range other.deferred {
 		if _, ok := s.deferred[local]; !ok {
 			s.deferred[local] = pos
+		}
+	}
+	for local, parts := range other.parts {
+		mine := s.parts[local]
+		if mine == nil {
+			s.parts[local] = clonePartSites(parts)
+			continue
+		}
+		for path, site := range parts {
+			if _, ok := mine[path]; !ok {
+				mine[path] = site
+			}
 		}
 	}
 	for local, reads := range other.copied {
@@ -538,6 +574,13 @@ func (s *moveState) covers(other *moveState) bool {
 	for local := range other.deferred {
 		if _, ok := s.deferred[local]; !ok {
 			return false
+		}
+	}
+	for local, parts := range other.parts {
+		for path := range parts {
+			if _, ok := s.parts[local][path]; !ok {
+				return false
+			}
 		}
 	}
 	for local, reads := range other.copied {
@@ -595,12 +638,23 @@ type mover struct {
 	reported map[reportedMove]bool
 	// takes lists the bindings moved at each statement, for the borrow
 	// check, by the statement's position: the statement the borrow check
-	// visits that the move is part of, at any depth (see takenAt).
-	takes map[air.SourcePos][]air.LocalID
+	// visits that the move is part of, at any depth (see takenAt). partTakes
+	// lists the parts moved out of a binding's value, the same way.
+	takes     map[air.SourcePos][]air.LocalID
+	partTakes map[air.SourcePos][]partTake
 	// statement is the position of the innermost statement being walked
 	// that has one, or nothing in the function's result or a catch block's,
 	// which end the function.
 	statement air.SourcePos
+	// partsTaken maps each read that moves a part out of a binding's value
+	// to that binding; see takePart.
+	partsTaken map[*air.Expr]partTake
+	// captured holds the bindings a closure the function makes captures. It
+	// is filled when first asked for.
+	captured map[air.LocalID]bool
+	// selectValues counts the arms of a select whose channel or value is
+	// being walked: every arm's are made before one arm is chosen.
+	selectValues int
 	// scopes lists the blocks whose bindings end with them; see scoped.
 	scopes map[*air.Block]bool
 	// pinned holds the bindings that deferred work mentions.
@@ -685,6 +739,15 @@ type mover struct {
 	within map[air.LocalID][]air.LocalID
 }
 
+// partTake is a part moved out of the value of the binding local: the
+// fields path selects, spelled as fieldPath does, at the source position
+// pos.
+type partTake struct {
+	local air.LocalID
+	path  string
+	pos   air.SourcePos
+}
+
 // copiedRead is a read that takes a copy of the value of local, in the
 // statement stmt.
 type copiedRead struct {
@@ -709,7 +772,7 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 		c: c, a: c.a, fn: fn, module: module, flow: c.a.declared.analyze(fn), pos: fn.Pos,
 		state: newMoveState(), aliases: map[air.LocalID]alias{}, borrowed: map[air.LocalID]string{},
 		defs: map[air.LocalID][]*air.Expr{}, fibers: map[*air.Expr]bool{}, reported: map[reportedMove]bool{},
-		takes: map[air.SourcePos][]air.LocalID{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, gone: map[*air.Expr]map[int]goneOperand{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, toC: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
+		takes: map[air.SourcePos][]air.LocalID{}, partTakes: map[air.SourcePos][]partTake{}, partsTaken: map[*air.Expr]partTake{}, moves: map[*air.Expr][]air.LocalID{}, shared: map[air.LocalID]bool{}, copies: map[*air.Expr]bool{}, captureCopies: map[*air.Expr]map[int]bool{}, temporaries: map[*air.Expr]bool{}, gone: map[*air.Expr]map[int]goneOperand{}, matched: map[*air.Expr]bool{}, owning: map[*air.Expr]bool{}, unwrapped: map[*air.Expr]bool{}, lent: map[*air.Expr]bool{}, toC: map[*air.Expr]bool{}, emptied: map[*air.Expr]bool{},
 		scopes: map[*air.Block]bool{}, pinned: map[air.LocalID]bool{}, kept: map[air.LocalID]bool{}, held: map[*air.Expr]*air.Expr{}, copied: map[air.LocalID]bool{},
 		lastUse: map[*air.Expr]copiedRead{}, notLast: map[*air.Expr]bool{}, walked: map[*air.Expr]bool{}, aliasedBy: map[air.LocalID][]air.LocalID{}, within: map[air.LocalID][]air.LocalID{},
 	}
@@ -806,11 +869,37 @@ func (m *mover) plan() *FunctionPlan {
 			plan.Owners[local] = true
 		}
 	}
+	m.ownedParts(plan)
 	m.lastUses(plan)
 	if VerifyPlans {
 		m.verifyOwners(plan)
+		m.verifyPartMoves(plan)
 	}
 	return plan
+}
+
+// ownedParts refuses a part moved out of the value of a binding that did
+// not turn out to own it: one that is, somewhere in the function, bound to
+// part of another value. What it holds is not its to empty.
+func (m *mover) ownedParts(plan *FunctionPlan) {
+	var refused []partTake
+	for _, take := range m.partsTaken {
+		if !plan.Owners[take.local] && !plan.Boxes[take.local] {
+			refused = append(refused, take)
+		}
+	}
+	sort.Slice(refused, func(i, j int) bool {
+		a, b := refused[i].pos, refused[j].pos
+		return a.Line < b.Line || a.Line == b.Line && a.Col < b.Col
+	})
+	for _, take := range refused {
+		name := m.localName(take.local)
+		m.c.add(Diagnostic{
+			File: m.a.sourceFile(m.module), Pos: take.pos, Function: m.fn.Name,
+			Message: fmt.Sprintf("a part cannot be moved out of `%s`, which is bound to part of another value", name),
+			Help:    "write `.copy()` on the part",
+		})
+	}
 }
 
 // holdsNewValues reports whether a binding the compiler made is only ever
@@ -1861,10 +1950,11 @@ func (m *mover) loop(condition *air.Expr, body *air.Block, bound []air.LocalID) 
 	frame := &loopFrame{}
 	m.loops = append(m.loops, frame)
 	var exit *moveState
-	// Each pass can only add moved bindings and reads that may be a
-	// binding's last, so this ends within one pass for each of those.
+	// Each pass can only add moved bindings, moved parts and reads that
+	// may be a binding's last, so this ends within one pass for each of
+	// those. A part is moved by a read of its binding.
 	settled := false
-	for pass := 0; pass <= len(m.fn.Locals)+m.readCount()+1; pass++ {
+	for pass := 0; pass <= len(m.fn.Locals)+2*m.readCount()+1; pass++ {
 		m.state = entry.clone()
 		frame.breaks = nil
 		m.expr(condition, "")
@@ -1885,6 +1975,14 @@ func (m *mover) loop(condition *air.Expr, body *air.Block, bound []air.LocalID) 
 			if _, ok := entry.moved[local]; !ok {
 				site.carried = true
 				back.moved[local] = site
+			}
+		}
+		for local, parts := range back.parts {
+			for path, site := range parts {
+				if _, ok := entry.parts[local][path]; !ok {
+					site.carried = true
+					parts[path] = site
+				}
 			}
 		}
 		next := entry.clone()
@@ -1998,6 +2096,13 @@ func (m *mover) expr(e *air.Expr, how string) {
 			if taken {
 				return
 			}
+		}
+		if local, path, root, ok := m.partPlace(e); ok && len(m.state.parts[local]) > 0 {
+			// A part of a partly moved value: only the parts moved out
+			// of it are gone.
+			m.walked[root] = true
+			m.readPart(local, path, m.describe(e))
+			return
 		}
 	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprMapKeys, air.ExprListToList, air.ExprUnsafeCast:
 		// Each of these hands out elements that still belong to the
@@ -2174,7 +2279,9 @@ func (m *mover) expr(e *air.Expr, how string) {
 					made = append(made, inFlight{operand: arm.Channel})
 				}
 				if arm.Value != nil {
+					m.selectValues++
 					m.expr(arm.Value, selectSend)
+					m.selectValues--
 					made = append(made, inFlight{operand: arm.Value, taken: true})
 				}
 			}
@@ -2601,6 +2708,15 @@ func (m *mover) closure(e *air.Expr) {
 
 // read checks that local still holds its value and reports whether it does.
 func (m *mover) read(local air.LocalID) bool {
+	return m.readPart(local, "", "")
+}
+
+// readPart checks that the part of the value of local that path selects,
+// the whole value when path is empty, is still there, and reports whether
+// it is. what is how the program wrote the part. A name that refers to
+// part of another binding's value reads some part of that value: a moved
+// part of it counts whatever it is.
+func (m *mover) readPart(local air.LocalID, path, what string) bool {
 	m.endCopies(local)
 	owner := local
 	for depth := 0; depth <= len(m.fn.Locals); depth++ {
@@ -2608,11 +2724,15 @@ func (m *mover) read(local air.LocalID) bool {
 			m.usedAfterMove(owner, site)
 			return false
 		}
+		if site, ok := m.movedPart(owner, path); ok && !m.c.uncheckedPartReads {
+			m.usedAfterPartMove(owner, what, site)
+			return false
+		}
 		a, ok := m.aliases[owner]
 		if !ok || !a.hasRoot {
 			break
 		}
-		owner = a.root
+		owner, path, what = a.root, "", ""
 	}
 	return true
 }
@@ -2647,6 +2767,53 @@ const (
 
 // selectSend is how a value an arm of a `select` sends is taken.
 const selectSend = "sent by an arm of a `select`, whichever arm is chosen"
+
+// movedPart returns a part moved out of the value of local that overlaps
+// the part path selects, the first by path when there are several.
+func (m *mover) movedPart(local air.LocalID, path string) (moveSite, bool) {
+	parts := m.state.parts[local]
+	if len(parts) == 0 {
+		return moveSite{}, false
+	}
+	moved := make([]string, 0, len(parts))
+	for p := range parts {
+		if overlap(p, path) {
+			moved = append(moved, p)
+		}
+	}
+	if len(moved) == 0 {
+		return moveSite{}, false
+	}
+	sort.Strings(moved)
+	return parts[moved[0]], true
+}
+
+// usedAfterPartMove reports a read of what, a part of the value of local
+// or the whole of it when what is empty, after the part site names was
+// moved out of it.
+func (m *mover) usedAfterPartMove(local air.LocalID, what string, site moveSite) {
+	key := reportedMove{local: local, pos: site.pos}
+	if m.reported[key] {
+		return
+	}
+	m.reported[key] = true
+	if what == "" {
+		what = m.localName(local)
+	}
+	message := fmt.Sprintf("`%s` is used after `%s` was moved", what, site.place)
+	if what == site.place {
+		message = fmt.Sprintf("`%s` is used after it was moved", what)
+	}
+	if site.carried {
+		message = fmt.Sprintf("`%s` was moved in an earlier pass through this loop", site.place)
+		if what != site.place {
+			message = fmt.Sprintf("`%s` is used after `%s` was moved in an earlier pass through this loop", what, site.place)
+		}
+	}
+	m.report(message,
+		fmt.Sprintf("write `%s.copy()` where it is moved", site.place),
+		site.pos, "moved here: "+site.how)
+}
 
 func (m *mover) usedAfterMove(local air.LocalID, site moveSite) {
 	key := reportedMove{local: local, pos: site.pos}
@@ -2749,6 +2916,10 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 			}
 			return false
 		}
+		if part, path, _, ok := m.partPlace(e); ok && part == local && m.at == e {
+			m.takePart(e, local, path, how)
+			return true
+		}
 	case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet:
 		// A part of an element still belongs to the collection the
 		// element was read from, as the element does.
@@ -2780,9 +2951,225 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 	}
 	m.expr(e.Target, "")
 	place := m.describe(e)
-	m.report(fmt.Sprintf("`%s` cannot be moved out of `%s`", place, m.describe(root)),
-		fmt.Sprintf("write `%s.copy()`, or borrow it with `&%s`", place, place), air.SourcePos{}, "")
+	message := fmt.Sprintf("`%s` cannot be moved out of `%s`", place, m.describe(root))
+	help := fmt.Sprintf("write `%s.copy()`, or borrow it with `&%s`", place, place)
+	if local, ok := localOf(root); ok {
+		message, help = m.notOwnedPart(e, local)
+	}
+	m.report(message, help, air.SourcePos{}, "")
 	return true
+}
+
+// notOwnedPart says why the part e cannot be moved out of the value of
+// local, which the function does not own outright, and what to write
+// instead.
+func (m *mover) notOwnedPart(e *air.Expr, local air.LocalID) (message, help string) {
+	place, name := m.describe(e), m.localName(local)
+	help = fmt.Sprintf("write `%s.copy()`", place)
+	if info := m.a.types.info(e.Type); info != nil && (info.Kind == air.TypeList || info.Kind == air.TypeMap) && m.mayChange(local) {
+		help += fmt.Sprintf(", or take its items with `for own` over `%s`, which leaves it empty", place)
+	}
+	switch from := m.borrowed[local]; {
+	case from == borrowedReceiver:
+		return fmt.Sprintf("`%s` cannot be moved out of `%s`: it belongs to the method's caller", place, name), help
+	case from == borrowedParam && !m.a.types.isPointer(m.fn.Locals[local].Type):
+		return fmt.Sprintf("`%s` cannot be moved out of `%s`: it belongs to the caller", place, name),
+			fmt.Sprintf("declare the parameter `own` so the caller gives `%s` up, or %s", name, help)
+	case from != "":
+		return fmt.Sprintf("`%s` cannot be moved out of `%s`: it belongs to %s", place, name, from), help
+	case m.a.types.isPointer(m.fn.Locals[local].Type):
+		return fmt.Sprintf("`%s` cannot be moved out of what `%s` points at", place, name), help
+	}
+	return fmt.Sprintf("`%s` cannot be moved out of `%s`", place, name), help + fmt.Sprintf(", or borrow it with `&%s`", place)
+}
+
+// mayChange reports whether the function may change what local points
+// at, so that `for own` may empty a list in it: the receiver of a `fn mut`
+// method, or another pointer.
+func (m *mover) mayChange(local air.LocalID) bool {
+	return m.a.types.isPointer(m.fn.Locals[local].Type)
+}
+
+// partPlace resolves e, a field or a tuple element at any depth, to the
+// binding whose storage it lies in, the path of fields it selects there
+// (fieldPath) and the read of the binding it starts from. It reports false
+// when the part lies behind a pointer, except the pointer of a binding
+// that owns the cell it points at (boxes), whose value is that binding's
+// own.
+func (m *mover) partPlace(e *air.Expr) (local air.LocalID, path string, root *air.Expr, ok bool) {
+	var fields []int
+	for e != nil && (e.Kind == air.ExprGetField || e.Kind == air.ExprTupleElem) {
+		payload, _ := e.Payload.(*air.FieldExprPayload)
+		if payload == nil || e.Target == nil {
+			return 0, "", nil, false
+		}
+		fields = append(fields, payload.Field)
+		if m.a.types.isPointer(e.Target.Type) {
+			local, ok := localOf(e.Target)
+			if !ok || !m.boxes(local) {
+				return 0, "", nil, false
+			}
+			return local, fieldPath(fields), e.Target, true
+		}
+		e = e.Target
+	}
+	if len(fields) == 0 {
+		return 0, "", nil, false
+	}
+	local, ok = localOf(e)
+	if !ok {
+		return 0, "", nil, false
+	}
+	return local, fieldPath(fields), e, true
+}
+
+// takePart moves the part e, at path in the value of local, out of it.
+//
+// A part may be moved out of a value whose storage one binding of the
+// function owns outright: a binding it declares, an `own` parameter, a
+// name a pattern binds to the part of a subject the match owns, or a
+// binding bound to `&mut` of a new value, which owns the cell it points
+// at. The part is left empty where it was (Emptied), and the binding is
+// partly moved: what it frees is what is left. Reading the moved part, a
+// part that holds it, or the whole value is a use after the move, until
+// the binding is bound again or the part assigned again.
+//
+// The binding must be read where the walk sees it: not by a closure or by
+// deferred work, which read it when they run. Nothing may borrow the part
+// as it is moved: the borrow check sees the move (partTakes). And the part
+// must have an empty value to leave (emptiable). The binding must end up
+// an owner of what it holds, or a box (checked in plan).
+func (m *mover) takePart(e *air.Expr, local air.LocalID, path, how string) {
+	place, name := m.describe(e), m.localName(local)
+	refuse := func(message, help string) {
+		m.expr(e.Target, "")
+		m.report(message, help, air.SourcePos{}, "")
+	}
+	if _, borrowed := m.borrowed[local]; borrowed {
+		refuse(m.notOwnedPart(e, local))
+		return
+	}
+	if _, aliased := m.aliases[local]; aliased || !isSourceBinding(m.fn, local) {
+		refuse(fmt.Sprintf("`%s` cannot be moved out of `%s`, which names part of another value", place, name),
+			fmt.Sprintf("write `%s.copy()`", place))
+		return
+	}
+	if pos, ok := m.state.deferred[local]; ok && !m.c.uncheckedPartReads {
+		m.expr(e.Target, "")
+		m.report(fmt.Sprintf("`%s` cannot be moved out of `%s` while deferred work still uses it", place, name),
+			fmt.Sprintf("write `%s.copy()`", place), pos, "deferred here")
+		return
+	}
+	if m.capturedByClosure(local) && !m.c.uncheckedPartReads {
+		refuse(fmt.Sprintf("`%s` cannot be moved out of `%s`: a closure reads `%s`", place, name, name),
+			fmt.Sprintf("write `%s.copy()`", place))
+		return
+	}
+	if m.selectValues > 0 && !m.c.uncheckedPartReads {
+		// The walk takes each arm as an alternative, but every arm's value
+		// is made, and the part emptied, whichever arm runs.
+		refuse(fmt.Sprintf("`%s` cannot be moved out of `%s` in an arm of a select: every arm's value is made before one is chosen", place, name),
+			fmt.Sprintf("bind `%s` to a name before the select, and send that", place))
+		return
+	}
+	if what, ok := m.emptiable(e.Type); !ok {
+		refuse(fmt.Sprintf("`%s` cannot be moved out of `%s`: %s has no empty value to leave in its place", place, name, what),
+			fmt.Sprintf("move `%s` whole, or keep the part in a Maybe", name))
+		return
+	}
+	root := e
+	for root.Kind == air.ExprGetField || root.Kind == air.ExprTupleElem {
+		root = root.Target
+	}
+	m.walked[root] = true
+	if !m.readPart(local, path, place) {
+		return
+	}
+	if m.state.parts[local] == nil {
+		m.state.parts[local] = map[string]moveSite{}
+	}
+	m.state.parts[local][path] = moveSite{pos: m.pos, how: how, place: place}
+	take := partTake{local: local, path: path, pos: m.pos}
+	at := m.takenAt()
+	m.partTakes[at] = append(m.partTakes[at], take)
+	m.partsTaken[e] = take
+	m.emptied[e] = true
+}
+
+// capturedByClosure reports whether a closure the function makes captures
+// local.
+func (m *mover) capturedByClosure(local air.LocalID) bool {
+	if m.captured == nil {
+		m.captured = map[air.LocalID]bool{}
+		eachExpr(&m.fn.Body, func(e *air.Expr) {
+			if payload, _ := e.Payload.(*air.CallExprPayload); e.Kind == air.ExprMakeClosure && payload != nil {
+				for _, captured := range payload.CaptureLocals {
+					m.captured[captured] = true
+				}
+			}
+		})
+	}
+	return m.captured[local]
+}
+
+// emptiable reports whether a value of the type has an empty value, the
+// zeroes a moved part is left as, that is a value of the type the program
+// may read and free: a string, a list or a map with nothing in it, a
+// Maybe with nothing in it, and a struct, a tuple, a fixed array, a Result
+// or a union of such values and numbers. When it does not, it names the
+// kind of value that has none: a function value, a trait value or a value
+// of unknown type.
+func (m *mover) emptiable(id air.TypeID) (string, bool) {
+	return m.emptiableIn(id, map[air.TypeID]bool{})
+}
+
+func (m *mover) emptiableIn(id air.TypeID, visiting map[air.TypeID]bool) (string, bool) {
+	info := m.a.types.info(id)
+	if info == nil {
+		return "a value of unknown type", false
+	}
+	if visiting[id] {
+		return "", true
+	}
+	visiting[id] = true
+	defer delete(visiting, id)
+	all := func(ids ...air.TypeID) (string, bool) {
+		for _, part := range ids {
+			if what, ok := m.emptiableIn(part, visiting); !ok {
+				return what, false
+			}
+		}
+		return "", true
+	}
+	switch info.Kind {
+	case air.TypeFunction:
+		return "a function value", false
+	case air.TypeTraitObject:
+		return "a trait value", false
+	case air.TypeAny:
+		return "a dynamically typed value", false
+	case air.TypeParam:
+		return "a value of a type parameter", false
+	case air.TypeStruct:
+		ids := make([]air.TypeID, len(info.Fields))
+		for i, field := range info.Fields {
+			ids[i] = field.Type
+		}
+		return all(ids...)
+	case air.TypeTuple:
+		return all(info.Elems...)
+	case air.TypeFixedArray:
+		return all(info.Elem)
+	case air.TypeResult:
+		return all(info.Value, info.Error)
+	case air.TypeUnion:
+		ids := make([]air.TypeID, len(info.Members))
+		for i, member := range info.Members {
+			ids[i] = member.Type
+		}
+		return all(ids...)
+	}
+	return "", true
 }
 
 // partOf reports whether e names a part that lies in the value of a local

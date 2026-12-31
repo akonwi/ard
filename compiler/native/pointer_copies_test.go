@@ -1454,7 +1454,7 @@ fn mk(n: Int) H {
 	}
 	// Refused for a rule of their own, with or without a hazard.
 	refusedAnyway := map[string]string{
-		"a destructuring":          "`self.p` cannot be moved out of `self`",
+		"a destructuring":          "`self.p` cannot be moved out of `self`: it belongs to the method's caller",
 		"an or with a new default": "the call returns a borrow, and the function value it calls is gone after this statement",
 	}
 	for _, place := range places {
