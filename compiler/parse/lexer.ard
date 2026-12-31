@@ -103,7 +103,7 @@ fn Lexer::new(text: Str) Lexer {
   let source = text.bytes()
   // Source averages about 4.5 bytes a token. Reserving room up front saves
   // growing a large list repeatedly.
-  mut tokens = List::new<Token>()
+  mut tokens = List::new<Token>(cap: source.size() / 4 + 1)
   Lexer{
     text,
     source,
@@ -142,15 +142,6 @@ fn line_starts(source: [Byte]) [Int] {
     index =+ 1
   }
   starts.*
-}
-
-// put appends b to text. Writing to a strings.Builder cannot fail.
-fn put(text: &mut strings::Builder, b: Byte) {
-  let _ = text.WriteByte(b)
-}
-
-fn put_rune(text: &mut strings::Builder, r: Int32) {
-  let _ = text.WriteRune(r)
 }
 
 fn is_raw_indentation(text: Str) Bool {
@@ -416,10 +407,7 @@ impl Lexer {
           mut closing = current.as_token(Kind::expr_close)
           closing.source_length = 1
           self.push(closing)
-          self.strings.* = match self.strings.slice(end: last) {
-            kept => kept.to_list(),
-            _ => List::new<Interpolation>(),
-          }
+          self.strings.truncate(to: last)
           let resume = Char{
             raw: nul,
             index: self.cursor,
@@ -489,7 +477,7 @@ impl Lexer {
       if (current.is('{') or current.is('}')) and self.byte_at(self.cursor + 1) == current.raw and self.cursor + 1 < self.source.size() {
         // A doubled brace is one literal brace. Check it before
         // interpolation, so `{{` does not open an expression.
-        put(text, current.raw)
+        text.WriteByte(current.raw)
         last = self.advance()
         last = self.advance()
         consumed_any = true
@@ -497,7 +485,7 @@ impl Lexer {
         match self.take_escape(double_quote) {
           escape => {
             let value, consumed = escape
-            put_rune(text, value)
+            text.WriteRune(value)
             for mut i = 0; i < consumed; i =+ 1 {
               last = self.advance()
             }
@@ -512,11 +500,11 @@ impl Lexer {
               if escaped.is('{') or escaped.is('}') {
                 // Legacy brace escapes are still accepted. The formatter
                 // writes them as doubled braces.
-                put(text, escaped.raw)
+                text.WriteByte(escaped.raw)
               } else {
                 // An unknown escape keeps both bytes.
-                put(text, backslash)
-                put(text, escaped.raw)
+                text.WriteByte(backslash)
+                text.WriteByte(escaped.raw)
               }
             }
           },
@@ -547,13 +535,13 @@ impl Lexer {
         consumed_any = true
         in_string = false
       } else if current.is('\n') {
-        put(text, current.raw)
+        text.WriteByte(current.raw)
         last = self.advance()
         consumed_any = true
         self.line =+ 1
         self.column = 1
       } else {
-        put(text, current.raw)
+        text.WriteByte(current.raw)
         last = self.advance()
         consumed_any = true
       }
@@ -741,16 +729,16 @@ impl Lexer {
           if index + 1 < chunk.end and self.byte_is(index + 1, '\n') {
             index =+ 1
           }
-          put(value, newline)
+          value.WriteByte(newline)
           index =+ 1
         } else if self.byte_is(index, '\n') {
-          put(value, newline)
+          value.WriteByte(newline)
           index =+ 1
         } else if (self.byte_is(index, '{') or self.byte_is(index, '}')) and index + 1 < chunk.end and self.byte_at(index + 1) == current {
-          put(value, current)
+          value.WriteByte(current)
           index =+ 2
         } else {
-          put(value, current)
+          value.WriteByte(current)
           index =+ 1
         }
       }
@@ -836,21 +824,21 @@ impl Lexer {
         match self.take_escape(single_quote) {
           escape => {
             let value, consumed = escape
-            put_rune(text, value)
+            text.WriteRune(value)
             self.advance_n(consumed)
           },
           _ => {
             self.advance()
             if not self.has_more() {
-              put(text, backslash)
+              text.WriteByte(backslash)
               stopped = true
             } else {
               let escaped = self.advance()
               if escaped.is('"') {
-                put(text, double_quote)
+                text.WriteByte(double_quote)
               } else {
-                put(text, backslash)
-                put(text, escaped.raw)
+                text.WriteByte(backslash)
+                text.WriteByte(escaped.raw)
               }
             }
           },
@@ -861,7 +849,7 @@ impl Lexer {
       } else if current.is('\n') {
         stopped = true
       } else {
-        put(text, current.raw)
+        text.WriteByte(current.raw)
         self.advance()
       }
     }
@@ -892,7 +880,7 @@ impl Lexer {
           match self.take_escape(double_quote) {
             escape => {
               let value, consumed = escape
-              put_rune(text, value)
+              text.WriteRune(value)
               for mut i = 0; i < consumed; i =+ 1 {
                 last = self.advance()
               }
@@ -900,24 +888,24 @@ impl Lexer {
             _ => {
               last = self.advance()
               if not self.has_more() {
-                put(text, backslash)
+                text.WriteByte(backslash)
                 done = true
               } else {
                 let escaped = self.advance()
                 last = escaped
-                put(text, backslash)
-                put(text, escaped.raw)
+                text.WriteByte(backslash)
+                text.WriteByte(escaped.raw)
               }
             },
           }
         }
       } else if current.is('\n') {
-        put(text, current.raw)
+        text.WriteByte(current.raw)
         last = self.advance()
         self.line =+ 1
         self.column = 1
       } else {
-        put(text, current.raw)
+        text.WriteByte(current.raw)
         last = self.advance()
       }
     }
