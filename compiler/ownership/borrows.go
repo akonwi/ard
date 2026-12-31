@@ -59,6 +59,12 @@ type loan struct {
 	// copied from: the copy reaches what that pointer does. A change made
 	// through another copy does not end it, as it does not end the pointer.
 	alias bool
+	// called marks the loan a closure that calls a function value it
+	// captured holds of that value: a borrow the call returns may be of
+	// what the function value keeps. The closure itself reads the binding
+	// afresh at each call, so only what a call of it returns holds the
+	// loan, and the closure does not.
+	called bool
 }
 
 // overlap reports whether two paths into one binding name storage in common:
@@ -603,12 +609,23 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			return nil, false
 		}
 		child := b.m.a.functionByID(payload.Function)
+		returns := child != nil && b.m.a.types.holdsPointer(child.Signature.Return)
 		for i, local := range payload.CaptureLocals {
+			slot := child != nil && i < len(child.Captures) && child.Captures[i].Mode == air.CaptureSlot
 			if b.holder(b.localType(local)) {
 				result = result.add(b.carried(local))
+				switch {
+				case !b.function(local):
+				case !slot:
+					// A copy of the function value, which shares what the
+					// binding's value keeps.
+					result = result.add(loans{loan{root: local}: b.pos})
+				case returns:
+					result = result.add(loans{loan{root: local, called: true}: b.pos})
+				}
 				continue
 			}
-			writes := child != nil && i < len(child.Captures) && child.Captures[i].Mode == air.CaptureSlot
+			writes := slot
 			result = result.add(b.held[local]).add(loans{loan{root: local, mutable: writes}: b.pos})
 		}
 		return result, false
@@ -631,7 +648,12 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 				continue
 			}
 			inner, _ := b.loansOf(arg)
-			result = result.add(inner)
+			for key, pos := range inner {
+				// What a closure the call is given returns may borrow a
+				// function value the closure calls.
+				key.called = false
+				result = result.add(loans{key: pos})
+			}
 		}
 		if e.Kind == air.ExprCallClosure {
 			// A closure that outlives the call it was made in owns copies of
@@ -716,6 +738,13 @@ func (b *borrowCheck) rebound(local air.LocalID) {
 			}
 		}
 	}
+}
+
+// ownParam reports whether local is a parameter declared `own`, whose
+// value the function frees as it returns.
+func (b *borrowCheck) ownParam(local air.LocalID) bool {
+	params := b.m.fn.Signature.Params
+	return local >= 0 && int(local) < len(params) && params[local].Own
 }
 
 // function reports whether local holds a function value.
@@ -819,7 +848,7 @@ func (b *borrowCheck) conflict(root air.LocalID, path string, reads bool, throug
 			continue
 		}
 		for key, pos := range carried {
-			if key.root != root || !overlap(key.path, path) || (reads && !key.mutable) {
+			if key.root != root || key.called || !overlap(key.path, path) || (reads && !key.mutable) {
 				continue
 			}
 			if through >= 0 && key.alias && b.holder(b.localType(local)) {
@@ -1685,9 +1714,9 @@ func (b *borrowCheck) returned(result *air.Expr) {
 			// judged by its own entry. A pointer parameter is the caller's.
 			continue
 		}
-		if b.function(key.root) && !b.m.holdsNewValues(key.root) {
+		if b.function(key.root) && !b.m.holdsNewValues(key.root) && !b.ownParam(key.root) {
 			// A function value the function was given, and what it keeps,
-			// are the caller's.
+			// are the caller's, unless it was given to keep.
 			continue
 		}
 		if !found || key.root < local {
@@ -1703,6 +1732,9 @@ func (b *borrowCheck) returned(result *air.Expr) {
 	case local == 0 && b.m.fn.Kind == air.FunctionMethod && len(params) > 0:
 		b.report(fmt.Sprintf("the method returns a borrow of `%s`, which does not outlive it", name),
 			"return a copy of the value instead of a borrow", made, "borrowed here")
+	case int(local) < len(params) && b.function(local):
+		b.report(fmt.Sprintf("the function returns a borrow of its parameter `%s`, which does not outlive it", name),
+			fmt.Sprintf("take `%s` without `own`, so that what it keeps is the caller's and outlives the call", name), made, "borrowed here")
 	case int(local) < len(params):
 		b.report(fmt.Sprintf("the function returns a borrow of its parameter `%s`, which does not outlive it", name),
 			fmt.Sprintf("declare the parameter `%s: &%s` to return a borrow of the caller's value, or return a copy instead of a borrow",

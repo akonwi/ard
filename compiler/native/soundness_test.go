@@ -2125,6 +2125,103 @@ fn call_it(f: fn() &Str) &Str {
 			message: "`fs` is assigned while `r` still borrows it",
 			stdout:  "cap 3\n",
 		},
+		{
+			name: "a closure given to keep",
+			program: decl + `fn take(own f: fn() &Str) &Str {
+  f()
+}
+
+fn main() {
+  let f = mk(1)
+  let r = take(move f)
+  io::print(r.*)
+}
+`,
+			line:    15,
+			message: "the function returns a borrow of its parameter `f`, which does not outlive it",
+			stdout:  "cap 1\n",
+		},
+		{
+			name: "a closure that calls one it captured, which is assigned",
+			program: decl + `fn main() {
+  mut f = mk(1)
+  let g = fn() &Str {
+    f()
+  }
+  let r = g()
+  f = mk(2)
+  io::print(r.*)
+}
+`,
+			line:    20,
+			message: "`f` is assigned while `r` still borrows it",
+			stdout:  "cap 1\n",
+		},
+		{
+			name: "a closure that calls one it copied, which is assigned",
+			program: decl + `fn main() {
+  mut f = mk(1)
+  let g = fn() &Str {
+    f()
+  }
+  io::print(g().*)
+  f = mk(2)
+  io::print(g().*)
+}
+`,
+			line:    20,
+			message: "`f` is assigned while `g` still borrows it",
+			stdout:  "cap 1\ncap 1\n",
+		},
+		{
+			name: "a closure that assigns the one it calls, which is assigned again",
+			program: decl + `fn main() {
+  mut f = mk(1)
+  let g = fn() &Str {
+    f = mk(3)
+    f()
+  }
+  let r = g()
+  f = mk(2)
+  io::print(r.*)
+}
+`,
+			line:    21,
+			message: "`f` is assigned while `r` still borrows it",
+			stdout:  "cap 3\n",
+		},
+	})
+	runSoundCases(t, []soundCase{
+		{
+			name: "a closure that calls one it captured",
+			program: decl + `fn main() {
+  let f = mk(1)
+  let g = fn() &Str {
+    f()
+  }
+  let r = g()
+  io::print(r.*)
+  io::print(g().*)
+}
+`,
+			stdout: "cap 1\ncap 1\n",
+		},
+		{
+			name: "a closure that assigns the one it calls",
+			program: decl + `fn main() {
+  mut f = mk(1)
+  let g = fn() &Str {
+    f = mk(3)
+    f()
+  }
+  io::print(g().*)
+  f = mk(2)
+  io::print(f().*)
+  io::print(g().*)
+}
+`,
+			stdout: "cap 3\ncap 2\ncap 3\n",
+		},
 	})
 }
 
