@@ -42,8 +42,9 @@ module binding is exactly the pattern the fiber warning steers to.
 The fiber warning, tried on purpose with `mut served = 0` and `served =+ 1`
 in a handler, gives two warnings for that one line (one that a fiber reads
 the binding, one that it assigns it), both with the same, good, help: keep
-it in a `sync::Mutex` held by a binding that is not `mut`. `ard check` does
-not show it; `ard build` does.
+it in a `sync::Mutex` held by a binding that is not `mut`. (When this was
+written `ard check` did not show it and `ard build` did; since f1504811 both
+do.)
 
 ### Other compiler friction: 7
 
