@@ -542,6 +542,9 @@ with the function that declares it. It can be called there, passed to a
 call and captured by a closure that stays, but not returned or kept:
 declare it at module scope instead.
 
+A borrow of a part of what an expression gives, as `&pass(p)[0]` or
+`&m.or(p)[0]`, borrows whatever that value is read from, as `&p[0]` does.
+
 A borrow taken through a copy of a pointer, however the copy was made,
 is a borrow of what the pointer points at: a change through any copy
 cannot be made while it is in use, and neither can one while a closure's
@@ -579,6 +582,11 @@ values; using it with a borrow or a slice is an error at that use:
 ```ard
 let views = list::map(lists, whole)   // error: `map` cannot be used with `$B` as `Slice<Str>`
 ```
+
+The help with such an error comes from the reason: change the function
+as it says, or use it only with types that hold no borrow or view. A
+value taken out of an owned `Maybe` or `Result` by a pattern or `expect`
+is that value, so `fn first(own a: $T?) $T` is not plain only.
 
 A borrow or a slice of a temporary cannot be given to a generic function
 that may return it. A function given a list by value that hands it to a

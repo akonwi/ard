@@ -405,7 +405,21 @@ again until none changes. What a function may return a view of
 (summarizeViews) includes a list given by value that it hands to a
 function value or a trait method, and a body that returns a view of a
 by-value list the summary does not show is refused, so the summary is
-never trusted further than it was worked out. A match
+never trusted further than it was worked out. A generic body is plain
+only for a rule it breaks when a type parameter is a borrow; a
+disagreement of its plan with itself is the compiler's limitation, named
+as such where a use is refused, and a test fails for each one in the
+libraries and the test programs. A value of a type parameter taken out of
+an owned wrapper (by a pattern, `expect` or destructuring) is that value,
+with what it borrows, not a borrow of the wrapper; a value given to a call
+whole, not as a list it may view, passes on what it borrows and lends no
+place of its own; and a function value read out of a parameter given by
+value, by any place, is the caller's, with what it keeps. A borrow of a
+part of a value an expression yields, as `&pass(p)[0]` or
+`&mp.or(p)[0]`, borrows whatever that value may be read from: each
+binding it lies in, and the loans of a call's result. The verifier checks
+every borrow or slice of a place a binding takes the same way, walking
+the place apart instead of following it. A match
 subject is read as a `let` is, before its arms run,
 against every borrow an arm still uses. A call that returns a value holding a borrow is tied to every borrow
 it is given, as one that returns the borrow itself. A call given a
