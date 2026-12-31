@@ -587,8 +587,14 @@ type mover struct {
 	// reported holds the moves already named in a diagnostic, so one move is
 	// reported at its first later use only.
 	reported map[reportedMove]bool
-	// takes lists the bindings moved at each statement, for the borrow check.
+	// takes lists the bindings moved at each statement, for the borrow
+	// check, by the statement's position: the statement the borrow check
+	// visits that the move is part of, at any depth (see takenAt).
 	takes map[air.SourcePos][]air.LocalID
+	// statement is the position of the innermost statement being walked
+	// that has one, or nothing in the function's result or a catch block's,
+	// which end the function.
+	statement air.SourcePos
 	// scopes lists the blocks whose bindings end with them; see scoped.
 	scopes map[*air.Block]bool
 	// pinned holds the bindings that deferred work mentions.
@@ -1504,6 +1510,27 @@ func (m *mover) taken(e *air.Expr, how string) {
 	}
 }
 
+// takenAt is the key in takes of a move made where the walk is: the
+// position of the statement the borrow check visits that the move is part
+// of, however deeply it is nested in blocks, conditionals, matches,
+// arguments or literals, as the value of a block or not. A move in the
+// function's result, or in a catch block's, is made as the function
+// returns: its key is exitPos.
+func (m *mover) takenAt() air.SourcePos {
+	if m.statement.Line > 0 {
+		return m.statement
+	}
+	return m.exitPos()
+}
+
+// exitPos is the key in takes of the moves made as the function returns.
+func (m *mover) exitPos() air.SourcePos {
+	if pos := m.fn.Body.ResultPos; pos.Line > 0 {
+		return pos
+	}
+	return m.fn.Pos
+}
+
 func (m *mover) setPos(pos air.SourcePos) {
 	if pos.Line > 0 {
 		m.pos = pos
@@ -1541,6 +1568,11 @@ func (m *mover) block(b *air.Block, how string) {
 
 func (m *mover) walkStmt(st *air.Stmt) {
 	m.setPos(st.Pos)
+	if st.Pos.Line > 0 {
+		outer := m.statement
+		m.statement = st.Pos
+		defer func() { m.statement = outer }()
+	}
 	switch st.Kind {
 	case air.StmtLet, air.StmtAssign:
 		if site, ok := m.state.moved[st.Local]; ok && site.cell && st.Kind == air.StmtAssign {
@@ -2047,9 +2079,13 @@ func (m *mover) expr(e *air.Expr, how string) {
 		if payload, _ := e.Payload.(*air.TryExprPayload); payload != nil {
 			// The catch block's value is returned in place of the function's.
 			m.branch(func() {
+				outer := m.statement
+				// The function returns once the block is done.
+				m.statement = air.SourcePos{}
 				m.state.rebind(payload.CatchLocal)
 				m.tie(payload.CatchLocal, e.Target)
 				m.block(&payload.Catch, "returned")
+				m.statement = outer
 			})
 		}
 		return
@@ -2588,7 +2624,8 @@ func (m *mover) take(local air.LocalID, how string) {
 		m.take(a.root, how)
 	}
 	m.state.moved[local] = moveSite{pos: m.pos, how: how}
-	m.takes[m.pos] = append(m.takes[m.pos], local)
+	at := m.takenAt()
+	m.takes[at] = append(m.takes[at], local)
 	if m.at != nil {
 		m.moves[m.at] = append(m.moves[m.at], local)
 	}

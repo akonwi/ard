@@ -635,6 +635,11 @@ func checkBorrows(m *mover) {
 	if pos := m.fn.Body.ResultPos; pos.Line > 0 {
 		b.pos = pos
 	}
+	// What the function's result or a catch block moves is moved as the
+	// function returns: only deferred work runs after it.
+	for _, local := range m.takes[m.exitPos()] {
+		b.used(local, "", false, "moved")
+	}
 	b.returned(m.fn.Body.Result)
 	b.slotsKept()
 	if VerifyPlans {
