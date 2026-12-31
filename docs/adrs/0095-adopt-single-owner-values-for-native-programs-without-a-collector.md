@@ -459,7 +459,24 @@ within-statement uses 647b17ec built correctly (a slice of a temporary
 passed on, a function value called where it is made, a combinator on a
 temporary). A combinator that takes a Result whose other side carries
 over frees what the callback was given as soon as it returns, so on a
-temporary it is still refused at once. A borrow of a
+temporary it is still refused at once.
+
+A name that reads a part of a value in place needs that value to outlive
+the name. A binding's value does, until it is changed (the rules above);
+a temporary's never does, however the part is reached: an element of a
+slice of it, of a slice of a field of it, of an `or` or a block over it.
+Such a name takes the part, as a copy when it copies implicitly
+(ofTemporary, asking goneAfterStatement), and the verifier walks the place
+apart, through views, unwrappings, `or`s and blocks, and requires every
+value a name reading in place may be read from to be a binding's, a module
+binding's or behind a pointer. Every rule that reasons from what a binding
+is bound to asks one function for it (knownDefs): the function's own
+`let`s and assignments are all a binding may hold only when it is not a
+parameter or a capture, no closure assigns it, and no writable pointer is
+taken to it; otherwise it may hold anything its type allows. That is what
+the callback summary, the module bindings a function value may change,
+whether a binding owns a cell, whether it holds only new values, whether a
+name reads an element in place, and whether a pointer is read only use. A borrow of a
 part of a value an expression yields, as `&pass(p)[0]` or
 `&mp.or(p)[0]`, borrows whatever that value may be read from: each
 binding it lies in, and the loans of a call's result. The verifier checks
