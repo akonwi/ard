@@ -548,6 +548,10 @@ type mover struct {
 	moves map[*air.Expr][]air.LocalID
 	// slotCaptured holds the bindings a closure the function makes assigns.
 	slotCaptured map[air.LocalID]bool
+	// addressed holds the bindings a writable pointer is taken to, `&mut
+	// x`, through which they may be given a value no `let` or assignment of
+	// the function's shows.
+	addressed map[air.LocalID]bool
 	// selfCalling holds the local functions that call themselves: each
 	// keeps the cell of its own binding in its environment.
 	selfCalling map[air.LocalID]bool
@@ -688,6 +692,32 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 			}
 		}
 	})
+	m.addressed = map[air.LocalID]bool{}
+	eachExpr(&fn.Body, func(e *air.Expr) {
+		if e.Kind != air.ExprMutRef || e.Target == nil {
+			return
+		}
+		if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && (payload.Mode == air.FreshValue || payload.ReadOnly) {
+			// A pointer to a value made for it, or one that cannot be
+			// written through.
+			return
+		}
+		// A pointer to the binding or a part of it; not one to what a
+		// pointer it holds points at, which leaves the binding as it is.
+		for x := e.Target; x != nil; x = x.Target {
+			if local, ok := localOf(x); ok {
+				m.addressed[local] = true
+				break
+			}
+			switch x.Kind {
+			case air.ExprGetField, air.ExprTupleElem, air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet:
+				if x.Target != nil && !m.a.types.isPointer(x.Target.Type) {
+					continue
+				}
+			}
+			break
+		}
+	})
 	m.block(&fn.Body, "returned")
 	// The function's own bindings are freed as it returns.
 	delete(m.scopes, &fn.Body)
@@ -741,8 +771,8 @@ func (m *mover) plan() *FunctionPlan {
 // list comes from a call. Such a binding owns what it holds; one bound to
 // another binding's value does not.
 func (m *mover) holdsNewValues(local air.LocalID) bool {
-	defs := m.defs[local]
-	if len(defs) == 0 {
+	defs, known := m.knownDefs(local)
+	if !known || len(defs) == 0 {
 		return false
 	}
 	for _, def := range defs {
@@ -1086,15 +1116,38 @@ func (m *mover) functionsOf(e *air.Expr) (functions []air.FunctionID, known bool
 		return functions, true
 	}
 	local, ok := localOf(e)
-	if !ok || m.borrowed[local] != "" || len(m.defs[local]) == 0 {
+	if !ok {
 		return nil, false
 	}
-	for _, def := range m.defs[local] {
+	defs, known := m.knownDefs(local)
+	if !known || len(defs) == 0 {
+		return nil, false
+	}
+	for _, def := range defs {
 		if !of(def) {
 			return nil, false
 		}
 	}
 	return functions, true
+}
+
+// knownDefs returns every value local may hold, the values the function's
+// own `let`s and assignments give it, and whether those are all: they are
+// not for a parameter or a capture, whose values come from elsewhere, for a
+// binding a closure assigns (slotCaptured), which may be given a value
+// where the closure is called, as through a Maybe or in a fiber, or for one
+// a pointer is taken to (addressed), which may be given a value through
+// it. A rule that reasons from what a binding is bound to asks this, and
+// treats a binding whose values are not all known as holding anything its
+// type allows.
+func (m *mover) knownDefs(local air.LocalID) ([]*air.Expr, bool) {
+	if _, borrowed := m.borrowed[local]; borrowed || int(local) < len(m.fn.Signature.Params) {
+		return nil, false
+	}
+	if m.slotCaptured[local] || m.addressed[local] {
+		return nil, false
+	}
+	return m.defs[local], true
 }
 
 // goneAfterStatement reports whether e, an operand read where it is,
@@ -1404,11 +1457,11 @@ func (m *mover) walkStmt(st *air.Stmt) {
 // read where it is, `xs[i]`: the binding then names an element and never
 // owns what it holds.
 func (m *mover) namesElements(local air.LocalID) bool {
-	if m.slotCaptured[local] {
-		// A closure may give it a value of its own.
+	defs, known := m.knownDefs(local)
+	if !known {
+		// A closure, or a pointer to it, may give it a value of its own.
 		return false
 	}
-	defs := m.defs[local]
 	for _, def := range defs {
 		if def == nil || def.Kind != air.ExprListAt || m.ofTemporary(def) {
 			return false
@@ -1417,11 +1470,14 @@ func (m *mover) namesElements(local air.LocalID) bool {
 	return len(defs) > 0
 }
 
-// ofTemporary reports whether e, an element or a field, is part of a value
-// made where it is read that nothing keeps, such as the list a call
-// returns in `names()[1]`. That value is freed when its statement is done,
-// so a name for the part cannot read it in place: it takes it, as a copy
-// when it copies implicitly.
+// ofTemporary reports whether e, an element or a field, lies in storage
+// that is gone after its statement: a value made where it is read that
+// nothing keeps, as the list a call returns in `names()[1]`, or the list a
+// view of such a value is of, as in `names().slice().expect("s")[1]`,
+// through fields, elements, unwrappings, `or`s and blocks
+// (goneAfterStatement). A name for the part cannot read it in place, as its
+// root does not outlive the name: it takes it, as a copy when it copies
+// implicitly.
 func (m *mover) ofTemporary(e *air.Expr) bool {
 	for e != nil && e.Target != nil {
 		switch e.Kind {
@@ -1431,7 +1487,10 @@ func (m *mover) ofTemporary(e *air.Expr) bool {
 		}
 		break
 	}
-	return e != nil && e.Kind != air.ExprLoadLocal && e.Kind != air.ExprLoadGlobal && m.madeHere(e)
+	if e == nil || e.Kind == air.ExprLoadLocal || e.Kind == air.ExprLoadGlobal {
+		return false
+	}
+	return m.madeHere(e) || m.goneAfterStatement(e)
 }
 
 // takeInto walks a binding made by a `for own` loop, which takes its value
@@ -2447,13 +2506,11 @@ func (m *mover) builder(e *air.Expr) bool {
 // boxes reports whether the function bound local once, to a pointer to a
 // value it created.
 func (m *mover) boxes(local air.LocalID) bool {
-	if len(m.defs[local]) != 1 {
+	defs, known := m.knownDefs(local)
+	if !known || len(defs) != 1 {
 		return false
 	}
-	if _, ok := m.borrowed[local]; ok || int(local) < len(m.fn.Signature.Params) {
-		return false
-	}
-	def := m.defs[local][0]
+	def := defs[0]
 	if def == nil || def.Kind != air.ExprMutRef {
 		return false
 	}

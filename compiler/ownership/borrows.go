@@ -1307,7 +1307,7 @@ func (b *borrowCheck) readOnly(local air.LocalID) bool {
 	result := false
 	if params := b.m.fn.Signature.Params; local >= 0 && int(local) < len(params) {
 		result = params[local].ReadOnly
-	} else if defs := b.m.defs[local]; len(defs) > 0 {
+	} else if defs, known := b.m.knownDefs(local); known && len(defs) > 0 {
 		result = true
 		for _, def := range defs {
 			result = result && b.readOnlyValue(def)

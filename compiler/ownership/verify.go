@@ -33,6 +33,26 @@ func (m *mover) verifyOwners(plan *FunctionPlan) {
 		}
 		m.disowned(st.Local, st.Value, st.Pos)
 	})
+	// A name that reads its value in place, as a part of what another value
+	// holds, needs that value to outlive it: a binding's or a module
+	// binding's, or what a pointer points at. A part of a value nothing
+	// keeps, which is freed when its statement is done, must be taken or
+	// copied (ofTemporary). Found by walking the place apart, through views,
+	// unwrappings, `or`s and blocks, not by asking ofTemporary.
+	for i := range m.fn.Locals {
+		local := air.LocalID(i)
+		if plan.Owners[local] || plan.Copied[local] || !m.shared[local] || !isSourceBinding(m.fn, local) {
+			continue
+		}
+		if !m.movable(m.fn.Locals[i].Type) && !m.implicit(m.fn.Locals[i].Type) {
+			continue
+		}
+		for _, def := range m.defs[local] {
+			if def != nil && !storageNamed(def) {
+				m.internal(fmt.Sprintf("`%s` reads in place a part of a value nothing keeps (expression kind %d)", m.localName(local), def.Kind), m.fn.Pos)
+			}
+		}
+	}
 	// A temporary is freed when its statement is done.
 	for e := range m.temporaries {
 		if !m.ownable(e) {
@@ -123,4 +143,37 @@ func (m *mover) ownable(e *air.Expr) bool {
 		return all
 	}
 	return false
+}
+
+// storageNamed reports whether every value the place e may be read from
+// lies in a binding, a module binding or behind a pointer: e taken apart
+// through elements, entries, fields and tuple parts, the list a view is of,
+// unwrappings, `or`s and the results of blocks.
+func storageNamed(e *air.Expr) bool {
+	named := true
+	var walk func(x *air.Expr)
+	walk = func(x *air.Expr) {
+		eachSource(x, func(source *air.Expr) {
+			if !named || empty(source) || constant(source) {
+				return
+			}
+			if localOrGlobal(source) || source.Kind == air.ExprDeref {
+				return
+			}
+			if source.Kind == air.ExprListSlice && source.Target != nil {
+				walk(source.Target)
+				return
+			}
+			switch source.Kind {
+			case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprGetField, air.ExprTupleElem:
+				if source.Target != nil {
+					walk(source.Target)
+					return
+				}
+			}
+			named = false
+		})
+	}
+	walk(e)
+	return named
 }

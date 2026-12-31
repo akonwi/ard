@@ -73,11 +73,11 @@ func (b *borrowCheck) callChanges(e *air.Expr) []air.GlobalID {
 		return b.m.a.callChanges(e)
 	}
 	local, ok := localOf(e.Target)
-	if !ok || b.m.borrowed[local] != "" {
+	if !ok {
 		return b.m.a.callChanges(e)
 	}
-	defs := b.m.defs[local]
-	if len(defs) == 0 {
+	defs, known := b.m.knownDefs(local)
+	if !known || len(defs) == 0 {
 		return b.m.a.callChanges(e)
 	}
 	var functions []air.FunctionID
