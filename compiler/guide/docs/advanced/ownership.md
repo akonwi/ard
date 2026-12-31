@@ -460,6 +460,11 @@ closure does.
 
 A module binding that is not `mut` is never freed, and is read where it is.
 
+A module binding's initializer is checked as a function that returns the
+binding's value, and what it makes along the way is freed as a function's
+is. It can't hand on another binding's value, `let b = a`, or keep a slice
+of one; write `a.copy()`.
+
 ### Module bindings and fibers
 
 Fibers run at once, on as many threads as there are processors, and one
@@ -707,12 +712,17 @@ fn context() c::Handle<[Int32]> {
 }
 ```
 
-## Module bindings
+A pointer to Ard data that C is given for a call is checked against what
+an export C calls meanwhile may do:
 
-A module binding's initializer is checked as a function that returns the
-binding's value, and what it makes along the way is freed as a function's
-is. It can't hand on another binding's value, `let b = a`, or keep a slice
-of one; write `a.copy()`.
+- `&mut` of a `mut` module binding is refused when an export the call may
+  run could assign the binding.
+- `&mut h.value()` may be given to C, which writes the elements it points
+  at; an export that deletes the handle meanwhile waits for the statement.
+- A pointer to a function's own binding is out of every export's reach.
+
+C must not keep such a pointer after the call returns. Nothing checks
+that: it is C's side of the contract.
 
 ## The standard library
 
