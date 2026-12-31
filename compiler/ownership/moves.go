@@ -372,6 +372,9 @@ type mover struct {
 	moves map[*air.Expr][]air.LocalID
 	// slotCaptured holds the bindings a closure the function makes assigns.
 	slotCaptured map[air.LocalID]bool
+	// selfCalling holds the local functions that call themselves: each
+	// keeps the cell of its own binding in its environment.
+	selfCalling map[air.LocalID]bool
 	// shared holds every binding that was at some point bound to part of
 	// another binding's value, so it never owned what it held.
 	shared map[air.LocalID]bool
@@ -471,6 +474,21 @@ func (c *moveCheck) function(fn *air.Function, module *air.Module) {
 	eachStmt(&fn.Body, func(st *air.Stmt) {
 		if st.Kind == air.StmtLet || st.Kind == air.StmtAssign {
 			m.defs[st.Local] = append(m.defs[st.Local], st.Value)
+		}
+	})
+	m.selfCalling = map[air.LocalID]bool{}
+	eachStmt(&fn.Body, func(st *air.Stmt) {
+		if st.Kind != air.StmtLet || !st.Predeclare || st.Value == nil || st.Value.Kind != air.ExprMakeClosure {
+			return
+		}
+		payload, _ := st.Value.Payload.(*air.CallExprPayload)
+		if payload == nil {
+			return
+		}
+		for _, captured := range payload.CaptureLocals {
+			if captured == st.Local {
+				m.selfCalling[st.Local] = true
+			}
 		}
 	})
 	// A binding a closure assigns is given values the closure makes, which
@@ -1866,6 +1884,19 @@ func (m *mover) take(local air.LocalID, how string) {
 		return
 	}
 	name := m.localName(local)
+	if m.selfCalling[local] {
+		if st, ok := m.stmt.(*air.Stmt); ok && st.Kind == air.StmtLet && st.Local == local {
+			// Its own capture, when it outlives the call: reported where
+			// it is moved out.
+			return
+		}
+		// Its environment keeps the cell of the binding, which is freed
+		// with the function's frame: the two would have to free each
+		// other.
+		m.report(fmt.Sprintf("`%s` calls itself, and cannot be moved out of the binding it is declared in", name),
+			fmt.Sprintf("declare `%s` at module scope and pass it what it uses, or only call it where it is declared", name), air.SourcePos{}, "")
+		return
+	}
 	if pos, ok := m.state.deferred[local]; ok {
 		m.report(fmt.Sprintf("`%s` is moved while deferred work still uses it", name),
 			fmt.Sprintf("write `%s.copy()`", name), pos, "deferred here")

@@ -3496,3 +3496,211 @@ use ard/io
 		})
 	}
 }
+
+// A local function that calls itself keeps the cell of its own binding in
+// its environment, and the cell is freed with the frame of the function
+// that declares it: it may be called there, passed to a call, and
+// captured by a closure that stays there, and may not be moved out.
+func TestLocalFunctionsThatCallThemselves(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "called where it is declared",
+			program: `fn main() {
+  let prefix = "n {1}"
+  fn count(n: Int) Int {
+    if n == 0 {
+      0
+    } else {
+      1 + count(n - 1)
+    }
+  }
+  io::print("{prefix} {count(3)}")
+}
+`,
+			stdout: "n 1 3\n",
+		},
+		{
+			name: "assigning a binding it captured",
+			program: `fn main() {
+  mut out = ""
+  let label = "x {2}"
+  fn walk(n: Int) {
+    if n > 0 {
+      out = out + label
+      walk(n - 1)
+    }
+  }
+  walk(2)
+  io::print(out)
+}
+`,
+			stdout: "x 2x 2\n",
+		},
+		{
+			name: "passed to a call and captured by a closure that stays",
+			program: `fn twice(f: fn(Int) Int) Int {
+  f(1) + f(2)
+}
+
+fn main() {
+  fn go(n: Int) Int {
+    if n == 0 {
+      0
+    } else {
+      go(n - 1) + 1
+    }
+  }
+  io::print("{twice(go)}")
+  let h = fn() Int {
+    go(4)
+  }
+  io::print("{h()}")
+}
+`,
+			stdout: "3\n4\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "returned",
+			program: `fn counter(tag: Str) fn(Int) Int {
+  fn go(n: Int) Int {
+    if n == 0 {
+      0
+    } else {
+      go(n - 1) + 1
+    }
+  }
+  go
+}
+
+fn main() {
+  let f = counter("t")
+  io::print("{f(2)}")
+}
+`,
+			line:    9,
+			message: "`go` calls itself, and cannot be moved out of the binding it is declared in",
+			stdout:  "2\n",
+		},
+		{
+			name: "captured by a closure that is returned",
+			program: `fn counter() fn() Int {
+  fn go(n: Int) Int {
+    if n == 0 {
+      0
+    } else {
+      go(n - 1) + 1
+    }
+  }
+  fn() Int {
+    go(3)
+  }
+}
+
+fn main() {
+  let f = counter()
+  io::print("{f()}")
+}
+`,
+			line:    9,
+			message: "`go` calls itself, and cannot be moved out of the binding it is declared in",
+			stdout:  "3\n",
+		},
+	})
+}
+
+// Deferred work that assigns a binding, run when a `try` leaves with
+// values in flight, and a `select` that receives values that own storage
+// into `mut` bindings, free each value once.
+func TestDeferAndSelectWithValuesInFlight(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "deferred work that assigns, a try leaving",
+			program: `fn work(i: Int) Int!Str {
+  mut s = "a {i}"
+  defer {
+    s = "d {i}"
+    io::print(s)
+  }
+  let n = try fails(i)
+  let xs = [s, "{n}", "z"]
+  Result::ok(xs.size())
+}
+
+fn main() {
+  io::print("{work(0).or(-1)}")
+  io::print("{work(1).or(-1)}")
+}
+`,
+			stdout: "d 0\n3\nd 1\n-1\n",
+		},
+		{
+			name: "deferred work that assigns a list, a try leaving a tuple in flight",
+			program: `fn work(i: Int) Int!Str {
+  mut xs = ["a {i}"]
+  defer {
+    xs = ["d {i}"]
+    io::print(xs[0])
+  }
+  let t = ("t {i}", try fails(i))
+  let a, b = t
+  io::print(a)
+  Result::ok(b)
+}
+
+fn main() {
+  io::print("{work(0).or(-1)}")
+  io::print("{work(2).or(-1)}")
+}
+`,
+			stdout: "t 0\nd 0\n0\nd 2\n-1\n",
+		},
+		{
+			name: "a select receiving into mut bindings",
+			program: `fn main() {
+  let a = Chan::new<Str>(1)
+  let b = Chan::new<[Str]>(1)
+  a.send("a {1}")
+  b.send(["b {2}", "c"])
+  mut got = "none"
+  mut seen: [Str] = []
+  for i in 0..1 {
+    select {
+      let v = a.recv() => {
+        got = v.or("closed")
+      },
+      let xs = b.recv() => {
+        seen = xs.or([])
+      },
+    }
+  }
+  io::print(got)
+  io::print("{seen.size()}")
+}
+`,
+			stdout: "a 1\n2\n",
+		},
+		{
+			name: "a select matching what it receives",
+			program: `fn main() {
+  let a = Chan::new<[Str]>(2)
+  a.send(["x {1}"])
+  mut keep: [Str] = ["k {2}"]
+  let first = keep[0]
+  select {
+    let v = a.recv() => match v {
+      xs => {
+        keep = xs
+      },
+      _ => (),
+    },
+  }
+  io::print(first)
+  io::print(keep[0])
+}
+`,
+			stdout: "k 2\nx 1\n",
+		},
+	})
+}
