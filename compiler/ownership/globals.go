@@ -297,3 +297,78 @@ func (a *analysis) summarizeReturns() {
 		}
 	}
 }
+
+// callViews lists the arguments of a call the borrow it returns may be a
+// view of: those given by value to a parameter whose storage the function
+// may return a slice of.
+func (a *analysis) callViews(e *air.Expr) []int {
+	if e.Kind != air.ExprCall {
+		return nil
+	}
+	payload, _ := e.Payload.(*air.CallExprPayload)
+	if payload == nil {
+		return nil
+	}
+	a.summarizeViews()
+	return a.viewParams[payload.Function]
+}
+
+// summarizeViews works out, once for the program, the parameters given by
+// value whose storage each function that returns a borrow may return a
+// view of: a slice of the parameter, or of one passed on to a function
+// that may return a view of it. Which slice reaches the result is not
+// followed.
+func (a *analysis) summarizeViews() {
+	if a.viewParams != nil {
+		return
+	}
+	a.viewParams = map[air.FunctionID][]int{}
+	paramOf := func(fn *air.Function, e *air.Expr) (int, bool) {
+		local, ok := localOf(placeRoot(e))
+		if !ok || int(local) >= len(fn.Signature.Params) || a.types.isPointer(fn.Signature.Params[local].Type) {
+			return 0, false
+		}
+		return int(local), true
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range a.program.Functions {
+			fn := &a.program.Functions[i]
+			if !a.types.holdsPointer(fn.Signature.Return) {
+				continue
+			}
+			id := air.FunctionID(i)
+			has := map[int]bool{}
+			for _, p := range a.viewParams[id] {
+				has[p] = true
+			}
+			add := func(p int) {
+				if !has[p] {
+					has[p] = true
+					a.viewParams[id] = append(a.viewParams[id], p)
+					changed = true
+				}
+			}
+			eachExpr(&fn.Body, func(e *air.Expr) {
+				switch e.Kind {
+				case air.ExprListSlice:
+					if p, ok := paramOf(fn, e.Target); ok {
+						add(p)
+					}
+				case air.ExprCall:
+					payload, _ := e.Payload.(*air.CallExprPayload)
+					if payload == nil {
+						return
+					}
+					for _, j := range a.viewParams[payload.Function] {
+						if j < len(e.Args) {
+							if p, ok := paramOf(fn, &e.Args[j]); ok {
+								add(p)
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}

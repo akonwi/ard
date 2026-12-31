@@ -2811,3 +2811,247 @@ fn main() {
 		},
 	})
 }
+
+// A slice of a list is a view: it reads the list's storage and owns none,
+// so it borrows the list for as long as it is in use, however it is
+// received. A slice of text or of bytes made into text is a copy.
+func TestSlicesAreViews(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "read before the list is assigned",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  let s = xs.slice(start: 0, end: 2).expect("bounds")
+  io::print(s[1])
+  xs = ["z"]
+  io::print(xs[0])
+}
+`,
+			stdout: "b 2\nz\n",
+		},
+		{
+			name: "returned from a function given a borrow of the list",
+			program: `fn firsts(xs: &[Str]) Slice<Str> {
+  xs.slice(start: 0, end: 1).expect("b")
+}
+
+fn main() {
+  mut xs = ["a {1}", "b"]
+  let s = firsts(&xs)
+  io::print(s[0])
+  xs = ["z"]
+  io::print(xs[0])
+}
+`,
+			stdout: "a 1\nz\n",
+		},
+		{
+			name: "of a value nothing keeps, used in its statement",
+			program: `fn mk() [Str] {
+  ["m {1}", "n {2}"]
+}
+
+fn main() {
+  io::print("{mk().slice(start: 1).expect("b").size()}")
+}
+`,
+			stdout: "1\n",
+		},
+		{
+			name: "of text, and of bytes made into text",
+			program: `fn main() {
+  mut line = "name = {1}"
+  let key = line.slice(0, 4).or("")
+  line = "other"
+  io::print(key)
+  let bytes = "hello world {2}".bytes()
+  let w = Str::from(bytes.slice(start: 6, end: 11).expect("bounds"))
+  io::print(w)
+}
+`,
+			stdout: "name\nworld\n",
+		},
+		{
+			name: "returned from a function given the list by value",
+			program: `fn whole(data: [Str]) Slice<Str> {
+  data.slice().expect("the whole list")
+}
+
+fn main() {
+  mut xs = ["a {1}", "b"]
+  let s = whole(xs)
+  io::print(s[0])
+  xs = ["z"]
+  io::print(xs[0])
+}
+`,
+			stdout: "a 1\nz\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "returned from a function given the list by value, the list assigned",
+			program: `fn whole(data: [Str]) Slice<Str> {
+  data.slice().expect("the whole list")
+}
+
+fn main() {
+  mut xs = ["a {1}", "b"]
+  let s = whole(xs)
+  xs = ["z"]
+  io::print(s[0])
+}
+`,
+			line:    8,
+			message: "`xs` is assigned while `s` still borrows it",
+			stdout:  "a 1\n",
+		},
+		{
+			name: "returned from a function given a value nothing keeps",
+			program: `fn whole(data: [Str]) Slice<Str> {
+  data.slice().expect("the whole list")
+}
+
+fn mk() [Str] {
+  ["m {1}", "n {2}"]
+}
+
+fn main() {
+  let s = whole(mk())
+  io::print(s[0])
+}
+`,
+			line:    10,
+			message: "the call returns a borrow, and one of its arguments is a value that is gone after this statement",
+			stdout:  "m 1\n",
+		},
+		{
+			name: "returned from a function given the list to keep",
+			program: `fn whole(own data: [Str]) Slice<Str> {
+  data.slice().expect("the whole list")
+}
+
+fn main() {
+  let s = whole(["a {1}"])
+  io::print(s[0])
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `data`, which does not outlive it",
+			stdout:  "a 1\n",
+		},
+		{
+			name: "the list assigned while the slice is in use",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  let s = xs.slice(start: 0, end: 2).expect("bounds")
+  xs = ["z"]
+  io::print("{s.size()}")
+  for e in s {
+    io::print(e)
+  }
+}
+`,
+			line:    4,
+			message: "`xs` is assigned while `s` still borrows it",
+			stdout:  "2\na 1\nb 2\n",
+		},
+		{
+			name: "a pattern over a slice, the list assigned",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  match xs.slice(start: 1) {
+    s => {
+      xs = ["z"]
+      io::print(s.at(0).or("none"))
+    },
+    _ => (),
+  }
+}
+`,
+			line:    5,
+			message: "`xs` is assigned while `s` still borrows it",
+			stdout:  "b 2\n",
+		},
+		{
+			name: "a slice of a slice, the list assigned",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {2}", "c"]
+  let s = xs.slice(start: 0, end: 2).expect("bounds")
+  let t = s.slice(start: 1).expect("inner")
+  xs = ["z"]
+  io::print(t[0])
+}
+`,
+			line:    5,
+			message: "`xs` is assigned while `t` still borrows it",
+			stdout:  "b 2\n",
+		},
+		{
+			name: "of a value nothing keeps",
+			program: `fn mk() [Str] {
+  ["m {1}", "n {2}"]
+}
+
+fn main() {
+  let s = mk().slice(start: 0).expect("bounds")
+  io::print(s[0])
+}
+`,
+			line:    6,
+			message: "`s` is a slice of a value that is freed when the statement that makes it is done",
+			stdout:  "m 1\n",
+		},
+		{
+			name: "a loop over a slice of a value nothing keeps",
+			program: `fn mk() [Str] {
+  ["m {1}", "n {2}"]
+}
+
+fn main() {
+  for e in mk().slice(start: 0).expect("bounds") {
+    io::print(e)
+  }
+}
+`,
+			line:    6,
+			message: "the loop walks a slice of a value that is freed when the statement that makes it is done",
+			stdout:  "m 1\nn 2\n",
+		},
+		{
+			name: "of a module binding a call assigns",
+			program: `mut G: [Str] = ["g {1}", "h"]
+
+fn reset() {
+  G = ["r {2}"]
+}
+
+fn main() {
+  let s = G.slice(start: 0).expect("bounds")
+  reset()
+  io::print(s[0])
+}
+`,
+			line:    9,
+			message: "`G` is changed by the call while `s` still borrows it",
+			stdout:  "g 1\n",
+		},
+		{
+			name: "returned from a function given the list by a borrow, the list assigned",
+			program: `fn firsts(xs: &[Str]) Slice<Str> {
+  xs.slice(start: 0, end: 1).expect("b")
+}
+
+fn main() {
+  mut xs = ["a {1}", "b"]
+  let s = firsts(&xs)
+  xs = ["z"]
+  io::print(s[0])
+}
+`,
+			line:    8,
+			message: "`xs` is assigned while `s` still borrows it",
+			stdout:  "a 1\n",
+		},
+	})
+}

@@ -65,6 +65,10 @@ type loan struct {
 	// afresh at each call, so only what a call of it returns holds the
 	// loan, and the closure does not.
 	called bool
+	// view marks the loan a slice takes of the storage of the list it is
+	// a view of, not of the binding that holds the list: for a list given
+	// by value, that storage is the caller's.
+	view bool
 }
 
 // overlap reports whether two paths into one binding name storage in common:
@@ -603,6 +607,10 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			return b.carried(root), false
 		}
 		return nil, false
+	case air.ExprListSlice:
+		// A slice is a view of the list it is of: it borrows what the list
+		// is read from, as a pointer to it would.
+		return b.viewed(e.Target), false
 	case air.ExprMakeClosure:
 		payload, _ := e.Payload.(*air.CallExprPayload)
 		if payload == nil || b.outlives(e) {
@@ -636,6 +644,12 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		for g, writes := range b.m.a.callReturns(e) {
 			// A borrow of a module binding the function took.
 			result = result.add(loans{loan{root: b.globalRoot(g), mutable: writes}: b.pos})
+		}
+		for _, i := range b.m.a.callViews(e) {
+			// A view of a list the function was given by value.
+			if i < len(e.Args) {
+				result = result.add(b.viewed(&e.Args[i]))
+			}
 		}
 		// With no lifetime annotations, a returned borrow may come from any
 		// borrow the call was given.
@@ -683,6 +697,47 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		})
 	}
 	return result, fresh
+}
+
+// viewed returns the loans a view of the value of e takes: of the binding,
+// or the part of one, it is read from in place, of what a pointer or a
+// view it is read through borrows, and of every binding an expression that
+// makes it reads.
+func (b *borrowCheck) viewed(e *air.Expr) loans {
+	result := loans{}.add(b.readsFrom(e))
+	if b.holder(e.Type) {
+		// A view of a view, or of what a pointer points at.
+		inner, _ := b.loansOf(e)
+		result = result.add(inner)
+	}
+	views := loans{}
+	for key, pos := range result {
+		key.mutable, key.copies, key.name = false, false, 0
+		key.view = true
+		views[key] = pos
+	}
+	return views
+}
+
+// viewOfTemporary reports whether the value of e may be a view of a value
+// nothing keeps, which is freed when its statement is done.
+func (b *borrowCheck) viewOfTemporary(e *air.Expr) bool {
+	found := false
+	eachSource(e, func(source *air.Expr) {
+		if source.Kind != air.ExprListSlice || source.Target == nil {
+			return
+		}
+		target := source.Target
+		for target.Kind == air.ExprListSlice && target.Target != nil {
+			target = target.Target
+		}
+		if b.m.fresh(target) && !b.holder(target.Type) {
+			found = true
+		}
+	})
+	// A call given a value nothing keeps that returns a borrow is refused
+	// where it is made.
+	return found
 }
 
 // inPlace returns the loan a binding takes when it is bound to the value of
@@ -1400,6 +1455,14 @@ func (b *borrowCheck) received(local air.LocalID, e *air.Expr) loans {
 	if !b.holder(t) && !b.m.a.types.holdsPointer(t) {
 		return nil
 	}
+	if b.viewOfTemporary(e) {
+		what := "`" + b.name(local) + "` is"
+		if !isSourceBinding(b.m.fn, local) {
+			what = "the loop walks"
+		}
+		b.report(fmt.Sprintf("%s a slice of a value that is freed when the statement that makes it is done", what),
+			"bind the value to a name first, and slice that", air.SourcePos{}, "")
+	}
 	carried, _ := b.loansOf(e)
 	b.handedIn(carried, false)
 	return loans{}.add(carried)
@@ -1702,6 +1765,12 @@ func (b *borrowCheck) returned(result *air.Expr) {
 		// A capture belongs to the enclosing function, and outlives the
 		// call.
 		if b.m.borrowed[key.root] == borrowedCapture {
+			continue
+		}
+		if params := b.m.fn.Signature.Params; key.view && int(key.root) < len(params) && !params[key.root].Own {
+			// A view of the storage of a list the function was given by
+			// value, which is the caller's: the caller's call holds the
+			// loan of it (callViews).
 			continue
 		}
 		if _, global := b.rootGlobal(key.root); global {

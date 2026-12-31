@@ -189,6 +189,9 @@ type analysis struct {
 	// writing; anyReturns those of every function: see returnsGlobals.
 	globalReturns map[air.FunctionID]map[air.GlobalID]bool
 	anyReturns    map[air.GlobalID]bool
+	// viewParams holds, for each function that returns a borrow, the
+	// parameters given by value whose storage it may return a view of.
+	viewParams map[air.FunctionID][]int
 }
 
 func (a *analysis) moduleByID(id air.ModuleID) *air.Module {
