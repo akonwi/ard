@@ -1970,3 +1970,61 @@ fn main() {
 		},
 	})
 }
+
+// A loop that changes what it walks and leaves at once reads nothing of it
+// after the change, so the change is not refused.
+func TestLoopsThatLeaveAfterAChange(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "a fixed array",
+			program: `fn main() {
+  mut xs: [Str; 2] = ["a {1}", "b {1}"]
+  for x in xs {
+    if x == "a 1" {
+      xs = ["c {2}", "d"]
+      break
+    }
+  }
+  io::print(xs[0])
+}
+`,
+			stdout: "c 2\n",
+		},
+		{
+			name: "a list",
+			program: `fn main() {
+  mut xs = ["a {1}", "b {1}"]
+  for x in xs {
+    if x == "b 1" {
+      xs = ["c {2}"]
+      break
+    }
+    io::print(x)
+  }
+  io::print(xs[0])
+}
+`,
+			stdout: "a 1\nc 2\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "a change on a path that goes on",
+			program: `fn main() {
+  mut xs: [Str; 2] = ["a {1}", "b {1}"]
+  for x in xs {
+    if x == "a 1" {
+      xs = ["c {2}", "d"]
+    } else {
+      break
+    }
+  }
+  io::print(xs[0])
+}
+`,
+			line:    5,
+			message: "`xs` is assigned while the loop or match that is reading it still borrows it",
+			stdout:  "c 2\n",
+		},
+	})
+}

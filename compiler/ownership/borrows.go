@@ -243,6 +243,9 @@ type borrowCheck struct {
 	// catches holds the catch blocks of the function's tries, whose value
 	// the function returns in place of its own.
 	catches map[*air.Block]bool
+	// exits holds, while liveness walks a loop, what is in use after each
+	// loop around it: where a `break` goes on.
+	exits []localSet
 }
 
 // The names a program binds to part of another binding's value, an element
@@ -422,8 +425,11 @@ func (b *borrowCheck) liveStmt(st *air.Stmt, out localSet) localSet {
 	switch st.Kind {
 	case air.StmtWhile, air.StmtForMap:
 		// What the loop mentions is in use for the whole loop, because any
-		// pass may be followed by another.
+		// pass may be followed by another, except after a `break`, which
+		// goes on with what follows the loop.
 		in := out.clone()
+		b.exits = append(b.exits, out)
+		defer func() { b.exits = b.exits[:len(b.exits)-1] }()
 		for {
 			body := b.liveBlock(&st.Body, in.clone())
 			for _, e := range []*air.Expr{st.Condition, st.Value, st.Expr, st.Target} {
@@ -433,6 +439,11 @@ func (b *borrowCheck) liveStmt(st *air.Stmt, out localSet) localSet {
 				return in
 			}
 		}
+	case air.StmtBreak:
+		if len(b.exits) > 0 {
+			return b.exits[len(b.exits)-1].clone()
+		}
+		return out
 	case air.StmtDefer:
 		return out
 	}
