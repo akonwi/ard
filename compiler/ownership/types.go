@@ -310,6 +310,10 @@ func (t *typeFacts) holdsFunctionIn(id air.TypeID, visiting map[air.TypeID]bool)
 	if t.holds(id, air.TypeFunction) {
 		return true
 	}
+	if !t.plainParams && t.holds(id, air.TypeParam) {
+		// A type parameter may stand for a function value.
+		return true
+	}
 	info := t.info(id)
 	if info == nil || visiting[id] {
 		return false

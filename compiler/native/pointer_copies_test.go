@@ -967,3 +967,322 @@ fn main() {
 		},
 	})
 }
+
+// A function value moved into a call that returns it, or a value holding
+// it, is no longer the binding's: what the call returns carries what the
+// function value carries, and the binding is not lent. 647b17ec built
+// these; 15186f02 refused them, the move conflicting with a loan of the
+// binding made in the same statement.
+func TestFunctionValuesMovedIntoACall(t *testing.T) {
+	const decls = `fn idf(own f: fn() &Str) fn() &Str {
+  f
+}
+
+fn pm(own a: $T?) $T {
+  match a {
+    v => v,
+    _ => panic("none"),
+  }
+}
+
+fn mkc(n: Int) fn() &Str {
+  let s = "k {n}"
+  fn() &Str {
+    &s
+  }
+}
+
+fn wrapc(own x: fn() &Str) (fn() &Str)? {
+  Maybe::new(x)
+}
+
+`
+	runSoundCases(t, []soundCase{
+		{
+			name: "moved into a call that returns it, then called",
+			program: decls + `fn main() {
+  mut s = "a {1}"
+  let f = fn() &Str {
+    &s
+  }
+  let g = idf(move f)
+  let r = g()
+  io::print(r.*)
+  let h = pm(Maybe::new(mkc(2)))
+  io::print(h().*)
+}
+`,
+			stdout: "a 1\nk 2\n",
+		},
+		{
+			name: "moved into a Maybe a generic takes apart",
+			program: decls + `fn main() {
+  mut s = "a {1}"
+  let f = fn() &Str {
+    &s
+  }
+  let g = pm(Maybe::new(f))
+  io::print(g().*)
+}
+`,
+			stdout: "a 1\n",
+		},
+		{
+			name: "moved into a wrapper, the binding given another",
+			program: decls + `fn main() {
+  mut f1 = mkc(1)
+  let r1 = wrapc(move f1).expect("w")
+  f1 = mkc(2)
+  io::print(r1().*)
+  io::print(f1().*)
+}
+`,
+			stdout: "k 1\nk 2\n",
+		},
+	})
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "what the moved closure borrows, assigned while its result is held",
+			program: decls + `fn main() {
+  mut s = "a {1}"
+  let f = fn() &Str {
+    &s
+  }
+  let g = idf(move f)
+  let r = g()
+  s = "z {2}"
+  io::print(r.*)
+}
+`,
+			line:    30,
+			message: "`s` is assigned after a closure that outlives this call took it",
+			stdout:  "z 2\n",
+		},
+		{
+			name: "the moved closure used again",
+			program: decls + `fn main() {
+  mut s = "a {1}"
+  let f = fn() &Str {
+    &s
+  }
+  let g = idf(move f)
+  io::print(f().*)
+}
+`,
+			line:    29,
+			message: "`f` is used after it was moved",
+			stdout:  "a 1\n",
+		},
+		{
+			name: "what holds the moved closure, replaced while its result is held",
+			program: decls + `fn main() {
+  let f1 = mkc(1)
+  mut w = wrapc(move f1)
+  let r = w.expect("w")()
+  w = Maybe::new()
+  io::print(r.*)
+}
+`,
+			line:    27,
+			message: "`w` is assigned while `r` still borrows it",
+			stdout:  "k 1\n",
+		},
+	})
+}
+
+// A function value read out of a part of a parameter given by value, by
+// any place (a field, an element, an entry, an unwrapping, a pattern, a
+// loop, a slice), is the caller's, and a borrow it returns is of what it
+// keeps: the caller's call is tied to the argument. Each place over each
+// holder, with the caller assigning the argument, writing it through a
+// pointer, or letting it go at the end of a block while the result is
+// held, is refused or prints what it prints with the collector and frees
+// everything; with no change it builds. The verifier is on, so a plan
+// that disagrees with itself fails the cell.
+func TestFunctionValuesKeptInPartsOfParameters(t *testing.T) {
+	const decls = `struct H {
+  f: fn() &Str,
+}
+
+struct W {
+  hs: [H],
+  h: H,
+}
+
+fn mk(n: Int) H {
+  let s = "m {n}"
+  H{f: fn() &Str { &s }}
+}
+
+`
+	type holder struct{ typ, init, init2 string }
+	holders := map[string]holder{
+		"H":         {"H", "mk(1)", "mk(2)"},
+		"list":      {"[H]", "[mk(1)]", "[mk(2)]"},
+		"list2":     {"[[H]]", "[[mk(1)]]", "[[mk(2)]]"},
+		"maybe":     {"H?", "Maybe::new(mk(1))", "Maybe::new(mk(2))"},
+		"map":       {"[Str: H]", `["k": mk(1)]`, `["k": mk(2)]`},
+		"tuple":     {"(H, Int)", "(mk(1), 1)", "(mk(2), 2)"},
+		"wstruct":   {"W", "W{hs: [mk(1)], h: mk(3)}", "W{hs: [mk(2)], h: mk(4)}"},
+		"result":    {"H!Str", "Result::ok(mk(1))", "Result::ok(mk(2))"},
+		"maybelist": {"[H]?", "Maybe::new([mk(1)])", "Maybe::new([mk(2)])"},
+	}
+	places := []struct{ holder, name, body string }{
+		{"H", "a field", "p.f()"},
+		{"list", "an element", "p[0].f()"},
+		{"list", "an element through at", `p.at(0).expect("h").f()`},
+		{"list", "an element of a slice", `p.slice().expect("s")[0].f()`},
+		{"list", "a loop", "mut found: (&Str)? = Maybe::new()\n  for h in p {\n    found = Maybe::new(h.f())\n  }\n  found.expect(\"e\")"},
+		{"list2", "an element of an element", "p[0][0].f()"},
+		{"list2", "an element through at", `p.at(0).expect("a")[0].f()`},
+		{"maybe", "an unwrapping", `p.expect("m").f()`},
+		{"maybe", "a pattern", "match p {\n    h => h.f(),\n    _ => panic(\"n\"),\n  }"},
+		{"maybe", "an or with a new default", "p.or(mk(9)).f()"},
+		{"map", "an entry", `p.get("k").expect("h").f()`},
+		{"map", "a pattern over an entry", "match p.get(\"k\") {\n    h => h.f(),\n    _ => panic(\"n\"),\n  }"},
+		{"tuple", "a destructuring", "let h, n = p\n  h.f()"},
+		{"wstruct", "a field of a field", "p.h.f()"},
+		{"wstruct", "an element of a field", "p.hs[0].f()"},
+		{"result", "an unwrapping", `p.expect("r").f()`},
+		{"result", "a pattern", "match p {\n    ok(h) => h.f(),\n    err(e) => panic(e),\n  }"},
+		{"maybelist", "an element of an unwrapping", `p.expect("m")[0].f()`},
+	}
+	changes := []struct{ name, main string }{
+		{"unchanged", "  let v: T = INIT\n  let r = callx(v)"},
+		{"assigned", "  mut v: T = INIT\n  let r = callx(v)\n  v = INIT2"},
+		{"written through a pointer", "  mut v: T = INIT\n  let r = callx(v)\n  let pv = &mut v\n  pv.* = INIT2"},
+		{"let go at the end of a block", "  let r = {\n    let v: T = INIT\n    callx(v)\n  }"},
+	}
+	// Refused for a rule of their own, with or without a hazard.
+	refusedAnyway := map[string]string{
+		"a destructuring":          "`p` cannot be moved: it belongs to the caller",
+		"an or with a new default": "the call returns a borrow, and the function value it calls is gone after this statement",
+	}
+	for _, place := range places {
+		h := holders[place.holder]
+		for _, c := range changes {
+			main := strings.NewReplacer("INIT2", h.init2, "INIT", h.init, "T", h.typ).Replace(c.main)
+			program := soundnessPrelude + decls + "fn callx(p: " + h.typ + ") &Str {\n  " + place.body + "\n}\n\nfn main() {\n" + main +
+				"\n  let junk = [\"x {3}\", \"y {4}\", \"w {5}\"]\n  io::print(r.*)\n  io::print(junk[0])\n}\n"
+			name := fmt.Sprintf("%s of %s, %s", place.name, h.typ, c.name)
+			unchanged := c.name == "unchanged"
+			want, anyway := refusedAnyway[place.name]
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				if unchanged || anyway {
+					checkBuildsUnlessRefusedFor(t, program, want)
+					return
+				}
+				checkRefusedOrSound(t, program, 0)
+			})
+		}
+	}
+}
+
+// checkBuildsUnlessRefusedFor checks that program, which has no hazard,
+// builds and prints what it prints with the collector, freeing everything;
+// or, when refusal is set, that it is refused with that message first.
+func checkBuildsUnlessRefusedFor(t *testing.T, program, refusal string) {
+	t.Helper()
+	air, err := singleOwnerFrontendForTest("main.ard", program)
+	if err != nil {
+		t.Fatalf("frontend: %v", err)
+	}
+	found := ownership.Check(air, ownership.Options{Include: FollowsOwnership})
+	if refusal != "" {
+		if len(found) == 0 || found[0].Message != refusal {
+			t.Fatalf("diagnostics %v, want first %q", found, refusal)
+		}
+		return
+	}
+	if len(found) > 0 {
+		t.Fatalf("refused: %d: %s", found[0].Pos.Line, found[0].Message)
+	}
+	checkRefusedOrSound(t, program, 0)
+}
+
+// Maybe's and Result's `map`, `and_then` and `map_err` return what their
+// callback returns, which may borrow what the callback captured: the
+// result is tied to it, as a call given the callback is. At 647b17ec every
+// changed program below read freed memory.
+func TestCombinatorsTieTheirResultToTheCallback(t *testing.T) {
+	programs := map[string]string{
+		"Maybe.map, a closure made for it": `  mut xs = ["a {1}", "b"]
+  let m = Maybe::new(0).map(fn(i: Int) Slice<Str> { xs.slice(start: i).expect("s") })
+  CHANGE
+  SHOW(m.expect("m")[0])`,
+		"Maybe.map, a named closure": `  mut xs = ["a {1}", "b"]
+  let f = fn(i: Int) Slice<Str> { xs.slice(start: i).expect("s") }
+  let m = Maybe::new(0).map(f)
+  CHANGE
+  SHOW(m.expect("m")[0])`,
+		"Maybe.and_then": `  mut xs = ["a {1}", "b"]
+  let m = Maybe::new(0).and_then(fn(i: Int) Slice<Str>? { xs.slice(start: i) })
+  CHANGE
+  SHOW(m.expect("m")[0])`,
+		"Result.map": `  mut xs = ["a {1}", "b"]
+  let r: Int!Str = Result::ok(0)
+  let m = r.map(fn(i: Int) Slice<Str> { xs.slice(start: i).expect("s") })
+  CHANGE
+  SHOW(m.expect("m")[0])`,
+		"Result.map_err": `  mut xs = ["a {1}", "b"]
+  let r: Int!Int = Result::err(0)
+  let m = r.map_err(fn(i: Int) Slice<Str> { xs.slice(start: i).expect("s") })
+  CHANGE
+  match m {
+    ok(v) => io::print("{v}"),
+    err(e) => SHOW(e[0]),
+  }`,
+		"Result.and_then": `  mut xs = ["a {1}", "b"]
+  let r: Int!Str = Result::ok(0)
+  let m = r.and_then(fn(i: Int) Slice<Str>!Str { Result::ok(xs.slice(start: i).expect("s")) })
+  CHANGE
+  SHOW(m.expect("m")[0])`,
+		"Maybe.map, a borrow through a captured pointer": `  let p: &mut [Str] = &mut ["a {1}", "b"]
+  let m = Maybe::new(0).map(fn(i: Int) &Str { &p[i] })
+  CHANGE
+  SHOW(m.expect("m").*)`,
+	}
+	for name, body := range programs {
+		change := `xs = ["z {2}"]`
+		if strings.Contains(name, "pointer") {
+			change = `p.* = ["z {2}"]`
+		}
+		for _, changed := range []bool{true, false} {
+			b := strings.ReplaceAll(body, "SHOW(", "io::print(")
+			if changed {
+				b = strings.Replace(b, "CHANGE", change+"\n  let junk = [\"x {3}\", \"y {4}\", \"w {5}\"]\n  io::print(junk[0])", 1)
+			} else {
+				b = strings.Replace(b, "CHANGE", "", 1)
+			}
+			program := soundnessPrelude + "fn main() {\n" + b + "\n}\n"
+			t.Run(fmt.Sprintf("%s, changed %v", name, changed), func(t *testing.T) {
+				t.Parallel()
+				if !changed {
+					checkBuildsUnlessRefusedFor(t, program, "")
+					return
+				}
+				air, err := singleOwnerFrontendForTest("main.ard", program)
+				if err != nil {
+					t.Fatalf("frontend: %v", err)
+				}
+				found := ownership.Check(air, ownership.Options{Include: FollowsOwnership})
+				if len(found) == 0 || found[0].Internal || !strings.Contains(found[0].Message, "while `m` still borrows it") {
+					t.Fatalf("diagnostics %v, want the change refused while `m` borrows it", found)
+				}
+			})
+		}
+	}
+	runSoundCases(t, []soundCase{{
+		name: "callbacks that return no borrow",
+		program: `fn main() {
+  let m = Maybe::new(2).map(fn(i: Int) Int { i * 3 })
+  let s = Maybe::new(2).map(fn(i: Int) Str { "n {i}" })
+  let r: Int!Str = Result::ok(4)
+  let t = r.map(fn(i: Int) Str { "r {i}" })
+  io::print("{m.expect("m")} {s.expect("s")} {t.expect("t")}")
+}
+`,
+		stdout: "6 n 2 r 4\n",
+	}})
+}

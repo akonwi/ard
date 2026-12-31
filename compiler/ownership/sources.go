@@ -215,6 +215,12 @@ func (m *mover) mayBeNew(e *air.Expr) bool {
 	eachSource(e, func(source *air.Expr) {
 		if !empty(source) && !constant(source) && m.madeHere(source) && (m.movable(source.Type) || m.implicit(source.Type)) {
 			found = true
+			return
+		}
+		// A part of a value that may be new, as the closure in
+		// `m.or(make()).f` may be: it goes with that value.
+		if base := placeBase(source); base != nil && base != source && base.Kind != air.ExprDeref && m.mayBeNew(base) {
+			found = true
 		}
 	})
 	return found
