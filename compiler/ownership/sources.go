@@ -267,6 +267,11 @@ func (m *mover) tiedToResult(e *air.Expr, i int) bool {
 	if info := types.info(arg); info != nil && info.Kind == air.TypeFunction && types.mayHoldPointer(info.Return) {
 		return true
 	}
+	if info := types.info(arg); (info == nil || info.Kind != air.TypeFunction) && types.holdsFunction(arg) {
+		// A function value kept in a field, an element or a Maybe may be
+		// called, and return a borrow of what it keeps.
+		return true
+	}
 	if e.Kind == air.ExprCall {
 		for _, j := range m.a.callViews(e) {
 			if j == i {

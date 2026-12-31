@@ -436,6 +436,10 @@ func (t *typeFacts) nameAt(id air.TypeID, depth int, owned bool) string {
 		return t.nameAt(info.Value, depth+1, owned) + "!" + t.nameAt(info.Error, depth+1, owned)
 	case air.TypeFunction:
 		return "fn"
+	case air.TypeParam:
+		if info.Name != "" && !strings.HasPrefix(info.Name, "$") {
+			return "$" + info.Name
+		}
 	}
 	if info.Name != "" {
 		return info.Name

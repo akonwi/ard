@@ -262,6 +262,12 @@ func checkRefusedOrSound(t *testing.T, program string, live int) {
 		t.Fatalf("frontend: %v", err)
 	}
 	if found := ownership.Check(air, ownership.Options{Include: FollowsOwnership}); len(found) > 0 {
+		for _, d := range found {
+			if d.Internal {
+				// A plan that disagrees with itself is no verdict.
+				t.Fatalf("%d: %s", d.Pos.Line, d.Message)
+			}
+		}
 		t.Logf("refused: %s", found[0].Message)
 		return
 	}

@@ -75,8 +75,9 @@ func (m *mover) internal(what string, pos air.SourcePos) {
 	}
 	m.c.add(Diagnostic{
 		File: m.a.sourceFile(m.module), Pos: pos, Function: m.fn.Name,
-		Message: fmt.Sprintf("internal error: the ownership plan of `%s` disagrees with itself: %s", m.fn.Name, what),
-		Help:    "this is a bug in the compiler; please report it with this program",
+		Message:  fmt.Sprintf("internal error: the ownership plan of `%s` disagrees with itself: %s", m.fn.Name, what),
+		Help:     "this is a bug in the compiler; please report it with this program",
+		Internal: true,
 	})
 }
 

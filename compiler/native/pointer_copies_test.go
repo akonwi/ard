@@ -2,6 +2,8 @@ package native
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -531,7 +533,7 @@ fn size(p: &Str) Int {
 			name:    "through another generic function",
 			program: decls + "fn main() {\n  let r = outer(id)\n  io::print(r.*)\n}\n",
 			line:    26,
-			message: "`outer` cannot be used with `$T` as `&mut Str`: with a borrow or a view there, `h` cannot be used with `$T` as `T`: with a borrow or a view there, the function returns a borrow of `s`, which does not outlive it",
+			message: "`outer` cannot be used with `$T` as `&mut Str`: with a borrow or a view there, `h` cannot be used with `$T` as `$T`: with a borrow or a view there, the function returns a borrow of `s`, which does not outlive it",
 			stdout:  "local 1\n",
 		},
 		{
@@ -547,6 +549,421 @@ fn size(p: &Str) Int {
 			name:    "with a plain type",
 			program: decls + "fn main() {\n  io::print(\"{outer(size)} {later(size)}\")\n}\n",
 			stdout:  "7 7\n",
+		},
+	})
+}
+
+// Every generic function of the standard and native libraries and of the
+// test programs that may be used only with plain types is so for a rule
+// its body breaks when a type parameter is a borrow, not because the
+// compiler's plan for the body disagrees with itself: a disagreement
+// would refuse sound uses for a limitation of the compiler's. The list is
+// logged, with each reason.
+func TestGenericsArePlainOnlyForARule(t *testing.T) {
+	var sources []string
+	for _, pattern := range []string{"testdata/nogc/*.ard", "testdata/cases/*.ard", "../samples/native/*.ard", "../samples/*.ard"} {
+		found, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, found...)
+	}
+	seen := map[string]bool{}
+	checked := 0
+	for _, path := range sources {
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		program, err := singleOwnerFrontendForTest("main.ard", string(source))
+		if err != nil {
+			// A program for the collector only, or one that needs files
+			// beside it.
+			continue
+		}
+		checked++
+		for _, p := range ownership.PlainOnlyGenerics(program, ownership.Options{Include: FollowsOwnership}) {
+			file := p.File
+			if file == "main.ard" {
+				file = path
+			}
+			key := fmt.Sprintf("%s:%d %s", file, p.Line, p.Function)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if p.Disagreement {
+				t.Errorf("%s is plain only because its plan disagrees with itself: %s", key, p.Reason)
+			} else {
+				t.Logf("%s: %s", key, p.Reason)
+			}
+		}
+	}
+	if checked < 100 {
+		t.Fatalf("checked %d programs, want at least 100", checked)
+	}
+}
+
+// A borrow of a part of a value an expression yields, not a binding, as
+// `&pass(p)[0]` or `&mp.or(p)[0]`, is of whatever that value is read from:
+// a change through any copy of the pointer it came from is refused while
+// the borrow is in use. At 647b17ec and 15186f02 such a borrow took no
+// loan, and every program below that changes the list read freed memory.
+func TestBorrowsOfPartsOfWhatAnExpressionYields(t *testing.T) {
+	const decls = `fn same(x: &mut [Str]) &mut [Str] {
+  x
+}
+
+fn pair(x: &mut [Str]) &mut [Str] {
+  x
+}
+
+`
+	routes := []struct{ name, code string }{
+		{"a copy", "let p2 = p"},
+		{"a Maybe", `let mp2 = Maybe::new(p)
+  let p2 = mp2.expect("p")`},
+		{"a function's result", "let p2 = same(p)"},
+		{"a closure's result", `let g = fn() &mut [Str] {
+    p
+  }
+  let p2 = g()`},
+	}
+	derivations := []struct{ name, code string }{
+		{"an element of an or", `let mp: (&mut [Str])? = Maybe::new()
+  let r = &mp.or(p2)[0]`},
+		{"an element of a call's result", "let r = &pair(p2)[0]"},
+	}
+	changes := []struct{ name, code string }{
+		{"assigned", `p.* = ["z {2}"]`},
+		{"pushed to", `p.push("q {3}")`},
+		{"emptied", "p.* = []"},
+	}
+	for _, route := range routes {
+		for _, d := range derivations {
+			for _, c := range changes {
+				program := soundnessPrelude + decls + "fn main() {\n  " + strings.Join([]string{
+					`let p: &mut [Str] = &mut ["a {1}", "b"]`, route.code, d.code, c.code,
+					`let junk = ["x {7}", "y {8}", "w {9}"]`, "io::print(junk[0])", "io::print(r.*)",
+				}, "\n  ") + "\n}\n"
+				t.Run(fmt.Sprintf("%s through %s, %s", d.name, route.name, c.name), func(t *testing.T) {
+					t.Parallel()
+					checkRefusedOrSound(t, program, 0)
+				})
+			}
+		}
+	}
+	const parts = `struct Pair {
+  left: Str,
+  right: Str,
+}
+
+fn get(xs: &[Str]) &[Str] {
+  xs
+}
+
+fn getm(xs: &mut [Str]) &mut [Str] {
+  xs
+}
+
+fn pairof(k: &Pair) &Pair {
+  k
+}
+
+`
+	for name, body := range map[string]string{
+		"an element of a call's result": `mut xs = ["a {1}", "b"]
+  let r = &get(&xs)[0]
+  xs = ["z {2}"]`,
+		"a field of a call's result": `mut k = Pair{left: "l {1}", right: "r"}
+  let r = &pairof(&k).left
+  k = Pair{left: "z {2}", right: "w"}`,
+		"an element of a call's result, for writing": `mut xs = ["a {1}", "b"]
+  let r = &mut getm(&mut xs)[0]
+  xs = ["z {2}"]`,
+		"an element of a block's value": `mut xs = ["a {1}", "b"]
+  let ys = ["c {1}"]
+  let c = xs.size() > 1
+  let r = &{ if c { get(&xs) } else { get(&ys) } }[0]
+  xs = ["z {2}"]`,
+	} {
+		program := soundnessPrelude + parts + "fn main() {\n  " + body + "\n  let junk = [\"x {7}\", \"y {8}\", \"w {9}\"]\n  io::print(junk[0])\n  io::print(r.*)\n}\n"
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkRefusedOrSound(t, program, 0)
+		})
+	}
+}
+
+// Generic and higher-order functions that 647b17ec built correctly and the
+// first check of generic bodies refused: each builds, prints what it
+// prints with the collector and frees everything.
+func TestGenericsPassingTheirOwnValuesOn(t *testing.T) {
+	runSoundCases(t, []soundCase{
+		{
+			name: "a recursive generic given a view",
+			program: `fn down(own x: $T, n: Int) $T {
+  if n == 0 {
+    x
+  } else {
+    down(move x, n - 1)
+  }
+}
+
+fn even(own x: $T, n: Int) $T? {
+  if n == 0 {
+    Maybe::new(x)
+  } else {
+    odd(move x, n - 1)
+  }
+}
+
+fn odd(own x: $T, n: Int) $T? {
+  if n == 0 {
+    Maybe::new()
+  } else {
+    even(move x, n - 1)
+  }
+}
+
+fn main() {
+  mut xs = ["a {1}", "b"]
+  let r = down(xs.slice(start: 0).expect("s"), 3)
+  io::print(r[0])
+  let e = even(xs.slice(start: 1).expect("s"), 4)
+  io::print(e.expect("e")[0])
+  io::print("{down(5, 2)}")
+}
+`,
+			stdout: "a 1\nb\n5\n",
+		},
+		{
+			name: "a generic handing its value to another",
+			program: `fn idv(own x: $T) $T {
+  x
+}
+
+fn pass(own x: $T) $T {
+  idv(move x)
+}
+
+fn idm(own x: (&Str)?) (&Str)? {
+  x
+}
+
+fn passm(own x: (&Str)?) (&Str)? {
+  idm(move x)
+}
+
+fn main() {
+  let xs = ["a {1}", "b"]
+  let s = "s {2}"
+  io::print(pass(xs.slice(start: 1).expect("s"))[0])
+  io::print(pass(&s).*)
+  io::print(passm(Maybe::new(&s)).expect("m").*)
+}
+`,
+			stdout: "b\ns 2\ns 2\n",
+		},
+		{
+			name: "a payload taken out of an owned wrapper",
+			program: `fn pm(own a: $T?) $T {
+  match a {
+    v => v,
+    _ => panic("none"),
+  }
+}
+
+fn pe(own a: $T?) $T {
+  a.expect("e")
+}
+
+fn pr(own a: $T!Str) $T {
+  match a {
+    ok(v) => v,
+    err(e) => panic(e),
+  }
+}
+
+fn pt(own t: ($T, Int)) $T {
+  let x, n = t
+  x
+}
+
+fn main() {
+  let ys = ["c {1}", "d"]
+  let s = "s {2}"
+  io::print(pm(Maybe::new(ys.slice().expect("y")))[0])
+  io::print(pm(Maybe::new(&s)).*)
+  io::print(pe(Maybe::new(&s)).*)
+  io::print(pr(Result::ok(&s)).*)
+  io::print(pr(Result::ok(ys.slice().expect("y")))[1])
+  io::print(pt((ys.copy(), 1))[1])
+  io::print(pm(Maybe::new(ys.copy()))[0])
+}
+`,
+			stdout: "c 1\ns 2\ns 2\ns 2\nd\nd\nc 1\n",
+		},
+		{
+			name: "a view a function value kept in a field of a parameter makes",
+			program: `struct Holder {
+  f: fn([Str]) Slice<Str>,
+}
+
+fn whole(d: [Str]) Slice<Str> {
+  d.slice().expect("w")
+}
+
+fn go(h: Holder, l: [Str]) Slice<Str> {
+  h.f(l)
+}
+
+struct HF {
+  f: fn() &Str,
+}
+
+fn mkc(n: Int) fn() &Str {
+  let s = "k {n}"
+  fn() &Str {
+    &s
+  }
+}
+
+fn call(h: HF) &Str {
+  h.f()
+}
+
+fn main() {
+  let h = Holder{f: whole}
+  let xs = ["a {1}", "b"]
+  let r = go(h, xs)
+  io::print(r[0])
+  let hf = HF{f: mkc(1)}
+  io::print(call(hf).*)
+}
+`,
+			stdout: "a 1\nk 1\n",
+		},
+	})
+	// What those rules allow is still refused where it is not sound.
+	runRefusedCases(t, []refusedCase{
+		{
+			name: "the list a function value in a field viewed, changed",
+			program: `struct Holder {
+  f: fn([Str]) Slice<Str>,
+}
+
+fn whole(d: [Str]) Slice<Str> {
+  d.slice().expect("w")
+}
+
+fn go(h: Holder, l: [Str]) Slice<Str> {
+  h.f(l)
+}
+
+fn main() {
+  let h = Holder{f: whole}
+  mut xs = ["a {1}", "b"]
+  let r = go(h, xs)
+  xs = ["z {2}"]
+  io::print(r[0])
+}
+`,
+			line:    17,
+			message: "`xs` is assigned while `r` still borrows it",
+			stdout:  "a 1\n",
+		},
+		{
+			name: "the holder of a function value in a field, replaced",
+			program: `struct HF {
+  f: fn() &Str,
+}
+
+fn mkc(n: Int) fn() &Str {
+  let s = "k {n}"
+  fn() &Str {
+    &s
+  }
+}
+
+fn call(h: HF) &Str {
+  h.f()
+}
+
+fn main() {
+  mut hf = HF{f: mkc(1)}
+  let r = call(hf)
+  hf = HF{f: mkc(2)}
+  let junk = ["x {7}", "y {8}"]
+  io::print(r.*)
+}
+`,
+			line:    19,
+			message: "`hf` is assigned while `r` still borrows it",
+			stdout:  "k 1\n",
+		},
+		{
+			name: "the holder of a function value in a field, nothing keeps it",
+			program: `struct HF {
+  f: fn() &Str,
+}
+
+fn mkc(n: Int) fn() &Str {
+  let s = "k {n}"
+  fn() &Str {
+    &s
+  }
+}
+
+fn call(h: HF) &Str {
+  h.f()
+}
+
+fn main() {
+  let r = call(HF{f: mkc(1)})
+  io::print(r.*)
+}
+`,
+			line:    17,
+			message: "the call returns a borrow, and one of its arguments is a value that is gone after this statement",
+			stdout:  "k 1\n",
+		},
+		{
+			name: "the holder of a function value given own",
+			program: `struct HF {
+  f: fn() &Str,
+}
+
+fn callo(own h: HF) &Str {
+  h.f()
+}
+
+fn main() {
+  let s = "s"
+  io::print(s)
+}
+`,
+			line:    6,
+			message: "the function returns a borrow of its parameter `h`, which does not outlive it",
+			stdout:  "s\n",
+		},
+		{
+			name: "a payload of an owned wrapper borrowed and returned",
+			program: `fn pf(own a: [Str]?) Slice<Str> {
+  match a {
+    v => v.slice().expect("v"),
+    _ => panic("none"),
+  }
+}
+
+fn main() {
+  let s = "s"
+  io::print(s)
+}
+`,
+			line:    2,
+			message: "the function returns a borrow of its parameter `a`, which does not outlive it",
+			stdout:  "s\n",
 		},
 	})
 }

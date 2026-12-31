@@ -24,6 +24,9 @@ type Diagnostic struct {
 	// Warning marks a diagnostic that does not stop the program from
 	// being built.
 	Warning bool
+	// Internal marks a plan that disagrees with itself (VerifyPlans): an
+	// error of the compiler's, not of the program's.
+	Internal bool
 }
 
 // Errors returns the diagnostics in found that are errors, not warnings.
@@ -226,12 +229,69 @@ func (c *moveCheck) genericVerdicts(program *air.Program) map[air.FunctionID]Dia
 			trial := &moveCheck{a: a, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}}, plainOnly: plainOnly}
 			trial.function(fn, module)
 			if errors := Errors(trial.diagnostics); len(errors) > 0 {
-				plainOnly[air.FunctionID(i)] = errors[0]
+				// A rule the body breaks is the reason over a disagreement
+				// of the plan with itself, which is the compiler's.
+				why := errors[0]
+				for _, d := range errors {
+					if !d.Internal {
+						why = d
+						break
+					}
+				}
+				plainOnly[air.FunctionID(i)] = why
 				changed = true
 			}
 		}
 	}
 	return plainOnly
+}
+
+// plainOnlyLimit is what a disagreement of a generic body's plan with
+// itself says, without the words that name it as the compiler's error.
+func plainOnlyLimit(d Diagnostic) string {
+	_, what, found := strings.Cut(d.Message, " disagrees with itself: ")
+	if !found {
+		return d.Message
+	}
+	return what
+}
+
+// PlainOnly is a generic function that may be used only with types that
+// hold no pointer or view (moveCheck.plainOnly), and why.
+type PlainOnly struct {
+	Function string
+	File     string
+	Line     int
+	// Reason is the rule its body breaks when a type parameter is a
+	// borrow, or what its plan disagrees with itself on.
+	Reason string
+	// Disagreement is set when the reason is the compiler's: no rule is
+	// broken, but the plan the check makes for the body disagrees with
+	// itself, which a compiler that followed the body further would not.
+	Disagreement bool
+}
+
+// PlainOnlyGenerics returns the generic functions of program that may be
+// used only with plain types, and why.
+func PlainOnlyGenerics(program *air.Program, options Options) []PlainOnly {
+	a := newAnalysis(program, options, nil)
+	c := &moveCheck{a: a, seen: map[Diagnostic]bool{}, plan: &Plan{Functions: map[*air.Function]*FunctionPlan{}}}
+	var result []PlainOnly
+	for id, why := range c.genericVerdicts(program) {
+		fn := &program.Functions[id]
+		reason := why.Message
+		if why.Internal {
+			reason = plainOnlyLimit(why)
+		}
+		result = append(result, PlainOnly{Function: fn.Name, File: why.File, Line: int(fn.Pos.Line), Reason: reason, Disagreement: why.Internal})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].File != result[j].File {
+			return result[i].File < result[j].File
+		}
+		return result[i].Line < result[j].Line
+	})
+	return result
 }
 
 // plainUses applies plainArgs to every expression in b, at the position of
@@ -284,14 +344,23 @@ func (m *mover) plainArgs(e *air.Expr) {
 			name = "`$" + callee.TypeParams[i] + "`"
 		}
 		message := fmt.Sprintf("`%s` cannot be used with %s as `%s`: with a borrow or a view there, %s", why.Function, name, m.a.types.name(arg), why.Message)
+		if why.Internal {
+			message = fmt.Sprintf("`%s` cannot be used with %s as `%s`: the compiler cannot yet check its body with a borrow or a view there (%s)", why.Function, name, m.a.types.name(arg), plainOnlyLimit(why))
+		}
+		// What to do comes from why the body is plain only: change the
+		// body as its own error says, or give it types without borrows.
+		help := fmt.Sprintf("give `%s` types that are no borrow or view and hold none", why.Function)
+		if !why.Internal && why.Help != "" {
+			help = fmt.Sprintf("in `%s`, %s; or give it types that are no borrow or view and hold none", why.Function, why.Help)
+		}
 		if why.File == m.a.sourceFile(m.module) {
-			m.report(message, "use it with a type that owns its value", why.Pos, "here")
+			m.report(message, help, why.Pos, "here")
 			return
 		}
 		if why.Pos.Line > 0 {
 			message += fmt.Sprintf(" (%s:%d)", why.File, why.Pos.Line)
 		}
-		m.report(message, "use it with a type that owns its value", air.SourcePos{}, "")
+		m.report(message, help, air.SourcePos{}, "")
 		return
 	}
 }

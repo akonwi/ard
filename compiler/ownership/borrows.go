@@ -76,6 +76,12 @@ type loan struct {
 	// it: what holds it is lent the place itself, as opposed to reading
 	// what lies there, as a name for a part does.
 	cell bool
+	// kept marks the loan a call's result takes of where a function value
+	// it was given is kept (keptAt): what the function value returns may
+	// be of what it keeps. A function value read out of a parameter the
+	// function was given by value is the caller's, and so is what it
+	// keeps.
+	kept bool
 }
 
 // overlap reports whether two paths into one binding name storage in common:
@@ -291,6 +297,11 @@ func (s localSet) union(other localSet) bool {
 
 type borrowCheck struct {
 	m *mover
+	// placed holds, for a name bound to a part of another binding's value
+	// (a pattern's, or a `let` of a field or an element), the places that
+	// name reads in place (inPlace, nameLoans), so that a value taken out
+	// of it carries what the value borrows and not those places.
+	placed map[air.LocalID]map[placeKey]bool
 	// elements is set while a change through a view is checked: it
 	// replaces elements of the list, and other views of it see the change.
 	elements bool
@@ -429,6 +440,30 @@ func (b *borrowCheck) compilerLoans(local air.LocalID, e *air.Expr) loans {
 		result[key] = pos
 	}
 	return result
+}
+
+// placeKey names a place a loan is of.
+type placeKey struct {
+	root air.LocalID
+	path string
+}
+
+// notePlaces records that the name local reads the places of found in place,
+// and returns found.
+func (b *borrowCheck) notePlaces(local air.LocalID, found loans) loans {
+	if len(found) == 0 {
+		return found
+	}
+	if b.placed == nil {
+		b.placed = map[air.LocalID]map[placeKey]bool{}
+	}
+	if b.placed[local] == nil {
+		b.placed[local] = map[placeKey]bool{}
+	}
+	for key := range found {
+		b.placed[local][placeKey{key.root, key.path}] = true
+	}
+	return found
 }
 
 // nameLoans returns the loans the name local takes when it is bound to the
@@ -663,7 +698,20 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		if b.carrier(e.Type) {
 			// A pointer, a function value, or a value that holds one, as
 			// a Maybe of a borrow or of a closure does.
-			return b.carried(local), false
+			carried := b.carried(local)
+			if len(b.m.moves[e]) > 0 && len(b.placed[local]) > 0 {
+				// The value is taken out of the name, and out of the place
+				// the name read it in: it is no longer there, and carries
+				// what it borrows, not the place.
+				kept := loans{}
+				for key, pos := range carried {
+					if !b.placed[local][placeKey{key.root, key.path}] {
+						kept[key] = pos
+					}
+				}
+				carried = kept
+			}
+			return carried, false
 		}
 		return nil, false
 	case air.ExprMutRef:
@@ -687,12 +735,16 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 			// the pointer borrowed, and of the pointer.
 			result = loans{}.add(b.held[root])
 			result[loan{root: root, path: path, mutable: !payload.ReadOnly, cell: true}] = b.pos
-			return result, false
+			// What the place is read from through an `or`, a block's
+			// value or a call, beyond the binding reach followed.
+			more, fresh := b.partLoans(e.Target, !payload.ReadOnly)
+			return result.add(more), fresh
 		}
 		if root, ok := localOf(placeRoot(borrowed)); ok && b.holder(b.localType(root)) {
-			return b.carried(root), false
+			more, fresh := b.partLoans(e.Target, !payload.ReadOnly)
+			return b.carried(root).add(more), fresh
 		}
-		return nil, false
+		return b.partLoans(e.Target, !payload.ReadOnly)
 	case air.ExprListSlice:
 		// A slice is a view of the list it is of: it borrows what the list
 		// is read from, as a pointer to it would.
@@ -801,6 +853,52 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 	return result, fresh
 }
 
+// placeBase returns the value a place is a part of: what is left of e once
+// the elements, entries, fields and dereferences along it are taken away.
+func placeBase(e *air.Expr) *air.Expr {
+	for e != nil && e.Target != nil {
+		switch e.Kind {
+		case air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:
+			e = e.Target
+		default:
+			return e
+		}
+	}
+	return e
+}
+
+// partLoans returns the loans a borrow of the place e takes when the place
+// is not in a binding: it is a part of a value an expression yields, such
+// as a call's result, an `or`, an unwrapping or a block's value, as in
+// `&get(&xs)[0]`. The borrow is of whatever that value may be read from:
+// each binding it lies in is lent, as for `&xs[0]`, and the loans of a
+// value that is or holds a pointer carry over, as for `&p[0]`. A value
+// nothing keeps is refused where the borrow is made (refersToTemporary).
+func (b *borrowCheck) partLoans(e *air.Expr, mutable bool) (result loans, fresh bool) {
+	base := placeBase(e)
+	if base == nil || localOrGlobal(base) {
+		return nil, false
+	}
+	eachSource(base, func(source *air.Expr) {
+		if root, path, _, ok := b.reach(source); ok {
+			result = result.add(b.held[root])
+			result = result.add(loans{loan{root: root, path: path, mutable: mutable, cell: true}: b.pos})
+			return
+		}
+		inner, innerFresh := b.loansOf(source)
+		result = result.add(inner)
+		fresh = fresh || innerFresh
+	})
+	return result, fresh
+}
+
+func localOrGlobal(e *air.Expr) bool {
+	if _, ok := localOf(e); ok {
+		return true
+	}
+	return e.Kind == air.ExprLoadGlobal
+}
+
 // viewArgs returns the arguments given by value whose storage a view the
 // call returns may be of: those callViews finds for a function whose body
 // is known, and every argument that holds a list for a function value or a
@@ -838,11 +936,11 @@ func (b *borrowCheck) keptAt(e *air.Expr) loans {
 	result := loans{}
 	eachSource(e, func(source *air.Expr) {
 		if local, ok := localOf(source); ok {
-			result = result.add(loans{loan{root: local}: b.pos})
+			result = result.add(loans{loan{root: local, kept: true}: b.pos})
 			return
 		}
 		for key, pos := range b.readsFrom(source) {
-			key.mutable, key.copies, key.name = false, false, 0
+			key.mutable, key.copies, key.name, key.kept = false, false, 0, true
 			result = result.add(loans{key: pos})
 		}
 	})
@@ -1538,7 +1636,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 				carried = carried.add(b.inPlace(st.Value)).add(b.compilerLoans(st.Local, st.Value))
 			}
 		} else {
-			carried = carried.add(b.nameLoans(st.Local, st.Value))
+			carried = carried.add(b.notePlaces(st.Local, b.nameLoans(st.Local, st.Value)))
 		}
 		b.hold(st.Local, carried)
 	case air.StmtForMap:
@@ -1643,7 +1741,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 					b.rebound(binding.Local)
 					delete(b.held, binding.Local)
 					if subject := matchSubject(e, payload, binding.Var); subject != nil {
-						b.hold(binding.Local, b.received(binding.Local, subject).add(b.inPlace(subject)).add(b.nameLoans(binding.Local, subject)))
+						b.hold(binding.Local, b.received(binding.Local, subject).add(b.notePlaces(binding.Local, b.inPlace(subject).add(b.nameLoans(binding.Local, subject)))))
 					}
 				}
 			}
@@ -1653,7 +1751,7 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		if payload, _ := e.Payload.(*air.MaybeMatchExprPayload); payload != nil {
 			b.rebound(payload.SomeLocal)
 			delete(b.held, payload.SomeLocal)
-			b.hold(payload.SomeLocal, b.received(payload.SomeLocal, e.Target).add(b.inPlace(e.Target)).add(b.nameLoans(payload.SomeLocal, e.Target)))
+			b.hold(payload.SomeLocal, b.received(payload.SomeLocal, e.Target).add(b.notePlaces(payload.SomeLocal, b.inPlace(e.Target).add(b.nameLoans(payload.SomeLocal, e.Target)))))
 		}
 	case air.ExprTryResult, air.ExprTryMaybe:
 		if payload, _ := e.Payload.(*air.TryExprPayload); payload != nil && payload.CatchLocal >= 0 {
@@ -2342,6 +2440,11 @@ func (b *borrowCheck) returned(result *air.Expr) {
 			// judged by its own entry. A pointer parameter is the caller's.
 			continue
 		}
+		if key.kept && b.m.borrowed[key.root] == borrowedParam {
+			// A function value read out of a parameter given by value,
+			// and what it keeps, are the caller's.
+			continue
+		}
 		if b.function(key.root) && !b.m.holdsNewValues(key.root) && !b.ownParam(key.root) {
 			// A function value the function was given, and what it keeps,
 			// are the caller's, unless it was given to keep.
@@ -2430,7 +2533,7 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 	for key := range carried {
 		roots[key.root] = true
 	}
-	check := func(operand *air.Expr, what string) {
+	check := func(operand *air.Expr, what string, view bool) {
 		eachSource(operand, func(source *air.Expr) {
 			if empty(source) || constant(source) {
 				return
@@ -2442,6 +2545,23 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 				return
 			}
 			if local, ok := bindingUnder(source); ok {
+				if source.Kind == air.ExprLoadLocal && !view && !b.pointer(local) && !b.m.boxes(local) && !b.callable(local) {
+					// The whole value of a binding that is no pointer, no
+					// cell and no function value, of which the call returns
+					// no view: a function cannot return a borrow of what it
+					// is given by value, so the result is of what the value
+					// borrows, and carries the binding's loans.
+					for key := range b.held[local] {
+						if !roots[key.root] && !key.called {
+							b.unaccounted = append(b.unaccounted, unaccounted{
+								what: fmt.Sprintf("a borrow the call returns may be of what `%s` borrows, through %s, and carries no loan of `%s`", b.name(local), what, b.name(key.root)),
+								pos:  b.pos,
+							})
+							return
+						}
+					}
+					return
+				}
 				if !roots[local] {
 					b.unaccounted = append(b.unaccounted, unaccounted{
 						what: fmt.Sprintf("a borrow the call returns may be of `%s`, through %s, and carries no loan of it", b.name(local), what),
@@ -2466,7 +2586,7 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 	// shows cannot reach the result is left out.
 	types := b.m.a.types
 	views := map[int]bool{}
-	for _, i := range b.m.a.callViews(e) {
+	for _, i := range b.viewArgs(e) {
 		views[i] = true
 	}
 	operand := func(x *air.Expr, i int, what string) {
@@ -2487,7 +2607,7 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 		default:
 			return
 		}
-		check(x, what)
+		check(x, what, i >= 0 && views[i])
 	}
 	if e.Kind == air.ExprCallClosure || e.Kind == air.ExprCallTrait {
 		operand(e.Target, -1, "the value called")
@@ -2495,6 +2615,69 @@ func (b *borrowCheck) verifyResultLoans(e *air.Expr) {
 	for i := range e.Args {
 		operand(&e.Args[i], i, fmt.Sprintf("argument %d", i+1))
 	}
+}
+
+// verifyPart checks a borrow or a slice of a place, which the binding local
+// takes, against what the place may lie in, found by walking it apart
+// instead of by reach: each binding the value the place is part of may be
+// read from must be among the roots of the borrow's loans, and so must
+// each root a call's result it may be part of carries. A part of a value
+// nothing keeps must be refused (refersToTemporary).
+func (b *borrowCheck) verifyPart(local air.LocalID, source *air.Expr, roots map[air.LocalID]bool) {
+	switch source.Kind {
+	case air.ExprMutRef:
+		payload, _ := source.Payload.(*air.ReferenceExprPayload)
+		if payload == nil || payload.Mode == air.FreshValue || payload.Mode == air.ExistingReference {
+			return
+		}
+	case air.ExprListSlice:
+	default:
+		return
+	}
+	if gone, _ := b.m.refersToTemporary(source); gone {
+		return
+	}
+	missing := func(root air.LocalID) {
+		b.inconsistent(fmt.Sprintf("`%s` takes a borrow of a place that may lie in `%s`, and carries no loan of it", b.name(local), b.name(root)))
+	}
+	base := placeBase(source.Target)
+	if base == nil {
+		return
+	}
+	var walk func(x *air.Expr)
+	walk = func(x *air.Expr) {
+		eachSource(x, func(part *air.Expr) {
+			if empty(part) || constant(part) || part.Kind == air.ExprLoadGlobal || part.Kind == air.ExprFunctionRef {
+				return
+			}
+			if root, _, _, ok := b.reach(part); ok {
+				if _, global := b.rootGlobal(root); !global && !roots[root] && root != local {
+					missing(root)
+				}
+				return
+			}
+			switch part.Kind {
+			case air.ExprCall, air.ExprCallClosure, air.ExprCallTrait:
+				inner, _ := b.loansOf(part)
+				for key := range inner {
+					if !roots[key.root] && !key.called && key.root != local {
+						missing(key.root)
+						return
+					}
+				}
+				return
+			}
+			if inner := placeBase(part); inner != part && inner != nil {
+				walk(inner)
+				return
+			}
+			if g := placeRoot(part); g != nil && g.Kind == air.ExprLoadGlobal {
+				return
+			}
+			b.inconsistent(fmt.Sprintf("`%s` takes a borrow of a part of a value nothing keeps (expression kind %d), and it is not refused", b.name(local), part.Kind))
+		})
+	}
+	walk(base)
 }
 
 // verifyReceived checks what the binding local takes from the value of e
@@ -2508,6 +2691,7 @@ func (b *borrowCheck) verifyReceived(local air.LocalID, e *air.Expr, carried loa
 		roots[key.root] = true
 	}
 	eachSource(e, func(source *air.Expr) {
+		b.verifyPart(local, source, roots)
 		under, ok := bindingUnder(source)
 		if !ok || under == local {
 			return
