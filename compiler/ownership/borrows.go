@@ -616,6 +616,10 @@ func (b *borrowCheck) loansOf(e *air.Expr) (result loans, fresh bool) {
 		if !b.holder(e.Type) && !b.m.a.types.holdsPointer(e.Type) {
 			return nil, false
 		}
+		for g, writes := range b.m.a.callReturns(e) {
+			// A borrow of a module binding the function took.
+			result = result.add(loans{loan{root: b.globalRoot(g), mutable: writes}: b.pos})
+		}
 		// With no lifetime annotations, a returned borrow may come from any
 		// borrow the call was given.
 		for _, arg := range b.callOperands(e) {
@@ -1671,6 +1675,11 @@ func (b *borrowCheck) returned(result *air.Expr) {
 		if b.m.borrowed[key.root] == borrowedCapture {
 			continue
 		}
+		if _, global := b.rootGlobal(key.root); global {
+			// So does a module binding: the caller holds the loan of it
+			// (callReturns).
+			continue
+		}
 		if b.pointer(key.root) && !b.m.boxes(key.root) {
 			// A loan of a pointer is a loan of what it borrowed, which is
 			// judged by its own entry. A pointer parameter is the caller's.
@@ -1690,13 +1699,7 @@ func (b *borrowCheck) returned(result *air.Expr) {
 	}
 	name := b.name(local)
 	params := b.m.fn.Signature.Params
-	_, global := b.rootGlobal(local)
 	switch {
-	case global:
-		// Nothing ties the borrow, once returned, to the module binding,
-		// so an assignment of it would free what the borrow reaches.
-		b.report(fmt.Sprintf("the function returns a borrow of the module binding `%s`, which can be assigned while the borrow is in use", name),
-			fmt.Sprintf("return a copy of the value, or borrow `%s` where it is used", name), made, "borrowed here")
 	case local == 0 && b.m.fn.Kind == air.FunctionMethod && len(params) > 0:
 		b.report(fmt.Sprintf("the method returns a borrow of `%s`, which does not outlive it", name),
 			"return a copy of the value instead of a borrow", made, "borrowed here")

@@ -2319,6 +2319,36 @@ fn put(xs: &mut [Str], s: Str) {
 `,
 			stdout: "g 1\n3\n",
 		},
+		{
+			name: "a borrow returned and used before any assignment",
+			program: decl + `fn first() &Str {
+  &G[0]
+}
+
+fn main() {
+  let r = first()
+  io::print(r.*)
+  reset()
+  io::print(first().*)
+}
+`,
+			stdout: "g 1\nr 2\n",
+		},
+		{
+			name: "a name read through a returned borrow, then assigned",
+			program: decl + `fn gp() &mut [Str] {
+  &mut G
+}
+
+fn main() {
+  let p = gp()
+  let x = p[0]
+  G = ["r {2}"]
+  io::print(x)
+}
+`,
+			stdout: "g 1\n",
+		},
 	}, 3)
 	offset := strings.Count(decl, "\n")
 	runRefusedCases(t, []refusedCase{
@@ -2443,20 +2473,58 @@ fn main() {
 			stdout:  "2\n",
 		},
 		{
-			name: "returned",
-			program: decl + `fn gp() &mut [Str] {
-  &mut G
+			name: "a borrow returned, then assigned",
+			program: decl + `fn first() &Str {
+  &G[0]
 }
 
 fn main() {
-  let p = gp()
-  let x = p[0]
+  let r = first()
   reset()
-  io::print(x)
+  io::print(r.*)
 }
 `,
-			line:    offset + 2,
-			message: "the function returns a borrow of the module binding `G`, which can be assigned while the borrow is in use",
+			line:    offset + 7,
+			message: "`G` is changed by the call while `r` still borrows it",
+			stdout:  "g 1\n",
+		},
+		{
+			name: "a borrow returned two calls down, then assigned",
+			program: decl + `fn first() &Str {
+  &G[0]
+}
+
+fn again() &Str {
+  first()
+}
+
+fn main() {
+  let r = again()
+  reset()
+  io::print(r.*)
+}
+`,
+			line:    offset + 11,
+			message: "`G` is changed by the call while `r` still borrows it",
+			stdout:  "g 1\n",
+		},
+		{
+			name: "a Maybe of a borrow returned, then assigned",
+			program: decl + `fn first() (&Str)? {
+  Maybe::new(&G[0])
+}
+
+fn main() {
+  let m = first()
+  reset()
+  match m {
+    s => io::print(s.*),
+    _ => (),
+  }
+}
+`,
+			line:    offset + 7,
+			message: "`G` is changed by the call while `m` still borrows it",
 			stdout:  "g 1\n",
 		},
 	})

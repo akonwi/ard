@@ -201,3 +201,99 @@ func mutableGlobalUnder(program *air.Program, e *air.Expr) (air.GlobalID, bool) 
 	}
 	return payload.Global, true
 }
+
+// callReturns lists the `mut` module bindings the borrow a call returns may
+// be of, each with whether it may be for writing. A module binding outlives
+// every call, so a function may return a borrow of one; the borrow is
+// then the caller's loan of it, and an assignment of the binding while it
+// is in use is checked as one made while any loan of it is.
+func (a *analysis) callReturns(e *air.Expr) map[air.GlobalID]bool {
+	a.summarizeReturns()
+	if len(a.anyReturns) == 0 {
+		return nil
+	}
+	switch e.Kind {
+	case air.ExprCall:
+		if payload, _ := e.Payload.(*air.CallExprPayload); payload != nil {
+			return a.globalReturns[payload.Function]
+		}
+	case air.ExprCallClosure, air.ExprCallTrait:
+		return a.anyReturns
+	}
+	return nil
+}
+
+// summarizeReturns works out, once for the program, the module bindings a
+// borrow each function returns may be of: those the function borrows, and
+// those the borrows the functions it calls return may be of. Which of them
+// reaches the result is not followed: a function that returns a borrow and
+// borrows a module binding anywhere may return a borrow of it. A function
+// that calls a function value or a trait method may return any.
+func (a *analysis) summarizeReturns() {
+	if a.globalReturns != nil {
+		return
+	}
+	a.globalReturns = map[air.FunctionID]map[air.GlobalID]bool{}
+	a.anyReturns = map[air.GlobalID]bool{}
+	calls := map[air.FunctionID][]air.FunctionID{}
+	indirect := map[air.FunctionID]bool{}
+	for i := range a.program.Functions {
+		fn := &a.program.Functions[i]
+		if !a.types.holdsPointer(fn.Signature.Return) {
+			continue
+		}
+		id := air.FunctionID(i)
+		direct := map[air.GlobalID]bool{}
+		eachExpr(&fn.Body, func(e *air.Expr) {
+			switch e.Kind {
+			case air.ExprMutRef:
+				payload, _ := e.Payload.(*air.ReferenceExprPayload)
+				if payload == nil || payload.Mode != air.AddressablePlace {
+					return
+				}
+				if g, ok := mutableGlobalUnder(a.program, e.Target); ok {
+					direct[g] = direct[g] || !payload.ReadOnly
+				}
+			case air.ExprCall:
+				if payload, _ := e.Payload.(*air.CallExprPayload); payload != nil && a.types.holdsPointer(e.Type) {
+					calls[id] = append(calls[id], payload.Function)
+				}
+			case air.ExprCallClosure, air.ExprCallTrait:
+				if a.types.holdsPointer(e.Type) {
+					indirect[id] = true
+				}
+			}
+		})
+		a.globalReturns[id] = direct
+		for g, writes := range direct {
+			a.anyReturns[g] = a.anyReturns[g] || writes
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for id, set := range a.globalReturns {
+			grow := func(g air.GlobalID, writes bool) {
+				if old, ok := set[g]; !ok || writes && !old {
+					set[g] = old || writes
+					changed = true
+				}
+			}
+			if indirect[id] {
+				for g, writes := range a.anyReturns {
+					grow(g, writes)
+				}
+			}
+			for _, callee := range calls[id] {
+				for g, writes := range a.globalReturns[callee] {
+					grow(g, writes)
+				}
+			}
+			for g, writes := range set {
+				if old, ok := a.anyReturns[g]; !ok || writes && !old {
+					a.anyReturns[g] = old || writes
+					changed = true
+				}
+			}
+		}
+	}
+}

@@ -184,6 +184,11 @@ type analysis struct {
 	anyChanges    map[air.GlobalID]bool
 	// exportChanges holds those the functions C may call back may change.
 	exportChanges map[air.GlobalID]bool
+	// globalReturns holds, for each function that returns a borrow, the
+	// `mut` module bindings the borrow may be of, and whether for
+	// writing; anyReturns those of every function: see returnsGlobals.
+	globalReturns map[air.FunctionID]map[air.GlobalID]bool
+	anyReturns    map[air.GlobalID]bool
 }
 
 func (a *analysis) moduleByID(id air.ModuleID) *air.Module {
