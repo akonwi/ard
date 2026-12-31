@@ -198,7 +198,26 @@ collection. It can be read in place, but keeping it, by binding, storing, or
 returning it, needs `.copy()`. `let x = xs[i]` names the element in place,
 unless the binding is also given other values: it then owns what it holds,
 and the element is taken, copied when it copies implicitly and refused
-when it owns storage.
+when it owns storage. An element of a value nothing keeps, as in
+`let x = rows()[0]`, is taken the same way, as that value is freed when
+the statement is done.
+
+A name given part of another value in place, by a binding, an assignment,
+a pattern or a loop, keeps the value it was given when that part copies
+implicitly: if what it reads is moved, assigned, changed in place, lent
+for writing or freed while the name is in use, the name takes a copy
+where it is given the part. A name for a part that owns storage borrows
+what it reads, and those changes are errors while it is in use. A change
+made through a pointer is a change to what it points at, and so is one
+made through a copy of the pointer, by a call the pointer is given to for
+writing, or by calling a closure that captured it. A call can change what
+an argument read in place was read from, when another argument lends
+that for writing; the argument is copied for the call, or refused when
+it owns storage.
+
+`or` has two sources, what it unwraps and its default. It is a new value
+only when both are, and a name a pattern binds over a value that may come
+from more than one place cannot be moved.
 
 Binding, storing, or returning a value that owns storage moves it when that is
 the binding's last use. Any other use is an error until the program writes
@@ -305,9 +324,19 @@ from one of its parameters, and the result is then tied to that argument.
 That parameter has to be a borrow itself, `&T` or `&mut T`: a parameter
 taken by value, `own` or not, and the receiver of a method that is not
 `fn mut`, is the function's own copy and is gone when it returns, like a
-local. A borrow of one cannot be returned, whether alone or inside a
-`Maybe` or a `Result`, from the function's body or from a `try`'s catch
-block.
+local. A borrow of one cannot be returned, whether alone, inside a `Maybe` or a
+`Result`, as the default of an `or` or one result of a match, from the
+function's body or from a `try`'s catch block. A pattern's name is a copy
+of the part it names kept in the function's frame, so a borrow of one
+cannot be returned either, even when the matched value is the caller's.
+
+A `mut` module binding owns what it holds, and assigning it frees what it
+held. A name that reads part of one in place, a loop over one, or a borrow
+of one, is tied to it, and a call counts as a change to it when the
+function called, or one it calls, assigns or changes it; a call of a
+function value or a trait method counts as a change to every module
+binding some function changes. Module bindings that are not `mut` are
+never freed.
 
 A borrow may not be stored in a struct field, a union, a collection, a module
 binding, or `Any`, and a closure that outlives the call that created it may not
@@ -351,7 +380,12 @@ where it is taken and cannot be copied.
 
 A closure that is stored, returned, passed to an `own` parameter, or started
 as a fiber owns what it captures. A captured `mut` binding moves into it, so the creator and any other
-closure can no longer use that binding.
+closure can no longer use that binding. A borrow such a closure returns
+may be of what it owns, so it is tied to the closure value as a borrow a
+function returns is tied to its argument, and a call of a closure nothing
+keeps cannot return a borrow. A closure that stays within the call and
+assigns a captured `mut` binding gives it a value of its own: the binding
+owns what it holds, and the assignment frees what it replaces.
 
 Fibers share no memory. `async::start` moves its captures and channels move the
 values sent through them.

@@ -113,6 +113,29 @@ scores = [[100]]   // error: `scores` is assigned while `row` still borrows it
 row.size()
 ```
 
+Both hold however the name gets the part: bound to it, assigned it later
+(`row = scores[1]`), or given it by a pattern or a loop. They hold too when
+the part is read through a pointer, a `&mut` binding, a `&mut` parameter
+or `self` in a `fn mut` method. What counts as a change then is any change
+made through the pointer, through a copy of it, by a call it is given to
+for writing, or by calling a closure that captured it.
+
+An element of a value nothing keeps, such as the list a call returns, is
+freed with that value when the statement is done. A name for one holds it
+only as a copy: one copied wherever it goes is copied, and one that owns
+storage needs `.copy()`:
+
+```ard
+let first = names()[0]          // a copy of the string
+let row = rows()[0].copy()      // a list needs the copy written
+```
+
+An argument is lent to the call for as long as it runs. When another
+argument of the same call lends what it was read from for writing, as in
+`update(xs[0], &mut xs)`, an argument that is copied wherever it goes is
+copied for the call, and one that owns storage is refused: the call could
+change it while it reads it.
+
 ## Changing a value through its binding
 
 Without the collector a `mut` binding is enough to change the value it
@@ -184,10 +207,11 @@ A method borrows the value it is called on. It cannot move `self`, or a
 field out of it.
 
 A function cannot return a borrow of a parameter it was given by value,
-`own` or not, or of `self` in a method that is not `fn mut`. Such a
-parameter is the function's own copy and is gone when it returns. Take the
-parameter as a borrow to hand back part of the caller's value, or return a
-copy:
+`own` or not, or of `self` in a method that is not `fn mut`, whether
+alone, inside a `Maybe` or a `Result`, as the default of an `or`, or as
+one result of a match. Such a parameter is the function's own copy and is
+gone when it returns. Take the parameter as a borrow to hand back part of
+the caller's value, or return a copy:
 
 ```ard
 fn text_of(t: &Tok) &Str {   // not `t: Tok`
@@ -208,7 +232,9 @@ trait value made from the value itself owns it.
 ## Taking the items of a list
 
 A `for` loop lends each item to its body, so what it walks, a list, a map
-or a fixed array, cannot be changed or given away until the loop is done.
+or a fixed array, cannot be changed or given away until the loop is done,
+unless the change is followed by a `break` on every path, after which the
+loop reads nothing more of it.
 To keep the items, write `own`
 before the loop's variable. The loop then takes the list, and each item is
 the body's: to give away with `move`, or to leave, in which case it is freed
@@ -318,6 +344,15 @@ A result that is only read where it is made takes nothing:
 
 ## `ok`, `err`, `expect` and `or`
 
+`or` hands out the value it unwraps or, when there is none, its default.
+When the default is a binding, or part of one, read where the `or` is,
+it takes nothing of either: `none().or(names).size()` leaves `names` in
+place. Kept, the `or` takes its default as it takes what it unwraps.
+
+A value that may come from more than one place, as `r.or(fallback)` or a
+conditional may, belongs to no one binding, so a name a pattern binds
+over it can be read but not moved; moving it needs `.copy()`.
+
 `result.ok()`, `result.err()`, `expect`, `expect_err` and `or` each give
 one side of a `Result`. Read where the `Result` is, they take nothing:
 `parsed.err().is_some()` leaves `parsed` in place. Kept, the side that owns
@@ -329,6 +364,51 @@ let parsed: [Int]![Str] = parse(text)
 let problems = parsed.err()
 // parsed has been moved into problems
 ```
+
+## Module bindings
+
+A `mut` module binding owns what it holds, and assigning it frees what it
+held. Any call may assign one, the function called or one it calls, so a
+name that reads part of a `mut` module binding where it is, a loop over
+one, or a borrow of one, is tied to it across calls. A call counts as a
+change to it when the function called, or one it calls, assigns or
+changes it, and a call of a function value or a trait method counts as a
+change to every module binding some function changes. A name for a part
+copied wherever it goes then takes a copy, and a part that owns storage,
+a loop over the binding, or a borrow of it, is refused across such a
+call:
+
+```ard
+mut names: [Str] = ["ada"]
+
+fn reset() {
+  names = []
+}
+
+fn main() {
+  let first = names[0]   // a copy, as reset() is called while it is in use
+  reset()
+  for name in names {
+    reset()              // error: `names` is changed by the call while the
+  }                      //        loop or match that is reading it still borrows it
+}
+```
+
+A module binding that is not `mut` is never freed, and is read where it is.
+
+## Closures
+
+A closure that stays within the call that made it borrows what it
+captures, and one that assigns a `mut` binding it captured gives that
+binding a value of its own: the binding owns what it holds, and the
+assignment frees the value it replaces.
+
+A closure that outlives the call that made it owns copies of what it
+captured. A borrow it returns may be of one of those, so the borrow is
+tied to the closure value as a borrow a function returns is tied to its
+`&` argument: the closure cannot be replaced or freed while the borrow is
+in use, and calling a closure nothing keeps, as in `make()()`, cannot hand
+back a borrow.
 
 ## Generic code
 
