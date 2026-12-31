@@ -474,9 +474,55 @@ is bound to asks one function for it (knownDefs): the function's own
 `let`s and assignments are all a binding may hold only when it is not a
 parameter or a capture, no closure assigns it, and no writable pointer is
 taken to it; otherwise it may hold anything its type allows. That is what
-the callback summary, the module bindings a function value may change,
 whether a binding owns a cell, whether it holds only new values, whether a
-name reads an element in place, and whether a pointer is read only use. A borrow of a
+name reads an element in place, and whether a pointer is read only use.
+Two questions don't depend on when a closure runs, only on which functions
+a function value may be: the callback summary and the module bindings a
+call of the value may change. They ask everyDef instead (through
+functionsOf). It returns every value the function's text gives the binding,
+including what closures it makes assign to it at any depth. It's unknown only
+for a parameter, a capture, or a binding a writable pointer is taken to.
+A function value that a closure gives only `noop` is known not to change
+a module binding.
+
+A binding a closure assigns (a capture by slot) outlives the closure's
+call. Before round twelve, neither side saw what the closure gave it. The
+enclosing function's loans did not include the closure's assignment, and
+the closure did not judge a slot capture at its end, where it was not even
+in use. So a closure could give the binding a borrow of its own local, its
+parameter, a temporary, a `mut` module binding, or a capture the
+enclosing function then freed, and the binding read freed memory. This
+happened at 647b17ec, with a `&`, a slice, a function value or a callback.
+Now, in the closure, a slot capture is in use at the end, and wherever the
+closure may return (its end, a catch block, a `try`) slotsKept refuses it if
+it holds a loan of anything but a capture, an immutable module binding or
+a pointer of the closure's own (whose loans are its own). In the enclosing
+function, from the point a closure that stays is made, the binding holds
+a loan of every capture of the closure and the closure's loans
+(assignedBy, made read-only), added again whenever the binding is given
+another value. A closure that outlives the call takes its captures, so
+the binding cannot be read after it. The verifier does not read the loans
+for either side. It walks every value assigned to the slot capture in the
+closure and in closures it makes, through wrappers, results, call
+arguments the result may be of, captures, and the definitions of the
+closure's own borrow-holding bindings. In the closure, a root that is a
+parameter, a binding of its own that holds no borrow, or a `mut` module
+binding must have been refused. In the enclosing function, each capture
+the walk reaches, mapped back through the closure's capture list, must be
+among the roots of the binding's loans after every statement where it's in
+use. A test turns both rules off and requires the verifier to report each
+hole. Two refusals are conservative: a binding given a borrow of a `mut`
+module binding in a closure, even if nothing changes the module binding;
+and a binding once given a borrow of a closure's local and later given a
+capture's, since assignments add loans rather than replace them. So is a
+closure made again in a later pass of a loop: the next closure takes the
+capture for writing while the binding still borrows it from the earlier pass.
+From round ten through eleven, the verifier also reported an internal
+error for `first(&G)`, a call returning a borrow of a module binding or a
+part of one: it followed `placeRoot`, which stops at an element. It now
+follows the same places bindingUnder does (globalUnder).
+
+A borrow of a
 part of a value an expression yields, as `&pass(p)[0]` or
 `&mp.or(p)[0]`, borrows whatever that value may be read from: each
 binding it lies in, and the loans of a call's result. The verifier checks

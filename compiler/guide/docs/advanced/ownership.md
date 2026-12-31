@@ -519,6 +519,26 @@ let later: (fn())? = Maybe::new(fn() { xs = [] })
 let x = xs[0]           // error: `xs` is read while `later` still borrows it for writing
 ```
 
+A binding that holds a borrow, a slice or a function value, which a
+closure assigns, outlives the closure's call. Inside the closure, it can be
+given a borrow only of what the enclosing function keeps: what the closure
+captured, or a module binding no code assigns. It can't be given a borrow
+of the closure's own bindings, its parameters, a value made for one
+statement, or a `mut` module binding. In the enclosing function, from the
+point the closure is made, the binding borrows everything the closure
+captured, whatever it's given afterwards:
+
+```ard
+mut r = first(&xs)
+let g = fn() { r = first(&ys) }
+g()
+ys = ["b"]              // error: `ys` is assigned while `r` still borrows it
+let h = fn() {
+  let loc = ["c"]
+  r = first(&loc)       // error: `r` keeps a borrow of `loc` after the closure returns
+}
+```
+
 A closure that outlives the call that made it owns copies of what it
 captured, and takes a `mut` binding it captured along with the place the
 binding lives in: the binding cannot be assigned again afterwards.
