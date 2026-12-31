@@ -118,7 +118,36 @@ Both hold however the name gets the part: bound to it, assigned it later
 the part is read through a pointer, a `&mut` binding, a `&mut` parameter
 or `self` in a `fn mut` method. What counts as a change then is any change
 made through the pointer, through a copy of it, by a call it is given to
-for writing, or by calling a closure that captured it.
+for writing, or by calling a closure that captured it. A copy of the
+pointer is a copy however it is made: bound, assigned, put in a Maybe or
+a Result and taken out again, or named by a pattern.
+
+A call changes only the fields the function may write through the
+pointer, itself or through the functions it gives the pointer to, so a
+name for a part of another field is left alone:
+
+```ard
+impl Store {
+  fn mut bump() { self.hits =+ 1 }
+
+  fn mut work() Int {
+    let row = self.rows[0]
+    self.bump()          // writes `hits`, not `rows`
+    row.size()
+  }
+}
+```
+
+A function that writes the whole value, or lets the pointer go anywhere
+else (keeps it, captures it, returns it, gives it to a function value),
+may write every field.
+
+A slice is a view of the list it is of: a name that keeps one borrows
+the list, which cannot be changed, moved or freed while the slice is in
+use. A slice of a value nothing keeps, such as the list a call returns,
+is good only for the statement that makes it. A function given a list by
+value may return a slice of it; the slice then borrows the caller's list.
+A slice of text, and the bytes of text, are copies.
 
 An element of a value nothing keeps, such as the list a call returns, is
 freed with that value when the statement is done. A name for one holds it
@@ -456,7 +485,15 @@ captured. A borrow it returns may be of one of those, so the borrow is
 tied to the closure value as a borrow a function returns is tied to its
 `&` argument: the closure cannot be replaced or freed while the borrow is
 in use, and calling a closure nothing keeps, as in `make()()`, cannot hand
-back a borrow.
+back a borrow. A closure that calls a function value it captured returns
+what that value returns, so its result borrows that binding too, and a
+function given a closure `own` cannot return what the closure returns:
+it frees the closure as it returns.
+
+A local function that calls itself keeps its own binding, which is freed
+with the function that declares it. It can be called there, passed to a
+call and captured by a closure that stays, but not returned or kept:
+declare it at module scope instead.
 
 ## Generic code
 

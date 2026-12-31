@@ -342,6 +342,22 @@ same rules, and a borrow a function returns of one is a loan of it the
 caller holds. A borrow of one is not lent to a call that may assign it.
 Module bindings that are not `mut` are never freed.
 
+A binding holds every loan of the value it is given, whatever gives it:
+a declaration, an assignment, a pattern at any depth, or a `try`'s catch.
+A pointer copied into a `Maybe` or a `Result` is a copy of the pointer,
+and a call that returns a value holding a borrow is tied to every borrow
+it is given, as one that returns the borrow itself. A call given a
+pointer for writing changes only the first-level fields the function may
+write through it, directly or through the functions it gives the pointer
+to; a function that writes the whole value, or lets the pointer escape or
+reach a function value, a trait method or C, may write every field. A
+slice is a borrow of the list it views: a name that keeps one borrows the
+list, a slice of a value nothing keeps lasts only for its statement, and
+a function given a list by value may return a slice of it, which the
+caller's call then borrows. A local function that calls itself keeps the
+cell of its own binding, which the frame frees, and cannot be moved out
+of it.
+
 A borrow may not be stored in a struct field, a union, a collection, a module
 binding, or `Any`, and a closure that outlives the call that created it may not
 capture one.
@@ -525,8 +541,9 @@ exists because a `mut` binding cannot be changed in place today.
 - **Private state.** Dram and cooper hide state by storing a pointer in an
   `Any` field. The replacement is a private field holding the state inline,
   which Ard does not have.
-- **Slices.** `Slice<T>` is a shared view today. Under these rules it is a
-  borrow and inherits their restrictions.
+- **Slices.** `Slice<T>` is a shared view. Under these rules it is a
+  borrow of the list it views and inherits their restrictions (see
+  Borrows).
 - **`mut Trait` values.** They hold a hidden `&mut T`. They become either a
   borrow or an owning value.
 - **Standard library shape** of the handle table and the counted type.
