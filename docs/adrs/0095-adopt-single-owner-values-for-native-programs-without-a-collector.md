@@ -71,7 +71,10 @@ Implemented so far:
 - `own` parameters and `move` arguments are parsed, formatted, and checked
   against each other in every program: a binding passed to an `own` parameter
   must be written `move name`, and `move` may mark nothing else. This covers
-  functions, methods, closures, trait methods, and function types.
+  functions, methods, closures, trait methods, and function types. The
+  built-in methods that store what they are given (`push`, `prepend`, the
+  `set` of a list, slice, map or Maybe, a channel's `send`) take a binding
+  as storing does, without `move`.
 - `.copy()` works on the Go and native targets and in the interpreter. The Go
   target copies by reflection at run time; the native target generates a
   copier per type.
@@ -615,7 +618,76 @@ what a `c::Handle` lends, is refused unless only C is given it: the pointer
 would be to a cell holding a copy of the value's descriptor, sharing its
 storage, and a change that grows or replaces that storage would free what
 the owner still holds. C writes the elements a pointer is to and cannot
-grow or free them.
+grow or free them. A `&` or `&mut` kept past its statement (bound,
+assigned, captured, stored or returned) must be of a value the statement
+owns outright: a new value, or one every source of which is a literal, an
+empty Maybe or an expression that never gives a value (`panic()`). Bound to a name, the value is boxed in a
+cell the binding owns and frees, so a value someone else holds would be
+freed twice.
+
+An operand of a call or an operator that is read where it lies is in use
+until the call or operator runs, not only while it is worked out. A
+later operand of the same expression that moves what it was read from,
+changes it or lends it for writing would have it read after the change:
+an operand that copies implicitly is copied where it is evaluated, and
+the copy freed with the statement's temporaries; one that owns storage,
+or a borrow, is refused, with help to work the later operand out in a
+statement of its own. Operands are taken in the order they are evaluated
+(ArgOrder), which is the order they are written in; every arm of a
+`select` works out its channel and value before the `select` chooses. A
+move, a change or a `&mut` lend is judged against what is still in use
+once it is done in that order, and against what the rest of the function
+uses. What an operand reads is found from the loans the borrow check
+gives each value on the way down to it (readRoots), including what a
+call's result may borrow of what it was given. An assignment reads the
+storage of its target before it works out the value, and the target
+counts as used after the value's operands, so `xs[0] = take(move xs)` is
+refused. The verifier (verifyOperands) checks each plan against this
+with its own account of what an operand may read (mayReadFrom), over
+every statement nested in a later operand.
+
+Two kinds of borrow passed on as an operand are in the way of less, each
+because the change leaves the place it points at where it was:
+
+- A borrow of a binding's own slot, or of a field of it (`&xs`,
+  `&b.items`), points at the slot, not at the storage the value has at the
+  time. A change to the value, one that grows its list or assigns the
+  binding, is made in the slot, and the borrow reads the value as it is
+  then. A move of the binding empties the slot, so only a move is in the
+  way.
+- A pointer, a copy of it, or a borrow through either (`p`, `&p.items`):
+  a change through that pointer, or a copy of it, changes what it points
+  at where it is and leaves the pointer as it was, so
+  `self.push(self.take_identifier())`, whose second call writes through
+  `self`, is accepted. A change by another name, or through a pointer not
+  copied from it, is still in the way: the rule does not follow which
+  names and pointers reach one place.
+
+A value read through either is read from what it points at, and is in the
+way of any change to it.
+
+Some programs that are correct as run are refused, because the same code
+with other values is not:
+
+- `&mut` of a value new on one path and empty or named on another
+  (`&mut Maybe::new<[Str]>().or([])`, a match whose arms give an empty
+  Maybe and a new value): the cell would own the new side while the
+  statement frees it as a temporary. Accepting it needs the target taken
+  rather than read.
+- A `&` or `&mut` kept past its statement of a Maybe a binding holds, as
+  `&{ me }` or `&me.expect(..)`: correct only while the binding is empty,
+  and a double free once it is not.
+- One value sent on two channels in one `select`: every arm's value is
+  worked out before the `select` chooses, so both arms would take it. The
+  help gives each arm a copy, or sends the value once after the `select`.
+
+A known limitation: a generic struct instance's name cannot tell `&` from
+`&mut`. After checking, `&T` and `&mut T` are one type (one TypeID), and
+so are `Wrap<&Str>` and `Wrap<&mut Str>`, so a message that names such an
+instance spells its argument `mut`. A call's type arguments are spelled as
+the checker saw them (CallExprPayload.TypeArgNames, for messages only).
+Making read-only part of a type's identity would fix it, and every
+backend would then have to give the two one representation.
 
 ### Heap placement
 
