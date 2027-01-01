@@ -19,6 +19,10 @@ fn first(p: &[Str]) &Str {
   &p[0]
 }
 
+fn view(p: &[Str]) &[Str] {
+  p
+}
+
 fn two_s(a: Str, n: Int) Str {
   "{a}/{n}"
 }
@@ -49,6 +53,9 @@ type withinReader struct {
 	// match wraps the statement in a match that names an element of
 	// `s.o`, which expr reads.
 	match bool
+	// box holds the struct through a pointer the function made, as
+	// `let s = &mut mk(..)`.
+	box bool
 	// part marks a reader that reads `s.o` itself, or through a binding
 	// that borrows it: read after the move, it is refused. A pattern name
 	// for an element copies it where it is bound instead.
@@ -62,6 +69,10 @@ var withinReaders = []withinReader{
 	{name: "by a number through a borrow", expr: "r.size()", pre: "let r = first(&s.o)\n", part: true},
 	{name: "through a view", expr: "v[0]", str: true, pre: "let v = s.o.slice().expect(\"s\")\n", part: true},
 	{name: "by a pattern name", expr: "e", str: true, match: true},
+	{name: "through a borrow a call returns", expr: "first(&s.o).*", str: true, part: true},
+	{name: "through a view a call returns", expr: "view(&s.o)[0]", str: true, part: true},
+	{name: "an element a view a call returns unwraps", expr: "view(&s.o).at(0).or(\"d\")", str: true, part: true},
+	{name: "through a copy of the pointer", expr: "c.o[0]", str: true, box: true, pre: "let c = s\n", part: true},
 	{name: "another field in place", expr: "s.s", str: true},
 	{name: "another field through a borrow", expr: "r.*", str: true, pre: "let r = &s.s\n"},
 }
@@ -132,8 +143,12 @@ func withinGrid() []withinCase {
 					}
 				}
 				fn := fmt.Sprintf("within%d", len(cases)+1)
+				hold := "let s = mk(%d)"
+				if reader.box {
+					hold = "let s = &mut mk(%d)"
+				}
 				source := fieldMovePrelude + withinPrelude +
-					fmt.Sprintf("fn %s() Str {\n  let s = mk(%d)\n%s}\n\n", fn, len(cases)+1, indent(body, "  ")) +
+					fmt.Sprintf("fn %s() Str {\n  "+hold+"\n%s}\n\n", fn, len(cases)+1, indent(body, "  ")) +
 					fmt.Sprintf("fn main() {\n  io::print(%s())\n}\n", fn)
 				cases = append(cases, withinCase{
 					name:    fmt.Sprintf("%s/%s/%s", reader.name, consumer.name, order),
@@ -163,8 +178,8 @@ func TestFieldMovesWithinAStatement(t *testing.T) {
 			refused++
 		}
 	}
-	if len(cases) != 80 || refused != 25 {
-		t.Errorf("%d programs, %d refused, want 80 and 25", len(cases), refused)
+	if len(cases) != 120 || refused != 45 {
+		t.Errorf("%d programs, %d refused, want 120 and 45", len(cases), refused)
 	}
 	for _, tc := range cases {
 		tc := tc

@@ -41,6 +41,14 @@ fn two(a: Str, n: Int) Str {
   "{a}/{n}"
 }
 
+fn view(p: &[Str]) &[Str] {
+  p
+}
+
+fn sz(a: [Str], n: Int) Int {
+  a.size() + n
+}
+
 `
 	hazards := []struct{ name, body string }{
 		{"an element read in place as an argument", `fn f() Str {
@@ -84,6 +92,39 @@ fn two(a: Str, n: Int) Str {
   let g = fn() Int { r.size() }
   take(q.xs) + g()
 }`},
+		{"a borrow a call returns", `fn f() Str {
+  let q = mkq()
+  two(first(&q.xs).*, take(q.xs))
+}`},
+		{"a view a call returns", `fn f() Str {
+  let q = mkq()
+  view(&q.xs)[0] + "{take(q.xs)}"
+}`},
+		{"an element of a view a call returns, unwrapped", `fn f() Str {
+  let q = mkq()
+  two(view(&q.xs).at(0).or("d"), take(q.xs))
+}`},
+		{"a view a call returns of a borrow", `fn f() Str {
+  let q = mkq()
+  let r = &q.xs
+  two(view(r)[0], take(q.xs))
+}`},
+		{"a string read through a copy of the pointer", `fn f() Str {
+  let q = &mut mkq()
+  let c = q
+  two(c.xs[0], take(q.xs))
+}`},
+		{"a list read through a copy of the pointer", `fn f() Int {
+  let q = &mut mkq()
+  let c = q
+  sz(c.xs, take(q.xs))
+}`},
+		{"a copy of the pointer read after the move", `fn f() Int {
+  let q = &mut mkq()
+  let c = q
+  let n = take(q.xs)
+  n + c.xs.size()
+}`},
 	}
 	for _, h := range hazards {
 		t.Run(h.name, func(t *testing.T) {
@@ -93,8 +134,8 @@ fn two(a: Str, n: Int) Str {
 					t.Fatalf("with the walk's rules on: internal error %q", d.Message)
 				}
 			}
-			if len(found) > 0 && !strings.Contains(found[0].Message, "borrows") {
-				t.Fatalf("refused with %q, want a borrow in the way", found[0].Message)
+			if len(found) > 0 && !strings.Contains(found[0].Message, "borrows") && !strings.Contains(found[0].Message, "reads it in place") {
+				t.Fatalf("refused with %q, want a borrow or an operand read in place in the way", found[0].Message)
 			}
 			skipWithinRule, skipOperandRule = true, true
 			defer func() { skipWithinRule, skipOperandRule = false, false }()
