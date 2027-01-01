@@ -1139,8 +1139,11 @@ type ownershipMarkerDiagnostic struct {
 	// builds, and is advised with the copy.
 	Other bool
 	// Keeper names, for an unexpected `move`, the built-in method that
-	// takes the argument without it (Parameter.Keeps).
+	// takes the argument without it (Parameter.Keeps), and Copy says
+	// removing `move` would not build: the binding is not the function's
+	// to give up there, so a copy is the advice.
 	Keeper string
+	Copy   bool
 }
 
 // keptBy is who keeps a binding a function cannot give up.
@@ -1167,6 +1170,9 @@ func (d ownershipMarkerDiagnostic) build() Diagnostic {
 		label = fmt.Sprintf("remove `move`: `%s` takes the value without it", d.Keeper)
 		if d.Name != "" {
 			label = fmt.Sprintf("remove `move`: `%s` takes `%s` without it", d.Keeper, d.Name)
+		}
+		if d.Copy && d.Name != "" {
+			label = fmt.Sprintf("pass `%s.copy()`: `%s` takes its argument without `move`", d.Name, d.Keeper)
 		}
 	}
 	if d.Missing {

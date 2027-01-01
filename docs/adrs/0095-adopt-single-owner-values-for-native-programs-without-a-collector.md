@@ -688,6 +688,19 @@ with other values is not:
 - One value sent on two channels in one `select`: every arm's value is
   worked out before the `select` chooses, so both arms would take it. The
   help gives each arm a copy, or sends the value once after the `select`.
+- A borrow or a view a call makes through a pointer, passed on whole,
+  while a later operand writes through the pointer only in place
+  (`ps(first(p), setfirst(p))`, where `setfirst` assigns `p[0]`): the
+  borrow points at a slot of the list the write leaves where it is. To
+  accept it the rule would need a summary of each pointer parameter that
+  says its function writes only inside the storage it reaches, never
+  replacing or growing it, and to know the borrow points at a slot of
+  that storage and not into an element's own storage, which such a write
+  frees. A possible later loosening.
+- A call that returns the borrow it was given, `pl(idl(&p.items),
+  regs(q))`: the borrow points at a field's slot, as `&p.items` does, but
+  the rule takes what a call returns to point into the storage. It would
+  need to know the call returns its argument's place.
 
 A known limitation: a generic struct instance's name cannot tell `&` from
 `&mut`. After checking, `&T` and `&mut T` are one type (one TypeID), and

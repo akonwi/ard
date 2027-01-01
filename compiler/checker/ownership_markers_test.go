@@ -370,3 +370,149 @@ func TestMoveGivenToABuiltInMethodThatKeepsIt(t *testing.T) {
 		})
 	}
 }
+
+// Advice to remove a `move` a built-in method does not need, to walk a
+// list with `for own`, or to declare a parameter `own`, builds only while
+// the binding is not used again, the function is not used as a value, and
+// the binding is not given up in a loop it is declared outside of. Each
+// case here breaks one of those, so the advice is the copy alone, which
+// builds; its twin keeps the other way out. At c5742b3f and e1a912aa each
+// gave advice that, followed, failed with another error.
+func TestAdviceThatHoldsOnlyWhileABindingIsNotUsedAgain(t *testing.T) {
+	const decls = ownershipMarkerDecls + `fn keepl(own xs: [Str]) Int {
+  xs.size()
+}
+
+let G = ["g {1}"]
+
+`
+	tests := []struct{ name, src, help string }{
+		{"for own, the list used after the loop", `fn f() Int {
+  let ls = [["a {1}"], ["b"]]
+  for xs in ls {
+    keepl(xs)
+  }
+  ls.size()
+}`, "pass `xs.copy()`"},
+		{"for own, the list changed after the loop", `fn f() {
+  mut ls = [["a {1}"], ["b"]]
+  for xs in ls {
+    keepl(xs)
+  }
+  ls.push(["c"])
+}`, "pass `xs.copy()`"},
+		{"for own, the list used in the loop", `fn f() Int {
+  let ls = [["a {1}"], ["b"]]
+  mut n = 0
+  for xs in ls {
+    n =+ keepl(xs) + ls.size()
+  }
+  n
+}`, "pass `xs.copy()`"},
+		{"for own, in a loop the list is declared outside of", `fn f() Int {
+  let ls = [["a {1}"], ["b"]]
+  mut n = 0
+  for i in 0..2 {
+    for xs in ls {
+      n =+ keepl(xs)
+    }
+  }
+  n
+}`, "pass `xs.copy()`"},
+		{"for own, the list not used again", `fn f() Int {
+  let ls = [["a {1}"], ["b"]]
+  mut n = 0
+  for xs in ls {
+    n =+ keepl(xs)
+  }
+  n
+}`, "pass `xs.copy()`, or walk the list with `for own` and write `move xs`"},
+		{"own, of a function used as a value", `fn g(xs: [Str]) Int {
+  keepl(xs)
+}
+
+fn applyl(f: fn([Str]) Int) Int {
+  f(["a {1}"])
+}
+
+fn f() Int {
+  applyl(g)
+}`, "pass `xs.copy()`"},
+		{"own, of a function used as a value before it", `fn applyl(f: fn([Str]) Int) Int {
+  f(["a {1}"])
+}
+
+fn f() Int {
+  applyl(g)
+}
+
+fn g(xs: [Str]) Int {
+  keepl(xs)
+}`, "pass `xs.copy()`"},
+		{"own, of a function only called", `fn g(xs: [Str]) Int {
+  keepl(xs)
+}
+
+fn f() Int {
+  g(["a {1}"])
+}`, "pass `xs.copy()`, or declare the parameter `own` and write `move xs`"},
+		{"remove move, a parameter", `fn f(x: [Str]) Int {
+  mut ls: [[Str]] = []
+  ls.push(move x)
+  ls.size()
+}`, "pass `x.copy()`: `push` takes its argument without `move`"},
+		{"remove move, a module binding", `fn f() Int {
+  mut ls: [[Str]] = []
+  ls.push(move G)
+  ls.size()
+}`, "pass `G.copy()`: `push` takes its argument without `move`"},
+		{"remove move, an element a loop walks", `fn f() Int {
+  mut ls: [[Str]] = []
+  let src = [["a {1}"]]
+  for x in src {
+    ls.push(move x)
+  }
+  ls.size()
+}`, "pass `x.copy()`: `push` takes its argument without `move`"},
+		{"remove move, a binding used after", `fn f() Int {
+  mut ls: [[Str]] = []
+  let x = ["a {1}"]
+  ls.push(move x)
+  ls.size() + x.size()
+}`, "pass `x.copy()`: `push` takes its argument without `move`"},
+		{"remove move, a capture", `fn f() Int {
+  mut ls: [[Str]] = []
+  let x = ["a {1}"]
+  let c = fn() Int {
+    ls.push(move x)
+    1
+  }
+  c()
+}`, "pass `x.copy()`: `push` takes its argument without `move`"},
+		{"remove move, in a loop the binding is declared outside of", `fn f() Int {
+  mut ls: [[Str]] = []
+  let x = ["a {1}"]
+  for i in 0..2 {
+    ls.push(move x)
+  }
+  ls.size()
+}`, "pass `x.copy()`: `push` takes its argument without `move`"},
+		{"remove move, a binding not used again", `fn f() Int {
+  mut ls: [[Str]] = []
+  let x = ["a {1}"]
+  ls.push(move x)
+  ls.size()
+}`, "remove `move`: `push` takes `x` without it"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diagnostics := checkSingleOwner(t, decls+tt.src+"\n")
+			if len(diagnostics) == 0 {
+				t.Fatalf("no diagnostics")
+			}
+			if diagnostics[0].Primary.Message != tt.help {
+				t.Errorf("label = %q, want %q (%s)", diagnostics[0].Primary.Message, tt.help, diagnostics[0].Message)
+			}
+		})
+	}
+}

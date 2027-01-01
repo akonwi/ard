@@ -1052,8 +1052,13 @@ func (c Checker) isMutable(expr Expression) bool {
 type Checker struct {
 	// imported marks the check of a module another module imports, rather
 	// than of the program's root.
-	imported                          bool
-	diagnostics                       []Diagnostic
+	imported    bool
+	diagnostics []Diagnostic
+	// pendingAdvice and functionValues serve advice that holds only while
+	// a binding, or a named function as a value, is not used again
+	// (adviseUnlessUsed).
+	pendingAdvice                     map[any][]pendingAdvice
+	functionValues                    map[string]bool
 	input                             *parse.Program
 	scope                             *SymbolTable
 	filePath                          string
@@ -5043,6 +5048,15 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 			// A loop over a binding the function owns could take it with
 			// `for own` instead.
 			walksOwned := c.ownsOutright(s.Iterable)
+			var walked *Symbol
+			walkedEnd := s.Iterable.GetLocation().End
+			if walksOwned {
+				// `for own` takes it at the loop's head: not in a loop
+				// it is declared outside of, which would take it again.
+				name := s.Iterable.(*parse.Identifier).Name
+				walked, _ = c.scope.get(name)
+				walksOwned = !c.loopSince(name)
+			}
 			if iterValue == nil {
 				return nil
 			}
@@ -5122,6 +5136,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 					cursor := c.scope.add(s.Cursor.Name, listType.of, cursorMutable)
 					if !s.Own {
 						cursor.loopWalks, cursor.walksOwned = "list", walksOwned
+						cursor.walked, cursor.walkedEnd = walked, walkedEnd
 					}
 					c.recordBinding(s.Cursor.GetLocation(), cursor)
 					if loop.Index != "" {
@@ -5215,6 +5230,8 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 					if !s.Own {
 						key.loopWalks, value.loopWalks = "map", "map"
 						key.walksOwned, value.walksOwned = walksOwned, walksOwned
+						key.walked, value.walked = walked, walked
+						key.walkedEnd, value.walkedEnd = walkedEnd, walkedEnd
 					}
 					c.recordBinding(s.Cursor.GetLocation(), key)
 					c.recordBinding(s.Cursor2.GetLocation(), value)
@@ -10071,6 +10088,12 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 		}
 	case *parse.Identifier:
 		if sym, ok := c.scope.get(s.Name); ok {
+			if len(c.pendingAdvice) > 0 {
+				c.noteUse(sym, s.GetLocation().Start)
+			}
+			if sym.callableDeclaration != nil {
+				c.noteFunctionValue(sym.Name, s.GetLocation().Start)
+			}
 			if fn, isFn := sym.Type.(*FunctionDef); isFn && fn.Init {
 				c.addInitReference(s.Name, s.GetLocation())
 				return nil
@@ -13729,6 +13752,9 @@ func (c *Checker) checkFunctionWithSignature(def *parse.FunctionDeclaration, ini
 			sym.borrowedParameter = !param.Own && !param.Mutable
 			sym.isParameter = true
 			sym.foreignDescriptor = param.ForeignABI == ForeignParameterDescriptorValue
+			if init == nil {
+				sym.ofFunction = def.Name
+			}
 			c.recordBinding(param.Loc, sym)
 		}
 	}, returnType, true)
@@ -15391,13 +15417,23 @@ func (c *Checker) checkOwnershipMarkers(args []parse.Argument, fnDef *FunctionDe
 		if arg.Move {
 			if !param.Own {
 				marker := ownershipMarkerDiagnostic{Span: c.sourceSpan(arg.MoveLocation)}
-				if param.Keeps && c.singleOwnerValues() {
-					marker.Keeper = fnDef.Name
-					if name, ok := arg.Value.(*parse.Identifier); ok {
-						marker.Name = name.Name
-					}
+				name, named := arg.Value.(*parse.Identifier)
+				if !param.Keeps || !c.singleOwnerValues() || !named {
+					c.addDiagnostic(marker.build())
+					continue
 				}
-				c.addDiagnostic(marker.build())
+				// The method takes the binding without `move`, which builds
+				// only for a binding the function owns and does not use
+				// again; a copy builds for any.
+				marker.Keeper, marker.Name, marker.Copy = fnDef.Name, name.Name, true
+				sym, found := c.scope.get(name.Name)
+				if !found || !c.ownsOutright(arg.Value) || c.loopSince(name.Name) {
+					c.addDiagnostic(marker.build())
+					continue
+				}
+				plain := marker.build()
+				marker.Copy = false
+				c.adviseUnlessUsed(sym, arg.Value.GetLocation().End, marker.build(), plain)
 			}
 			continue
 		}
@@ -15422,6 +15458,25 @@ func (c *Checker) checkOwnershipMarkers(args []parse.Argument, fnDef *FunctionDe
 				marker.Kept, marker.Walks, marker.Other = kept.kept, kept.walks, kept.other
 				if kept.name != name.Name {
 					marker.Of = kept.name
+				}
+				if marker.Other {
+					// `for own` holds while what the loop walks is not
+					// used again; `own` while the function is not used as
+					// a value, whose type it would change.
+					given := marker.build()
+					marker.Other = false
+					plain := marker.build()
+					switch {
+					case kept.kept == keptByLoop && sym.walked != nil:
+						c.adviseUnlessUsed(sym.walked, sym.walkedEnd, given, plain)
+					case kept.kept == keptByCaller && sym.ofFunction != "" && c.functionValues[sym.ofFunction]:
+						c.addDiagnostic(plain)
+					case kept.kept == keptByCaller && sym.ofFunction != "":
+						c.adviseUnlessUsed(functionValueKey(sym.ofFunction), parse.Point{}, given, plain)
+					default:
+						c.addDiagnostic(given)
+					}
+					continue
 				}
 			}
 		}

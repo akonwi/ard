@@ -5,6 +5,8 @@ import (
 	gotypes "go/types"
 	"slices"
 	"sync"
+
+	"github.com/akonwi/ard/compiler/parse"
 )
 
 type SymbolTable struct {
@@ -64,6 +66,14 @@ type Symbol struct {
 	walksOwned     bool
 	// isParameter marks a parameter.
 	isParameter bool
+	// ofFunction names the named function a parameter is declared by, and
+	// walked, for a name a `for` loop binds, the binding the loop walks and
+	// where the loop's head names it: advice to declare the parameter
+	// `own`, or to walk with `for own`, holds only while neither is used
+	// again (adviseUnlessUsed).
+	ofFunction string
+	walked     *Symbol
+	walkedEnd  parse.Point
 	// partOf is set on a name a pattern binds to part of a binding the
 	// function cannot give up, and says which binding and who keeps it.
 	partOf *keptBinding
