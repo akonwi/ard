@@ -494,8 +494,11 @@ fn pll(p: &[Str], n: Int) Int {
 	}
 	// A borrow of a field of what a pointer points at points there whatever
 	// is done through the pointer, as one of a binding's own field does.
+	// So does one through a copy of the pointer, either way round.
 	for _, body := range []string{
 		"  let p = &mut b\n  let n = pll(&p.items, resetb(p))",
+		"  let p = &mut b\n  let q = p\n  let n = pll(&p.items, resetb(q))",
+		"  let p = &mut b\n  let q = p\n  let n = pll(&q.items, resetb(p))",
 	} {
 		src := decls + "fn main() {\n  mut b = Box{items: [\"i {1}\"], name: \"n {1}\"}\n" + body + "\n}\n"
 		if found := Check(lowerForTest(t, src), Options{}); len(found) > 0 {

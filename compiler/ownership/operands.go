@@ -28,10 +28,10 @@ import (
 // place where it was: a borrow of a binding's own slot, or a field of it,
 // `&xs` or `&b.items`, is in the way of a move of the binding alone, which
 // empties the slot; and a copy of a pointer, `p` or `&p.items`, is in the
-// way of nothing done through that pointer, which changes what it points
-// at where it is. A value read through either is read from what they point
-// at, and is affected by any change to it, through whichever pointer or
-// name.
+// way of nothing done through that pointer or a copy of it, which changes
+// what it points at where it is. A value read through either is read from
+// what they point at, and is affected by any change to it, through
+// whichever pointer or name.
 //
 // An operation that changes a collection where it is held, as `xs[0] = v`
 // does, reads where it is before its operands: the storage of the list it
@@ -198,6 +198,20 @@ func lendsSlot(e *air.Expr, b *borrowCheck) bool {
 	return ok && !b.holder(b.localType(local))
 }
 
+// copiesPointer reports whether local holds a copy of the pointer in
+// pointer: it points where pointer does.
+func (b *borrowCheck) copiesPointer(local, pointer air.LocalID) bool {
+	if !b.pointer(local) {
+		return false
+	}
+	for key := range b.held[local] {
+		if key.root == pointer && key.alias {
+			return true
+		}
+	}
+	return false
+}
+
 // lendsThrough returns the pointer e borrows a field of what it points at
 // through, or what it points at itself: `&p.items`.
 func lendsThrough(e *air.Expr, b *borrowCheck) (air.LocalID, bool) {
@@ -223,7 +237,9 @@ func (r inPlaceRead) in(b *borrowCheck, root air.LocalID, path, what string) boo
 		return false
 	}
 	for _, pointer := range r.via {
-		if root == pointer {
+		if root == pointer || b.copiesPointer(root, pointer) {
+			// Through the pointer, or a copy of it: what it points at
+			// changes where it is.
 			return false
 		}
 	}
