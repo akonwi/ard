@@ -785,6 +785,16 @@ func (b *borrowCheck) liveExpr(e *air.Expr, out localSet) localSet {
 	}
 	var parts []part
 	eachOperand(e, func(child *air.Expr) { parts = append(parts, part{expr: child}) }, func(blk *air.Block) { parts = append(parts, part{block: blk}) })
+	if changesInPlace(e.Kind) && e.Target != nil {
+		// The change is made where the target is once the operands are
+		// done: what the target reads the place through is in use until
+		// then.
+		eachExprIn(e.Target, func(x *air.Expr) {
+			if local, ok := localOf(x); ok {
+				out.add(local)
+			}
+		})
+	}
 	for i := len(parts) - 1; i >= 0; i-- {
 		if parts[i].block != nil {
 			out = b.liveBlock(parts[i].block, out)
@@ -1692,6 +1702,7 @@ func (b *borrowCheck) note(mutable bool) string {
 // ...".
 func (b *borrowCheck) used(root air.LocalID, path string, reads bool, what string) {
 	if !reads {
+		b.logAccess(root, path, what)
 		how := accessChange
 		if b.throughCopy {
 			how = accessHandOn
@@ -1751,6 +1762,7 @@ func (b *borrowCheck) block(blk *air.Block) {
 	b.expr(blk.Result)
 	if VerifyPlans {
 		b.verifyOrder([]*air.Expr{blk.Result}, map[air.LocalID]bool{})
+		b.verifyOperands([]*air.Expr{blk.Result}, nil)
 	}
 	if b.catches[blk] {
 		// What a catch block makes is returned, with the loans it carries
@@ -1862,6 +1874,7 @@ func boundWithin(blk *air.Block) []air.LocalID {
 }
 
 func (b *borrowCheck) stmt(st *air.Stmt) {
+	errors := len(Errors(b.m.c.diagnostics))
 	outerLive, outerPos, outerWithin := b.live, b.pos, withinMark{at: b.within.at, live: b.within.live}
 	b.within.at, b.within.live = nil, nil
 	defer b.restore(outerWithin)
@@ -1977,6 +1990,7 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 			b.used(b.globalRoot(g), "", false, "changed")
 		}
 		b.stored(st.Value, "a field")
+		b.fieldInUse(st, errors)
 	case air.StmtAssignGlobal:
 		b.stored(st.Value, "a module binding")
 		b.used(b.globalRoot(st.Global), "", false, "assigned")
@@ -2020,6 +2034,14 @@ func (b *borrowCheck) expr(e *air.Expr) {
 		return
 	}
 	defer b.restore(b.enter(e))
+	start, errors := len(b.within.log), len(Errors(b.m.c.diagnostics))
+	for _, local := range b.m.moves[e] {
+		b.logAccess(local, "", "moved")
+	}
+	defer func() {
+		b.within.spans[e] = [2]int{start, len(b.within.log)}
+		b.operandsInUse(e, errors)
+	}()
 	types := b.m.a.types
 	switch e.Kind {
 	case air.ExprLoadLocal, air.ExprLoadGlobal, air.ExprGetField, air.ExprTupleElem, air.ExprDeref:

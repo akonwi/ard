@@ -1,0 +1,409 @@
+package ownership
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/akonwi/ard/compiler/air"
+)
+
+const operandDecls = `fn consume(own xs: [Str]) Int {
+  xs.size()
+}
+
+fn consumen(own xs: [[Int]]) Int {
+  xs.size()
+}
+
+fn clear(xs: &mut [Str]) Int {
+  xs.* = ["c {1}"]
+  1
+}
+
+fn clearn(xs: &mut [[Int]]) Int {
+  xs.* = [[7]]
+  1
+}
+
+fn grows(s: &mut Str) Str {
+  s.* = "new {9}"
+  "r"
+}
+
+fn first(p: &[Str]) &Str {
+  &p[0]
+}
+
+fn two(x: Str, y: Int) Str {
+  "{x}/{y}"
+}
+
+fn named(a: Int, b: Str) Str {
+  "{a}:{b}"
+}
+
+fn sizes(l: [Int], n: Int) Int {
+  l.size() + n
+}
+
+fn pl(p: &[Str], n: Int) Int {
+  p.size() + n
+}
+
+fn takel(own xs: [Str]) Str {
+  "t {xs.size()}"
+}
+
+struct Box {
+  items: [Str],
+  name: Str,
+}
+
+fn takeb(own b: Box) Str {
+  b.name
+}
+
+fn bclear(bs: &mut [Box]) Str {
+  bs.* = []
+  "b"
+}
+
+fn mclear(m: &mut [Str: Int]) Int {
+  m.* = [:]
+  1
+}
+`
+
+// An operand read in place is in use until the expression around it has
+// run, and the storage an operation changing its target in place writes to
+// is read before its operands. At 0868b872 a later operand that moved,
+// changed or lent for writing what such an operand read was judged against
+// what is in use after the statement alone, and each of these was accepted
+// and read or wrote freed memory without the collector. An operand that
+// owns storage, or a borrow, is refused; each twin does the same work in an
+// order that is sound.
+func TestOperandsInUseUntilTheirExpressionRuns(t *testing.T) {
+	offset := strings.Count(operandDecls, "\n")
+	tests := []struct {
+		name   string
+		hazard string
+		want   string
+		twin   string
+	}{
+		{
+			name: "an element of a list of lists, then a lend for writing",
+			hazard: `fn main() {
+  mut ys = [[1, 2], [3]]
+  let n = sizes(ys[0], clearn(&mut ys))
+}`,
+			want: "3: `ys` is borrowed for writing while an earlier operand still reads it in place",
+			twin: `fn main() {
+  mut ys = [[1, 2], [3]]
+  let n = sizes(ys[0].copy(), clearn(&mut ys))
+}`,
+		},
+		{
+			name: "an element of a list of lists, then a move",
+			hazard: `fn main() {
+  let ys = [[1, 2], [3]]
+  let n = sizes(ys[0], consumen(move ys))
+}`,
+			want: "3: `ys` is moved while an earlier operand still reads it in place",
+			twin: `fn main() {
+  let ys = [[1, 2], [3]]
+  let n = sizes(ys[0].copy(), consumen(move ys))
+}`,
+		},
+		{
+			name: "a borrow, then a move of what it borrows",
+			hazard: `fn main() {
+  let xs = ["a {1}"]
+  let n = pl(&xs, consume(move xs))
+}`,
+			want: "3: `xs` is moved while an earlier operand still reads it in place",
+			twin: `fn main() {
+  let xs = ["a {1}"]
+  let n = pl(&xs, 1) + consume(move xs)
+}`,
+		},
+		{
+			name: "a receiver, then an argument",
+			hazard: `fn main() {
+  mut ys = [[1, 2], [3]]
+  let n = ys.at(clearn(&mut ys)).or([]).size()
+}`,
+			want: "3: `ys` is borrowed for writing while an earlier operand still reads it in place",
+			twin: `fn main() {
+  mut ys = [[1, 2], [3]]
+  let i = clearn(&mut ys)
+  let n = ys.at(i).or([]).size()
+}`,
+		},
+		{
+			name: "an element assignment whose value moves the list",
+			hazard: `fn main() {
+  mut xs = ["a {1}", "b {2}"]
+  xs[0] = takel(move xs)
+}`,
+			want: "3: `xs` is moved before the assignment writes where it reads",
+			twin: `fn main() {
+  mut xs = ["a {1}", "b {2}"]
+  xs[0] = takel(xs.copy())
+}`,
+		},
+		{
+			name: "an element assignment whose value changes the list",
+			hazard: `fn main() {
+  mut xs = ["a {1}", "b {2}"]
+  xs[1] = "{clear(&mut xs)}"
+}`,
+			want: "3: `xs` is borrowed for writing before the assignment writes where it reads",
+			twin: `fn main() {
+  mut xs = ["a {1}", "b {2}"]
+  let v = "{clear(&mut xs)}"
+  xs[0] = v
+}`,
+		},
+		{
+			name: "an element assignment through a parameter",
+			hazard: `fn set(xs: &mut [Str]) {
+  xs[0] = "{clear(xs)}"
+}`,
+			want: "2: what `xs` points at is used for writing before the assignment writes where it reads",
+			twin: `fn set(xs: &mut [Str]) {
+  let v = "{clear(xs)}"
+  xs[0] = v
+}`,
+		},
+		{
+			name: "an element assignment through a borrow of the list",
+			hazard: `fn main() {
+  mut xs = ["a {1}", "b {2}"]
+  let p = &mut xs
+  p[0] = takel(move xs)
+}`,
+			want: "4: `xs` is moved while `p` still borrows it for writing [3: borrowed for writing here]",
+			twin: `fn main() {
+  mut xs = ["a {1}", "b {2}"]
+  let p = &mut xs
+  p[0] = takel(p.copy())
+}`,
+		},
+		{
+			name: "a map entry whose value changes the map",
+			hazard: `fn main() {
+  mut m = ["k": 1]
+  m.set("j", mclear(&mut m))
+}`,
+			want: "3: `m` is borrowed for writing before the change writes where it reads",
+			twin: `fn main() {
+  mut m = ["k": 1]
+  let v = mclear(&mut m)
+  m.set("j", v)
+}`,
+		},
+		{
+			name: "a field of an element whose value changes the list",
+			hazard: `fn main() {
+  mut bs = [Box{items: [], name: "n {1}"}]
+  bs[0].name = bclear(&mut bs)
+}`,
+			want: "3: `bs` is borrowed for writing before the assignment writes where it reads",
+			twin: `fn main() {
+  mut bs = [Box{items: [], name: "n {1}"}]
+  let v = bclear(&mut bs)
+  bs = [Box{items: [], name: v}]
+}`,
+		},
+		{
+			name: "a push onto an element whose value changes the list",
+			hazard: `fn main() {
+  mut ys = [[1, 2], [3]]
+  ys[0].push(clearn(&mut ys))
+}`,
+			want: "3: `ys` is borrowed for writing before the change writes where it reads",
+			twin: `fn main() {
+  mut ys = [[1, 2], [3]]
+  let v = clearn(&mut ys)
+  ys[0].push(v)
+}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := moveLines(shiftLines(Check(lowerForTest(t, operandDecls+tt.hazard), Options{}), offset))
+			if len(got) == 0 || got[0] != tt.want {
+				t.Fatalf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(got, "\n  "), tt.want)
+			}
+			if found := Check(lowerForTest(t, operandDecls+tt.twin), Options{}); len(found) > 0 {
+				t.Fatalf("twin: diagnostics:\n  %s", strings.Join(moveLines(shiftLines(found, offset)), "\n  "))
+			}
+			if strings.Contains(tt.want, "`p` still borrows it") {
+				// The loan rule's: the assignment uses `p` after its value.
+				return
+			}
+			skipOperandRule = true
+			defer func() { skipOperandRule = false }()
+			if !letThrough(Check(lowerForTest(t, operandDecls+tt.hazard), Options{})) {
+				t.Fatalf("with the rule off, want an internal error")
+			}
+		})
+	}
+}
+
+// letThrough reports whether found has the internal error verifyOperands
+// gives.
+func letThrough(found []Diagnostic) bool {
+	for _, d := range found {
+		if d.Internal && strings.Contains(d.Message, "which the borrow check let through") {
+			return true
+		}
+	}
+	return false
+}
+
+// An operand of a type that copies implicitly, read in place and then
+// moved, changed or lent for writing by a later operand, is copied where it
+// is evaluated. The grid is what the other sessions found read freed
+// memory at 0868b872: an element read in place, a read through a borrow,
+// through a view and a pattern's name, as an argument, the left operand of
+// `+`, a named argument and in a function's result, for a move and for a
+// change. Its twins copy nothing.
+func TestOperandsThatCopyImplicitlyAreCopiedWhereEvaluated(t *testing.T) {
+	type read struct{ name, setup, operand string }
+	reads := []read{
+		{"an element", "", "xs[0]"},
+		{"through a borrow", "  let r = first(&xs)\n", "r.*"},
+		{"through a view", "  let w = xs.slice().expect(\"s\")\n", "w[0]"},
+		{"a pattern's name", "", "v"},
+	}
+	type shape struct{ name, form string }
+	shapes := []shape{
+		{"an argument", "two(X, Y)"},
+		{"an operator", "X + \"{Y}\""},
+		{"a named argument", "named(b: X, a: Y)"},
+		{"a function's result", "two(X, Y)"},
+	}
+	for _, how := range []struct{ name, later string }{{"moved", "consume(move xs)"}, {"changed", "clear(&mut xs)"}} {
+		for _, r := range reads {
+			for _, s := range shapes {
+				t.Run(how.name+"/"+r.name+"/"+s.name, func(t *testing.T) {
+					expr := strings.NewReplacer("X", r.operand, "Y", how.later).Replace(s.form)
+					if r.operand == "v" {
+						expr = "match xs.at(0) {\n    v => " + expr + ",\n    _ => \"none\",\n  }"
+					}
+					body := "let k = " + expr + "\n  k"
+					if s.name == "a function's result" {
+						body = expr
+					}
+					src := operandDecls + "fn f() Str {\n  mut xs = [\"a {1}\", \"b {2}\"]\n" + r.setup + "  " + body + "\n}\n"
+					program := lowerForTest(t, src)
+					found, plan := CheckWithPlan(program, Options{})
+					if len(found) > 0 {
+						t.Fatalf("diagnostics:\n  %s", strings.Join(moveLines(found), "\n  "))
+					}
+					if !copiesOperand(program, plan, r.operand) {
+						t.Fatalf("the operand %s is not copied where it is evaluated", r.operand)
+					}
+					skipOperandRule = true
+					defer func() { skipOperandRule = false }()
+					if !letThrough(Check(lowerForTest(t, src), Options{})) {
+						t.Fatalf("with the rule off, want an internal error")
+					}
+				})
+			}
+		}
+	}
+	// The common statement, and the other order, copy nothing.
+	for _, src := range []string{
+		"fn f() Str {\n  mut xs = [\"a {1}\", \"b {2}\"]\n  two(xs[0], 1)\n}\n",
+		"fn f() Str {\n  mut xs = [\"a {1}\", \"b {2}\"]\n  named(a: clear(&mut xs), b: xs[0])\n}\n",
+		"fn f() Str {\n  mut s = \"s {1}\"\n  s = s + \"x\"\n  s\n}\n",
+	} {
+		program := lowerForTest(t, operandDecls+src)
+		found, plan := CheckWithPlan(program, Options{})
+		if len(found) > 0 {
+			t.Fatalf("diagnostics:\n  %s", strings.Join(moveLines(found), "\n  "))
+		}
+		if copiesOperand(program, plan, "") {
+			t.Fatalf("%s: an operand is copied", src)
+		}
+	}
+}
+
+// copiesOperand reports whether f's plan copies an operand where it is
+// evaluated, for one statement (Copies and Temporaries); of the kind the
+// operand text names, when it is not empty.
+func copiesOperand(program *air.Program, plan *Plan, operand string) bool {
+	for i := range program.Functions {
+		fn := &program.Functions[i]
+		if fn.Name != "f" {
+			continue
+		}
+		facts := plan.Functions[fn]
+		for e := range facts.Copies {
+			if !facts.Temporaries[e] {
+				continue
+			}
+			switch {
+			case operand == "":
+				return true
+			case operand == "xs[0]" || operand == "w[0]":
+				if e.Kind == air.ExprListAt {
+					return true
+				}
+			case operand == "r.*":
+				if e.Kind == air.ExprDeref {
+					return true
+				}
+			case operand == "v":
+				if e.Kind == air.ExprLoadLocal {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// A borrow of a binding's slot points where the binding is, whatever is
+// done to its value after, and a copy of a pointer where the pointer does:
+// a later change through it, or to the binding's value, leaves what the
+// earlier operand passes as good as it was. Only a move empties the slot.
+// The first of these is the lexer's `self.push(self.take_identifier())`.
+// A field of a binding is in the binding's slot too: a value that moves the
+// binding leaves the slot empty, and the field written there is the
+// binding's again.
+func TestBorrowsOfSlotsOutliveLaterChanges(t *testing.T) {
+	const decls = `struct Lexer {
+  tokens: [Str],
+  at: Int,
+}
+
+impl Lexer {
+  fn mut take() Str {
+    self.at =+ 1
+    self.tokens = []
+    "t {self.at}"
+  }
+
+  fn mut push(s: Str) {
+    self.tokens.push(s)
+  }
+
+  fn mut step() {
+    self.push(self.take())
+  }
+}
+`
+	for _, src := range []string{
+		decls,
+		operandDecls + "fn main() {\n  mut xs = [\"a {1}\"]\n  let n = pl(&xs, clear(&mut xs))\n}\n",
+		operandDecls + "fn main() {\n  mut xs = [\"a {1}\"]\n  let p = &mut xs\n  let n = pl(p, clear(p))\n}\n",
+		operandDecls + "fn main() {\n  mut b = Box{items: [], name: \"n {1}\"}\n  b.items = [takeb(move b)]\n}\n",
+	} {
+		if found := Check(lowerForTest(t, src), Options{}); len(found) > 0 {
+			t.Fatalf("diagnostics:\n  %s", strings.Join(moveLines(found), "\n  "))
+		}
+	}
+}

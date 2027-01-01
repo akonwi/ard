@@ -190,6 +190,17 @@ argument of the same call lends what it was read from for writing, as in
 copied for the call, and one that owns storage is refused: the call could
 change it while it reads it.
 
+The same holds for an operand read where it is, of a call or an operator,
+while a later operand of the same expression moves or changes what it was
+read from: `two(xs[0], clear(&mut xs))` and `s + grow(&mut s)` copy
+`xs[0]` and `s` where they are read, and `size(rows[0],
+consume(move rows))` is refused. A borrow of a binding, `&xs`, stays good
+while its value changes, but not once the binding is moved. An assignment
+reads the list it writes an element of before it works out the value, so
+the value cannot move or change that list: `xs[0] = take(move xs)` and
+`xs[1] = "{clear(&mut xs)}"` are refused; work the value out in a
+statement of its own first.
+
 ## Changing a value through its binding
 
 Without the collector a `mut` binding is enough to change the value it

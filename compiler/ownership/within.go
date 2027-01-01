@@ -46,6 +46,11 @@ type within struct {
 	// accesses lists what each expression changes, moves or lends for
 	// writing, for verifyWithin.
 	accesses map[*air.Expr][]withinAccess
+	// log lists every access other than a read, in the order the borrow
+	// check comes to them, and spans the part of it made while each
+	// expression, with its operands, was checked (operandsInUse).
+	log   []loggedAccess
+	spans map[*air.Expr][2]int
 }
 
 // withinAccess is an access an expression makes to the binding root, or to
@@ -63,7 +68,7 @@ type withinAccess struct {
 var skipWithinRule bool
 
 func newWithin() *within {
-	return &within{liveAt: map[*air.Expr]localSet{}, pinned: map[*air.Expr]bool{}, accesses: map[*air.Expr][]withinAccess{}}
+	return &within{liveAt: map[*air.Expr]localSet{}, pinned: map[*air.Expr]bool{}, accesses: map[*air.Expr][]withinAccess{}, spans: map[*air.Expr][2]int{}}
 }
 
 // noteLiveAt records out, what is in use once e is done.
@@ -177,6 +182,7 @@ func (b *borrowCheck) verifyWithin(st *air.Stmt) {
 		bound[st.Local] = true
 	}
 	b.verifyOrder([]*air.Expr{st.Value, st.Expr, st.Target, st.Condition}, bound)
+	b.verifyOperands([]*air.Expr{st.Value, st.Expr, st.Target, st.Condition}, st)
 }
 
 // verifyOrder is verifyWithin for the expressions of a statement, or the
