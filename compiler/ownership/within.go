@@ -137,6 +137,11 @@ func (b *borrowCheck) enter(e *air.Expr) withinMark {
 	for _, local := range b.m.moves[e] {
 		b.used(local, "", false, "moved")
 	}
+	if take, ok := b.m.partsTaken[e]; ok {
+		// Only what borrows the part, what holds it or what is in it is
+		// in the way: a name for another field still has it.
+		b.used(take.local, take.path, false, "moved")
+	}
 	return mark
 }
 

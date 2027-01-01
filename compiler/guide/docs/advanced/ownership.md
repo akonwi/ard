@@ -406,7 +406,10 @@ value or a trait value, or a struct holding one, is not moved; move the
 struct whole, or keep the function in a `Maybe`. A field is not moved
 either out of a binding a closure or deferred work reads, since they read
 it when they run, or in the value of a `select`'s arm, since every arm's
-value is made before one is chosen.
+value is made before one is chosen. Within one statement, moving the field
+is a move like any other: an earlier operand that reads it where it is,
+as `two(s.names[0], take(s.names))`, is copied there when it is a string and
+refused otherwise, and a borrow of it cannot be used once it is moved.
 
 A field that copies implicitly, such as a string, is copied when it is
 taken, unless that is the binding's last use, where it is taken out as a

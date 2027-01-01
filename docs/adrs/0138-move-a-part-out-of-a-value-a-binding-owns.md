@@ -47,6 +47,14 @@ move, until the binding is bound again or a value is assigned to the part
 part is fine. What the binding frees at its end, or when it is bound
 again, is what is left: the zeroes free nothing.
 
+A move of a part is judged, as a move of a binding is, in the order its
+statement runs, by path: an operand read in place before it from the part,
+what holds it or what is in it, is copied where it is read when it copies
+implicitly and refused otherwise, and a binding that borrows any of those
+may not be used at or after it. The plan's verification of part moves
+checks both on its own walk; which bindings borrow what, it takes from the
+loans the borrow check records.
+
 So `(lexer.tokens, lexer.errors)` moves both lists, and the lexer's other
 fields are freed with it. This is wider than taking a field at the
 struct's last use, which it includes: the lexer's own case takes two

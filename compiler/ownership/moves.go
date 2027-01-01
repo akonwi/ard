@@ -650,6 +650,9 @@ type mover struct {
 	// partsTaken maps each read that moves a part out of a binding's value
 	// to that binding; see takePart.
 	partsTaken map[*air.Expr]partTake
+	// heldEver holds, for each binding, every loan the borrow check found
+	// its value to carry anywhere in the function, for verifyPartMoves.
+	heldEver map[air.LocalID]loans
 	// captured holds the bindings a closure the function makes captures. It
 	// is filled when first asked for.
 	captured map[air.LocalID]bool

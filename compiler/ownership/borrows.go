@@ -2048,6 +2048,9 @@ func (b *borrowCheck) expr(e *air.Expr) {
 	for _, local := range b.m.moves[e] {
 		b.logAccess(local, "", "moved")
 	}
+	if take, ok := b.m.partsTaken[e]; ok {
+		b.logAccess(take.local, take.path, "moved")
+	}
 	defer func() {
 		b.within.spans[e] = [2]int{start, len(b.within.log)}
 		b.operandsInUse(e, errors)
@@ -2401,6 +2404,10 @@ func (b *borrowCheck) hold(local air.LocalID, carried loans) {
 		}
 	}
 	b.held[local] = derived
+	if b.m.heldEver == nil {
+		b.m.heldEver = map[air.LocalID]loans{}
+	}
+	b.m.heldEver[local] = loans{}.add(b.m.heldEver[local]).add(derived)
 }
 
 // holdsCopy reports whether the binding local can hold a copy of a
