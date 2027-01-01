@@ -457,6 +457,13 @@ fn pll(p: &[Str], n: Int) Int {
 		{"what a borrow a call returns points at", "  two(first(&xs).*, clear(&mut xs))", "ExprDeref"},
 		{"what a borrow a call returns points at, an operator", "  first(&xs).* + \"{clear(&mut xs)}\"", "ExprDeref"},
 		{"an element of a view a call returns, unwrapped", "  two(view(&xs).at(0).or(\"d\"), clear(&mut xs))", "ExprMaybeOr"},
+		// A later operand that assigns the binding itself, in a block: the
+		// verifier sees what the block's statements do as well as what
+		// their expressions do.
+		{"an element, then a block that assigns the list", "  two(xs[0], {\n    xs = [\"n {3}\"]\n    1\n  })", "ExprListAt"},
+		{"what a borrow a call returns points at, then a block that assigns the list", "  two(first(&xs).*, {\n    xs = [\"n {3}\"]\n    1\n  })", "ExprDeref"},
+		{"a field, then a block that sets it", "  mut b = Box{items: [], name: \"n {1}\"}\n  two(b.name, {\n    b.name = \"z {2}\"\n    1\n  })", "ExprGetField"},
+		{"a binding, then a block that adds to it", "  mut s = \"s {1}\"\n  two(s, {\n    s =+ \"t\"\n    1\n  })", "ExprLoadLocal"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			src := decls + "fn f() Str {\n  mut xs = [\"a {1}\", \"b {2}\"]\n" + tt.body + "\n}\n"
@@ -487,9 +494,13 @@ fn pll(p: &[Str], n: Int) Int {
 	}
 	// A borrow of a field of what a pointer points at points there whatever
 	// is done through the pointer, as one of a binding's own field does.
-	src := decls + "fn main() {\n  mut b = Box{items: [\"i {1}\"], name: \"n {1}\"}\n  let p = &mut b\n  let n = pll(&p.items, resetb(p))\n}\n"
-	if found := Check(lowerForTest(t, src), Options{}); len(found) > 0 {
-		t.Fatalf("diagnostics:\n  %s", strings.Join(moveLines(found), "\n  "))
+	for _, body := range []string{
+		"  let p = &mut b\n  let n = pll(&p.items, resetb(p))",
+	} {
+		src := decls + "fn main() {\n  mut b = Box{items: [\"i {1}\"], name: \"n {1}\"}\n" + body + "\n}\n"
+		if found := Check(lowerForTest(t, src), Options{}); len(found) > 0 {
+			t.Fatalf("%s: diagnostics:\n  %s", body, strings.Join(moveLines(found), "\n  "))
+		}
 	}
 }
 
@@ -502,6 +513,10 @@ func kindName(kind air.ExprKind) string {
 		return "ExprDeref"
 	case air.ExprMaybeOr:
 		return "ExprMaybeOr"
+	case air.ExprGetField:
+		return "ExprGetField"
+	case air.ExprLoadLocal:
+		return "ExprLoadLocal"
 	}
 	return ""
 }

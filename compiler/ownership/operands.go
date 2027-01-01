@@ -430,6 +430,11 @@ func (b *borrowCheck) verifyOperands(exprs []*air.Expr, st *air.Stmt) {
 				found = append(found, withinAccess{root: local, how: accessChange, what: "moved"})
 			}
 		})
+		// What a statement in a block does itself: an assignment, a
+		// field set.
+		eachStmtIn(operand, func(st *air.Stmt) {
+			found = append(found, b.within.byStmt[st]...)
+		})
 		return found
 	}
 	reached := func(accesses []withinAccess, read inPlaceRead) (withinAccess, bool) {

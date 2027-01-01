@@ -1881,6 +1881,9 @@ func (b *borrowCheck) stmt(st *air.Stmt) {
 	outerLive, outerPos, outerWithin := b.live, b.pos, withinMark{at: b.within.at, live: b.within.live}
 	b.within.at, b.within.live = nil, nil
 	defer b.restore(outerWithin)
+	outerStmt := b.within.stmt
+	b.within.stmt = st
+	defer func() { b.within.stmt = outerStmt }()
 	mark := len(b.pendingGone)
 	// A loop's walked value is bound by a statement whose temporaries the
 	// block frees after the loop.

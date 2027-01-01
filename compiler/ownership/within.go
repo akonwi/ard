@@ -51,6 +51,11 @@ type within struct {
 	// expression, with its operands, was checked (operandsInUse).
 	log   []loggedAccess
 	spans map[*air.Expr][2]int
+	// stmt is the statement being checked, and byStmt lists what each
+	// statement does itself, apart from its expressions: an assignment,
+	// a field set, a move of what a loop takes (verifyOperands).
+	stmt   *air.Stmt
+	byStmt map[*air.Stmt][]withinAccess
 }
 
 // withinAccess is an access an expression makes to the binding root, or to
@@ -68,7 +73,7 @@ type withinAccess struct {
 var skipWithinRule bool
 
 func newWithin() *within {
-	return &within{liveAt: map[*air.Expr]localSet{}, pinned: map[*air.Expr]bool{}, accesses: map[*air.Expr][]withinAccess{}, spans: map[*air.Expr][2]int{}}
+	return &within{liveAt: map[*air.Expr]localSet{}, pinned: map[*air.Expr]bool{}, accesses: map[*air.Expr][]withinAccess{}, spans: map[*air.Expr][2]int{}, byStmt: map[*air.Stmt][]withinAccess{}}
 }
 
 // noteLiveAt records out, what is in use once e is done.
@@ -170,6 +175,9 @@ func (b *borrowCheck) inUse(local air.LocalID, reads bool) bool {
 // checked makes, for verifyWithin.
 func (b *borrowCheck) noteAccess(root air.LocalID, path string, how access, what string) {
 	if b.within.at == nil {
+		if st := b.within.stmt; st != nil {
+			b.within.byStmt[st] = append(b.within.byStmt[st], withinAccess{root: root, path: path, how: how, what: what})
+		}
 		return
 	}
 	b.within.accesses[b.within.at] = append(b.within.accesses[b.within.at], withinAccess{root: root, path: path, how: how, what: what})
