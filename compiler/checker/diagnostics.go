@@ -1128,7 +1128,29 @@ type ownershipMarkerDiagnostic struct {
 	Missing bool
 	Name    string
 	Span    SourceSpan
+	// Kept says, for a missing `move`, who keeps a binding the function
+	// cannot give up, and Walks what a `for` loop that keeps it walks.
+	Kept  keptBy
+	Walks string
+	// Of names the binding a pattern's name is part of, which is who Kept
+	// says keeps.
+	Of string
 }
+
+// keptBy is who keeps a binding a function cannot give up.
+type keptBy uint8
+
+const (
+	keptByNone keptBy = iota
+	// keptByCaller: a parameter declared without `own`.
+	keptByCaller
+	// keptByLoop: a name a `for` loop binds to a part of what it walks.
+	keptByLoop
+	// keptByEnclosingFunction: a binding a closure captures.
+	keptByEnclosingFunction
+	// keptByModule: a module binding.
+	keptByModule
+)
 
 func (d ownershipMarkerDiagnostic) build() Diagnostic {
 	legacy := "`move` is given to a parameter that does not take ownership"
@@ -1138,6 +1160,40 @@ func (d ownershipMarkerDiagnostic) build() Diagnostic {
 		legacy = fmt.Sprintf("`%s` is passed to an `own` parameter without `move`", d.Name)
 		title = "Missing `move`"
 		label = fmt.Sprintf("write `move %s`: the function takes ownership of it", d.Name)
+	}
+	if d.Missing && d.Kept != keptByNone {
+		// `move` would be refused: the binding is not the function's to
+		// give up.
+		title = "Value cannot be given up"
+		label = fmt.Sprintf("pass `%s.copy()`", d.Name)
+		var whose string
+		switch d.Kept {
+		case keptByCaller:
+			whose = "belongs to the caller"
+			label = fmt.Sprintf("pass `%s.copy()`, or declare the parameter `own` and write `move %s`", d.Name, d.Name)
+		case keptByLoop:
+			switch d.Walks {
+			case "map":
+				whose = "is an entry of the map a `for` loop walks"
+			case "slice":
+				whose = "is an element of the slice a `for` loop walks"
+			default:
+				whose = "is an element of the list a `for` loop walks"
+			}
+			if d.Walks != "slice" {
+				label = fmt.Sprintf("pass `%s.copy()`, or walk the %s with `for own` and write `move %s`", d.Name, d.Walks, d.Name)
+			}
+		case keptByEnclosingFunction:
+			whose = "belongs to the enclosing function"
+		case keptByModule:
+			whose = "is a module binding"
+		}
+		legacy = fmt.Sprintf("`%s` %s and cannot be given to an `own` parameter", d.Name, whose)
+		if d.Of != "" {
+			// A pattern's name for part of such a binding.
+			legacy = fmt.Sprintf("`%s` is part of `%s`, which %s, and cannot be given to an `own` parameter", d.Name, d.Of, whose)
+			label = fmt.Sprintf("pass `%s.copy()`", d.Name)
+		}
 	}
 	diagnostic := newLabeledDiagnostic(Error, legacy, title, "", DiagnosticLabel{Span: d.Span, Message: label})
 	diagnostic.Code = DiagnosticCodeOwnershipMarker

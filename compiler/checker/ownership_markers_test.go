@@ -1,7 +1,10 @@
 package checker_test
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/akonwi/ard/compiler/parse"
 
 	"github.com/akonwi/ard/compiler/checker"
 )
@@ -134,4 +137,117 @@ func TestFunctionTypesMustAgreeOnOwn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Without the collector, a binding the function cannot give up, passed to
+// an `own` parameter without `move`, is not told to write `move`: a
+// parameter the caller keeps, an element a `for` loop walks, a capture of
+// the enclosing function and a module binding are each refused when moved
+// (`body` cannot be moved: it belongs to the caller), so the advice is what
+// does work. With the collector `move` of each is accepted, and is the
+// advice.
+func TestOwnershipMarkersForBindingsThatCannotBeGivenUp(t *testing.T) {
+	tests := []struct {
+		name, src     string
+		message, help string
+	}{
+		{
+			name:    "a parameter the caller keeps",
+			src:     "fn f(body: [Int]) Int {\n  give(body)\n}\n",
+			message: "`body` belongs to the caller and cannot be given to an `own` parameter",
+			help:    "pass `body.copy()`, or declare the parameter `own` and write `move body`",
+		},
+		{
+			name:    "a closure's parameter the caller keeps",
+			src:     "fn f() Int {\n  let g = fn(body: [Int]) Int { give(body) }\n  g([1])\n}\n",
+			message: "`body` belongs to the caller and cannot be given to an `own` parameter",
+			help:    "pass `body.copy()`, or declare the parameter `own` and write `move body`",
+		},
+		{
+			name:    "an element a loop walks",
+			src:     "fn f(rows: [[Int]]) Int {\n  mut n = 0\n  for row in rows {\n    n =+ give(row)\n  }\n  n\n}\n",
+			message: "`row` is an element of the list a `for` loop walks and cannot be given to an `own` parameter",
+			help:    "pass `row.copy()`, or walk the list with `for own` and write `move row`",
+		},
+		{
+			name:    "a capture of the enclosing function",
+			src:     "fn f() Int {\n  let ys = [1]\n  let g = fn() Int { give(ys) }\n  g()\n}\n",
+			message: "`ys` belongs to the enclosing function and cannot be given to an `own` parameter",
+			help:    "pass `ys.copy()`",
+		},
+		{
+			name:    "a module binding",
+			src:     "let names = [1]\n\nfn f() Int {\n  give(names)\n}\n",
+			message: "`names` is a module binding and cannot be given to an `own` parameter",
+			help:    "pass `names.copy()`",
+		},
+		{
+			name:    "an entry a loop walks",
+			src:     "fn f(m: [Str: [Int]]) Int {\n  mut n = 0\n  for k, v in m {\n    n =+ give(v)\n  }\n  n\n}\n",
+			message: "`v` is an entry of the map a `for` loop walks and cannot be given to an `own` parameter",
+			help:    "pass `v.copy()`, or walk the map with `for own` and write `move v`",
+		},
+		{
+			name:    "a pattern's name for part of a parameter the caller keeps",
+			src:     "fn f(m: [Int]?) Int {\n  match m {\n    xs => give(xs),\n    _ => 0,\n  }\n}\n",
+			message: "`xs` is part of `m`, which belongs to the caller, and cannot be given to an `own` parameter",
+			help:    "pass `xs.copy()`",
+		},
+		{
+			name:    "a pattern's name for part of a module binding",
+			src:     "let found: [Int]? = Maybe::new([1])\n\nfn f() Int {\n  match found {\n    xs => give(xs),\n    _ => 0,\n  }\n}\n",
+			message: "`xs` is part of `found`, which is a module binding, and cannot be given to an `own` parameter",
+			help:    "pass `xs.copy()`",
+		},
+		{
+			name:    "a pattern's name for part of a binding the function owns",
+			src:     "fn f() Int {\n  let m: [Int]? = Maybe::new([1])\n  match m {\n    xs => give(xs),\n    _ => 0,\n  }\n}\n",
+			message: "`xs` is passed to an `own` parameter without `move`",
+			help:    "write `move xs`: the function takes ownership of it",
+		},
+		{
+			name:    "a parameter declared own",
+			src:     "fn f(own body: [Int]) Int {\n  give(body)\n}\n",
+			message: "`body` is passed to an `own` parameter without `move`",
+			help:    "write `move body`: the function takes ownership of it",
+		},
+		{
+			name:    "an element a `for own` loop walks",
+			src:     "fn f(own rows: [[Int]]) Int {\n  mut n = 0\n  for own row in rows {\n    n =+ give(row)\n  }\n  n\n}\n",
+			message: "`row` is passed to an `own` parameter without `move`",
+			help:    "write `move row`: the function takes ownership of it",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diagnostics := checkSingleOwner(t, ownershipMarkerDecls+"\n"+tt.src)
+			if len(diagnostics) != 1 || diagnostics[0].Message != tt.message {
+				t.Fatalf("diagnostics = %v, want %q", diagnostics, tt.message)
+			}
+			if diagnostics[0].Primary.Message != tt.help {
+				t.Errorf("label = %q, want %q", diagnostics[0].Primary.Message, tt.help)
+			}
+			if diagnostics[0].Code != checker.DiagnosticCodeOwnershipMarker {
+				t.Fatalf("code = %q", diagnostics[0].Code)
+			}
+			name := strings.Split(tt.message, "`")[1]
+			collected := checkSource(t, ownershipMarkerDecls+"\n"+tt.src)
+			if want := "`" + name + "` is passed to an `own` parameter without `move`"; len(collected) != 1 || collected[0].Message != want {
+				t.Fatalf("with the collector: diagnostics = %v, want %q", collected, want)
+			}
+		})
+	}
+}
+
+// checkSingleOwner checks source as part of a project that turns the
+// collector off.
+func checkSingleOwner(t *testing.T, source string) []checker.Diagnostic {
+	t.Helper()
+	result := parse.Parse([]byte(source), "test.ard")
+	if len(result.Errors) > 0 {
+		t.Fatalf("parse errors: %v", result.Errors)
+	}
+	c := checker.New("test.ard", result.Program, nil, checker.CheckOptions{SingleOwnerValues: true})
+	c.Check()
+	return c.Diagnostics()
 }

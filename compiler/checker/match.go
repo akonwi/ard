@@ -71,6 +71,7 @@ func (c *Checker) checkPatternMatch(s *parse.MatchExpression, subject Expression
 		}
 	}
 
+	kept := c.keptSubject(s.Subject)
 	arms := make([]PatternArm, 0, len(s.Cases))
 	patterns := make([]Pattern, 0, len(s.Cases))
 	valid := true
@@ -89,6 +90,7 @@ func (c *Checker) checkPatternMatch(s *parse.MatchExpression, subject Expression
 			for _, binding := range bindings {
 				// ADR 0073: only `mut` declarations create writable slots.
 				sym := c.scope.add(binding.Name, binding.Type, false)
+				sym.partOf = kept
 				if !binding.Implicit {
 					c.recordBinding(binding.Location, sym)
 				}

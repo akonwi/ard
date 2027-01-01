@@ -5120,7 +5120,11 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 
 				body := c.checkBlock(s.Body, c.markLoopScope(func() {
 					// Add the cursor variable to the scope
-					c.recordBinding(s.Cursor.GetLocation(), c.scope.add(s.Cursor.Name, listType.of, cursorMutable))
+					cursor := c.scope.add(s.Cursor.Name, listType.of, cursorMutable)
+					if !s.Own {
+						cursor.loopWalks = "list"
+					}
+					c.recordBinding(s.Cursor.GetLocation(), cursor)
 					if loop.Index != "" {
 						c.recordBinding(s.Cursor2.GetLocation(), c.scope.add(loop.Index, Int, false))
 					}
@@ -5138,7 +5142,9 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 				}
 				cursorMutable := false // ADR 0073: only `mut` declarations create writable slots
 				body := c.checkBlock(s.Body, c.markLoopScope(func() {
-					c.recordBinding(s.Cursor.GetLocation(), c.scope.add(s.Cursor.Name, sliceType.of, cursorMutable))
+					cursor := c.scope.add(s.Cursor.Name, sliceType.of, cursorMutable)
+					cursor.loopWalks = "slice"
+					c.recordBinding(s.Cursor.GetLocation(), cursor)
 					if loop.Index != "" {
 						c.recordBinding(s.Cursor2.GetLocation(), c.scope.add(loop.Index, Int, false))
 					}
@@ -5205,8 +5211,13 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 				valueMutable := false // ADR 0073: only `mut` declarations create writable slots
 				body := c.checkBlock(s.Body, c.markLoopScope(func() {
 					// Add the cursors to the scope
-					c.recordBinding(s.Cursor.GetLocation(), c.scope.add(loop.Key, mapType.Key(), false))
-					c.recordBinding(s.Cursor2.GetLocation(), c.scope.add(loop.Val, mapType.Value(), valueMutable))
+					key := c.scope.add(loop.Key, mapType.Key(), false)
+					value := c.scope.add(loop.Val, mapType.Value(), valueMutable)
+					if !s.Own {
+						key.loopWalks, value.loopWalks = "map", "map"
+					}
+					c.recordBinding(s.Cursor.GetLocation(), key)
+					c.recordBinding(s.Cursor2.GetLocation(), value)
 				}))
 
 				loop.Body = body
@@ -11418,6 +11429,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 				for _, param := range params {
 					sym := c.scope.add(param.Name, param.Type, false)
 					sym.reference = param.Mutable
+					sym.borrowedParameter = !param.Own && !param.Mutable
 					c.recordBinding(param.Loc, sym)
 				}
 			}
@@ -13157,6 +13169,7 @@ func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, exp
 				for _, param := range params {
 					sym := c.scope.add(param.Name, param.Type, false)
 					sym.reference = param.Mutable
+					sym.borrowedParameter = !param.Own && !param.Mutable
 					c.recordBinding(param.Loc, sym)
 				}
 			}, returnType, true)
@@ -13480,6 +13493,7 @@ func (c *Checker) checkFunctionBody(fn *FunctionDef, bodyStmts []parse.Statement
 		for _, param := range params {
 			sym := c.scope.add(param.Name, param.Type, false)
 			sym.reference = param.Mutable
+			sym.borrowedParameter = !param.Own && !param.Mutable
 			c.recordBinding(param.Loc, sym)
 		}
 	}, returnType, true)
@@ -13710,6 +13724,7 @@ func (c *Checker) checkFunctionWithSignature(def *parse.FunctionDeclaration, ini
 		for _, param := range params {
 			sym := c.scope.add(param.Name, param.Type, false)
 			sym.reference = param.Mutable
+			sym.borrowedParameter = !param.Own && !param.Mutable
 			sym.foreignDescriptor = param.ForeignABI == ForeignParameterDescriptorValue
 			c.recordBinding(param.Loc, sym)
 		}
@@ -15383,11 +15398,61 @@ func (c *Checker) checkOwnershipMarkers(args []parse.Argument, params []Paramete
 			continue
 		}
 		// A function or type name is not a binding that can be given up.
-		if sym, found := c.scope.get(name.Name); found && (sym.callableDeclaration != nil || sym.typeDeclaration) {
+		sym, origin, found := c.scope.origin(name.Name)
+		if found && (sym.callableDeclaration != nil || sym.typeDeclaration) {
 			continue
 		}
-		c.addDiagnostic(ownershipMarkerDiagnostic{Missing: true, Name: name.Name, Span: c.sourceSpan(arg.GetLocation())}.build())
+		marker := ownershipMarkerDiagnostic{Missing: true, Name: name.Name, Span: c.sourceSpan(arg.GetLocation())}
+		if found && c.singleOwnerValues() {
+			// Without the collector a binding the function cannot give up
+			// is refused when it is moved, so `move` is not the advice.
+			// With it, `move` of any binding is accepted.
+			if kept := keptFrom(name.Name, sym, origin); kept != nil {
+				marker.Kept, marker.Walks = kept.kept, kept.walks
+				if kept.name != name.Name {
+					marker.Of = kept.name
+				}
+			}
+		}
+		c.addDiagnostic(marker.build())
 	}
+}
+
+// keptFrom returns who keeps the binding name, which resolves to sym declared
+// where origin says, when the function cannot give it up: a module binding,
+// a binding of an enclosing function a closure reads, a parameter the
+// caller keeps, a name a `for` loop binds to part of what it walks, or a
+// name a pattern binds to part of one of those. It returns nil for a
+// binding the function owns.
+func keptFrom(name string, sym *Symbol, origin bindingOrigin) *keptBinding {
+	switch {
+	case origin == originModule:
+		return &keptBinding{name: name, kept: keptByModule}
+	case origin == originCaptured:
+		return &keptBinding{name: name, kept: keptByEnclosingFunction}
+	case sym.partOf != nil:
+		return sym.partOf
+	case sym.borrowedParameter:
+		return &keptBinding{name: name, kept: keptByCaller}
+	case sym.loopWalks != "":
+		return &keptBinding{name: name, kept: keptByLoop, walks: sym.loopWalks}
+	}
+	return nil
+}
+
+// keptSubject returns who keeps what a match matches, when it is a binding
+// the function cannot give up (keptFrom): the names its patterns bind are
+// parts of it.
+func (c *Checker) keptSubject(subject parse.Expression) *keptBinding {
+	name, ok := subject.(*parse.Identifier)
+	if !ok || !c.singleOwnerValues() {
+		return nil
+	}
+	sym, origin, found := c.scope.origin(name.Name)
+	if !found || sym.callableDeclaration != nil || sym.typeDeclaration {
+		return nil
+	}
+	return keptFrom(name.Name, sym, origin)
 }
 
 // resolveCallArguments preserves a final spread argument until call checking has

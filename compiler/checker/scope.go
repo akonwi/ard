@@ -50,6 +50,22 @@ type Symbol struct {
 	foreignDescriptor   bool
 	typeDeclaration     bool
 	callableDeclaration *FunctionDef
+	// borrowedParameter marks a parameter declared without `own` or `mut`,
+	// whose value the caller keeps, and loopWalks names what a `for` loop
+	// that does not take it walks ("list" or "map") for the names it binds
+	// to its parts. Neither can be given up.
+	borrowedParameter bool
+	loopWalks         string
+	// partOf is set on a name a pattern binds to part of a binding the
+	// function cannot give up, and says which binding and who keeps it.
+	partOf *keptBinding
+}
+
+// keptBinding is a binding a function cannot give up, and who keeps it.
+type keptBinding struct {
+	name  string
+	kept  keptBy
+	walks string
 }
 
 func (s Symbol) IsZero() bool {
@@ -90,6 +106,43 @@ func (st *SymbolTable) addType(name string, type_ Type) *Symbol {
 	sym := st.add(name, type_, false)
 	sym.typeDeclaration = true
 	return sym
+}
+
+// bindingOrigin is where a binding a function reads is declared, as far as
+// giving it up is concerned.
+type bindingOrigin uint8
+
+const (
+	// originLocal: the function's own binding.
+	originLocal bindingOrigin = iota
+	// originCaptured: a binding of an enclosing function, which a closure
+	// reads.
+	originCaptured
+	// originModule: a module binding.
+	originModule
+)
+
+// origin returns the symbol name resolves to and where it is declared: in
+// the function the scope is in, in an enclosing function, which a closure
+// reads, or at module level. A scope that expects a return value is a
+// function's.
+func (st *SymbolTable) origin(name string) (*Symbol, bindingOrigin, bool) {
+	crossed := false
+	for scope := st; scope != nil; scope = scope.parent {
+		if sym, ok := scope.symbols[name]; ok {
+			switch {
+			case scope.parent == nil:
+				return sym, originModule, true
+			case crossed:
+				return sym, originCaptured, true
+			}
+			return sym, originLocal, true
+		}
+		if scope.returnType != nil {
+			crossed = true
+		}
+	}
+	return nil, originLocal, false
 }
 
 func (st SymbolTable) get(name string) (*Symbol, bool) {
