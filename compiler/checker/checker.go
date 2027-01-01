@@ -15367,7 +15367,8 @@ func (c *Checker) rejectSpreadForFixedCall(args []parse.Argument) bool {
 // binding, such as a literal or a call's result, has nothing to give up and
 // needs no marker. Arguments that bind to no parameter are left to argument
 // binding to report.
-func (c *Checker) checkOwnershipMarkers(args []parse.Argument, params []Parameter) {
+func (c *Checker) checkOwnershipMarkers(args []parse.Argument, fnDef *FunctionDef) {
+	params := fnDef.Parameters
 	positional := 0
 	for _, arg := range args {
 		var param *Parameter
@@ -15389,7 +15390,14 @@ func (c *Checker) checkOwnershipMarkers(args []parse.Argument, params []Paramete
 		}
 		if arg.Move {
 			if !param.Own {
-				c.addDiagnostic(ownershipMarkerDiagnostic{Span: c.sourceSpan(arg.MoveLocation)}.build())
+				marker := ownershipMarkerDiagnostic{Span: c.sourceSpan(arg.MoveLocation)}
+				if param.Keeps && c.singleOwnerValues() {
+					marker.Keeper = fnDef.Name
+					if name, ok := arg.Value.(*parse.Identifier); ok {
+						marker.Name = name.Name
+					}
+				}
+				c.addDiagnostic(marker.build())
 			}
 			continue
 		}
@@ -15478,7 +15486,7 @@ func (c *Checker) keptSubject(subject parse.Expression) *keptBinding {
 // binding through resolveArguments, which also returns the order the
 // arguments are written in (see argumentOrder).
 func (c *Checker) resolveCallArguments(args []parse.Argument, fnDef *FunctionDef, location parse.Location) ([]parse.Expression, []int, bool, bool) {
-	c.checkOwnershipMarkers(args, fnDef.Parameters)
+	c.checkOwnershipMarkers(args, fnDef)
 	spreadIndex := -1
 	for i, arg := range args {
 		if arg.Spread {

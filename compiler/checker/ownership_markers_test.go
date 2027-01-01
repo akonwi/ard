@@ -283,3 +283,90 @@ func checkSingleOwner(t *testing.T, source string) []checker.Diagnostic {
 	c.Check()
 	return c.Diagnostics()
 }
+
+// A built-in method that keeps what it is given, as `push` does, takes a
+// binding without `move`: without the collector the binding is moved by
+// the call, and `move` is written only for an `own` parameter. The message
+// says so rather than that the caller keeps the value. A method that does
+// not keep its argument, and a function's parameter declared without
+// `own`, still say the caller keeps it.
+func TestMoveGivenToABuiltInMethodThatKeepsIt(t *testing.T) {
+	tests := []struct {
+		name, body    string
+		message, help string
+	}{
+		{
+			name:    "push",
+			body:    "let xs: &mut [[Int]] = &mut []\n  let x = [1]\n  xs.push(move x)",
+			message: "`move` is given to `push`, which takes its argument without it",
+			help:    "remove `move`: `push` takes `x` without it",
+		},
+		{
+			name:    "prepend",
+			body:    "let xs: &mut [[Int]] = &mut []\n  let x = [1]\n  xs.prepend(move x)",
+			message: "`move` is given to `prepend`, which takes its argument without it",
+			help:    "remove `move`: `prepend` takes `x` without it",
+		},
+		{
+			name:    "a list's set",
+			body:    "let xs: &mut [[Int]] = &mut [[2]]\n  let x = [1]\n  xs.set(0, move x)",
+			message: "`move` is given to `set`, which takes its argument without it",
+			help:    "remove `move`: `set` takes `x` without it",
+		},
+		{
+			name:    "a map's set, key and value",
+			body:    "let m: &mut [Str: [Int]] = &mut [:]\n  let k = \"k\"\n  let x = [1]\n  m.set(move k, x)",
+			message: "`move` is given to `set`, which takes its argument without it",
+			help:    "remove `move`: `set` takes `k` without it",
+		},
+		{
+			name:    "a Maybe's set",
+			body:    "mut held: [Int]? = Maybe::new()\n  let m = &mut held\n  let x = [1]\n  m.set(move x)",
+			message: "`move` is given to `set`, which takes its argument without it",
+			help:    "remove `move`: `set` takes `x` without it",
+		},
+		{
+			name:    "a slice's set",
+			body:    "mut xs = [[2]]\n  let v = &mut xs.slice(start: 0).expect(\"s\")\n  let x = [1]\n  v.set(0, move x)",
+			message: "`move` is given to `set`, which takes its argument without it",
+			help:    "remove `move`: `set` takes `x` without it",
+		},
+		{
+			name:    "a channel's send",
+			body:    "let ch = Chan::new<[Int]>(1)\n  let x = [1]\n  ch.send(move x)",
+			message: "`move` is given to `send`, which takes its argument without it",
+			help:    "remove `move`: `send` takes `x` without it",
+		},
+		{
+			name:    "a method that does not keep its argument",
+			body:    "let xs = [1]\n  let i = 0\n  let _ = xs.at(move i)",
+			message: "`move` is given to a parameter that does not take ownership",
+			help:    "remove `move`: the caller keeps this value",
+		},
+		{
+			name:    "a parameter declared without own",
+			body:    "let xs = [1]\n  read(move xs)",
+			message: "`move` is given to a parameter that does not take ownership",
+			help:    "remove `move`: the caller keeps this value",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diagnostics := checkSingleOwner(t, ownershipMarkerDecls+"\nfn main() {\n  "+tt.body+"\n}\n")
+			if len(diagnostics) != 1 || diagnostics[0].Message != tt.message {
+				t.Fatalf("diagnostics = %v, want %q", diagnostics, tt.message)
+			}
+			if diagnostics[0].Primary.Message != tt.help {
+				t.Errorf("label = %q, want %q", diagnostics[0].Primary.Message, tt.help)
+			}
+			if diagnostics[0].Code != checker.DiagnosticCodeOwnershipMarker {
+				t.Fatalf("code = %q", diagnostics[0].Code)
+			}
+			// With the collector the caller keeps the value too.
+			collected := checkSource(t, ownershipMarkerDecls+"\nfn main() {\n  "+tt.body+"\n}\n")
+			if want := "`move` is given to a parameter that does not take ownership"; len(collected) != 1 || collected[0].Message != want {
+				t.Fatalf("with the collector: diagnostics = %v, want %q", collected, want)
+			}
+		})
+	}
+}

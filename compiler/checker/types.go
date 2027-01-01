@@ -739,14 +739,14 @@ func (l List) get(name string) Type {
 	case "prepend":
 		return &FunctionDef{
 			Name:       name,
-			Parameters: []Parameter{{Name: "value", Type: l.of}},
+			Parameters: []Parameter{{Name: "value", Type: l.of, Keeps: true}},
 			Mutates:    true,
 			ReturnType: Int,
 		}
 	case "push":
 		return &FunctionDef{
 			Name:       name,
-			Parameters: []Parameter{{Name: "value", Type: l.of}},
+			Parameters: []Parameter{{Name: "value", Type: l.of, Keeps: true}},
 			Mutates:    true,
 			ReturnType: Int,
 		}
@@ -755,7 +755,7 @@ func (l List) get(name string) Type {
 			Name: name,
 			Parameters: []Parameter{
 				{Name: "index", Type: Int},
-				{Name: "value", Type: l.of},
+				{Name: "value", Type: l.of, Keeps: true},
 			},
 			Mutates:    true,
 			ReturnType: Bool,
@@ -898,7 +898,7 @@ func (s Slice) get(name string) Type {
 			Name: name,
 			Parameters: []Parameter{
 				{Name: "index", Type: Int},
-				{Name: "value", Type: s.of},
+				{Name: "value", Type: s.of, Keeps: true},
 			},
 			Mutates:    true,
 			ReturnType: Bool,
@@ -1108,7 +1108,7 @@ func channelCanSend(t Type) bool {
 // chanSendMethod / chanRecvMethod / chanCloseMethod build the channel method
 // signatures shared by the bidirectional and directional channel types.
 func chanSendMethod(of Type) Type {
-	return &FunctionDef{Name: "send", Parameters: []Parameter{{Name: "value", Type: of}}, ReturnType: Void}
+	return &FunctionDef{Name: "send", Parameters: []Parameter{{Name: "value", Type: of, Keeps: true}}, ReturnType: Void}
 }
 func chanRecvMethod(of Type) Type {
 	return &FunctionDef{Name: "recv", ReturnType: &Maybe{of}}
@@ -1212,7 +1212,7 @@ func (m Map) get(name string) Type {
 	case "set":
 		return &FunctionDef{
 			Name:       name,
-			Parameters: []Parameter{{Name: "key", Type: m.key}, {Name: "value", Type: m.value}},
+			Parameters: []Parameter{{Name: "key", Type: m.key, Keeps: true}, {Name: "value", Type: m.value, Keeps: true}},
 			Mutates:    true,
 			ReturnType: Void,
 		}
@@ -1368,7 +1368,7 @@ func (m *Maybe) get(name string) Type {
 	case "set":
 		return &FunctionDef{
 			Name:       name,
-			Parameters: []Parameter{{Name: "value", Type: m.of}},
+			Parameters: []Parameter{{Name: "value", Type: m.of, Keeps: true}},
 			ReturnType: Void,
 		}
 	case "clear":

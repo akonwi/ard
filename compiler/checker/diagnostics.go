@@ -1138,6 +1138,9 @@ type ownershipMarkerDiagnostic struct {
 	// Other says declaring the parameter `own`, or walking with `for own`,
 	// builds, and is advised with the copy.
 	Other bool
+	// Keeper names, for an unexpected `move`, the built-in method that
+	// takes the argument without it (Parameter.Keeps).
+	Keeper string
 }
 
 // keptBy is who keeps a binding a function cannot give up.
@@ -1159,6 +1162,13 @@ func (d ownershipMarkerDiagnostic) build() Diagnostic {
 	legacy := "`move` is given to a parameter that does not take ownership"
 	title := "Unexpected `move`"
 	label := "remove `move`: the caller keeps this value"
+	if d.Keeper != "" {
+		legacy = fmt.Sprintf("`move` is given to `%s`, which takes its argument without it", d.Keeper)
+		label = fmt.Sprintf("remove `move`: `%s` takes the value without it", d.Keeper)
+		if d.Name != "" {
+			label = fmt.Sprintf("remove `move`: `%s` takes `%s` without it", d.Keeper, d.Name)
+		}
+	}
 	if d.Missing {
 		legacy = fmt.Sprintf("`%s` is passed to an `own` parameter without `move`", d.Name)
 		title = "Missing `move`"

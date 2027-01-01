@@ -262,7 +262,9 @@ fn main() {
 ```
 
 What a call does with its arguments is always visible in the signature and
-at the call.
+at the call. The built-in methods that store what they are given, `push`,
+`prepend`, `set` and a channel's `send`, move a binding as storing it
+does, and take it without `move`.
 
 A function type says the same before the parameter's type: `fn(own [Int])
 Int`. A function that keeps its argument and one that only reads it have

@@ -1357,6 +1357,10 @@ type Parameter struct {
 	// Own marks a parameter declared `own`: the function takes ownership of
 	// its argument, and a caller gives a binding up with `move` (ADR 0095).
 	Own bool
+	// Keeps marks a parameter of a built-in method that keeps what it is
+	// given, as `push` does. Without the collector a binding given to it is
+	// moved without `move`, which is written only for an `own` parameter.
+	Keeps bool
 	// Variadic marks the final element parameter of a foreign variadic
 	// callable. Calls may omit it or provide any number of repeated values of
 	// Type. Ard declarations and closures remain fixed-arity.
