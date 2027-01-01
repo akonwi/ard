@@ -650,18 +650,26 @@ Two kinds of borrow passed on as an operand are in the way of less, each
 because the change leaves the place it points at where it was:
 
 - A borrow of a binding's own slot, or of a field of it (`&xs`,
-  `&b.items`), points at the slot, not at the storage the value has at the
+  `&b.items`), where the binding is not itself a pointer or a function
+  value, points at the slot, not at the storage the value has at the
   time. A change to the value, one that grows its list or assigns the
   binding, is made in the slot, and the borrow reads the value as it is
   then. A move of the binding empties the slot, so only a move is in the
   way.
-- A pointer, a copy of it, or a borrow through either (`p`, `&p.items`):
-  a change through that pointer, or a copy of it, changes what it points
-  at where it is and leaves the pointer as it was, so
-  `self.push(self.take_identifier())`, whose second call writes through
-  `self`, is accepted. A change by another name, or through a pointer not
-  copied from it, is still in the way: the rule does not follow which
-  names and pointers reach one place.
+- The pointer itself, as the operand is written: `p`, a copy of it bound
+  to a name, `&p.*`, or a borrow of a field of what it points at,
+  `&p.items`. Each points where the pointer does, at the slot of what it
+  points at or of a field of that, and a change through that pointer, or
+  a copy of it, changes the value there and leaves the slot where it was,
+  so `self.push(self.take_identifier())`, whose second call writes
+  through `self`, is accepted. A change by another name, or through a
+  pointer not copied from it, is still in the way: the rule does not
+  follow which names and pointers reach one place. A borrow or a view a
+  call makes through the pointer, `first(p)`, `view(p)` or
+  `p.slice().expect(..)`, is not one of these: it points into the storage
+  the value has, which a change through the pointer may free, and it is in
+  the way of every change, through any pointer or name, and of a move of
+  what it borrows, whole or a part.
 
 A value read through either is read from what it points at, and is in the
 way of any change to it.

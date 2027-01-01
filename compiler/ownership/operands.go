@@ -26,12 +26,16 @@ import (
 // Two operands are not affected by all of it. A borrow passed on itself is
 // a pointer to a place, and a change made to the place's value leaves the
 // place where it was: a borrow of a binding's own slot, or a field of it,
-// `&xs` or `&b.items`, is in the way of a move of the binding alone, which
-// empties the slot; and a copy of a pointer, `p` or `&p.items`, is in the
-// way of nothing done through that pointer or a copy of it, which changes
-// what it points at where it is. A value read through either is read from
-// what they point at, and is affected by any change to it, through
-// whichever pointer or name.
+// `&xs` or `&b.items`, of a binding that is no pointer or function value,
+// is in the way of a move of the binding alone, which empties the slot;
+// and the pointer itself as it is written, `p`, a copy of it, `&p.*` or
+// `&p.items`, is in the way of nothing done through that pointer or a copy
+// of it, which changes what it points at where it is (pointerName,
+// lendsThrough). A borrow or a view a call makes through a pointer,
+// `first(p)` or `view(p)`, points into the storage the value has, and is
+// in the way of every change and move of what it borrows. A value read
+// through any of them is read from what they point at, and is affected by
+// any change to it, through whichever pointer or name.
 //
 // An operation that changes a collection where it is held, as `xs[0] = v`
 // does, reads where it is before its operands: the storage of the list it
@@ -93,7 +97,7 @@ func callKind(e *air.Expr) bool {
 // neither new, copied nor taken, or a borrow.
 func (b *borrowCheck) readInPlace(operand *air.Expr) inPlaceRead {
 	types := b.m.a.types
-	if operand == nil || b.m.fresh(operand) || b.m.copies[operand] || len(b.m.moves[operand]) > 0 || b.m.takesPart(operand) || types.holdsFunction(operand.Type) || lentByHandle(operand) {
+	if operand == nil || !b.carrier(operand.Type) && b.m.fresh(operand) || b.m.copies[operand] || len(b.m.moves[operand]) > 0 || b.m.takesPart(operand) || types.holdsFunction(operand.Type) || lentByHandle(operand) {
 		return inPlaceRead{}
 	}
 	read := inPlaceRead{}
@@ -118,18 +122,22 @@ func (b *borrowCheck) readInPlace(operand *air.Expr) inPlaceRead {
 	default:
 		return inPlaceRead{}
 	}
-	pointer := b.carrier(operand.Type)
+	// The pointer itself, `&p.*` or `&p.field`, points where the pointer
+	// does: what it borrows through a copy of the pointer is a copy too.
+	copiesPointer := pointerName(operand, b) || len(read.via) > 0
 	for key, pos := range from {
 		if key.called || key.copies && b.m.copied[key.name] {
 			// A name that copies its value where it is bound reads its
 			// own copy.
 			continue
 		}
-		if pointer && key.alias && !b.m.boxes(key.root) {
+		if copiesPointer && key.alias && !b.m.boxes(key.root) {
 			// A copy of a pointer points where the pointer does, whatever
 			// is done through it or to the pointer. What is read through
 			// it is another matter: a value read through a pointer is read
-			// from what the pointer points at.
+			// from what the pointer points at, and so is a borrow or a
+			// view a call makes of it, `first(p)` or `view(p)`, which
+			// points into the storage the pointer reaches.
 			read.via = append(read.via, key.root)
 			continue
 		}
@@ -181,6 +189,31 @@ type inPlaceRead struct {
 	movesOnly bool
 	// via lists the pointers the operand is a copy of.
 	via []air.LocalID
+}
+
+// pointerName reports whether the operand is a pointer a binding holds,
+// passed on itself, as it is written: `p`, a copy of one, or `&p.*`. Its
+// value is where the pointer points, whatever is done through it. A borrow
+// or a view a call makes through the pointer, `first(p)` or `view(p)`, is
+// not: it points into the storage the pointer reaches.
+func pointerName(operand *air.Expr, b *borrowCheck) bool {
+	local, ok := localOf(reborrowed(operand))
+	return ok && b.pointer(local) && !b.m.boxes(local)
+}
+
+// reborrowed returns what `&p.*` borrows again, the pointer expression p,
+// and any other operand as it is.
+func reborrowed(operand *air.Expr) *air.Expr {
+	if operand.Kind != air.ExprMutRef || operand.Target == nil {
+		return operand
+	}
+	if operand.Target.Kind == air.ExprDeref && operand.Target.Target != nil {
+		return operand.Target.Target
+	}
+	if payload, _ := operand.Payload.(*air.ReferenceExprPayload); payload != nil && payload.Mode == air.ExistingReference {
+		return operand.Target
+	}
+	return operand
 }
 
 // lendsSlot reports whether e is a borrow of a binding's own slot, or of a
@@ -480,10 +513,15 @@ func (b *borrowCheck) verifyOperands(exprs []*air.Expr, st *air.Stmt) {
 		case !b.m.movable(operand.Type) && !b.m.implicit(operand.Type):
 			return inPlaceRead{}
 		}
+		// Exempt from changes through a pointer only as the operand is
+		// written: the pointer named itself, `&p.*`, or `&p.field`
+		// (above). A borrow or a view a call makes through it is not.
+		local, isName := localOf(reborrowed(operand))
+		isName = isName && types.isPointer(b.localType(local)) || len(read.via) > 0
 		for key, pos := range b.mayReadFrom(operand) {
 			switch {
 			case key.called || key.copies && b.m.copied[key.name]:
-			case pointer && key.alias && !b.m.boxes(key.root):
+			case isName && key.alias && !b.m.boxes(key.root):
 				read.via = append(read.via, key.root)
 			default:
 				read.found[key] = pos

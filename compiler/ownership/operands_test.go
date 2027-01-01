@@ -1,6 +1,7 @@
 package ownership
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -522,4 +523,203 @@ func kindName(kind air.ExprKind) string {
 		return "ExprLoadLocal"
 	}
 	return ""
+}
+
+// A borrow or a view a call makes through a pointer, `first(p)` or
+// `view(p)`, points into the storage the pointer reaches, not where the
+// pointer is: a change through the pointer, or a copy of it, that frees
+// that storage leaves it dangling. Passed on whole as an earlier operand
+// it cannot be copied, and is refused. At a8945627 each was accepted, and
+// read freed memory without the collector: through the pointer itself
+// since 9bee134f, as the call's result counted as new; through a copy of
+// it since 1063af3e, as a value holding a loan of a pointer's copy counted
+// as a copy of the pointer. The verifier, which takes an operand as a copy
+// of a pointer only as it is written, finds each with the rule off. The
+// pointer itself, a copy of it, `&p.*` and `&p.field` still point where
+// the pointer does, and stay accepted.
+func TestBorrowsACallMakesThroughAPointer(t *testing.T) {
+	const decls = operandDecls + `fn reg(xs: &mut [Str]) Int {
+  xs.* = []
+  for i in 0..30 {
+    xs.push("rg {i}")
+  }
+  1
+}
+
+fn regs(b: &mut Box) Int {
+  b.* = Box{items: [], name: ""}
+  for i in 0..30 {
+    b.items.push("rb {i}")
+  }
+  1
+}
+
+fn view(p: &[Str]) Slice<Str> {
+  p.slice().expect("v")
+}
+
+fn viewfirst(v: Slice<Str>) Slice<Str> {
+  v
+}
+
+fn pfirst(p: &mut [Str]) &Str {
+  &p[0]
+}
+
+fn plv(v: Slice<Str>, n: Int) Int {
+  v.size() + n
+}
+
+fn ps(p: &Str, n: Int) Int {
+  p.size() + n
+}
+
+fn idp(b: &mut Box) &mut Box {
+  b
+}
+
+`
+	list := "fn main() {\n  mut xs = [\"a {1}\", \"b {2}\"]\n  let p = &mut xs\n  let q = p\n  let n = %s\n}\n"
+	box := "fn main() {\n  mut b = Box{items: [\"i {1}\"], name: \"n {1}\"}\n  let p = &mut b\n  let q = p\n  let n = %s\n}\n"
+	for _, tt := range []struct{ form, expr, want string }{
+		{list, "ps(first(p), reg(p))", "what `p` points at"},
+		{list, "ps(pfirst(p), reg(p))", "what `p` points at"},
+		{list, "plv(p.slice().expect(\"s\"), reg(p))", "what `p` points at"},
+		{list, "plv(view(p), reg(p))", "what `p` points at"},
+		{list, "plv(viewfirst(view(p)), reg(p))", "what `p` points at"},
+		{box, "plv(view(&p.items), regs(p))", "what `p` points at"},
+		{list, "plv(view(p), reg(q))", "what `q` points at"},
+		{list, "ps(pfirst(p), reg(q))", "what `q` points at"},
+		{list, "plv(p.slice().expect(\"s\"), reg(q))", "what `q` points at"},
+		{box, "plv(view(&p.items), regs(q))", "what `q` points at"},
+	} {
+		t.Run(tt.expr, func(t *testing.T) {
+			src := decls + fmt.Sprintf(tt.form, tt.expr)
+			found := Check(lowerForTest(t, src), Options{})
+			want := tt.want + " is used for writing while an earlier operand still reads it in place"
+			if len(found) == 0 || found[0].Message != want || found[0].Internal {
+				t.Fatalf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(moveLines(found), "\n  "), want)
+			}
+			skipOperandRule = true
+			defer func() { skipOperandRule = false }()
+			if !letThrough(Check(lowerForTest(t, src), Options{})) {
+				t.Fatalf("with the rule off, want an internal error")
+			}
+		})
+	}
+	for _, tt := range []struct{ form, expr string }{
+		{list, "pl(p, reg(p))"},
+		{list, "pl(q, reg(p))"},
+		{list, "pl(&p.*, reg(q))"},
+		{box, "pll(&p.items, regs(q))"},
+		{box, "pll(&q.items, regs(p))"},
+		{box, "ps(&p.name, regs(q))"},
+		{box, "pll(&p.items, regs(idp(q)))"},
+	} {
+		src := decls + "fn pll(p: &[Str], n: Int) Int {\n  p.size() + n\n}\n\n" + fmt.Sprintf(tt.form, tt.expr)
+		if found := Check(lowerForTest(t, src), Options{}); len(found) > 0 {
+			t.Fatalf("%s: diagnostics:\n  %s", tt.expr, strings.Join(moveLines(found), "\n  "))
+		}
+	}
+}
+
+// A borrow or a view a call returns, passed on whole as an earlier
+// operand, reads what it borrows until the call it is passed to runs, and a
+// later operand that moves that, whole or a part of it, is refused by the
+// rule. At eaddc11e, and at 38cb72bd for parts, each was stopped only by a
+// verifier, as an error of the compiler's; at 9bee134f the whole moves
+// were accepted and read freed memory. The verifiers find each with the
+// rule off.
+func TestBorrowsACallReturnsAgainstLaterMoves(t *testing.T) {
+	const decls = `struct P {
+  s: Str,
+  t: Str,
+}
+
+struct Q {
+  p: P,
+  xs: [Str],
+}
+
+struct QQ {
+  q: Q,
+  ys: [Str],
+}
+
+fn mkq() Q {
+  Q{p: P{s: "s {1}", t: "t {2}"}, xs: ["q {1}"]}
+}
+
+fn mkqq() QQ {
+  QQ{q: mkq(), ys: ["yy {1}"]}
+}
+
+fn take(own xs: [Str]) Int {
+  xs.size()
+}
+
+fn takeq(own q: Q) Int {
+  q.xs.size()
+}
+
+fn first(p: &[Str]) &Str {
+  &p[0]
+}
+
+fn view(p: &[Str]) Slice<Str> {
+  p.slice().expect("v")
+}
+
+fn plv(v: Slice<Str>, n: Int) Int {
+  v.size() + n
+}
+
+fn ps(p: &Str, n: Int) Int {
+  p.size() + n
+}
+
+fn idr(r: &Str) &Str {
+  r
+}
+
+fn keepRet(own xs: [Str], r: &Str) &Str {
+  let k = xs.size()
+  r
+}
+
+fn keepView(own xs: [Str], v: Slice<Str>) Slice<Str> {
+  let k = xs.size()
+  v
+}
+
+`
+	for _, tt := range []struct{ setup, expr, moved string }{
+		{"let xs = [\"a {1}\", \"b {2}\"]", "plv(view(&xs), take(move xs))", "xs"},
+		{"let xs = [\"a {1}\", \"b {2}\"]", "ps(first(&xs), take(move xs))", "xs"},
+		{"let q = mkq()", "plv(view(&q.xs), takeq(move q))", "q"},
+		{"let q = mkq()", "plv(view(&q.xs), take(q.xs))", "q"},
+		{"let q = mkq()", "ps(first(&q.xs), take(q.xs))", "q"},
+		{"let qq = mkqq()", "plv(view(&qq.q.xs), takeq(qq.q))", "qq"},
+		{"let q = mkq()", "ps(idr(first(&q.xs)), take(q.xs))", "q"},
+		{"let qq = mkqq()", "plv(keepView(qq.q.xs, view(&qq.ys)), take(qq.ys))", "qq"},
+		{"let qq = mkqq()", "ps(keepRet(qq.ys, &qq.q.p.s), takeq(qq.q))", "qq"},
+		{"let qq = mkqq()", "ps(keepRet([\"n {1}\"], &qq.q.p.s), takeq(qq.q))", "qq"},
+	} {
+		t.Run(tt.expr, func(t *testing.T) {
+			src := decls + "fn main() {\n  " + tt.setup + "\n  let n = " + tt.expr + "\n}\n"
+			found := Check(lowerForTest(t, src), Options{})
+			want := "`" + tt.moved + "` is moved while an earlier operand still reads it in place"
+			if len(found) == 0 || found[0].Message != want || found[0].Internal {
+				t.Fatalf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(moveLines(found), "\n  "), want)
+			}
+			skipOperandRule = true
+			defer func() { skipOperandRule = false }()
+			for _, d := range Check(lowerForTest(t, src), Options{}) {
+				if d.Internal {
+					return
+				}
+			}
+			t.Fatalf("with the rule off, want an internal error")
+		})
+	}
 }
