@@ -1948,12 +1948,19 @@ type unsupportedGoEntityDiagnostic struct {
 	Reason        string
 	Span          SourceSpan
 	LegacyMessage string
+	// C marks a name of a C import, which one name of C's may be any kind
+	// of: a function, a type, a constant or a macro.
+	C bool
 }
 
 func (d unsupportedGoEntityDiagnostic) build() Diagnostic {
+	what := "Go " + d.Kind
+	if d.C {
+		what = "C name"
+	}
 	diagnostic := newLabeledDiagnostic(
-		Error, d.LegacyMessage, "Unsupported Go "+d.Kind, d.Reason,
-		DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("Go %s `%s` cannot be represented in Ard", d.Kind, d.Name)},
+		Error, d.LegacyMessage, "Unsupported "+what, d.Reason,
+		DiagnosticLabel{Span: d.Span, Message: fmt.Sprintf("%s `%s` cannot be represented in Ard", what, d.Name)},
 	)
 	diagnostic.Code = DiagnosticCodeUnsupportedGoEntity
 	return diagnostic
@@ -1962,6 +1969,19 @@ func (d unsupportedGoEntityDiagnostic) build() Diagnostic {
 func (c *Checker) addUnsupportedGoEntity(kind, name, reason, legacyPrefix string, location parse.Location) {
 	legacy := fmt.Sprintf("%s %s: %s", legacyPrefix, name, reason)
 	c.addDiagnostic(unsupportedGoEntityDiagnostic{Kind: kind, Name: name, Reason: reason, Span: c.sourceSpan(location), LegacyMessage: legacy}.build())
+}
+
+// addUnsupportedImport reports name, of the kind the import's table has it
+// as, which the import pkg cannot give Ard. A C import marks each name it
+// cannot give Ard as every kind, so one of its is a C name.
+func (c *Checker) addUnsupportedImport(pkg *GoPackage, kind, name, reason string, location parse.Location) {
+	d := unsupportedGoEntityDiagnostic{Kind: kind, Name: name, Reason: reason, Span: c.sourceSpan(location)}
+	d.LegacyMessage = fmt.Sprintf("Unsupported Go %s %s: %s", kind, name, reason)
+	if isCImportPath(pkg.Path) {
+		d.C = true
+		d.LegacyMessage = fmt.Sprintf("Unsupported C name %s: %s", name, reason)
+	}
+	c.addDiagnostic(d.build())
 }
 
 type goTypeInstantiationDiagnostic struct {

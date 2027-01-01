@@ -4880,15 +4880,11 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 								return nil
 							}
 							if reason := goPkg.UnsupportedConstants[prop.Name]; reason != "" {
-								qualified := id.Name + "::" + prop.Name
-								legacy := fmt.Sprintf("Unsupported Go constant %s: %s", qualified, reason)
-								c.addDiagnostic(unsupportedGoEntityDiagnostic{Kind: "constant", Name: qualified, Reason: reason, Span: c.sourceSpan(prop.GetLocation()), LegacyMessage: legacy}.build())
+								c.addUnsupportedImport(goPkg, "constant", id.Name+"::"+prop.Name, reason, prop.GetLocation())
 								return nil
 							}
 							if reason := goPkg.UnsupportedVariables[prop.Name]; reason != "" {
-								qualified := id.Name + "::" + prop.Name
-								legacy := fmt.Sprintf("Unsupported Go variable %s: %s", qualified, reason)
-								c.addDiagnostic(unsupportedGoEntityDiagnostic{Kind: "variable", Name: qualified, Reason: reason, Span: c.sourceSpan(prop.GetLocation()), LegacyMessage: legacy}.build())
+								c.addUnsupportedImport(goPkg, "variable", id.Name+"::"+prop.Name, reason, prop.GetLocation())
 								return nil
 							}
 							c.addUnresolvedReference(undefinedQualifiedMember, fmt.Sprintf("%s::%s", id.Name, prop.Name), prop.GetLocation())
@@ -11232,9 +11228,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 						}
 					}
 					if reason, ok := goPkg.UnsupportedFunctions[name]; ok {
-						qualified := modName + "::" + name
-						legacy := fmt.Sprintf("Unsupported Go function %s: %s", qualified, reason)
-						c.addDiagnostic(unsupportedGoEntityDiagnostic{Kind: "function", Name: qualified, Reason: reason, Span: c.sourceSpan(s.GetLocation()), LegacyMessage: legacy}.build())
+						c.addUnsupportedImport(goPkg, "function", modName+"::"+name, reason, s.GetLocation())
 					} else {
 						c.addUnresolvedReference(undefinedGoFunction, fmt.Sprintf("%s::%s", modName, name), s.GetLocation())
 					}
@@ -11772,15 +11766,15 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 							return nil
 						}
 						if reason := goPkg.UnsupportedFunctions[prop.Name]; reason != "" {
-							c.addUnsupportedGoEntity("function", id.Name+"::"+prop.Name, reason, "Unsupported Go function", prop.GetLocation())
+							c.addUnsupportedImport(goPkg, "function", id.Name+"::"+prop.Name, reason, prop.GetLocation())
 							return nil
 						}
 						if reason := goPkg.UnsupportedConstants[prop.Name]; reason != "" {
-							c.addUnsupportedGoEntity("constant", id.Name+"::"+prop.Name, reason, "Unsupported Go constant", prop.GetLocation())
+							c.addUnsupportedImport(goPkg, "constant", id.Name+"::"+prop.Name, reason, prop.GetLocation())
 							return nil
 						}
 						if reason := goPkg.UnsupportedVariables[prop.Name]; reason != "" {
-							c.addUnsupportedGoEntity("variable", id.Name+"::"+prop.Name, reason, "Unsupported Go variable", prop.GetLocation())
+							c.addUnsupportedImport(goPkg, "variable", id.Name+"::"+prop.Name, reason, prop.GetLocation())
 							return nil
 						}
 						c.addUnresolvedReference(undefinedQualifiedMember, fmt.Sprintf("%s::%s", id.Name, prop.Name), prop.GetLocation())

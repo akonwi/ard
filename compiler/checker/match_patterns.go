@@ -838,9 +838,7 @@ func (c *Checker) checkForeignTypePattern(expr parse.Expression, varID int, subj
 	typ := goPkg.Types[p.Function.Name]
 	if typ == nil {
 		if reason := goPkg.UnsupportedTypes[p.Function.Name]; reason != "" {
-			qualified := nsIdent.Name + "::" + p.Function.Name
-			legacy := fmt.Sprintf("Unsupported Go type %s: %s", qualified, reason)
-			c.addDiagnostic(unsupportedGoEntityDiagnostic{Kind: "type", Name: qualified, Reason: reason, Span: c.sourceSpan(location), LegacyMessage: legacy}.build())
+			c.addUnsupportedImport(goPkg, "type", nsIdent.Name+"::"+p.Function.Name, reason, location)
 		} else {
 			c.addUnresolvedReference(unrecognizedType, fmt.Sprintf("%s::%s", nsIdent.Name, p.Function.Name), location)
 		}

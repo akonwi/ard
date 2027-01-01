@@ -101,6 +101,10 @@ fn main() {
 	{"library by headers", "\n[c.libc]\nheaders = [\"stdlib.h\", \"string.h\"]\n", map[string]string{
 		"main.ard": "use c:libc\nuse go:fmt\n\nfn main() {\n  fmt::Println(libc::strlen(\"hello\"), libc::abs(-3))\n}\n",
 	}},
+	{"a name Ard cannot use", "", map[string]string{
+		"ffi/point/point.h": "#define DONE ((void (*)(void *))-1)\n",
+		"main.ard":          "use c:ffi/point\n\nfn main() {\n  let done = point::DONE\n}\n",
+	}},
 	{"what it cannot find", "", map[string]string{
 		"ffi/point/point.h": "int length(const char *s);\n",
 		"main.ard":          "use c:ffi/point\nuse c:sqlite3\n\nfn main() {\n  point::nowhere()\n}\n",
@@ -241,6 +245,20 @@ func TestCImportsCheckAsOnTheGoTarget(t *testing.T) {
 			mainPath := writeCProject(t, program.manifest, program.files)
 			native := checkCProject(t, mainPath, NewHostResolver())
 			goTarget := checkCProject(t, mainPath, nil)
+			if program.name == "a name Ard cannot use" {
+				// A name a C import cannot give Ard is C's, not Go's:
+				// `sqlite3::SQLITE_TRANSIENT`, a macro that casts -1 to a
+				// function pointer, was "Go function
+				// `sqlite3::SQLITE_TRANSIENT` cannot be represented in
+				// Ard". Why differs: clang reads the macro's value on the
+				// native target, and cgo says nothing of it on the Go one.
+				for _, out := range []string{native, goTarget} {
+					if !strings.Contains(out, "C name `point::DONE` cannot be represented in Ard") || strings.Contains(out, "Unsupported Go") {
+						t.Fatalf("native:\n%s\nGo target:\n%s", native, goTarget)
+					}
+				}
+				return
+			}
 			if native != goTarget {
 				t.Fatalf("native:\n%s\nGo target:\n%s", native, goTarget)
 			}
