@@ -3039,6 +3039,22 @@ func (m *mover) takePlace(e *air.Expr, how string) bool {
 			return false
 		}
 		m.expr(e.Target, "")
+		if !m.fresh(root) {
+			// What was unwrapped from a binding's value is still in it:
+			// a name bound to it first owns it, and the part can be moved
+			// out of the name.
+			holder := "what it was read from"
+			for x := root; x != nil; x = x.Target {
+				if local, ok := localOf(x); ok {
+					holder = "`" + m.localName(local) + "`"
+					break
+				}
+			}
+			part := strings.TrimPrefix(m.describe(e), m.describe(root))
+			m.report(fmt.Sprintf("a part cannot be moved out of a value still in %s", holder),
+				fmt.Sprintf("bind the value to a name first, as in `let v = ...`, and move `v%s`; or write `.copy()` on the part", part), air.SourcePos{}, "")
+			return true
+		}
 		m.report("a part cannot be moved out of a value that nothing holds",
 			"write `.copy()` on the part, or bind the value to a name and borrow the part with `&`", air.SourcePos{}, "")
 		return true

@@ -641,7 +641,7 @@ fn main() {
   let items = found.expect("a bag").items
   items.size() + found.is_some().to_str().size()
 }`,
-			want: []string{"3: a part cannot be moved out of a value that nothing holds"},
+			want: []string{"3: a part cannot be moved out of a value still in `found`"},
 		},
 		{
 			name: "a part of a value that nothing holds can be kept as a copy or used in place",
