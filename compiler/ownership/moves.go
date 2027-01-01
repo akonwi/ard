@@ -3096,6 +3096,13 @@ func (m *mover) takePart(e *air.Expr, local air.LocalID, path, how string) {
 	m.emptied[e] = true
 }
 
+// takesPart reports whether e moves a part out of a binding's value: its
+// value is taken, not read in place.
+func (m *mover) takesPart(e *air.Expr) bool {
+	_, ok := m.partsTaken[e]
+	return ok
+}
+
 // capturedByClosure reports whether a closure the function makes captures
 // local.
 func (m *mover) capturedByClosure(local air.LocalID) bool {

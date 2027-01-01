@@ -93,7 +93,7 @@ func callKind(e *air.Expr) bool {
 // neither new, copied nor taken, or a borrow.
 func (b *borrowCheck) readInPlace(operand *air.Expr) inPlaceRead {
 	types := b.m.a.types
-	if operand == nil || b.m.fresh(operand) || b.m.copies[operand] || len(b.m.moves[operand]) > 0 || types.holdsFunction(operand.Type) || lentByHandle(operand) {
+	if operand == nil || b.m.fresh(operand) || b.m.copies[operand] || len(b.m.moves[operand]) > 0 || b.m.takesPart(operand) || types.holdsFunction(operand.Type) || lentByHandle(operand) {
 		return inPlaceRead{}
 	}
 	read := inPlaceRead{}
@@ -445,7 +445,7 @@ func (b *borrowCheck) verifyOperands(exprs []*air.Expr, st *air.Stmt) {
 		// be read from, through parts, unwrappings and branches, and
 		// through the operands of a call whose result may borrow.
 		types := b.m.a.types
-		if len(b.m.moves[operand]) > 0 || types.holdsFunction(operand.Type) || lentByHandle(operand) {
+		if len(b.m.moves[operand]) > 0 || b.m.takesPart(operand) || types.holdsFunction(operand.Type) || lentByHandle(operand) {
 			return inPlaceRead{}
 		}
 		read := inPlaceRead{found: loans{}}

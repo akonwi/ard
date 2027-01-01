@@ -179,3 +179,42 @@ struct P {
 		})
 	}
 }
+
+// An operand that moves a part out of a binding's value takes it: it does
+// not read the value in place, and a later operand of the same expression
+// may move another part, through a box as out of a binding's own value.
+// The operand rule and its verification both let it through.
+func TestPartsMovedByEarlierOperandsAreNotReadInPlace(t *testing.T) {
+	const decls = `struct Lex {
+  toks: [Str],
+  errs: [Str],
+  n: Int,
+}
+
+fn pair(a: [Str], b: [Str]) Int {
+  a.size() + b.size()
+}
+
+`
+	for name, body := range map[string]string{
+		"a tuple through a box": `fn f() ([Str], [Str]) {
+  let l = &mut Lex{toks: ["a"], errs: ["e"], n: 1}
+  (l.toks, l.errs)
+}`,
+		"a tuple out of a binding": `fn f() ([Str], [Str]) {
+  let l = Lex{toks: ["a"], errs: ["e"], n: 1}
+  (l.toks, l.errs)
+}`,
+		"a call's arguments through a box": `fn f() Int {
+  let l = &mut Lex{toks: ["a"], errs: ["e"], n: 1}
+  let a = l.toks
+  pair(a, l.errs)
+}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if found := Errors(Check(lowerForTest(t, decls+body+"\n"), Options{})); len(found) > 0 {
+				t.Fatalf("diagnostics %v, want none", found)
+			}
+		})
+	}
+}
