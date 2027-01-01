@@ -369,11 +369,11 @@ apart as a copy: `let words, title = pair.copy()`.
 ## Taking a field out of a value
 
 A field, at any depth, can be moved out of a value one binding of the
-function owns outright (a binding it declares, an `own` parameter, a name a
-pattern gives to a value nothing else holds, or `let x = &mut T{..}`); the
-binding is then partly moved, and only the field, what holds it and the
-whole value cannot be used until the binding or the field is given a value
-again.
+function owns outright (a binding it declares, an `own` parameter, the item
+of a `for own` loop, a name a pattern gives to a value nothing else holds,
+or `let x = &mut T{..}`); the binding is then partly moved, and only the
+field, what holds it and the whole value cannot be used until the binding
+or the field is given a value again.
 
 ```ard
 struct Lexer {
@@ -389,8 +389,9 @@ fn scan(text: Str) ([Token], [ParseError]) {
 }
 ```
 
-Other fields stay readable, and assigning the field makes the value whole
-again:
+Other fields stay readable, and assigning the moved field itself makes the
+value whole again (assigning a field inside it does not, as there is no
+value around that field to assign into):
 
 ```ard
 mut bag = make_bag()

@@ -31,7 +31,8 @@ without going through a pointer other than the one a binding holds to a
 cell of its own, may be moved out of the value when the value's storage
 is owned outright by one binding of the function:
 
-- a binding the function declares;
+- a binding the function declares, including the item of a `for own`
+  loop;
 - an `own` parameter;
 - a name a pattern binds to the part of a subject the match owns (one
   nothing else holds, as what `s.pop()` returns);
@@ -43,9 +44,10 @@ that type (below), and the binding is *partly moved*. Reading the moved
 part, a part that holds it, or the whole value, which includes calling a
 method on it, borrowing it, capturing it and moving it, is a use after the
 move, until the binding is bound again or a value is assigned to the part
-(`s.items = ..`), or to a part that holds it. Reading or moving any other
-part is fine. What the binding frees at its end, or when it is bound
-again, is what is left: the zeroes free nothing.
+(`s.items = ..`), or to a part that holds it; a value assigned to a part
+inside the moved one is refused, as nothing holds that part. Reading or
+moving any other part is fine. What the binding frees at its end, or when
+it is bound again, is what is left: the zeroes free nothing.
 
 A move of a part is judged, as a move of a binding is, in the order its
 statement runs, by path: an operand read in place before it from the part,
