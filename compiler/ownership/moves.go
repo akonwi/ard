@@ -397,9 +397,15 @@ func (m *mover) plainArgs(e *air.Expr) {
 		if callee != nil && i < len(callee.TypeParams) {
 			name = "`$" + callee.TypeParams[i] + "`"
 		}
-		message := fmt.Sprintf("`%s` cannot be used with %s as `%s`: with a borrow or a view there, %s", why.Function, name, m.a.types.name(arg), why.Message)
+		// The checker's spelling tells `&T` from `&mut T`; the type
+		// itself does not.
+		argName := m.a.types.name(arg)
+		if i < len(payload.TypeArgNames) && payload.TypeArgNames[i] != "" {
+			argName = payload.TypeArgNames[i]
+		}
+		message := fmt.Sprintf("`%s` cannot be used with %s as `%s`: with a borrow or a view there, %s", why.Function, name, argName, why.Message)
 		if why.Internal {
-			message = fmt.Sprintf("`%s` cannot be used with %s as `%s`: the compiler cannot yet check its body with a borrow or a view there (%s)", why.Function, name, m.a.types.name(arg), plainOnlyLimit(why))
+			message = fmt.Sprintf("`%s` cannot be used with %s as `%s`: the compiler cannot yet check its body with a borrow or a view there (%s)", why.Function, name, argName, plainOnlyLimit(why))
 		}
 		// What to do comes from why the body is plain only: change the
 		// body as its own error says, or give it types without borrows.

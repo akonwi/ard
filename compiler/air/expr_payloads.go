@@ -101,6 +101,11 @@ func spreadExprPayload(expr *Expr) *SpreadExprPayload {
 type CallExprPayload struct {
 	Function FunctionID
 	TypeArgs []TypeID
+	// TypeArgNames spells each of TypeArgs as the checker saw it, for
+	// messages only. It tells `&T` from `&mut T`, which are one TypeID
+	// (ADR 0095). It is parallel to TypeArgs when the call site knew the
+	// checker's types, and nil otherwise.
+	TypeArgNames []string
 	// ArgOrder lists the indexes of the expression's Args in the order they
 	// are evaluated, which is the order they are written in (ADR 0078). It is
 	// nil when Args are evaluated in order. Named arguments are stored in

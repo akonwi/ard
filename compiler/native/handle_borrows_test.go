@@ -132,7 +132,7 @@ fn main() {
   io::print(h.value()[0])
 }
 `,
-			message: "`wrap` cannot be used with `$T` as `&mut [Str]`: with a borrow or a view there, a value that holds borrows cannot be stored in a `c::Handle`",
+			message: "`wrap` cannot be used with `$T` as `&[Str]`: with a borrow or a view there, a value that holds borrows cannot be stored in a `c::Handle`",
 			line:    6,
 			stdout:  "a 1\n",
 		},

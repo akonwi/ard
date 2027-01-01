@@ -6119,11 +6119,11 @@ func (fl *functionLowerer) lowerFunctionValueRef(module ModuleID, declaration *c
 		ordered := *specialized
 		ordered.GenericParams = declaration.GenericParams
 		ordered.CallGenericParams = declaration.CallGenericParams
-		typeArgs, err := fl.genericCallTypeArgs(&ordered)
+		typeArgs, typeArgNames, err := fl.genericCallTypeArgs(&ordered)
 		if err != nil {
 			return nil, err
 		}
-		return &Expr{Kind: ExprFunctionRef, Type: typeID, Payload: &CallExprPayload{Function: id, TypeArgs: typeArgs}}, nil
+		return &Expr{Kind: ExprFunctionRef, Type: typeID, Payload: &CallExprPayload{Function: id, TypeArgs: typeArgs, TypeArgNames: typeArgNames}}, nil
 	}
 	id, err := fl.l.declareAndLowerFunction(module, declaration)
 	if err != nil {
@@ -6914,24 +6914,26 @@ func (fl *functionLowerer) genericBindingsKeyAndTypeVars(def *checker.FunctionDe
 
 // genericCallTypeArgs returns the concrete type arguments for a call to a
 // generic function, ordered by the definition's generic parameters.
-func (fl *functionLowerer) genericCallTypeArgs(def *checker.FunctionDef) ([]TypeID, error) {
+func (fl *functionLowerer) genericCallTypeArgs(def *checker.FunctionDef) ([]TypeID, []string, error) {
 	paramNames := genericParamNames(def)
 	if len(paramNames) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	args := make([]TypeID, len(paramNames))
+	names := make([]string, len(paramNames))
 	for i, p := range paramNames {
 		binding, ok := def.GenericBindings[p]
 		if !ok {
-			return nil, fmt.Errorf("missing generic binding for %s in call to %s", p, def.Name)
+			return nil, nil, fmt.Errorf("missing generic binding for %s in call to %s", p, def.Name)
 		}
 		id, err := fl.l.internGenericArgument(binding, fl.internResolvedType)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		args[i] = id
+		names[i] = binding.String()
 	}
-	return args, nil
+	return args, names, nil
 }
 
 // buildResolvedCallExpr builds an ExprCall for a resolved function definition.
@@ -6941,13 +6943,14 @@ func (fl *functionLowerer) genericCallTypeArgs(def *checker.FunctionDef) ([]Type
 func (fl *functionLowerer) buildResolvedCallExpr(id FunctionID, call *checker.FunctionCall, callArgs []checker.Expression) (*Expr, error) {
 	signature := fl.l.program.Functions[id].Signature
 	var typeArgs []TypeID
+	var typeArgNames []string
 	if len(fl.l.program.Functions[id].TypeParams) > 0 {
 		concrete, err := fl.signatureForCall(call)
 		if err != nil {
 			return nil, err
 		}
 		signature = concrete
-		typeArgs, err = fl.genericCallTypeArgs(call.Signature())
+		typeArgs, typeArgNames, err = fl.genericCallTypeArgs(call.Signature())
 		if err != nil {
 			return nil, err
 		}
@@ -6964,7 +6967,7 @@ func (fl *functionLowerer) buildResolvedCallExpr(id FunctionID, call *checker.Fu
 	if err != nil {
 		return nil, err
 	}
-	return &Expr{Kind: ExprCall, Type: signature.Return, Args: args, Payload: &CallExprPayload{Function: id, TypeArgs: typeArgs, ArgOrder: append([]int(nil), call.ArgOrder...), Spread: newSpreadExprPayload(call.TailSpread, spreadElement, spreadCallable)}}, nil
+	return &Expr{Kind: ExprCall, Type: signature.Return, Args: args, Payload: &CallExprPayload{Function: id, TypeArgs: typeArgs, TypeArgNames: typeArgNames, ArgOrder: append([]int(nil), call.ArgOrder...), Spread: newSpreadExprPayload(call.TailSpread, spreadElement, spreadCallable)}}, nil
 }
 
 func (l *lowerer) genericBindingsKeyWithInterner(def *checker.FunctionDef, intern func(checker.Type) (TypeID, error)) (string, map[string]TypeID, error) {

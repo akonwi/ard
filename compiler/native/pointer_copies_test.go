@@ -307,6 +307,28 @@ fn main() {
 }
 `,
 			line:    10,
+			message: "`h` cannot be used with `$T` as `&Str`: with a borrow or a view there, the function returns a borrow of `s`, which does not outlive it",
+			stdout:  "local 1\n",
+		},
+		{
+			// The message names the type argument as written: `&mut`
+			// here, `&` above, though both are one type after checking.
+			name: "a writable borrow of a local given to a function value",
+			program: `fn h(f: fn(&mut Str) $T) $T {
+  mut s = "local {1}"
+  f(&mut s)
+}
+
+fn main() {
+  let id = fn(p: &mut Str) &mut Str {
+    p
+  }
+  let r = h(id)
+  let junk = ["x {7}", "y {8}", "z {9}"]
+  io::print(r.*)
+}
+`,
+			line:    10,
 			message: "`h` cannot be used with `$T` as `&mut Str`: with a borrow or a view there, the function returns a borrow of `s`, which does not outlive it",
 			stdout:  "local 1\n",
 		},
@@ -350,7 +372,7 @@ fn main() {
 }
 `,
 			line:    13,
-			message: "`h` cannot be used with `$T` as `&mut Str`: with a borrow or a view there, the function returns a borrow of `s`, which does not outlive it",
+			message: "`h` cannot be used with `$T` as `&Str`: with a borrow or a view there, the function returns a borrow of `s`, which does not outlive it",
 			stdout:  "local 1\n",
 		},
 	})
@@ -533,14 +555,14 @@ fn size(p: &Str) Int {
 			name:    "through another generic function",
 			program: decls + "fn main() {\n  let r = outer(id)\n  io::print(r.*)\n}\n",
 			line:    26,
-			message: "`outer` cannot be used with `$T` as `&mut Str`: with a borrow or a view there, `h` cannot be used with `$T` as `$T`: with a borrow or a view there, the function returns a borrow of `s`, which does not outlive it",
+			message: "`outer` cannot be used with `$T` as `&Str`: with a borrow or a view there, `h` cannot be used with `$T` as `$T`: with a borrow or a view there, the function returns a borrow of `s`, which does not outlive it",
 			stdout:  "local 1\n",
 		},
 		{
 			name:    "through a closure made in one",
 			program: decls + "fn main() {\n  let r = later(id)\n  io::print(r.*)\n}\n",
 			line:    26,
-			message: "`later` cannot be used with `$T` as `&mut Str`: with a borrow or a view there, the function returns a borrow of `g`, which does not outlive it",
+			message: "`later` cannot be used with `$T` as `&Str`: with a borrow or a view there, the function returns a borrow of `g`, which does not outlive it",
 			stdout:  "local 1\n",
 		},
 	})
