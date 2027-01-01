@@ -5040,6 +5040,9 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 			// resolves through its referent and shares the referent's element
 			// storage (ADR 0057).
 			iterValue := observeReference(c.checkExpr(s.Iterable))
+			// A loop over a binding the function owns could take it with
+			// `for own` instead.
+			walksOwned := c.ownsOutright(s.Iterable)
 			if iterValue == nil {
 				return nil
 			}
@@ -5118,7 +5121,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 					// Add the cursor variable to the scope
 					cursor := c.scope.add(s.Cursor.Name, listType.of, cursorMutable)
 					if !s.Own {
-						cursor.loopWalks = "list"
+						cursor.loopWalks, cursor.walksOwned = "list", walksOwned
 					}
 					c.recordBinding(s.Cursor.GetLocation(), cursor)
 					if loop.Index != "" {
@@ -5211,6 +5214,7 @@ func (c *Checker) checkStmtInner(stmt *parse.Statement) *Statement {
 					value := c.scope.add(loop.Val, mapType.Value(), valueMutable)
 					if !s.Own {
 						key.loopWalks, value.loopWalks = "map", "map"
+						key.walksOwned, value.walksOwned = walksOwned, walksOwned
 					}
 					c.recordBinding(s.Cursor.GetLocation(), key)
 					c.recordBinding(s.Cursor2.GetLocation(), value)
@@ -11424,6 +11428,7 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					sym := c.scope.add(param.Name, param.Type, false)
 					sym.reference = param.Mutable
 					sym.borrowedParameter = !param.Own && !param.Mutable
+					sym.isParameter = true
 					c.recordBinding(param.Loc, sym)
 				}
 			}
@@ -13164,6 +13169,8 @@ func (c *Checker) checkExprAsInner(expr parse.Expression, expectedType Type, exp
 					sym := c.scope.add(param.Name, param.Type, false)
 					sym.reference = param.Mutable
 					sym.borrowedParameter = !param.Own && !param.Mutable
+					sym.fixedParameter = true
+					sym.isParameter = true
 					c.recordBinding(param.Loc, sym)
 				}
 			}, returnType, true)
@@ -13488,6 +13495,7 @@ func (c *Checker) checkFunctionBody(fn *FunctionDef, bodyStmts []parse.Statement
 			sym := c.scope.add(param.Name, param.Type, false)
 			sym.reference = param.Mutable
 			sym.borrowedParameter = !param.Own && !param.Mutable
+			sym.isParameter = true
 			c.recordBinding(param.Loc, sym)
 		}
 	}, returnType, true)
@@ -13719,6 +13727,7 @@ func (c *Checker) checkFunctionWithSignature(def *parse.FunctionDeclaration, ini
 			sym := c.scope.add(param.Name, param.Type, false)
 			sym.reference = param.Mutable
 			sym.borrowedParameter = !param.Own && !param.Mutable
+			sym.isParameter = true
 			sym.foreignDescriptor = param.ForeignABI == ForeignParameterDescriptorValue
 			c.recordBinding(param.Loc, sym)
 		}
@@ -15402,7 +15411,7 @@ func (c *Checker) checkOwnershipMarkers(args []parse.Argument, params []Paramete
 			// is refused when it is moved, so `move` is not the advice.
 			// With it, `move` of any binding is accepted.
 			if kept := keptFrom(name.Name, sym, origin); kept != nil {
-				marker.Kept, marker.Walks = kept.kept, kept.walks
+				marker.Kept, marker.Walks, marker.Other = kept.kept, kept.walks, kept.other
 				if kept.name != name.Name {
 					marker.Of = kept.name
 				}
@@ -15427,11 +15436,26 @@ func keptFrom(name string, sym *Symbol, origin bindingOrigin) *keptBinding {
 	case sym.partOf != nil:
 		return sym.partOf
 	case sym.borrowedParameter:
-		return &keptBinding{name: name, kept: keptByCaller}
+		return &keptBinding{name: name, kept: keptByCaller, other: !sym.fixedParameter}
 	case sym.loopWalks != "":
-		return &keptBinding{name: name, kept: keptByLoop, walks: sym.loopWalks}
+		return &keptBinding{name: name, kept: keptByLoop, walks: sym.loopWalks, other: sym.walksOwned}
 	}
 	return nil
+}
+
+// ownsOutright reports whether e names a binding the function owns, which
+// `for own` can take: not a parameter, a module binding, a capture, a
+// pointer, or a part of something else.
+func (c *Checker) ownsOutright(e parse.Expression) bool {
+	name, ok := e.(*parse.Identifier)
+	if !ok {
+		return false
+	}
+	sym, origin, found := c.scope.origin(name.Name)
+	if !found || origin != originLocal || sym.callableDeclaration != nil || sym.typeDeclaration || sym.reference || isReferenceType(sym.Type) {
+		return false
+	}
+	return keptFrom(name.Name, sym, origin) == nil && !sym.isParameter
 }
 
 // keptSubject returns who keeps what a match matches, when it is a binding

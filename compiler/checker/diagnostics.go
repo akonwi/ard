@@ -1135,6 +1135,9 @@ type ownershipMarkerDiagnostic struct {
 	// Of names the binding a pattern's name is part of, which is who Kept
 	// says keeps.
 	Of string
+	// Other says declaring the parameter `own`, or walking with `for own`,
+	// builds, and is advised with the copy.
+	Other bool
 }
 
 // keptBy is who keeps a binding a function cannot give up.
@@ -1170,7 +1173,9 @@ func (d ownershipMarkerDiagnostic) build() Diagnostic {
 		switch d.Kept {
 		case keptByCaller:
 			whose = "belongs to the caller"
-			label = fmt.Sprintf("pass `%s.copy()`, or declare the parameter `own` and write `move %s`", d.Name, d.Name)
+			if d.Other {
+				label = fmt.Sprintf("pass `%s.copy()`, or declare the parameter `own` and write `move %s`", d.Name, d.Name)
+			}
 		case keptByLoop:
 			switch d.Walks {
 			case "map":
@@ -1180,7 +1185,7 @@ func (d ownershipMarkerDiagnostic) build() Diagnostic {
 			default:
 				whose = "is an element of the list a `for` loop walks"
 			}
-			if d.Walks != "slice" {
+			if d.Other && d.Walks != "slice" {
 				label = fmt.Sprintf("pass `%s.copy()`, or walk the %s with `for own` and write `move %s`", d.Name, d.Walks, d.Name)
 			}
 		case keptByEnclosingFunction:

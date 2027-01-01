@@ -164,10 +164,36 @@ func TestOwnershipMarkersForBindingsThatCannotBeGivenUp(t *testing.T) {
 			help:    "pass `body.copy()`, or declare the parameter `own` and write `move body`",
 		},
 		{
-			name:    "an element a loop walks",
-			src:     "fn f(rows: [[Int]]) Int {\n  mut n = 0\n  for row in rows {\n    n =+ give(row)\n  }\n  n\n}\n",
+			name:    "an element a loop walks, of a list the function owns",
+			src:     "fn f() Int {\n  let rows = [[1]]\n  mut n = 0\n  for row in rows {\n    n =+ give(row)\n  }\n  n\n}\n",
 			message: "`row` is an element of the list a `for` loop walks and cannot be given to an `own` parameter",
 			help:    "pass `row.copy()`, or walk the list with `for own` and write `move row`",
+		},
+		{
+			// `for own` cannot take a parameter the caller keeps.
+			name:    "an element a loop walks, of a parameter",
+			src:     "fn f(rows: [[Int]]) Int {\n  mut n = 0\n  for row in rows {\n    n =+ give(row)\n  }\n  n\n}\n",
+			message: "`row` is an element of the list a `for` loop walks and cannot be given to an `own` parameter",
+			help:    "pass `row.copy()`",
+		},
+		{
+			name:    "an element a loop walks, of a module binding",
+			src:     "let all = [[1]]\n\nfn f() Int {\n  mut n = 0\n  for row in all {\n    n =+ give(row)\n  }\n  n\n}\n",
+			message: "`row` is an element of the list a `for` loop walks and cannot be given to an `own` parameter",
+			help:    "pass `row.copy()`",
+		},
+		{
+			name:    "an element a loop walks, of a field",
+			src:     "struct W {\n  rows: [[Int]],\n}\n\nimpl W {\n  fn f() Int {\n    mut n = 0\n    for row in self.rows {\n      n =+ give(row)\n    }\n    n\n  }\n}\n",
+			message: "`row` is an element of the list a `for` loop walks and cannot be given to an `own` parameter",
+			help:    "pass `row.copy()`",
+		},
+		{
+			// `own` would not match the type `observe` gives it.
+			name:    "a parameter of a closure whose type is given",
+			src:     "fn f() Int {\n  observe(fn(xs: [Int]) Int { give(xs) })\n}\n",
+			message: "`xs` belongs to the caller and cannot be given to an `own` parameter",
+			help:    "pass `xs.copy()`",
 		},
 		{
 			name:    "a capture of the enclosing function",
@@ -183,9 +209,15 @@ func TestOwnershipMarkersForBindingsThatCannotBeGivenUp(t *testing.T) {
 		},
 		{
 			name:    "an entry a loop walks",
-			src:     "fn f(m: [Str: [Int]]) Int {\n  mut n = 0\n  for k, v in m {\n    n =+ give(v)\n  }\n  n\n}\n",
+			src:     "fn f() Int {\n  let m = [\"k\": [1]]\n  mut n = 0\n  for k, v in m {\n    n =+ give(v)\n  }\n  n\n}\n",
 			message: "`v` is an entry of the map a `for` loop walks and cannot be given to an `own` parameter",
 			help:    "pass `v.copy()`, or walk the map with `for own` and write `move v`",
+		},
+		{
+			name:    "an entry a loop walks, through a borrow",
+			src:     "fn f() Int {\n  let m = [\"k\": [1]]\n  let mm = &m\n  mut n = 0\n  for k, v in mm {\n    n =+ give(v)\n  }\n  n\n}\n",
+			message: "`v` is an entry of the map a `for` loop walks and cannot be given to an `own` parameter",
+			help:    "pass `v.copy()`",
 		},
 		{
 			name:    "a pattern's name for part of a parameter the caller keeps",

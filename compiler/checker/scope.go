@@ -56,6 +56,14 @@ type Symbol struct {
 	// to its parts. Neither can be given up.
 	borrowedParameter bool
 	loopWalks         string
+	// fixedParameter marks a parameter of a closure whose type is given
+	// by where it is written, which an `own` would not match, and
+	// walksOwned a name a `for` loop binds that walks a binding the
+	// function owns, which `for own` could take instead.
+	fixedParameter bool
+	walksOwned     bool
+	// isParameter marks a parameter.
+	isParameter bool
 	// partOf is set on a name a pattern binds to part of a binding the
 	// function cannot give up, and says which binding and who keeps it.
 	partOf *keptBinding
@@ -66,6 +74,9 @@ type keptBinding struct {
 	name  string
 	kept  keptBy
 	walks string
+	// other says the other way out is open: declaring the parameter
+	// `own`, or walking with `for own`, builds.
+	other bool
 }
 
 func (s Symbol) IsZero() bool {
