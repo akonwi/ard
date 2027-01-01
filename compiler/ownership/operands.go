@@ -2,6 +2,7 @@ package ownership
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/akonwi/ard/compiler/air"
 )
@@ -17,10 +18,20 @@ import (
 // `clear` freed. So such an operand is in use from where it is evaluated
 // until the expression has run (operandsInUse). When its type copies
 // implicitly it is copied where it is evaluated, and the copy freed with
-// the statement's temporaries; otherwise the program is refused. A borrow
-// of a binding's own slot, `&xs`, points where the binding is whatever is
-// done to its value, and only a move empties that; a copy of a pointer
-// points where the pointer does, whatever is done through it.
+// the statement's temporaries; otherwise the program is refused. What an
+// operand reads is found from the loans the borrow check gives each value
+// on the way down to it (readRoots): `first(&xs).*` and `view(&xs)[0]` are
+// read from `xs`, `q[0]` from what the pointer `q` points at.
+//
+// Two operands are not affected by all of it. A borrow passed on itself is
+// a pointer to a place, and a change made to the place's value leaves the
+// place where it was: a borrow of a binding's own slot, or a field of it,
+// `&xs` or `&b.items`, is in the way of a move of the binding alone, which
+// empties the slot; and a copy of a pointer, `p` or `&p.items`, is in the
+// way of nothing done through that pointer, which changes what it points
+// at where it is. A value read through either is read from what they point
+// at, and is affected by any change to it, through whichever pointer or
+// name.
 //
 // An operation that changes a collection where it is held, as `xs[0] = v`
 // does, reads where it is before its operands: the storage of the list it
@@ -96,22 +107,29 @@ func (b *borrowCheck) readInPlace(operand *air.Expr) inPlaceRead {
 		from = carried
 		// A borrow of a binding's own slot, or of a field of it, points
 		// where the binding is whatever is done to its value: only a move
-		// empties it.
+		// empties it. One of a field of what a pointer points at points
+		// there whatever is done through that pointer.
 		read.movesOnly = lendsSlot(operand, b)
+		if pointer, ok := lendsThrough(operand, b); ok {
+			read.via = append(read.via, pointer)
+		}
 	case b.m.movable(operand.Type) || b.m.implicit(operand.Type):
-		from, read.copies = b.readsFrom(operand), b.m.implicit(operand.Type)
+		from, read.copies = b.readRoots(operand), b.m.implicit(operand.Type)
 	default:
 		return inPlaceRead{}
 	}
+	pointer := b.carrier(operand.Type)
 	for key, pos := range from {
 		if key.called || key.copies && b.m.copied[key.name] {
 			// A name that copies its value where it is bound reads its
 			// own copy.
 			continue
 		}
-		if key.alias && !b.m.boxes(key.root) {
+		if pointer && key.alias && !b.m.boxes(key.root) {
 			// A copy of a pointer points where the pointer does, whatever
-			// is done through it or to the pointer.
+			// is done through it or to the pointer. What is read through
+			// it is another matter: a value read through a pointer is read
+			// from what the pointer points at.
 			read.via = append(read.via, key.root)
 			continue
 		}
@@ -121,6 +139,37 @@ func (b *borrowCheck) readInPlace(operand *air.Expr) inPlaceRead {
 		read.found[key] = pos
 	}
 	return read
+}
+
+// readRoots returns the loans of what the value of e is read from, where it
+// is read in place: what readsFrom finds, and the loans the borrow check
+// gives the value e is a part of, at each step down to where it is read
+// from: `first(&xs).*` is read from what `first(&xs)` borrows, `q[0]` from
+// what `q` points at, `view(&xs).at(0).or("d")` from the list the view is
+// of.
+func (b *borrowCheck) readRoots(e *air.Expr) loans {
+	found := loans{}.add(b.readsFrom(e))
+	for x := e; x != nil; x = x.Target {
+		if b.carrier(x.Type) && !b.m.a.types.holdsFunction(x.Type) {
+			carried, _ := b.loansOf(x)
+			found = found.add(carried)
+		}
+		if !partOf(x.Kind) {
+			break
+		}
+	}
+	return found
+}
+
+// partOf reports whether an expression of the kind reads its value out of
+// its target's, where the target's value keeps it.
+func partOf(kind air.ExprKind) bool {
+	switch kind {
+	case air.ExprListAt, air.ExprListAtChecked, air.ExprGetField, air.ExprTupleElem, air.ExprDeref,
+		air.ExprMapGet, air.ExprMapKeyAt, air.ExprMapValueAt, air.ExprListSlice:
+		return true
+	}
+	return unwraps(kind)
 }
 
 // inPlaceRead is what an operand reads in place (readInPlace): the loans of
@@ -147,6 +196,24 @@ func lendsSlot(e *air.Expr, b *borrowCheck) bool {
 	}
 	local, ok := localOf(x)
 	return ok && !b.holder(b.localType(local))
+}
+
+// lendsThrough returns the pointer e borrows a field of what it points at
+// through, or what it points at itself: `&p.items`.
+func lendsThrough(e *air.Expr, b *borrowCheck) (air.LocalID, bool) {
+	payload, _ := e.Payload.(*air.ReferenceExprPayload)
+	if e.Kind != air.ExprMutRef || payload == nil || payload.Mode != air.AddressablePlace {
+		return 0, false
+	}
+	x := e.Target
+	for x != nil && (x.Kind == air.ExprGetField || x.Kind == air.ExprTupleElem || x.Kind == air.ExprDeref) {
+		x = x.Target
+	}
+	local, ok := localOf(x)
+	if !ok || !b.pointer(local) || b.m.boxes(local) {
+		return 0, false
+	}
+	return local, true
 }
 
 // in reports whether the access, what is done to the part of root at path,
@@ -374,28 +441,28 @@ func (b *borrowCheck) verifyOperands(exprs []*air.Expr, st *air.Stmt) {
 		return withinAccess{}, false
 	}
 	inPlace := func(operand *air.Expr) inPlaceRead {
+		// Worked out apart from readInPlace: every binding the value may
+		// be read from, through parts, unwrappings and branches, and
+		// through the operands of a call whose result may borrow.
 		types := b.m.a.types
-		if b.m.fresh(operand) || len(b.m.moves[operand]) > 0 || types.holdsFunction(operand.Type) || lentByHandle(operand) {
+		if len(b.m.moves[operand]) > 0 || types.holdsFunction(operand.Type) || lentByHandle(operand) {
 			return inPlaceRead{}
 		}
 		read := inPlaceRead{found: loans{}}
-		var from loans
+		pointer := b.carrier(operand.Type)
 		switch {
-		case b.carrier(operand.Type):
-			carried, fresh := b.loansOf(operand)
-			if fresh {
-				return inPlaceRead{}
+		case pointer:
+			read.movesOnly = lendsSlot(operand, b)
+			if through, ok := lendsThrough(operand, b); ok {
+				read.via = append(read.via, through)
 			}
-			from, read.movesOnly = carried, lendsSlot(operand, b)
-		case b.m.movable(operand.Type) || b.m.implicit(operand.Type):
-			from = b.readsFrom(operand)
-		default:
+		case !b.m.movable(operand.Type) && !b.m.implicit(operand.Type):
 			return inPlaceRead{}
 		}
-		for key, pos := range from {
+		for key, pos := range b.mayReadFrom(operand) {
 			switch {
 			case key.called || key.copies && b.m.copied[key.name]:
-			case key.alias && !b.m.boxes(key.root):
+			case pointer && key.alias && !b.m.boxes(key.root):
 				read.via = append(read.via, key.root)
 			default:
 				read.found[key] = pos
@@ -470,4 +537,70 @@ func verbOf(what string) string {
 		return "changes"
 	}
 	return "makes an access to"
+}
+
+// mayReadFrom returns the loans of every binding the value of e may be read
+// from in place, for verifyOperands, worked out apart from readRoots: a
+// binding it names and what that binding holds loans of, through parts,
+// unwrappings, wrappers, a borrow's place and the values of branches, and
+// through each operand of a call whose result may carry a borrow. A value
+// anything else makes is new.
+func (b *borrowCheck) mayReadFrom(e *air.Expr) loans {
+	found := loans{}
+	// path is the fields selected below e, as a loan's path has them.
+	var walk func(e *air.Expr, path string)
+	walk = func(e *air.Expr, path string) {
+		if e == nil {
+			return
+		}
+		if local, ok := localOf(e); ok {
+			for key, pos := range b.held[local] {
+				key.path += path
+				found[key] = pos
+			}
+			// A pointer's value is a copy of it.
+			found[loan{root: local, path: path, alias: b.pointer(local) && !b.m.boxes(local)}] = b.pos
+			return
+		}
+		if e.Kind == air.ExprLoadGlobal {
+			if g, ok := mutableGlobalUnder(b.m.a.program, e); ok {
+				found[loan{root: b.globalRoot(g), path: path}] = b.pos
+			}
+			return
+		}
+		if eachResult(e, func(blk *air.Block) { walk(blk.Result, path) }, func(*air.Expr) {}) {
+			return
+		}
+		switch {
+		case callKind(e) || e.Kind == air.ExprMaybeMap || e.Kind == air.ExprMaybeAndThen || e.Kind == air.ExprResultMap || e.Kind == air.ExprResultAndThen || e.Kind == air.ExprResultMapErr:
+			if !b.carrier(e.Type) || b.m.a.types.holdsFunction(e.Type) {
+				// A result that holds no borrow is the callee's own.
+				return
+			}
+			eachChild(e, func(child *air.Expr) {
+				if b.carrier(child.Type) || child.Kind == air.ExprMutRef {
+					walk(child, "")
+				}
+			}, func(*air.Block) {})
+		case e.Kind == air.ExprGetField || e.Kind == air.ExprTupleElem:
+			if payload, _ := e.Payload.(*air.FieldExprPayload); payload != nil {
+				walk(e.Target, "."+strconv.Itoa(payload.Field)+path)
+			} else {
+				walk(e.Target, "")
+			}
+		case e.Kind == air.ExprDeref || e.Kind == air.ExprMutRef:
+			walk(e.Target, path)
+		case partOf(e.Kind) || wraps(e.Kind):
+			// Which element, or which value, is not known: the whole of
+			// what it lies in.
+			walk(e.Target, "")
+			if unwraps(e.Kind) || wraps(e.Kind) {
+				for i := range e.Args {
+					walk(&e.Args[i], "")
+				}
+			}
+		}
+	}
+	walk(e, "")
+	return found
 }

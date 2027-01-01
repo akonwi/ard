@@ -33,6 +33,19 @@ fn first(p: &[Str]) &Str {
   &p[0]
 }
 
+fn regrow(xs: &mut [Str]) Int {
+  xs.* = []
+  let n = churn()
+  for i in 0..30 {
+    xs.push("rg {i}")
+  }
+  1
+}
+
+fn view(p: &[Str]) Slice<Str> {
+  p.slice().expect("v")
+}
+
 fn show2(x: Str, y: Int) Str {
   "{x}/{y}"
 }
@@ -72,6 +85,15 @@ func TestOperandsReadInPlaceOutliveLaterOperands(t *testing.T) {
 		{name: "through a view", program: main("  let v = xs.slice().expect(\"s\")\n  io::print(v[0] + \"{consume(move xs)}\")"), stdout: "a 12\n"},
 		{name: "through a borrow, then a move", program: main("  let r = first(&xs)\n  io::print(show2(r.*, consume(move xs)))"), stdout: "a 1/2\n"},
 		{name: "a combinator's callback", program: main("  io::print(xs.at(0).map(fn(v: Str) Str { \"{clear(&mut xs)}\" + v }).or(\"d\"))"), stdout: "1a 1\n"},
+		// What is read through a copy of a pointer, a view or a borrow a
+		// call returns is read from what they reach. At e76c94ce these read
+		// a string out of storage `regrow` had freed and used again.
+		{name: "a copy of a pointer, changed through the pointer", program: main("  let p = &mut xs\n  let q = p\n  io::print(show2(q[0], regrow(p)))"), stdout: "a 1/1\n"},
+		{name: "an element of a view a call returns", program: main("  io::print(view(&xs)[0] + \"{regrow(&mut xs)}\")"), stdout: "a 11\n"},
+		{name: "an element of a view a call returns, through a pointer", program: main("  let p = &mut xs\n  io::print(view(p)[0] + \"{regrow(p)}\")"), stdout: "a 11\n"},
+		{name: "what a borrow a call returns points at", program: main("  io::print(show2(first(&xs).*, regrow(&mut xs)))"), stdout: "a 1/1\n"},
+		{name: "what a borrow a call returns points at, an operator", program: main("  io::print(first(&xs).* + \"{regrow(&mut xs)}\")"), stdout: "a 11\n"},
+		{name: "an element of a view a call returns, unwrapped", program: main("  io::print(show2(view(&xs).at(0).or(\"d\"), regrow(&mut xs)))"), stdout: "a 1/1\n"},
 		{
 			name:    "a function's result",
 			program: operandsDecls + "fn f() Str {\n  mut xs = [\"a {1}\", \"b {2}\"]\n  show2(xs[0], clear(&mut xs))\n}\n\nfn main() {\n  io::print(f())\n}\n",
@@ -89,14 +111,14 @@ func TestAssignmentsIntoWhatTheirValueMovesAreRefused(t *testing.T) {
 			name:    "through a borrow of the list",
 			program: operandsDecls + "fn main() {\n  mut xs = [\"a {1}\", \"b {2}\"]\n  let p = &mut xs\n  p[0] = takel(move xs)\n  io::print(\"x\")\n}\n",
 			message: "`xs` is moved while `p` still borrows it for writing",
-			line:    47,
+			line:    60,
 			stdout:  "x\n",
 		},
 		{
 			name:    "through a parameter",
 			program: operandsDecls + "fn set(xs: &mut [Str]) {\n  xs[0] = \"{clear(xs)}\"\n}\n\nfn main() {\n  mut xs = [\"a {1}\", \"b {2}\"]\n  set(&mut xs)\n  io::print(xs[0])\n}\n",
 			message: "what `xs` points at is used for writing before the assignment writes where it reads",
-			line:    45,
+			line:    58,
 			// The collector keeps the list `clear` replaced, and the
 			// assignment writes into it, where nothing sees it.
 			stdout: "c 1\n",

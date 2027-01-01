@@ -370,7 +370,9 @@ func copiesOperand(program *air.Program, plan *Plan, operand string) bool {
 // done to its value after, and a copy of a pointer where the pointer does:
 // a later change through it, or to the binding's value, leaves what the
 // earlier operand passes as good as it was. Only a move empties the slot.
-// The first of these is the lexer's `self.push(self.take_identifier())`.
+// The first of these is the lexer's `self.push(self.take_identifier())`;
+// `record(&mut self.tokens, self.label)` lends one field for writing and
+// reads another, as the markdown parser's inliner does.
 // A field of a binding is in the binding's slot too: a value that moves the
 // binding leaves the slot empty, and the field written there is the
 // binding's again.
@@ -378,6 +380,7 @@ func TestBorrowsOfSlotsOutliveLaterChanges(t *testing.T) {
 	const decls = `struct Lexer {
   tokens: [Str],
   at: Int,
+  label: Str,
 }
 
 impl Lexer {
@@ -394,6 +397,15 @@ impl Lexer {
   fn mut step() {
     self.push(self.take())
   }
+
+  fn mut note() {
+    let n = record(&mut self.tokens, self.label)
+  }
+}
+
+fn record(tokens: &mut [Str], label: Str) Int {
+  tokens.push(label)
+  1
 }
 `
 	for _, src := range []string{
@@ -406,4 +418,90 @@ impl Lexer {
 			t.Fatalf("diagnostics:\n  %s", strings.Join(moveLines(found), "\n  "))
 		}
 	}
+}
+
+// What an operand reads in place through a borrow a call returns, a view a
+// call returns, or a copy of a pointer, is read from what the borrow, the
+// view or the pointer reaches. At e76c94ce each of these was taken to read
+// nothing a later operand changed, and read freed memory without the
+// collector. Each is copied where it is evaluated now, and the verifier,
+// which works out what an operand reads apart from the rule, finds each
+// with the rule off.
+func TestOperandsReadThroughBorrowsCallsReturn(t *testing.T) {
+	const decls = operandDecls + `fn view(p: &[Str]) Slice<Str> {
+  p.slice().expect("v")
+}
+
+fn regrow(xs: &mut [Str]) Int {
+  xs.* = []
+  for i in 0..30 {
+    xs.push("rg {i}")
+  }
+  1
+}
+
+fn resetb(b: &mut Box) Int {
+  b.* = Box{items: ["rb {1}"], name: "rn {1}"}
+  1
+}
+
+fn pll(p: &[Str], n: Int) Int {
+  p.size() + n
+}
+
+`
+	for _, tt := range []struct{ name, body, kind string }{
+		{"a copy of a pointer, changed through the pointer", "  let p = &mut xs\n  let q = p\n  two(q[0], clear(p))", "ExprListAt"},
+		{"an element of a view a call returns", "  view(&xs)[0] + \"{regrow(&mut xs)}\"", "ExprListAt"},
+		{"an element of a view a call returns, through a pointer", "  let p = &mut xs\n  view(p)[0] + \"{regrow(p)}\"", "ExprListAt"},
+		{"what a borrow a call returns points at", "  two(first(&xs).*, clear(&mut xs))", "ExprDeref"},
+		{"what a borrow a call returns points at, an operator", "  first(&xs).* + \"{clear(&mut xs)}\"", "ExprDeref"},
+		{"an element of a view a call returns, unwrapped", "  two(view(&xs).at(0).or(\"d\"), clear(&mut xs))", "ExprMaybeOr"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := decls + "fn f() Str {\n  mut xs = [\"a {1}\", \"b {2}\"]\n" + tt.body + "\n}\n"
+			program := lowerForTest(t, src)
+			found, plan := CheckWithPlan(program, Options{})
+			if len(found) > 0 {
+				t.Fatalf("diagnostics:\n  %s", strings.Join(moveLines(found), "\n  "))
+			}
+			copied := false
+			for i := range program.Functions {
+				fn := &program.Functions[i]
+				if fn.Name != "f" {
+					continue
+				}
+				for e := range plan.Functions[fn].Copies {
+					copied = copied || plan.Functions[fn].Temporaries[e] && kindName(e.Kind) == tt.kind
+				}
+			}
+			if !copied {
+				t.Fatalf("the operand is not copied where it is evaluated")
+			}
+			skipOperandRule = true
+			defer func() { skipOperandRule = false }()
+			if !letThrough(Check(lowerForTest(t, src), Options{})) {
+				t.Fatalf("with the rule off, want an internal error")
+			}
+		})
+	}
+	// A borrow of a field of what a pointer points at points there whatever
+	// is done through the pointer, as one of a binding's own field does.
+	src := decls + "fn main() {\n  mut b = Box{items: [\"i {1}\"], name: \"n {1}\"}\n  let p = &mut b\n  let n = pll(&p.items, resetb(p))\n}\n"
+	if found := Check(lowerForTest(t, src), Options{}); len(found) > 0 {
+		t.Fatalf("diagnostics:\n  %s", strings.Join(moveLines(found), "\n  "))
+	}
+}
+
+// kindName names the kinds of expression the tests look for.
+func kindName(kind air.ExprKind) string {
+	switch kind {
+	case air.ExprListAt:
+		return "ExprListAt"
+	case air.ExprDeref:
+		return "ExprDeref"
+	case air.ExprMaybeOr:
+		return "ExprMaybeOr"
+	}
+	return ""
 }
