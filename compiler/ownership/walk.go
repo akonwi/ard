@@ -1,6 +1,10 @@
 package ownership
 
-import "github.com/akonwi/ard/compiler/air"
+import (
+	"fmt"
+
+	"github.com/akonwi/ard/compiler/air"
+)
 
 // eachOperand is eachChild in the order the program evaluates the
 // operands: a call's arguments in the order they are written (ArgOrder),
@@ -220,13 +224,82 @@ func stores(kind air.ExprKind) bool {
 // changesInPlace reports whether the expression changes the value its target
 // names, where that value is held.
 func changesInPlace(kind air.ExprKind) bool {
+	return changeOf(kind) != changeNone
+}
+
+// change is what an expression that changes its Target's value in place
+// does to the storage that value's descriptor points at: a list's
+// elements, a map's table, the storage a Maybe keeps its value in. A name
+// that reads an element in place, as `mut row = rows[0]` does, holds a
+// copy of the element's descriptor, and shares that storage with the
+// element; a change through it that frees or moves the storage leaves the
+// element pointing at what was freed (sharedChange).
+type change uint8
+
+const (
+	// changeNone: the expression changes nothing in place.
+	changeNone change = iota + 1
+	// changeWithin: it writes inside the storage the descriptor points
+	// at, and leaves the descriptor, and where the storage is, as they
+	// were: `set`, an element assigned, `swap` and `sort` of a list or a
+	// slice, and `set` and `delete` of a map, whose descriptor is a
+	// pointer to a table that keeps its entries (ard_map_set rebuilds them
+	// inside it). What is written is seen through every copy of the
+	// descriptor. On a fixed array, whose elements are in the descriptor
+	// itself, `set` and an element assigned overwrite a value there.
+	changeWithin
+	// changeReplaces: it may free, reallocate or replace the storage the
+	// descriptor points at, and changes the descriptor to say so: `push`,
+	// `prepend`, `pop`, `truncate`, `append`, `reserve` and `write` of a
+	// list, and `set` and `clear` of a Maybe, which frees the value it
+	// held.
+	changeReplaces
+)
+
+// changeOf classes every expression kind. It panics on a kind it does not
+// know, which TestEveryExpressionKindHasAChange finds.
+func changeOf(kind air.ExprKind) change {
 	switch kind {
-	case air.ExprListPush, air.ExprListPrepend, air.ExprListSet, air.ExprListStore, air.ExprListSort, air.ExprListSwap, air.ExprListTruncate,
-		air.ExprListPop, air.ExprListAppend, air.ExprListReserve, air.ExprListWrite,
-		air.ExprMapSet, air.ExprMapDelete, air.ExprMaybeSet, air.ExprMaybeClear:
-		return true
+	case air.ExprListSet, air.ExprListStore, air.ExprListSwap, air.ExprListSort, air.ExprMapSet,
+		air.ExprMapDelete:
+		return changeWithin
+	case air.ExprListPrepend, air.ExprListPush, air.ExprListTruncate, air.ExprListPop, air.ExprListAppend,
+		air.ExprListReserve, air.ExprListWrite, air.ExprMaybeSet, air.ExprMaybeClear:
+		return changeReplaces
+	case air.ExprConstVoid, air.ExprConstInt, air.ExprConstFloat, air.ExprConstBool, air.ExprConstStr,
+		air.ExprEmbeddedText, air.ExprEmbeddedBytes, air.ExprMakeEmbeddedFS, air.ExprEmbeddedFSReadFile,
+		air.ExprEmbeddedFSReadText, air.ExprEmbeddedFSReadDir, air.ExprEmbeddedFSStat,
+		air.ExprEmbeddedFSSub, air.ExprPanic, air.ExprLoadLocal, air.ExprLoadGlobal, air.ExprFunctionRef,
+		air.ExprCall, air.ExprForeignCall, air.ExprForeignMethodCall, air.ExprForeignMethodValue,
+		air.ExprForeignFieldAccess, air.ExprForeignStructInstance, air.ExprForeignValue,
+		air.ExprInterfaceConversion, air.ExprDiscardingFunctionCoercion, air.ExprUnsafeCast,
+		air.ExprUnsafeIsNil, air.ExprMutRef, air.ExprDeref, air.ExprTraitRefProject, air.ExprMatch,
+		air.ExprScalarConvert, air.ExprScalarTryConvert, air.ExprScalarFitConvert, air.ExprMakeClosure,
+		air.ExprCallClosure, air.ExprUnionWrap, air.ExprTraitUpcast, air.ExprCallTrait, air.ExprMakeList,
+		air.ExprMakeListSized, air.ExprMakeFixedArray, air.ExprListAt, air.ExprListAtChecked,
+		air.ExprListSlice, air.ExprListIsEmpty, air.ExprListToList, air.ExprListSize, air.ExprStrOp,
+		air.ExprMath, air.ExprMakeMap, air.ExprAsyncStart, air.ExprMakeChannel, air.ExprChannelSend,
+		air.ExprChannelRecv, air.ExprChannelClose, air.ExprChannelNarrow, air.ExprSelect,
+		air.ExprMapKeys, air.ExprMapSize, air.ExprMapGet, air.ExprMapHas, air.ExprMapKeyAt,
+		air.ExprMapValueAt, air.ExprMakeStruct, air.ExprGetField, air.ExprMakeTuple, air.ExprTupleElem,
+		air.ExprIntAdd, air.ExprIntSub, air.ExprIntMul, air.ExprIntDiv, air.ExprIntMod, air.ExprFloatAdd,
+		air.ExprFloatSub, air.ExprFloatMul, air.ExprFloatDiv, air.ExprStrConcat, air.ExprToStr,
+		air.ExprToInt, air.ExprToF64, air.ExprStrAt, air.ExprStrSlice, air.ExprStrBytes,
+		air.ExprStrRunes, air.ExprStrSize, air.ExprStrIsEmpty, air.ExprStrContains, air.ExprStrReplace,
+		air.ExprStrReplaceAll, air.ExprStrStartsWith, air.ExprStrEndsWith, air.ExprToAny,
+		air.ExprStrTrim, air.ExprEq, air.ExprNotEq, air.ExprLt, air.ExprLte, air.ExprGt, air.ExprGte,
+		air.ExprAnd, air.ExprOr, air.ExprNot, air.ExprNeg, air.ExprBlock, air.ExprUnsafeBlock,
+		air.ExprIf, air.ExprMakeResultOk, air.ExprMakeResultErr, air.ExprEnumVariant,
+		air.ExprMakeMaybeSome, air.ExprMakeMaybeNone, air.ExprMakeMaybeNew, air.ExprMakeError,
+		air.ExprMatchMaybe, air.ExprMaybeExpect, air.ExprMaybeIsNone, air.ExprMaybeIsSome,
+		air.ExprMaybeOr, air.ExprMaybeMap, air.ExprMaybeAndThen, air.ExprResultExpect, air.ExprResultOr,
+		air.ExprResultIsOk, air.ExprResultIsErr, air.ExprResultMap, air.ExprResultMapErr,
+		air.ExprResultAndThen, air.ExprResultExpectErr, air.ExprTryResult, air.ExprTryMaybe,
+		air.ExprIntBitAnd, air.ExprIntBitOr, air.ExprIntBitXor, air.ExprIntShl, air.ExprIntShr,
+		air.ExprIntBitNot, air.ExprCFunctionAddress, air.ExprCopy:
+		return changeNone
 	}
-	return false
+	panic(fmt.Sprintf("ownership: expression kind %d has no change", kind))
 }
 
 // localOf returns the local an ExprLoadLocal reads.

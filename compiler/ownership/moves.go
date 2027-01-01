@@ -887,6 +887,7 @@ func (m *mover) plan() *FunctionPlan {
 	if VerifyPlans {
 		m.verifyOwners(plan)
 		m.verifyPartMoves(plan)
+		m.verifySharedChanges(plan)
 	}
 	return plan
 }
@@ -1765,9 +1766,19 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		}
 	case air.StmtAssignGlobal:
 		m.expr(st.Value, "stored in a module binding")
-	case air.StmtSetField, air.StmtSetPointee:
+	case air.StmtSetField, air.StmtSetPointee, air.StmtSetForeignField:
+		if st.Kind != air.StmtSetPointee && st.Target != nil {
+			if what, frees := m.fieldFrees(st); frees {
+				m.sharedChange(st.Target, what)
+			}
+		}
 		if st.Kind == air.StmtSetField && m.refill(st) {
 			return
+		}
+		if st.Kind == air.StmtSetForeignField {
+			m.expr(st.Value, "")
+			m.expr(st.Target, "")
+			break
 		}
 		m.expr(st.Target, "")
 		m.expr(st.Value, "stored in "+m.describe(st.Target))
@@ -2147,6 +2158,9 @@ func (m *mover) merge(branches []*moveState) {
 func (m *mover) expr(e *air.Expr, how string) {
 	if e == nil {
 		return
+	}
+	if what, frees := m.freesThroughSlot(e); frees {
+		m.sharedChange(e.Target, what)
 	}
 	read := func(child *air.Expr) { m.operand(child) }
 	readBlock := func(b *air.Block) { m.block(b, "") }
