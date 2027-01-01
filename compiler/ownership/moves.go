@@ -1768,9 +1768,7 @@ func (m *mover) walkStmt(st *air.Stmt) {
 		m.expr(st.Value, "stored in a module binding")
 	case air.StmtSetField, air.StmtSetPointee, air.StmtSetForeignField:
 		if st.Kind != air.StmtSetPointee && st.Target != nil {
-			if what, frees := m.fieldFrees(st); frees {
-				m.sharedChange(st.Target, what)
-			}
+			m.sharedChange(st.Target, m.fieldChange(st))
 		}
 		if st.Kind == air.StmtSetField && m.refill(st) {
 			return
@@ -2159,8 +2157,8 @@ func (m *mover) expr(e *air.Expr, how string) {
 	if e == nil {
 		return
 	}
-	if what, frees := m.freesThroughSlot(e); frees {
-		m.sharedChange(e.Target, what)
+	if changesInPlace(e.Kind) {
+		m.sharedChange(e.Target, m.changeWhat(e))
 	}
 	read := func(child *air.Expr) { m.operand(child) }
 	readBlock := func(b *air.Block) { m.block(b, "") }

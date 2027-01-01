@@ -81,9 +81,13 @@ let scores = [[90, 85], [70]]
 let first = scores.at(0).or([]).copy()
 ```
 
-`let row = scores[0]` names the element where it is. A `mut` binding that
-is also given other values owns what it holds, so an element it is given
-is a copy, and has to be written as one when it owns storage:
+`let row = scores[0]` names the element where it is, and the element
+cannot be changed through that name, with `mut row = scores[0]` either:
+`row.push(1)`, `row[0] = 1` and assigning a field of it are errors. To
+change the element, take a pointer to it, `&mut scores[0]`, from a `mut`
+binding; to change a separate value, bind a copy. A `mut` binding that is
+also given other values owns what it holds, so an element it is given is
+a copy, and has to be written as one when it owns storage:
 
 ```ard
 mut row = scores[0].copy()

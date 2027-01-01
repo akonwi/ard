@@ -11,24 +11,26 @@ import (
 // struct's fields, a Maybe's flag and value. The storage the descriptor
 // points at is the element's, and the name frees nothing. A change through
 // the name lands either in that storage, where the element sees it, or in
-// the name's copy of the descriptor, where the element does not. One that
-// lands in the copy and frees, reallocates or replaces what the copy
-// points at, or overwrites a value in it that owns storage, frees what the
-// element still holds: the element is then read, and freed, after it. Such
-// a change is refused (sharedChange). One that writes inside the storage,
-// or overwrites a value that owns nothing, is what a program with the
-// collector does with a copy of the element's descriptor too.
+// the name's copy of the descriptor, where the element does not; one that
+// frees or replaces what the copy points at frees what the element still
+// holds. With the collector the name is a copy of the element, and a
+// change through it is the copy's alone. So no change is made through
+// such a name (sharedChange): the program changes the element through a
+// pointer to it, or binds a copy. A name for a value that copies
+// implicitly, a string or a struct of strings and numbers, takes its own
+// copy where it is bound instead, and is changed as its own; one for a
+// value that owns nothing, a number or a fixed array of them, holds its
+// own value already.
 
 // skipSharedChangeRule turns sharedChange off, for a test to show that
 // verifySharedChanges finds what it refuses.
 var skipSharedChangeRule bool
 
-// slotOf returns the local whose own slot the place lies in: the place is
-// the local, or a field, a tuple's element or a fixed array's element of
-// it, at any depth. A place reached through a pointer, or through an
-// element of a list, a slice or a map, lies in storage a descriptor points
-// at instead.
-func slotOf(types *typeFacts, place *air.Expr) (air.LocalID, bool) {
+// nameOf returns the local the place is reached from without a pointer:
+// the place is the local, or a field, a tuple's element or an element of
+// a list, a fixed array or a map of it, at any depth. A place reached
+// through a pointer lies in what the pointer points at instead.
+func nameOf(types *typeFacts, place *air.Expr) (air.LocalID, bool) {
 	for x := place; x != nil; x = x.Target {
 		if types.isPointer(x.Type) {
 			return 0, false
@@ -36,14 +38,7 @@ func slotOf(types *typeFacts, place *air.Expr) (air.LocalID, bool) {
 		switch x.Kind {
 		case air.ExprLoadLocal:
 			return localOf(x)
-		case air.ExprGetField, air.ExprTupleElem, air.ExprForeignFieldAccess:
-		case air.ExprListAt:
-			if x.Target == nil {
-				return 0, false
-			}
-			if info := types.info(x.Target.Type); info == nil || info.Kind != air.TypeFixedArray {
-				return 0, false
-			}
+		case air.ExprGetField, air.ExprTupleElem, air.ExprForeignFieldAccess, air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet:
 		default:
 			return 0, false
 		}
@@ -51,31 +46,13 @@ func slotOf(types *typeFacts, place *air.Expr) (air.LocalID, bool) {
 	return 0, false
 }
 
-// freesThroughSlot reports whether the change e makes to its Target, where
-// the Target lies in a name's slot, frees or moves storage the copy points
-// at, or overwrites a value that owns storage, and says what it is.
-func (m *mover) freesThroughSlot(e *air.Expr) (string, bool) {
-	switch changeOf(e.Kind) {
-	case changeReplaces:
-		return "`" + changeName(e.Kind) + "`", true
-	case changeWithin:
-		info := m.a.types.info(e.Target.Type)
-		if info == nil || info.Kind != air.TypeFixedArray || m.ownsNothing(info.Elem) {
-			return "", false
-		}
-		if e.Kind == air.ExprListStore {
-			return "assigning `" + m.describe(e.Target) + "[..]`", true
-		}
-		return "`" + changeName(e.Kind) + "`", true
+// changeWhat says how the change e is made, for a message: "with
+// `push`", "by assigning `row[..]`".
+func (m *mover) changeWhat(e *air.Expr) string {
+	if e.Kind == air.ExprListStore {
+		return "by assigning `" + m.describe(e.Target) + "[..]`"
 	}
-	return "", false
-}
-
-// ownsNothing reports whether overwriting a value of the type frees
-// nothing: it is neither a value that moves nor one that copies
-// implicitly.
-func (m *mover) ownsNothing(id air.TypeID) bool {
-	return !m.movable(id) && !m.implicit(id)
+	return "with `" + changeName(e.Kind) + "`"
 }
 
 // changeName is the method a change is written as.
@@ -109,39 +86,37 @@ func changeName(kind air.ExprKind) string {
 	return "this change"
 }
 
-// fieldFrees reports whether assigning a field of the struct target, or a
-// foreign struct's, overwrites a value that owns storage, and says what it
-// is.
-func (m *mover) fieldFrees(st *air.Stmt) (string, bool) {
-	fieldType := air.NoType
-	if st.Value != nil {
-		fieldType = st.Value.Type
-	}
-	if info := m.a.types.info(st.Target.Type); info != nil && st.Field >= 0 && st.Field < len(info.Fields) {
-		fieldType = info.Fields[st.Field].Type
-	}
-	if fieldType == air.NoType || m.ownsNothing(fieldType) {
-		return "", false
-	}
+// fieldChange says how assigning a field of the struct target, or a
+// foreign struct's, is made, for a message: "by assigning `b.n`".
+func (m *mover) fieldChange(st *air.Stmt) string {
 	name := st.FieldName
 	if info := m.a.types.info(st.Target.Type); name == "" && info != nil && st.Field >= 0 && st.Field < len(info.Fields) {
 		name = info.Fields[st.Field].Name
 	}
-	return "assigning `" + m.describe(st.Target) + "." + name + "`", true
+	return "by assigning `" + m.describe(st.Target) + "." + name + "`"
 }
 
 // sharedChange refuses a change, what, made through the place target when
-// target lies in the slot of a name that reads an element in place.
+// target is reached from a name that reads an element in place and does
+// not hold a value of its own.
 func (m *mover) sharedChange(target *air.Expr, what string) {
 	if skipSharedChangeRule || target == nil {
 		return
 	}
-	local, ok := slotOf(m.a.types, target)
+	local, ok := nameOf(m.a.types, target)
 	if !ok || !isSourceBinding(m.fn, local) {
 		return
 	}
 	if !m.shared[local] {
 		// The binding owns what it holds.
+		return
+	}
+	if t := m.fn.Locals[local].Type; !m.movable(t) {
+		// A value that copies implicitly is copied where the name is
+		// given it, and one that owns nothing is the name's own.
+		if m.implicit(t) {
+			m.copied[local] = true
+		}
 		return
 	}
 	name := m.localName(local)
@@ -155,12 +130,12 @@ func (m *mover) sharedChange(target *air.Expr, what string) {
 		}
 	}
 	if element == nil {
-		m.report(fmt.Sprintf("`%s` reads a value in place, not a copy of it: %s through it would free storage the value still holds", name, what),
+		m.report(fmt.Sprintf("`%s` reads a value in place, not a copy of it, so it cannot be changed %s", name, what),
 			fmt.Sprintf("bind a copy, `.copy()`, to `%s` to change a separate value", name), air.SourcePos{}, "")
 		return
 	}
 	collection := m.describe(element.Target)
-	m.report(fmt.Sprintf("`%s` reads an element of `%s` in place, not a copy of it: %s through it would free storage the element still holds", name, collection, what),
+	m.report(fmt.Sprintf("`%s` reads an element of `%s` in place, not a copy of it, so it cannot be changed %s", name, collection, what),
 		m.sharedChangeHelp(element, collection), air.SourcePos{}, "")
 }
 
@@ -202,10 +177,9 @@ func (m *mover) isParam(local air.LocalID) bool {
 	return local >= 0 && int(local) < len(m.fn.Signature.Params)
 }
 
-// verifySharedChanges checks, apart from sharedChange, that no change
-// frees storage through the slot of a binding the plan does not make an
-// owner of its value: such a binding holds a copy of a descriptor whose
-// storage another value owns.
+// verifySharedChanges checks, apart from sharedChange, that no change is
+// made through a binding the plan does not make an owner of its value:
+// such a binding reads a value another one owns.
 func (m *mover) verifySharedChanges(plan *FunctionPlan) {
 	if len(Errors(m.c.diagnostics)) > 0 {
 		// A program with errors is not built.
@@ -228,21 +202,30 @@ func (m *mover) verifySharedChanges(plan *FunctionPlan) {
 		return m.movable(t) || m.implicit(t)
 	}
 	flag := func(target *air.Expr, what string) {
-		if local, ok := slotOf(m.a.types, target); ok && disowned(local) {
-			m.internal(fmt.Sprintf("%s changes storage through a name that reads an element in place, `%s`, which does not own it", what, m.localName(local)), m.fn.Pos)
+		for x := target; x != nil && !m.a.types.isPointer(x.Type); x = x.Target {
+			if local, ok := localOf(x); ok {
+				if disowned(local) {
+					m.internal(fmt.Sprintf("a change %s is made through a name that reads a value in place, `%s`, which does not own it", what, m.localName(local)), m.fn.Pos)
+				}
+				return
+			}
+			switch x.Kind {
+			case air.ExprGetField, air.ExprTupleElem, air.ExprForeignFieldAccess, air.ExprListAt, air.ExprListAtChecked, air.ExprMapGet:
+			default:
+				// Not a place in the value the name holds.
+				return
+			}
 		}
 	}
 	eachExpr(&m.fn.Body, func(e *air.Expr) {
-		if what, frees := m.freesThroughSlot(e); frees {
-			flag(e.Target, what)
+		if changesInPlace(e.Kind) {
+			flag(e.Target, m.changeWhat(e))
 		}
 	})
 	eachStmt(&m.fn.Body, func(st *air.Stmt) {
 		if st.Kind != air.StmtSetField && st.Kind != air.StmtSetForeignField || st.Target == nil {
 			return
 		}
-		if what, frees := m.fieldFrees(st); frees {
-			flag(st.Target, what)
-		}
+		flag(st.Target, m.fieldChange(st))
 	})
 }

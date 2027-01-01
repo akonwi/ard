@@ -227,33 +227,21 @@ func changesInPlace(kind air.ExprKind) bool {
 	return changeOf(kind) != changeNone
 }
 
-// change is what an expression that changes its Target's value in place
-// does to the storage that value's descriptor points at: a list's
-// elements, a map's table, the storage a Maybe keeps its value in. A name
-// that reads an element in place, as `mut row = rows[0]` does, holds a
-// copy of the element's descriptor, and shares that storage with the
-// element; a change through it that frees or moves the storage leaves the
-// element pointing at what was freed (sharedChange).
+// change is whether an expression changes its Target's value in place: a
+// list's elements or its length, a map's entries, a Maybe's value. A name
+// that reads an element in place, as `mut row = rows[0]` does, cannot be
+// changed through (sharedChange), and the message names the change
+// (changeName).
 type change uint8
 
 const (
 	// changeNone: the expression changes nothing in place.
 	changeNone change = iota + 1
-	// changeWithin: it writes inside the storage the descriptor points
-	// at, and leaves the descriptor, and where the storage is, as they
-	// were: `set`, an element assigned, `swap` and `sort` of a list or a
-	// slice, and `set` and `delete` of a map, whose descriptor is a
-	// pointer to a table that keeps its entries (ard_map_set rebuilds them
-	// inside it). What is written is seen through every copy of the
-	// descriptor. On a fixed array, whose elements are in the descriptor
-	// itself, `set` and an element assigned overwrite a value there.
-	changeWithin
-	// changeReplaces: it may free, reallocate or replace the storage the
-	// descriptor points at, and changes the descriptor to say so: `push`,
-	// `prepend`, `pop`, `truncate`, `append`, `reserve` and `write` of a
-	// list, and `set` and `clear` of a Maybe, which frees the value it
-	// held.
-	changeReplaces
+	// changeInPlace: it changes its Target's value where it is held:
+	// `set`, an element assigned, `swap`, `sort`, `push`, `prepend`,
+	// `pop`, `truncate`, `append`, `reserve` and `write` of a list,
+	// `set` and `delete` of a map, and `set` and `clear` of a Maybe.
+	changeInPlace
 )
 
 // changeOf classes every expression kind. It panics on a kind it does not
@@ -261,11 +249,9 @@ const (
 func changeOf(kind air.ExprKind) change {
 	switch kind {
 	case air.ExprListSet, air.ExprListStore, air.ExprListSwap, air.ExprListSort, air.ExprMapSet,
-		air.ExprMapDelete:
-		return changeWithin
-	case air.ExprListPrepend, air.ExprListPush, air.ExprListTruncate, air.ExprListPop, air.ExprListAppend,
-		air.ExprListReserve, air.ExprListWrite, air.ExprMaybeSet, air.ExprMaybeClear:
-		return changeReplaces
+		air.ExprMapDelete, air.ExprListPrepend, air.ExprListPush, air.ExprListTruncate, air.ExprListPop,
+		air.ExprListAppend, air.ExprListReserve, air.ExprListWrite, air.ExprMaybeSet, air.ExprMaybeClear:
+		return changeInPlace
 	case air.ExprConstVoid, air.ExprConstInt, air.ExprConstFloat, air.ExprConstBool, air.ExprConstStr,
 		air.ExprEmbeddedText, air.ExprEmbeddedBytes, air.ExprMakeEmbeddedFS, air.ExprEmbeddedFSReadFile,
 		air.ExprEmbeddedFSReadText, air.ExprEmbeddedFSReadDir, air.ExprEmbeddedFSStat,

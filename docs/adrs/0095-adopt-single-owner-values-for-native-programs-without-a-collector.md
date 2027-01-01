@@ -206,6 +206,18 @@ when it owns storage. An element of a value nothing keeps, as in
 `let x = rows()[0]`, is taken the same way, as that value is freed when
 the statement is done.
 
+No change is made through a name for an element, `mut row = rows[0]`,
+whether it frees the storage the element still points at (`push`,
+`pop`, a field that owns storage assigned) or writes inside it (`set`, an
+element assigned, `sort`, a map's `set` and `delete`): the first frees
+what the element still holds, and the second changes the element, where
+with the collector the name is a copy. The help offers `&mut rows[i]`,
+where the program can take it, and `rows[i].copy()`. A name for a value
+that copies implicitly, a string, a struct of strings and numbers, a
+Maybe of a string, takes its own copy where it is bound, and a name for
+one that owns nothing, a number or a fixed array of numbers, holds its
+own; a change through either is the name's alone.
+
 A name given part of another value in place, by a binding, an assignment,
 a pattern or a loop, keeps the value it was given when that part copies
 implicitly: if what it reads is moved, assigned, changed in place, lent
@@ -702,6 +714,11 @@ with other values is not:
   replacing or growing it, and to know the borrow points at a slot of
   that storage and not into an element's own storage, which such a write
   frees. A possible later loosening.
+- A change through a name for an element that writes only in the name's
+  copy, and frees nothing: `mut b = bags[0]; b.n = 5`, where `Bag` holds
+  a list. With the collector `b` is a copy, and the program prints `5 1`;
+  without it the change is refused with the rest, and
+  `mut b = bags[0].copy()` prints the same.
 - A call that returns the borrow it was given, `pl(idl(&p.items),
   regs(q))`: the borrow points at a field's slot, as `&p.items` does, but
   the rule takes what a call returns to point into the storage. It would
