@@ -623,6 +623,177 @@ fn idp(b: &mut Box) &mut Box {
 	}
 }
 
+// A name is the pointer it was given only when every value it is given is
+// a copy of that pointer by assignment: `let k = p`, `k = p`, `&p.*`, or
+// a chain of those. A pointer a call returns, of the pointer's own type,
+// as `kid0(p)` returns `&mut p.kids[0]`, points into what p points at, and
+// is in the way of a write through p: at f7c3ea0a each of these was
+// accepted and read the freed child. The verifier finds each with the rule
+// off.
+func TestANameACallGivesIsNotThePointer(t *testing.T) {
+	const decls = `struct N {
+  items: [Str],
+  kids: [N],
+}
+
+impl N {
+  fn mut kid() &mut N {
+    &mut self.kids[0]
+  }
+}
+
+fn mkn() N {
+  N{items: ["top {1}"], kids: [N{items: ["kid {1}", "kid {2}"], kids: []}]}
+}
+
+fn resetn(n: &mut N) Int {
+  n.* = N{items: ["rn {1}"], kids: []}
+  1
+}
+
+fn kid0(n: &mut N) &mut N {
+  &mut n.kids[0]
+}
+
+fn kidOrSelf(n: &mut N, c: Bool) &mut N {
+  match c {
+    true => &mut n.kids[0],
+    false => n,
+  }
+}
+
+fn idn(n: &mut N) &mut N {
+  n
+}
+
+fn shown(n: &N, x: Int) Str {
+  "{n.items[0]}/{n.items.size()}/{x}"
+}
+
+fn pln(p: &[Str], n: Int) Str {
+  "{p[0]}/{p.size()}/{n}"
+}
+
+fn gate() Bool {
+  [1, 2].size() > 1
+}
+
+fn fi(n: Int) Str {
+  "f {n}"
+}
+
+fn gl(n: &mut N) [Str] {
+  n.* = N{items: ["rn {1}"], kids: []}
+  ["g {1}"]
+}
+
+`
+	main := "fn main() {\n  mut n = mkn()\n  mut other = mkn()\n  let p = &mut n\n%s}\n"
+	const want = "what `p` points at is used for writing while an earlier operand still reads it in place"
+	for _, tt := range []struct{ name, body string }{
+		{"k", "  let k = kid0(p)\n  let s = shown(k, resetn(p))\n"},
+		{"&k.items", "  let k = kid0(p)\n  let s = pln(&k.items, resetn(p))\n"},
+		{"&k.*", "  let k = kid0(p)\n  let s = shown(&k.*, resetn(p))\n"},
+		{"either", "  let k = kidOrSelf(p, gate())\n  let s = pln(&k.items, resetn(p))\n"},
+		{"reassigned", "  mut k = p\n  k = kid0(p)\n  let s = pln(&k.items, resetn(p))\n"},
+		{"in a branch", "  mut k = p\n  if gate() {\n    k = kid0(p)\n  }\n  let s = pln(&k.items, resetn(p))\n"},
+		{"a copy of it", "  let k = kid0(p)\n  let j = k\n  let s = shown(j, resetn(p))\n"},
+		{"identity", "  let k = idn(p)\n  let s = shown(k, resetn(p))\n"},
+		{"method", "  let k = p.kid()\n  let s = shown(k, resetn(p))\n"},
+		{"closure", "  let get = fn(m: &mut N) &mut N { &mut m.kids[0] }\n  let k = get(p)\n  let s = shown(k, resetn(p))\n"},
+		{"named", "  let k = kid0(p)\n  let s = shown(n: k, x: resetn(p))\n"},
+		{"to a closure", "  let k = kid0(p)\n  let c = fn(x: &N, y: Int) Str { shown(x, y) }\n  let s = c(k, resetn(p))\n"},
+		// Deliberate: each is correct as run, and refused. The check sees
+		// every value a name is given, not which one it holds where it is
+		// read, and takes a pointer a call or a match gives for one into
+		// what p points at.
+		{"kid0 then p", "  mut k = kid0(p)\n  k = p\n  let s = pln(&k.items, resetn(p))\n"},
+		{"p then other", "  mut k = p\n  k = &mut other\n  let s = shown(k, resetn(p))\n"},
+		{"p through a Maybe", "  let k = Maybe::new(p).expect(\"k\")\n  let s = shown(k, resetn(p))\n"},
+		{"p from every arm", "  let k = match gate() {\n    true => p,\n    false => p,\n  }\n  let s = shown(k, resetn(p))\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := decls + fmt.Sprintf(main, tt.body)
+			found := Check(lowerForTest(t, src), Options{})
+			if len(found) == 0 || found[0].Message != want || found[0].Internal {
+				t.Fatalf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(moveLines(found), "\n  "), want)
+			}
+			// The help says why the name is not taken for p.
+			if !strings.HasSuffix(found[0].Help, "and may point into what `p` points at: split the statement, so that the borrow the earlier operand passes is done with first") || !strings.Contains(found[0].Help, "is given a value other than `p` or a copy of it") {
+				t.Fatalf("help: %s", found[0].Help)
+			}
+			if strings.HasPrefix(tt.name, "kid0 then") || strings.HasPrefix(tt.name, "p ") {
+				return
+			}
+			skipOperandRule = true
+			defer func() { skipOperandRule = false }()
+			if !letThrough(Check(lowerForTest(t, src), Options{})) {
+				t.Fatalf("with the rule off, want an internal error")
+			}
+		})
+	}
+	t.Run("written through a name given a copy and another", func(t *testing.T) {
+		// Deliberate, as the two before.
+		src := decls + fmt.Sprintf(main, "  mut k = p\n  k = &mut other\n  let s = shown(&p.*, resetn(k))\n")
+		const want = "what `k` points at is used for writing while an earlier operand still reads it in place"
+		found := Check(lowerForTest(t, src), Options{})
+		if len(found) == 0 || found[0].Message != want {
+			t.Fatalf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(moveLines(found), "\n  "), want)
+		}
+		const help = "`k` is given a value other than `p` or a copy of it, and may point into what `p` points at: split the statement, so that the borrow the earlier operand passes is done with first"
+		if found[0].Help != help {
+			t.Fatalf("help: %s\nwant: %s", found[0].Help, help)
+		}
+	})
+	t.Run("parameter", func(t *testing.T) {
+		src := decls + "fn f(p: &mut N) Str {\n  let k = kid0(p)\n  shown(k, resetn(p))\n}\n\nfn main() {\n  mut n = mkn()\n  let s = f(&mut n)\n}\n"
+		found := Check(lowerForTest(t, src), Options{})
+		if len(found) == 0 || found[0].Message != want || found[0].Internal {
+			t.Fatalf("diagnostics:\n  %s\nwant first:\n  %s", strings.Join(moveLines(found), "\n  "), want)
+		}
+		skipOperandRule = true
+		defer func() { skipOperandRule = false }()
+		if !letThrough(Check(lowerForTest(t, src), Options{})) {
+			t.Fatalf("with the rule off, want an internal error")
+		}
+	})
+	// The other rules that hold a name given a pointer a call made through
+	// p do not take it for p: the target of an assignment (E2) and a name
+	// used in a later statement are in the way of a write through p or a
+	// copy of it, as a copy of p itself is.
+	for _, body := range []string{
+		"  let k = kid0(p)\n  k.items[0] = fi(resetn(p))\n  let s = k.items[0]\n",
+		"  let k = kid0(p)\n  k.items = gl(p)\n  let s = k.items[0]\n",
+		"  let k = kid0(p)\n  k.* = N{items: [fi(resetn(p))], kids: []}\n  let s = k.items[0]\n",
+		"  let k = kid0(p)\n  let r = resetn(p)\n  let s = k.items.size()\n",
+		"  let k = kid0(p)\n  let j = p\n  let r = resetn(j)\n  let s = k.items[0]\n",
+		"  let j = p\n  let k = kid0(j)\n  let r = resetn(p)\n  let s = k.items[0]\n",
+		"  let k = p\n  let r = resetn(p)\n  let s = k.items[0]\n",
+	} {
+		src := decls + fmt.Sprintf(main, body)
+		const held = "what `p` points at is used for writing while `k` still borrows it for writing"
+		if found := Check(lowerForTest(t, src), Options{}); len(found) == 0 || found[0].Message != held {
+			t.Fatalf("%s: diagnostics:\n  %s\nwant first:\n  %s", body, strings.Join(moveLines(found), "\n  "), held)
+		}
+	}
+	// Copies by assignment are the pointer: a write through any of them
+	// leaves where the operand reads.
+	for _, body := range []string{
+		"  let k = p\n  let s = shown(k, resetn(p))\n",
+		"  let k = p\n  let s = pln(&k.items, resetn(p))\n",
+		"  let k = &p.*\n  let s = shown(&k.*, resetn(p))\n",
+		"  let k = p\n  let j = k\n  let s = shown(j, resetn(k))\n",
+		"  mut k = p\n  if gate() {\n    k = p\n  }\n  let s = pln(&k.items, resetn(p))\n",
+		"  let j = p\n  mut k = j\n  if gate() {\n    k = &mut j.*\n  }\n  let s = shown(k, resetn(j))\n",
+		"  let j = p\n  mut k = j\n  if gate() {\n    k = &mut j.*\n  }\n  let s = shown(&j.*, resetn(k))\n",
+	} {
+		src := decls + fmt.Sprintf(main, body)
+		if found := Check(lowerForTest(t, src), Options{}); len(found) > 0 {
+			t.Fatalf("%s: diagnostics:\n  %s", body, strings.Join(moveLines(found), "\n  "))
+		}
+	}
+}
+
 // A borrow or a view a call returns, passed on whole as an earlier
 // operand, reads what it borrows until the call it is passed to runs, and a
 // later operand that moves that, whole or a part of it, is refused by the

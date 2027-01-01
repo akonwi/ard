@@ -658,7 +658,12 @@ because the change leaves the place it points at where it was:
   way.
 - The pointer itself, as the operand is written: `p`, a copy of it bound
   to a name, `&p.*`, or a borrow of a field of what it points at,
-  `&p.items`. Each points where the pointer does, at the slot of what it
+  `&p.items`. A name is a copy of `p` only when every value the
+  function's text gives it is `p`, `&p.*` or a name that is a copy of
+  `p`: one given a pointer a call returns, `let k = kid0(p)` where `kid0`
+  returns `&mut n.kids[0]`, points into what `p` points at, even when it
+  has `p`'s type, and so does one given such a pointer on any path. Each
+  copy points where the pointer does, at the slot of what it
   points at or of a field of that, and a change through that pointer, or
   a copy of it, changes the value there and leaves the slot where it was,
   so `self.push(self.take_identifier())`, whose second call writes
@@ -700,7 +705,22 @@ with other values is not:
 - A call that returns the borrow it was given, `pl(idl(&p.items),
   regs(q))`: the borrow points at a field's slot, as `&p.items` does, but
   the rule takes what a call returns to point into the storage. It would
-  need to know the call returns its argument's place.
+  need to know the call returns its argument's place. So with a pointer:
+  `let k = idp(p)`, where `idp` returns its argument, `let k =
+  Maybe::new(p).expect("k")`, or a `match` whose every arm gives `p`, is
+  not taken for a copy of `p`, and `shown(k, resetn(p))` is refused. A
+  possible later loosening: a return summary that can say a function
+  returns exactly its argument, not a part of what it points at, and a
+  `match` or `if` whose every arm is a copy taken for one.
+- A name given a copy of a pointer on one path and something else on
+  another, where one operand reads through the pointer or the name and a
+  later one writes through the other, even where the value the name holds
+  there is the copy or the other: `mut k = kid0(p); k = p` or
+  `mut k = p; k = &mut other`, then `shown(k, resetn(p))` or
+  `shown(&p.*, resetn(k))`. The rule looks at every value the name is given,
+  not at which one reaches the operand. A possible later loosening: the
+  values that reach each use (reaching definitions), and the loans each of
+  those carries rather than the union of all a name is ever given.
 
 A known limitation: a generic struct instance's name cannot tell `&` from
 `&mut`. After checking, `&T` and `&mut T` are one type (one TypeID), and

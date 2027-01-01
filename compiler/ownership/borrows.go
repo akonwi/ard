@@ -335,6 +335,8 @@ type borrowCheck struct {
 	// readOnlyLocals remembers, for each pointer binding, whether it can
 	// only be read through.
 	readOnlyLocals map[air.LocalID]bool
+	// pointerRoots remembers pointerRoot.
+	pointerRoots map[air.LocalID]air.LocalID
 	// replaced is the binding the statement being checked assigns, when its
 	// new value does not depend on its old one. The loans its old value
 	// carried are done with once the new value is worked out, so they do not
@@ -597,7 +599,7 @@ func (b *borrowCheck) nameLoans(local air.LocalID, e *air.Expr) loans {
 
 // checkBorrows reports the borrow errors in the function m has walked.
 func checkBorrows(m *mover) {
-	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, assignedBy: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, replaced: -1, subjectDone: map[*air.Expr]bool{}, within: newWithin()}
+	b := &borrowCheck{m: m, liveAfter: map[*air.Stmt]localSet{}, liveEnd: map[*air.Block]localSet{}, held: map[air.LocalID]loans{}, assignedBy: map[air.LocalID]loans{}, pos: m.fn.Pos, readOnlyLocals: map[air.LocalID]bool{}, pointerRoots: map[air.LocalID]air.LocalID{}, replaced: -1, subjectDone: map[*air.Expr]bool{}, within: newWithin()}
 	b.ending = map[air.LocalID]bool{}
 	b.catches = map[*air.Block]bool{}
 	eachExpr(&m.fn.Body, func(e *air.Expr) {

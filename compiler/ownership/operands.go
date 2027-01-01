@@ -123,22 +123,30 @@ func (b *borrowCheck) readInPlace(operand *air.Expr) inPlaceRead {
 		return inPlaceRead{}
 	}
 	// The pointer itself, `&p.*` or `&p.field`, points where the pointer
-	// does: what it borrows through a copy of the pointer is a copy too.
-	copiesPointer := pointerName(operand, b) || len(read.via) > 0
+	// does, and so where every copy of it by assignment does: a change
+	// through any of them leaves the place where it is. Every other loan,
+	// including one of a pointer a call's result was made through, is of
+	// what the value reads.
+	var self air.LocalID
+	exempt := false
+	if local, ok := localOf(reborrowed(operand)); ok && pointerName(operand, b) {
+		self, exempt = b.pointerRoot(local), true
+	} else if len(read.via) > 0 {
+		self, exempt = b.pointerRoot(read.via[0]), true
+	}
+	read.via = nil
+	if exempt {
+		read.via = b.copiesOf(self)
+	}
 	for key, pos := range from {
 		if key.called || key.copies && b.m.copied[key.name] {
 			// A name that copies its value where it is bound reads its
 			// own copy.
 			continue
 		}
-		if copiesPointer && key.alias && !b.m.boxes(key.root) {
-			// A copy of a pointer points where the pointer does, whatever
-			// is done through it or to the pointer. What is read through
-			// it is another matter: a value read through a pointer is read
-			// from what the pointer points at, and so is a borrow or a
-			// view a call makes of it, `first(p)` or `view(p)`, which
-			// points into the storage the pointer reaches.
-			read.via = append(read.via, key.root)
+		if exempt && key.alias && !b.m.boxes(key.root) && b.pointerRoot(key.root) == self {
+			// A copy of the same pointer: what is read through it is read
+			// from what the pointer points at, and is in found.
 			continue
 		}
 		if read.found == nil {
@@ -201,6 +209,14 @@ func pointerName(operand *air.Expr, b *borrowCheck) bool {
 	return ok && b.pointer(local) && !b.m.boxes(local)
 }
 
+// reborrowedPointer is reborrowed for a value a binding is given.
+func reborrowedPointer(e *air.Expr) *air.Expr {
+	if e == nil {
+		return nil
+	}
+	return reborrowed(e)
+}
+
 // reborrowed returns what `&p.*` borrows again, the pointer expression p,
 // and any other operand as it is.
 func reborrowed(operand *air.Expr) *air.Expr {
@@ -231,18 +247,89 @@ func lendsSlot(e *air.Expr, b *borrowCheck) bool {
 	return ok && !b.holder(b.localType(local))
 }
 
-// copiesPointer reports whether local holds a copy of the pointer in
-// pointer: it points where pointer does.
-func (b *borrowCheck) copiesPointer(local, pointer air.LocalID) bool {
-	if !b.pointer(local) {
-		return false
+// pointerRoot returns the pointer binding local is a copy of by
+// assignment: when every value it is ever given (pointerDefs) is a pointer
+// binding, or `&x.*` of one, that is a copy of the same pointer, that
+// pointer; local itself otherwise. A pointer a call returns, even of the
+// pointer's own type, as `kid0(p)` returns `&mut p.kids[0]`, is not a copy
+// of the pointer it was given: it may point into what that pointer reaches.
+// Nor is a binding given such a value on any path, or one given values
+// from outside the function's text.
+func (b *borrowCheck) pointerRoot(local air.LocalID) air.LocalID {
+	if root, ok := b.pointerRoots[local]; ok {
+		return root
 	}
-	for key := range b.held[local] {
-		if key.root == pointer && key.alias {
-			return true
+	// A binding defined in terms of itself is its own until shown a copy.
+	b.pointerRoots[local] = local
+	root := local
+	if defs, known := b.pointerDefs(local); known && len(defs) > 0 {
+		first := true
+		for _, def := range defs {
+			from, ok := localOf(reborrowedPointer(def))
+			if !ok || !b.pointer(from) || b.m.boxes(from) || from == local {
+				root = local
+				break
+			}
+			r := b.pointerRoot(from)
+			if !first && r != root {
+				root = local
+				break
+			}
+			root, first = r, false
 		}
 	}
-	return false
+	b.pointerRoots[local] = root
+	return root
+}
+
+// pointerDefs is knownDefs for a pointer binding: a borrow of what it
+// points at, `&mut k.*` or `&mut k.items`, does not reach its slot, and
+// gives it no value the function's text does not show. One a closure may
+// assign is not known.
+func (b *borrowCheck) pointerDefs(local air.LocalID) ([]*air.Expr, bool) {
+	if b.m.addressed[local] && slotAddressed(&b.m.fn.Body, local, b.m.a.types) {
+		return nil, false
+	}
+	if _, borrowed := b.m.borrowed[local]; borrowed || int(local) < len(b.m.fn.Signature.Params) || b.m.slotCaptured[local] {
+		return nil, false
+	}
+	return b.m.defs[local], true
+}
+
+// slotAddressed reports whether body takes a writable pointer to local's
+// own slot, or a part of it, not through the pointer it holds.
+func slotAddressed(body *air.Block, local air.LocalID, types *typeFacts) bool {
+	slot := false
+	eachExpr(body, func(e *air.Expr) {
+		if slot || e.Kind != air.ExprMutRef || e.Target == nil {
+			return
+		}
+		if payload, _ := e.Payload.(*air.ReferenceExprPayload); payload != nil && (payload.Mode != air.AddressablePlace || payload.ReadOnly) {
+			return
+		}
+		for x := e.Target; x != nil; x = x.Target {
+			if l, ok := localOf(x); ok {
+				slot = l == local
+				return
+			}
+			if x.Kind == air.ExprDeref || x.Target != nil && types.isPointer(x.Target.Type) {
+				return
+			}
+		}
+	})
+	return slot
+}
+
+// copiesOf returns the pointer bindings whose pointerRoot is root.
+func (b *borrowCheck) copiesOf(root air.LocalID) []air.LocalID {
+	var out []air.LocalID
+	for i := range b.m.fn.Locals {
+		local := air.LocalID(i)
+		if b.pointer(local) && !b.m.boxes(local) && b.pointerRoot(local) == root {
+			out = append(out, local)
+		}
+	}
+	return out
 }
 
 // lendsThrough returns the pointer e borrows a field of what it points at
@@ -270,7 +357,7 @@ func (r inPlaceRead) in(b *borrowCheck, root air.LocalID, path, what string) boo
 		return false
 	}
 	for _, pointer := range r.via {
-		if root == pointer || b.copiesPointer(root, pointer) {
+		if root == pointer {
 			// Through the pointer, or a copy of it: what it points at
 			// changes where it is.
 			return false
@@ -394,11 +481,49 @@ func (b *borrowCheck) operandsInUse(e *air.Expr, errors int) {
 			help := "pass a copy of the earlier operand, with `.copy()`, or split the statement"
 			if b.carrier(operand.Type) {
 				help = "split the statement, so that the borrow the earlier operand passes is done with first"
+				if into := b.pointsInto(operand, a.root); into != "" {
+					help = into + ": " + help
+				}
 			}
 			b.report(fmt.Sprintf("%s is %s while an earlier operand still reads it in place", b.subject(a.root), a.what), help, air.SourcePos{}, "")
 			return
 		}
 	}
+}
+
+// pointsInto explains, for a message, why the pointer the operand is read
+// through and the one written through, writer, are not taken for one
+// pointer when one holds a loan of the other: the name was given something
+// other than the other pointer and its copies, and may point into what it
+// points at. It is empty otherwise.
+func (b *borrowCheck) pointsInto(operand *air.Expr, writer air.LocalID) string {
+	local, ok := localOf(reborrowed(operand))
+	if !ok || !b.pointer(local) {
+		if local, ok = lendsThrough(operand, b); !ok {
+			return ""
+		}
+	}
+	if !b.pointer(writer) || b.pointerRoot(local) == b.pointerRoot(writer) {
+		return ""
+	}
+	carries := func(holder, of air.LocalID) bool {
+		for key := range b.held[holder] {
+			if key.alias && b.pointerRoot(key.root) == b.pointerRoot(of) {
+				return true
+			}
+		}
+		return false
+	}
+	say := func(name, of air.LocalID) string {
+		return fmt.Sprintf("`%s` is given a value other than `%s` or a copy of it, and may point into what `%s` points at", b.name(name), b.name(of), b.name(of))
+	}
+	switch {
+	case carries(local, writer):
+		return say(local, writer)
+	case carries(writer, local):
+		return say(writer, local)
+	}
+	return ""
 }
 
 // writer names the operation e that changes its target in place, for a
@@ -514,15 +639,25 @@ func (b *borrowCheck) verifyOperands(exprs []*air.Expr, st *air.Stmt) {
 			return inPlaceRead{}
 		}
 		// Exempt from changes through a pointer only as the operand is
-		// written: the pointer named itself, `&p.*`, or `&p.field`
-		// (above). A borrow or a view a call makes through it is not.
-		local, isName := localOf(reborrowed(operand))
-		isName = isName && types.isPointer(b.localType(local)) || len(read.via) > 0
+		// written, `p`, `&p.*` or `&p.field` (above), and only from
+		// changes through that pointer and the bindings given nothing but
+		// copies of it, as the function's text shows (sameCopies). A
+		// borrow or a view a call makes through it is not exempt, nor is
+		// a binding given one.
+		var copies map[air.LocalID]bool
+		if local, isName := localOf(reborrowed(operand)); isName && types.isPointer(b.localType(local)) {
+			copies = sameCopies(b.m, local)
+		} else if len(read.via) > 0 {
+			copies = sameCopies(b.m, read.via[0])
+		}
+		read.via = nil
+		for local := range copies {
+			read.via = append(read.via, local)
+		}
 		for key, pos := range b.mayReadFrom(operand) {
 			switch {
 			case key.called || key.copies && b.m.copied[key.name]:
-			case isName && key.alias && !b.m.boxes(key.root):
-				read.via = append(read.via, key.root)
+			case copies[key.root] && key.alias:
 			default:
 				read.found[key] = pos
 			}
@@ -585,6 +720,90 @@ func (b *borrowCheck) verifyOperands(exprs []*air.Expr, st *air.Stmt) {
 			}
 		})
 	}
+}
+
+// sameCopies returns, for verifyOperands, the pointer bindings that hold
+// the same pointer as local, worked out apart from pointerRoot: from the
+// values the function's text gives each binding (mover.defs), a binding
+// is the same pointer as another when every value it is given is that
+// binding, or `&x.*` of it, or a binding the same as it. A parameter, a
+// capture, a binding a closure may assign, or one whose own slot a
+// writable pointer is taken to may be given anything, and is the same as
+// itself alone.
+func sameCopies(m *mover, local air.LocalID) map[air.LocalID]bool {
+	opaque := func(l air.LocalID) bool {
+		_, borrowed := m.borrowed[l]
+		return borrowed || int(l) < len(m.fn.Signature.Params) || m.slotCaptured[l] || slotAddressed(&m.fn.Body, l, m.a.types)
+	}
+	isPointer := func(l air.LocalID) bool {
+		return l >= 0 && int(l) < len(m.fn.Locals) && m.a.types.isPointer(m.fn.Locals[l].Type)
+	}
+	// sources[l] are the bindings the values l is given are read from, when
+	// each is one.
+	sources := map[air.LocalID][]air.LocalID{}
+	for i := range m.fn.Locals {
+		l := air.LocalID(i)
+		if !isPointer(l) || m.boxes(l) || opaque(l) || len(m.defs[l]) == 0 {
+			continue
+		}
+		var from []air.LocalID
+		for _, def := range m.defs[l] {
+			x := def
+			if x != nil && x.Kind == air.ExprMutRef && x.Target != nil {
+				if x.Target.Kind == air.ExprDeref {
+					x = x.Target.Target
+				} else if p, _ := x.Payload.(*air.ReferenceExprPayload); p != nil && p.Mode == air.ExistingReference {
+					x = x.Target
+				}
+			}
+			source, ok := localOf(x)
+			if !ok || !isPointer(source) || m.boxes(source) || source == l {
+				from = nil
+				break
+			}
+			from = append(from, source)
+		}
+		if len(from) > 0 {
+			sources[l] = from
+		}
+	}
+	// base[l] is the binding l is the same pointer as: its sources' when
+	// they all have one, l's own otherwise, worked out until nothing
+	// changes.
+	base := map[air.LocalID]air.LocalID{}
+	baseOf := func(l air.LocalID) air.LocalID {
+		if r, ok := base[l]; ok {
+			return r
+		}
+		return l
+	}
+	for changed, rounds := true, 0; changed && rounds <= len(m.fn.Locals); rounds++ {
+		changed = false
+		for l, from := range sources {
+			r := baseOf(from[0])
+			for _, source := range from[1:] {
+				if baseOf(source) != r {
+					r = l
+					break
+				}
+			}
+			if r != baseOf(l) {
+				base[l], changed = r, true
+			}
+		}
+	}
+	same := map[air.LocalID]bool{}
+	if m.boxes(local) {
+		return same
+	}
+	root := baseOf(local)
+	for i := range m.fn.Locals {
+		l := air.LocalID(i)
+		if isPointer(l) && !m.boxes(l) && baseOf(l) == root {
+			same[l] = true
+		}
+	}
+	return same
 }
 
 // verbOf turns what an access does, as a message has it, into a verb.
